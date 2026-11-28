@@ -7,17 +7,25 @@ import com.wbdata.git.mapper.WbGitConfigMapper;
 import com.wbdata.git.service.provider.GitHubRemoteProvider;
 import com.wbdata.git.service.provider.GitLabRemoteProvider;
 import com.wbdata.git.service.provider.GitRemoteProvider;
+import com.wbdata.git.service.provider.GiteaCompatibleRemoteProvider;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.net.URI;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 @RequiredArgsConstructor
 public class GitConfigService {
+
+    private static final Set<String> SUPPORTED_PROVIDERS = Set.of(
+            "github", "gitlab", "codeberg", "forgejo", "gitea"
+    );
 
     private final WbGitConfigMapper gitConfigMapper;
     private final GitHubRemoteProvider githubProvider;
@@ -100,9 +108,12 @@ public class GitConfigService {
         WbGitConfig existing = gitConfigMapper.selectOne(new LambdaQueryWrapper<WbGitConfig>()
                 .eq(WbGitConfig::getProjectGroupId, groupId));
 
+        String normalizedProvider = normalizeProvider(provider);
+        String normalizedBaseUrl = normalizeBaseUrl(normalizedProvider, baseUrl);
+
         WbGitConfig config = new WbGitConfig();
         config.setProjectGroupId(groupId);
-        config.setProvider(provider);
+        config.setProvider(normalizedProvider);
         config.setUsername(username);
         if (token != null && !token.isBlank()) {
             config.setToken(secretCryptoService.encrypt(token));
@@ -112,7 +123,7 @@ public class GitConfigService {
                     ? existingToken
                     : secretCryptoService.encrypt(secretCryptoService.decryptGitToken(existingToken)));
         }
-        config.setBaseUrl(normalizeBaseUrl(provider, baseUrl));
+        config.setBaseUrl(normalizedBaseUrl);
         config.setUpdatedBy(operatorId);
 
         if (existing == null) {
@@ -140,7 +151,9 @@ public class GitConfigService {
      * 测试连接
      */
     public String testConnection(String provider, String username, String token, String baseUrl) {
-        GitRemoteProvider p = createProviderInstance(provider, username, token, normalizeBaseUrl(provider, baseUrl));
+        String normalizedProvider = normalizeProvider(provider);
+        GitRemoteProvider p = createProviderInstance(
+                normalizedProvider, username, token, normalizeBaseUrl(normalizedProvider, baseUrl));
         p.validateToken();
         return "连接成功";
     }
@@ -170,30 +183,60 @@ public class GitConfigService {
     }
 
     private GitRemoteProvider createProviderInstance(String provider, String username, String token, String baseUrl) {
-        return switch (provider) {
+        String normalizedProvider = normalizeProvider(provider);
+        String normalizedBaseUrl = normalizeBaseUrl(normalizedProvider, baseUrl);
+        return switch (normalizedProvider) {
             case "github" -> {
                 GitHubRemoteProvider p = new GitHubRemoteProvider(new com.fasterxml.jackson.databind.ObjectMapper());
-                p.init(username, token, baseUrl);
+                p.init(username, token, normalizedBaseUrl);
                 yield p;
             }
             case "gitlab" -> {
                 GitLabRemoteProvider p = new GitLabRemoteProvider(new com.fasterxml.jackson.databind.ObjectMapper());
-                p.init(username, token, baseUrl);
+                p.init(username, token, normalizedBaseUrl);
                 yield p;
             }
+            case "codeberg", "forgejo", "gitea" ->
+                    new GiteaCompatibleRemoteProvider(normalizedProvider, username, token, normalizedBaseUrl);
             default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的 provider: " + provider);
         };
     }
 
-    private String normalizeBaseUrl(String provider, String baseUrl) {
-        if (baseUrl != null && !baseUrl.isBlank()) {
-            return baseUrl.replaceFirst("/$", "");
+    private String normalizeProvider(String provider) {
+        if (provider == null || provider.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的 provider: " + provider);
         }
-        return switch (provider) {
-            case "github" -> "https://github.com";
-            case "gitlab" -> "https://gitlab.com";
-            default -> "";
-        };
+        String normalized = provider.trim().toLowerCase(Locale.ROOT);
+        if (!SUPPORTED_PROVIDERS.contains(normalized)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的 provider: " + provider);
+        }
+        return normalized;
+    }
+
+    private String normalizeBaseUrl(String provider, String baseUrl) {
+        String normalized = baseUrl == null ? "" : baseUrl.trim().replaceFirst("/+$", "");
+        if (normalized.isBlank()) {
+            return switch (provider) {
+                case "github" -> "https://github.com";
+                case "gitlab" -> "https://gitlab.com";
+                case "codeberg" -> "https://codeberg.org";
+                case "forgejo", "gitea" -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请填写实例地址");
+                default -> "";
+            };
+        }
+        try {
+            URI uri = URI.create(normalized);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null
+                    || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                    || host == null || host.isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "实例地址必须以 http:// 或 https:// 开头");
+            }
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "实例地址必须以 http:// 或 https:// 开头", ex);
+        }
+        return normalized;
     }
 
     private String maskToken(String token) {

@@ -18,11 +18,25 @@ import { ConfirmDialog } from '../../components/ui/confirm-dialog';
 const PROVIDERS = [
     { value: 'github', label: 'GitHub' },
     { value: 'gitlab', label: 'GitLab' },
+    { value: 'codeberg', label: 'Codeberg' },
+    { value: 'forgejo', label: 'Forgejo' },
+    { value: 'gitea', label: 'Gitea' },
 ];
 
 const DEFAULT_BASE_URL: Record<string, string> = {
     github: 'https://github.com',
     gitlab: 'https://gitlab.com',
+    codeberg: 'https://codeberg.org',
+    forgejo: '',
+    gitea: '',
+};
+
+const CUSTOM_BASE_URL_PROVIDERS = new Set(['gitlab', 'forgejo', 'gitea']);
+const REQUIRED_BASE_URL_PROVIDERS = new Set(['forgejo', 'gitea']);
+const BASE_URL_PLACEHOLDER: Record<string, string> = {
+    gitlab: 'https://gitlab.example.com',
+    forgejo: 'https://forgejo.example.com',
+    gitea: 'https://gitea.example.com',
 };
 
 interface GitSettingsTabProps {
@@ -97,13 +111,18 @@ export default function GitSettingsTab({ groupId, canEdit }: GitSettingsTabProps
     }, []);
 
     const handleTest = useCallback(async () => {
+        const trimmedBaseUrl = baseUrl.trim();
+        if (REQUIRED_BASE_URL_PROVIDERS.has(provider) && !trimmedBaseUrl) {
+            showFeedback({ tone: 'error', title: '请填写实例地址', detail: '' });
+            return;
+        }
         if (!username || !token) {
             showFeedback({ tone: 'error', title: '请填写用户名和 Token', detail: '' });
             return;
         }
         setTestLoading(true);
         try {
-            await testGitConnection(groupId, { provider, username, token, baseUrl });
+            await testGitConnection(groupId, { provider, username, token, baseUrl: trimmedBaseUrl });
             showSuccess('连接成功');
         } catch (error) {
             showError(error, '连接失败');
@@ -113,6 +132,11 @@ export default function GitSettingsTab({ groupId, canEdit }: GitSettingsTabProps
     }, [provider, username, token, baseUrl, showFeedback, showSuccess, showError, groupId]);
 
     const handleSave = useCallback(async () => {
+        const trimmedBaseUrl = baseUrl.trim();
+        if (REQUIRED_BASE_URL_PROVIDERS.has(provider) && !trimmedBaseUrl) {
+            showFeedback({ tone: 'error', title: '请填写实例地址', detail: '' });
+            return;
+        }
         if (!username) {
             showFeedback({ tone: 'error', title: '请填写用户名', detail: '' });
             return;
@@ -121,11 +145,11 @@ export default function GitSettingsTab({ groupId, canEdit }: GitSettingsTabProps
             showFeedback({ tone: 'error', title: '请填写 Token', detail: '' });
             return;
         }
-        const payload: SaveGitConfigPayload = { provider, username, token, baseUrl };
+        const payload: SaveGitConfigPayload = { provider, username, token, baseUrl: trimmedBaseUrl };
         saveMutation.mutate(payload);
     }, [provider, username, token, baseUrl, config, saveMutation, showFeedback]);
 
-    const isGitLab = provider === 'gitlab';
+    const showBaseUrlInput = CUSTOM_BASE_URL_PROVIDERS.has(provider);
     const providerLabel = PROVIDERS.find(p => p.value === provider)?.label ?? provider;
     const showConfigForm = canEdit && (!config || configEditing);
     const resetConfigForm = useCallback(() => {
@@ -216,13 +240,13 @@ export default function GitSettingsTab({ groupId, canEdit }: GitSettingsTabProps
                                     />
                                 </div>
 
-                                {isGitLab && (
+                                {showBaseUrlInput && (
                                     <div className="git-settings-row">
                                         <label className="git-settings-label">实例地址</label>
                                         <Input
                                             value={baseUrl}
                                             onChange={e => setBaseUrl(e.target.value)}
-                                            placeholder="https://gitlab.example.com"
+                                            placeholder={BASE_URL_PLACEHOLDER[provider] ?? 'https://git.example.com'}
                                             className="w-full"
                                         />
                                     </div>

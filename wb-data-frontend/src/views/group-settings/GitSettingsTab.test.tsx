@@ -175,17 +175,128 @@ describe('GitSettingsTab - test connection', () => {
 });
 
 describe('GitSettingsTab - provider options', () => {
-  it('only shows GitHub and GitLab in provider dropdown', async () => {
+  it('lists GitHub, GitLab, Codeberg, Forgejo, and Gitea in provider dropdown', async () => {
     getGitConfig.mockResolvedValueOnce({ provider: 'github', username: 'alice', baseUrl: 'https://github.com', tokenMasked: true });
 
     renderWithQuery(<GitSettingsTab groupId={1} canEdit={true} />);
 
-    // Initial provider display should show GitHub
-    await screen.findByText('GitHub');
+    await enterConfigEdit();
+    fireEvent.click(screen.getByRole('combobox'));
 
-    // Gitea should not appear anywhere in the rendered output
-    expect(screen.queryByText('Gitea')).toBeNull();
-    expect(screen.queryByText('Gitee')).toBeNull();
+    const listbox = await screen.findByRole('listbox');
+    expect(within(listbox).getByRole('option', { name: 'GitHub' })).toBeTruthy();
+    expect(within(listbox).getByRole('option', { name: 'GitLab' })).toBeTruthy();
+    expect(within(listbox).getByRole('option', { name: 'Codeberg' })).toBeTruthy();
+    expect(within(listbox).getByRole('option', { name: 'Forgejo' })).toBeTruthy();
+    expect(within(listbox).getByRole('option', { name: 'Gitea' })).toBeTruthy();
+    expect(within(listbox).queryByRole('option', { name: 'Gitee' })).toBeNull();
+  });
+
+  it('saves Codeberg with default baseUrl and hides custom instance input', async () => {
+    getGitConfig.mockResolvedValueOnce(null);
+    saveGitConfig.mockResolvedValueOnce(undefined);
+
+    const { container } = renderWithQuery(<GitSettingsTab groupId={1} canEdit={true} />);
+
+    await screen.findByRole('button', { name: /保存配置/ });
+    fireEvent.click(screen.getByRole('combobox'));
+    const listbox = await screen.findByRole('listbox');
+    fireEvent.click(within(listbox).getByRole('option', { name: 'Codeberg' }));
+
+    expect(screen.queryByText('实例地址')).toBeNull();
+
+    const textInputs = container.querySelectorAll('input');
+    fireEvent.change(textInputs[0], { target: { value: 'alice' } });
+    fireEvent.change(textInputs[1], { target: { value: 'cb-token' } });
+    fireEvent.click(screen.getByRole('button', { name: /保存配置/ }));
+
+    await waitFor(() => {
+      expect(saveGitConfig).toHaveBeenCalledWith(1, {
+        provider: 'codeberg',
+        username: 'alice',
+        token: 'cb-token',
+        baseUrl: 'https://codeberg.org',
+      });
+    });
+  });
+
+  it('requires instance URL for Forgejo and Gitea and submits trimmed baseUrl', async () => {
+    getGitConfig.mockResolvedValueOnce(null);
+    saveGitConfig.mockResolvedValueOnce(undefined);
+    testGitConnection.mockResolvedValueOnce('连接成功');
+
+    renderWithQuery(<GitSettingsTab groupId={1} canEdit={true} />);
+
+    await screen.findByRole('button', { name: /保存配置/ });
+    fireEvent.click(screen.getByRole('combobox'));
+    fireEvent.click(within(await screen.findByRole('listbox')).getByRole('option', { name: 'Forgejo' }));
+
+    const urlInput = await screen.findByPlaceholderText('https://forgejo.example.com');
+    const allInputs = urlInput.closest('.git-settings-fields')!.querySelectorAll('input');
+    fireEvent.change(allInputs[1], { target: { value: 'alice' } });
+    fireEvent.change(allInputs[2], { target: { value: 'fj-token' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+    fireEvent.click(screen.getByRole('button', { name: /保存配置/ }));
+    expect(testGitConnection).not.toHaveBeenCalled();
+    expect(saveGitConfig).not.toHaveBeenCalled();
+
+    fireEvent.change(urlInput, { target: { value: '  https://forgejo.internal.org  ' } });
+    fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+
+    await waitFor(() => {
+      expect(testGitConnection).toHaveBeenCalledWith(1, {
+        provider: 'forgejo',
+        username: 'alice',
+        token: 'fj-token',
+        baseUrl: 'https://forgejo.internal.org',
+      });
+    });
+
+    fireEvent.click(screen.getByRole('combobox'));
+    fireEvent.click(within(await screen.findByRole('listbox')).getByRole('option', { name: 'Gitea' }));
+
+    const giteaUrlInput = await screen.findByPlaceholderText('https://gitea.example.com');
+    const giteaInputs = giteaUrlInput.closest('.git-settings-fields')!.querySelectorAll('input');
+    fireEvent.change(giteaUrlInput, { target: { value: ' https://gitea.internal.org ' } });
+    fireEvent.change(giteaInputs[1], { target: { value: 'bob' } });
+    fireEvent.change(giteaInputs[2], { target: { value: 'gt-token' } });
+    fireEvent.click(screen.getByRole('button', { name: /保存配置/ }));
+
+    await waitFor(() => {
+      expect(saveGitConfig).toHaveBeenCalledWith(1, {
+        provider: 'gitea',
+        username: 'bob',
+        token: 'gt-token',
+        baseUrl: 'https://gitea.internal.org',
+      });
+    });
+  });
+
+  it('renders read-only summary cleanly for Codeberg and Forgejo', async () => {
+    getGitConfig.mockResolvedValueOnce({
+      provider: 'codeberg',
+      username: 'alice',
+      baseUrl: 'https://codeberg.org',
+      tokenMasked: true,
+    });
+
+    const { unmount } = renderWithQuery(<GitSettingsTab groupId={1} canEdit={false} />);
+    expect(await screen.findByText('Codeberg')).toBeTruthy();
+    expect(screen.queryByText('实例地址')).toBeNull();
+    unmount();
+
+    getGitConfig.mockResolvedValueOnce({
+      provider: 'forgejo',
+      username: 'bob',
+      baseUrl: 'https://forgejo.internal.org',
+      tokenMasked: true,
+    });
+
+    renderWithQuery(<GitSettingsTab groupId={2} canEdit={false} />);
+    expect(await screen.findByText('Forgejo')).toBeTruthy();
+    expect(screen.getByText('实例地址')).toBeTruthy();
+    expect(screen.getByText('https://forgejo.internal.org')).toBeTruthy();
   });
 });
 

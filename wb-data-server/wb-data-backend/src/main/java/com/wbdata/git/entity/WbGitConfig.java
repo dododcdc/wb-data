@@ -17,14 +17,14 @@ public class WbGitConfig {
     /** 所属项目组 ID */
     private Long projectGroupId;
 
-    /** github | gitlab */
+    /** github | gitlab | codeberg | forgejo | gitea */
     private String provider;
 
     private String username;
 
     private String token;
 
-    /** 代码托管平台地址，GitHub 固定 https://github.com */
+    /** 代码托管平台地址，GitHub 固定 https://github.com，Codeberg 默认 https://codeberg.org */
     private String baseUrl;
 
     private Long updatedBy;

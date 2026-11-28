@@ -4,15 +4,20 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.wbdata.common.crypto.SecretCryptoService;
 import com.wbdata.git.entity.WbGitConfig;
 import com.wbdata.git.mapper.WbGitConfigMapper;
+import com.wbdata.git.service.provider.GitRemoteProvider;
+import com.wbdata.git.service.provider.GiteaCompatibleRemoteProvider;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -134,6 +139,91 @@ class GitConfigServiceTest {
         longCfg.setToken(cryptoService.encrypt("ghp_123456"));
         when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(longCfg);
         assertThat(service.getConfig(1L).getToken()).isEqualTo("ghp_****");
+    }
+
+    @Test
+    void saveAndResolveProvider_supportsCodebergForgejoAndGitea() {
+        WbGitConfigMapper mapper = Mockito.mock(WbGitConfigMapper.class);
+        SecretCryptoService cryptoService = new SecretCryptoService("unit-test-secret-key", null);
+        GitConfigService service = new GitConfigService(mapper, null, null, cryptoService);
+
+        when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+        service.saveConfig(2L, "Codeberg", "alice", "cb_pat", "", 9L);
+
+        ArgumentCaptor<WbGitConfig> cbCaptor = ArgumentCaptor.forClass(WbGitConfig.class);
+        verify(mapper).insert(cbCaptor.capture());
+        assertThat(cbCaptor.getValue().getProvider()).isEqualTo("codeberg");
+        assertThat(cbCaptor.getValue().getBaseUrl()).isEqualTo("https://codeberg.org");
+
+        WbGitConfig storedCb = new WbGitConfig();
+        storedCb.setId(20L);
+        storedCb.setProjectGroupId(2L);
+        storedCb.setProvider("codeberg");
+        storedCb.setUsername("alice");
+        storedCb.setToken(cbCaptor.getValue().getToken());
+        storedCb.setBaseUrl(cbCaptor.getValue().getBaseUrl());
+        when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(storedCb);
+
+        GitRemoteProvider cbProvider = service.getProvider(2L);
+        assertThat(cbProvider).isInstanceOf(GiteaCompatibleRemoteProvider.class);
+        assertThat(cbProvider.provider()).isEqualTo("codeberg");
+        assertThat(cbProvider.buildDisplayUrl("wb-data-2"))
+                .isEqualTo("https://codeberg.org/alice/wb-data-2.git");
+
+        for (String providerName : new String[]{"forgejo", "gitea"}) {
+            Mockito.reset(mapper);
+            when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+            String rawBaseUrl = "https://" + providerName + ".example.com///";
+            service.saveConfig(3L, providerName, "bob", "pat_xyz", rawBaseUrl, 9L);
+
+            ArgumentCaptor<WbGitConfig> customCaptor = ArgumentCaptor.forClass(WbGitConfig.class);
+            verify(mapper).insert(customCaptor.capture());
+            assertThat(customCaptor.getValue().getProvider()).isEqualTo(providerName);
+            assertThat(customCaptor.getValue().getBaseUrl())
+                    .isEqualTo("https://" + providerName + ".example.com");
+
+            WbGitConfig storedCustom = new WbGitConfig();
+            storedCustom.setId(30L);
+            storedCustom.setProjectGroupId(3L);
+            storedCustom.setProvider(providerName);
+            storedCustom.setUsername("bob");
+            storedCustom.setToken(customCaptor.getValue().getToken());
+            storedCustom.setBaseUrl(customCaptor.getValue().getBaseUrl());
+            when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(storedCustom);
+
+            GitRemoteProvider customProvider = service.getProvider(3L);
+            assertThat(customProvider).isInstanceOf(GiteaCompatibleRemoteProvider.class);
+            assertThat(customProvider.provider()).isEqualTo(providerName);
+            assertThat(customProvider.buildDisplayUrl("wb-data-3"))
+                    .isEqualTo("https://" + providerName + ".example.com/bob/wb-data-3.git");
+        }
+    }
+
+    @Test
+    void saveAndTestConnection_rejectsInvalidProviderOrBaseUrl() {
+        WbGitConfigMapper mapper = Mockito.mock(WbGitConfigMapper.class);
+        SecretCryptoService cryptoService = new SecretCryptoService("unit-test-secret-key", null);
+        GitConfigService service = new GitConfigService(mapper, null, null, cryptoService);
+
+        assertThatThrownBy(() -> service.saveConfig(1L, "forgejo", "alice", "pat", "   ", 9L))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+
+        assertThatThrownBy(() -> service.testConnection("gitea", "alice", "pat", ""))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+
+        assertThatThrownBy(() -> service.saveConfig(1L, "gitea", "alice", "pat", "gitea.example.com", 9L))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+
+        assertThatThrownBy(() -> service.saveConfig(1L, "gitee", "alice", "pat", "https://gitee.com", 9L))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
     private static String legacyXorEncrypt(String token, String key) throws Exception {
