@@ -10,6 +10,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -69,10 +70,33 @@ class FlowParameterSnapshotStoreTest {
     }
 
     @Test
+    void writesAndReadsSchemaVersionThreeSnapshotWithScopeAndEnvValues() throws Exception {
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                3,
+                "Asia/Shanghai",
+                "a_domain",
+                2,
+                List.of(new FlowParameterDefinitionSnapshot(
+                        "ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads"),
+                        null, 0, "ADS 层", 0, null)),
+                List.of(new com.wbdata.offline.parameter.dto.FlowParameterGroupBindingSnapshot(
+                        "GROUP", 1L, "项目组A", "a_domain", 2,
+                        List.of(new FlowParameterDefinitionSnapshot(
+                                "ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads"),
+                                null, 0, "ADS 层", 0, null))))
+        );
+
+        store.write(tempDir, "_flows/example/flow.yaml", snapshot);
+
+        var stored = store.read(tempDir, "_flows/example/flow.yaml").orElseThrow();
+        assertThat(stored.snapshot()).isEqualTo(snapshot);
+    }
+
+    @Test
     void rejectsUnsupportedOrIncompleteSnapshot() throws Exception {
         Path path = tempDir.resolve("_flows/example/.parameters.json");
         Files.createDirectories(path.getParent());
-        Files.writeString(path, "{\"schemaVersion\":3,\"groupCode\":\"daily\",\"groupVersion\":1,\"definitions\":[]}");
+        Files.writeString(path, "{\"schemaVersion\":4,\"groupCode\":\"daily\",\"groupVersion\":1,\"definitions\":[]}");
 
         assertThatThrownBy(() -> store.read(tempDir, "_flows/example/flow.yaml"))
                 .isInstanceOf(ResponseStatusException.class)

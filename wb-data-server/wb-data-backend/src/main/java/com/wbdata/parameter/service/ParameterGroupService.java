@@ -3,31 +3,46 @@ package com.wbdata.parameter.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wbdata.auth.enums.SystemRole;
 import com.wbdata.common.dto.PageQuery;
 import com.wbdata.common.dto.PageResult;
+import com.wbdata.environment.service.RuntimeEnvironmentService;
 import com.wbdata.group.dto.AssetOwnerSummaryResponse;
 import com.wbdata.group.dto.GroupOwnerInfo;
 import com.wbdata.group.dto.TransferOwnerRequest;
 import com.wbdata.group.dto.TransferOwnerResponse;
+import com.wbdata.group.entity.WbProjectGroup;
+import com.wbdata.group.mapper.WbProjectGroupMapper;
 import com.wbdata.group.service.GroupOwnerService;
 import com.wbdata.parameter.dto.CreateParameterGroupRequest;
 import com.wbdata.parameter.dto.ParameterDefinitionRequest;
 import com.wbdata.parameter.dto.ParameterDefinitionResponse;
 import com.wbdata.parameter.dto.ParameterGroupResponse;
+import com.wbdata.parameter.dto.ParameterGroupSharingResponse;
 import com.wbdata.parameter.dto.ParameterGroupSummaryResponse;
 import com.wbdata.parameter.dto.ParameterPreviewRequest;
 import com.wbdata.parameter.dto.ParameterPreviewResponse;
 import com.wbdata.parameter.dto.ParameterPreviewValueResponse;
+import com.wbdata.parameter.dto.ShareTargetGroupResponse;
 import com.wbdata.parameter.dto.UpdateParameterGroupRequest;
+import com.wbdata.parameter.dto.UpdateParameterGroupSharingRequest;
 import com.wbdata.parameter.entity.WbParameterDefinition;
 import com.wbdata.parameter.entity.WbParameterGroup;
+import com.wbdata.parameter.entity.WbParameterGroupShare;
 import com.wbdata.parameter.mapper.WbParameterDefinitionMapper;
 import com.wbdata.parameter.mapper.WbParameterGroupMapper;
+import com.wbdata.parameter.mapper.WbParameterGroupShareMapper;
 import com.wbdata.parameter.model.ParameterTimeBasis;
 import com.wbdata.parameter.model.ParameterValueSource;
-import lombok.RequiredArgsConstructor;
+import com.wbdata.user.entity.WbUser;
+import com.wbdata.user.mapper.WbUserMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -38,28 +53,76 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
-@RequiredArgsConstructor
 public class ParameterGroupService {
+    public static final String SCOPE_GLOBAL = "GLOBAL";
+    public static final String SCOPE_GROUP = "GROUP";
+    public static final String VISIBILITY_PRIVATE = "PRIVATE";
+    public static final String VISIBILITY_SHARED_GROUPS = "SHARED_GROUPS";
+    public static final String VISIBILITY_ALL_GROUPS = "ALL_GROUPS";
+
     private static final Pattern KEY_PATTERN = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,63}");
+    private static final Pattern ENV_CODE_PATTERN = Pattern.compile("[a-z][a-z0-9_]{1,31}");
     private static final String ACTIVE = "ACTIVE";
     private static final String ARCHIVED = "ARCHIVED";
+    private static final TypeReference<Map<String, String>> ENV_VALUES_TYPE = new TypeReference<>() {
+    };
 
     private final WbParameterGroupMapper groupMapper;
     private final WbParameterDefinitionMapper definitionMapper;
     private final GroupOwnerService groupOwnerService;
+    @Nullable
+    private final WbParameterGroupShareMapper shareMapper;
+    @Nullable
+    private final RuntimeEnvironmentService environmentService;
+    @Nullable
+    private final WbProjectGroupMapper projectGroupMapper;
+    @Nullable
+    private final WbUserMapper userMapper;
+    private final ObjectMapper objectMapper;
+
+    public ParameterGroupService(WbParameterGroupMapper groupMapper,
+                                 WbParameterDefinitionMapper definitionMapper,
+                                 GroupOwnerService groupOwnerService) {
+        this(groupMapper, definitionMapper, groupOwnerService, null, null, null, null, new ObjectMapper());
+    }
+
+    @Autowired
+    public ParameterGroupService(WbParameterGroupMapper groupMapper,
+                                 WbParameterDefinitionMapper definitionMapper,
+                                 GroupOwnerService groupOwnerService,
+                                 @Nullable WbParameterGroupShareMapper shareMapper,
+                                 @Nullable RuntimeEnvironmentService environmentService,
+                                 @Nullable WbProjectGroupMapper projectGroupMapper,
+                                 @Nullable WbUserMapper userMapper,
+                                 @Nullable ObjectMapper objectMapper) {
+        this.groupMapper = groupMapper;
+        this.definitionMapper = definitionMapper;
+        this.groupOwnerService = groupOwnerService;
+        this.shareMapper = shareMapper;
+        this.environmentService = environmentService;
+        this.projectGroupMapper = projectGroupMapper;
+        this.userMapper = userMapper;
+        this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
+    }
 
     public PageResult<ParameterGroupSummaryResponse> list(Long groupId, PageQuery query, String status) {
         return list(groupId, query, status, null);
@@ -70,12 +133,85 @@ public class ParameterGroupService {
                 .eq(WbParameterGroup::getGroupId, groupId)
                 .orderByDesc(WbParameterGroup::getUpdatedAt)
                 .orderByDesc(WbParameterGroup::getId);
-        if (status != null && !status.isBlank()) {
-            wrapper.eq(WbParameterGroup::getStatus, parseStatus(status));
-        }
+        applyStatusAndKeyword(wrapper, status, query.getKeyword());
         if (ownerUserId != null) {
             wrapper.eq(WbParameterGroup::getOwnerUserId, ownerUserId);
         }
+
+        IPage<WbParameterGroup> page = groupMapper.selectPage(query.toMyBatisPage(), wrapper);
+        return buildSummaryPage(groupId, page);
+    }
+
+    public PageResult<ParameterGroupSummaryResponse> listGlobal(PageQuery query, String status) {
+        LambdaQueryWrapper<WbParameterGroup> wrapper = new LambdaQueryWrapper<WbParameterGroup>()
+                .eq(WbParameterGroup::getScope, SCOPE_GLOBAL)
+                .orderByDesc(WbParameterGroup::getUpdatedAt)
+                .orderByDesc(WbParameterGroup::getId);
+        applyStatusAndKeyword(wrapper, status, query.getKeyword());
+        IPage<WbParameterGroup> page = groupMapper.selectPage(query.toMyBatisPage(), wrapper);
+        return buildSummaryPage(null, page);
+    }
+
+    public PageResult<ParameterGroupSummaryResponse> listSharedWithGroup(Long viewerGroupId,
+                                                                         PageQuery query,
+                                                                         String status) {
+        Set<Long> directSharedIds = findDirectSharedParameterGroupIds(viewerGroupId);
+        LambdaQueryWrapper<WbParameterGroup> wrapper = new LambdaQueryWrapper<WbParameterGroup>()
+                .eq(WbParameterGroup::getScope, SCOPE_GROUP)
+                .ne(WbParameterGroup::getGroupId, viewerGroupId)
+                .and(it -> {
+                    it.eq(WbParameterGroup::getVisibility, VISIBILITY_ALL_GROUPS);
+                    if (!directSharedIds.isEmpty()) {
+                        it.or().in(WbParameterGroup::getId, directSharedIds);
+                    }
+                })
+                .orderByDesc(WbParameterGroup::getUpdatedAt)
+                .orderByDesc(WbParameterGroup::getId);
+        applyStatusAndKeyword(wrapper, status, query.getKeyword());
+        IPage<WbParameterGroup> page = groupMapper.selectPage(query.toMyBatisPage(), wrapper);
+        return buildSummaryPage(viewerGroupId, page);
+    }
+
+    public PageResult<ParameterGroupSummaryResponse> listAvailableForBinding(Long viewerGroupId,
+                                                                             PageQuery query,
+                                                                             String scopeFilter) {
+        String normalizedScope = scopeFilter == null || scopeFilter.isBlank()
+                ? "ALL"
+                : scopeFilter.trim().toUpperCase(Locale.ROOT);
+        Set<Long> directSharedIds = findDirectSharedParameterGroupIds(viewerGroupId);
+
+        LambdaQueryWrapper<WbParameterGroup> wrapper = new LambdaQueryWrapper<WbParameterGroup>()
+                .eq(WbParameterGroup::getStatus, ACTIVE)
+                .orderByAsc(WbParameterGroup::getScope)
+                .orderByDesc(WbParameterGroup::getUpdatedAt)
+                .orderByDesc(WbParameterGroup::getId);
+
+        switch (normalizedScope) {
+            case "GROUP" -> wrapper.eq(WbParameterGroup::getScope, SCOPE_GROUP)
+                    .eq(WbParameterGroup::getGroupId, viewerGroupId);
+            case "GLOBAL" -> wrapper.eq(WbParameterGroup::getScope, SCOPE_GLOBAL);
+            case "SHARED" -> wrapper.eq(WbParameterGroup::getScope, SCOPE_GROUP)
+                    .ne(WbParameterGroup::getGroupId, viewerGroupId)
+                    .and(it -> {
+                        it.eq(WbParameterGroup::getVisibility, VISIBILITY_ALL_GROUPS);
+                        if (!directSharedIds.isEmpty()) {
+                            it.or().in(WbParameterGroup::getId, directSharedIds);
+                        }
+                    });
+            case "ALL" -> wrapper.and(root -> root
+                    .eq(WbParameterGroup::getScope, SCOPE_GLOBAL)
+                    .or(groupCond -> groupCond.eq(WbParameterGroup::getScope, SCOPE_GROUP)
+                            .and(vis -> {
+                                vis.eq(WbParameterGroup::getGroupId, viewerGroupId)
+                                        .or()
+                                        .eq(WbParameterGroup::getVisibility, VISIBILITY_ALL_GROUPS);
+                                if (!directSharedIds.isEmpty()) {
+                                    vis.or().in(WbParameterGroup::getId, directSharedIds);
+                                }
+                            })));
+            default -> throw badRequest("参数组范围筛选不支持: " + scopeFilter);
+        }
+
         if (query.getKeyword() != null && !query.getKeyword().isBlank()) {
             String keyword = query.getKeyword().trim();
             wrapper.and(it -> it.like(WbParameterGroup::getName, keyword)
@@ -84,25 +220,7 @@ public class ParameterGroupService {
         }
 
         IPage<WbParameterGroup> page = groupMapper.selectPage(query.toMyBatisPage(), wrapper);
-        List<Long> ids = page.getRecords().stream().map(WbParameterGroup::getId).toList();
-        Map<Long, Long> counts = ids.isEmpty()
-                ? Map.of()
-                : definitionMapper.selectList(new LambdaQueryWrapper<WbParameterDefinition>()
-                        .in(WbParameterDefinition::getParameterGroupId, ids)).stream()
-                .collect(Collectors.groupingBy(WbParameterDefinition::getParameterGroupId, Collectors.counting()));
-
-        List<Long> ownerIds = page.getRecords().stream()
-                .map(WbParameterGroup::getOwnerUserId)
-                .filter(Objects::nonNull)
-                .toList();
-        Map<Long, GroupOwnerInfo> ownerMap = groupOwnerService.resolveOwners(groupId, ownerIds);
-
-        PageResult<WbParameterGroup> raw = PageResult.of(page);
-        return raw.convert(group -> toSummary(
-                group,
-                counts.getOrDefault(group.getId(), 0L),
-                ownerMap.get(group.getOwnerUserId())
-        ));
+        return buildSummaryPage(viewerGroupId, page);
     }
 
     public List<AssetOwnerSummaryResponse> listOwners(Long groupId) {
@@ -211,19 +329,22 @@ public class ParameterGroupService {
     @Transactional
     public ParameterGroupResponse create(Long groupId, Long userId, CreateParameterGroupRequest request) {
         String code = normalizeCode(request.code());
-        ensureCodeAvailable(groupId, code);
+        ensureCodeAvailable(SCOPE_GROUP, groupId, code);
         List<CanonicalDefinition> definitions = normalizeDefinitions(request.definitions());
         Long targetOwnerId = request.ownerUserId() != null ? request.ownerUserId() : userId;
         GroupOwnerInfo ownerInfo = groupOwnerService.requireAssignableOwner(groupId, targetOwnerId);
 
         WbParameterGroup group = new WbParameterGroup();
+        group.setScope(SCOPE_GROUP);
         group.setGroupId(groupId);
+        group.setScopeGroupId(groupId);
         group.setCode(code);
         group.setName(normalizeRequired(request.name(), "参数组名称不能为空"));
         group.setDescription(blankToNull(request.description()));
         group.setVersion(1);
         group.setRevision(1);
         group.setStatus(ACTIVE);
+        group.setVisibility(VISIBILITY_PRIVATE);
         group.setOwnerUserId(ownerInfo.userId());
         group.setCreatedBy(userId);
         group.setUpdatedBy(userId);
@@ -234,28 +355,120 @@ public class ParameterGroupService {
         }
 
         List<WbParameterDefinition> saved = insertDefinitions(group.getId(), definitions);
-        return toResponse(group, saved, ownerInfo);
+        return buildResponse(group, saved, ownerInfo);
+    }
+
+    @Transactional
+    public ParameterGroupResponse createGlobal(Long userId, CreateParameterGroupRequest request) {
+        String code = normalizeCode(request.code());
+        ensureCodeAvailable(SCOPE_GLOBAL, null, code);
+        List<CanonicalDefinition> definitions = normalizeDefinitions(request.definitions());
+        Long targetOwnerId = request.ownerUserId() != null ? request.ownerUserId() : userId;
+        GroupOwnerInfo ownerInfo = requireGlobalAdminOwner(targetOwnerId);
+
+        WbParameterGroup group = new WbParameterGroup();
+        group.setScope(SCOPE_GLOBAL);
+        group.setGroupId(null);
+        group.setScopeGroupId(0L);
+        group.setCode(code);
+        group.setName(normalizeRequired(request.name(), "参数组名称不能为空"));
+        group.setDescription(blankToNull(request.description()));
+        group.setVersion(1);
+        group.setRevision(1);
+        group.setStatus(ACTIVE);
+        group.setVisibility(VISIBILITY_ALL_GROUPS);
+        group.setOwnerUserId(ownerInfo.userId());
+        group.setCreatedBy(userId);
+        group.setUpdatedBy(userId);
+        try {
+            groupMapper.insert(group);
+        } catch (DuplicateKeyException ex) {
+            throw conflict("公共参数组代码已存在: " + code);
+        }
+
+        List<WbParameterDefinition> saved = insertDefinitions(group.getId(), definitions);
+        return buildResponse(group, saved, ownerInfo);
     }
 
     public ParameterGroupResponse get(Long groupId, Long id) {
         WbParameterGroup group = requireGroup(groupId, id);
-        return toResponse(group, selectDefinitions(id), resolveSingleOwner(groupId, group.getOwnerUserId()));
+        return buildResponse(group, selectDefinitions(id), resolveSingleOwner(groupId, group.getOwnerUserId()));
+    }
+
+    public ParameterGroupResponse getGlobal(Long id) {
+        WbParameterGroup group = requireGlobalGroup(id);
+        return buildResponse(group, selectDefinitions(id), resolveSingleOwner(null, group.getOwnerUserId()));
+    }
+
+    public ParameterGroupResponse getAccessible(Long viewerGroupId, Long id) {
+        WbParameterGroup group = requireAccessibleGroup(viewerGroupId, id);
+        Long ownerScopeGroupId = isGlobal(group) ? null : group.getGroupId();
+        return buildResponse(group, selectDefinitions(id), resolveSingleOwner(ownerScopeGroupId, group.getOwnerUserId()));
     }
 
     public Optional<ParameterGroupResponse> findByCode(Long groupId, String code) {
         WbParameterGroup group = groupMapper.selectOne(new LambdaQueryWrapper<WbParameterGroup>()
+                .eq(WbParameterGroup::getScope, SCOPE_GROUP)
                 .eq(WbParameterGroup::getGroupId, groupId)
                 .eq(WbParameterGroup::getCode, code));
         if (group == null) {
             return Optional.empty();
         }
-        return Optional.of(toResponse(group, selectDefinitions(group.getId()),
+        return Optional.of(buildResponse(group, selectDefinitions(group.getId()),
                 resolveSingleOwner(groupId, group.getOwnerUserId())));
+    }
+
+    public Optional<ParameterGroupResponse> findGlobalByCode(String code) {
+        WbParameterGroup group = groupMapper.selectOne(new LambdaQueryWrapper<WbParameterGroup>()
+                .eq(WbParameterGroup::getScope, SCOPE_GLOBAL)
+                .eq(WbParameterGroup::getCode, code));
+        if (group == null) {
+            return Optional.empty();
+        }
+        return Optional.of(buildResponse(group, selectDefinitions(group.getId()),
+                resolveSingleOwner(null, group.getOwnerUserId())));
+    }
+
+    public Optional<WbParameterGroup> findEntityByScopeAndCode(String scope, @Nullable Long groupId, String code) {
+        if (code == null || code.isBlank()) {
+            return Optional.empty();
+        }
+        LambdaQueryWrapper<WbParameterGroup> wrapper = new LambdaQueryWrapper<WbParameterGroup>()
+                .eq(WbParameterGroup::getCode, code);
+        if (SCOPE_GLOBAL.equals(scope)) {
+            wrapper.eq(WbParameterGroup::getScope, SCOPE_GLOBAL);
+        } else {
+            wrapper.eq(WbParameterGroup::getScope, SCOPE_GROUP)
+                    .eq(WbParameterGroup::getGroupId, groupId);
+        }
+        return Optional.ofNullable(groupMapper.selectOne(wrapper));
+    }
+
+    public boolean isAccessibleByGroup(Long viewerGroupId, WbParameterGroup group) {
+        if (group == null) {
+            return false;
+        }
+        if (isGlobal(group)) {
+            return true;
+        }
+        if (Objects.equals(viewerGroupId, group.getGroupId())) {
+            return true;
+        }
+        if (VISIBILITY_ALL_GROUPS.equals(group.getVisibility())) {
+            return true;
+        }
+        if (VISIBILITY_SHARED_GROUPS.equals(group.getVisibility()) && shareMapper != null) {
+            return shareMapper.exists(new LambdaQueryWrapper<WbParameterGroupShare>()
+                    .eq(WbParameterGroupShare::getParameterGroupId, group.getId())
+                    .eq(WbParameterGroupShare::getTargetGroupId, viewerGroupId));
+        }
+        return false;
     }
 
     @Transactional
     public ParameterGroupResponse update(Long groupId, Long id, Long userId, UpdateParameterGroupRequest request) {
         WbParameterGroup group = requireGroup(groupId, id);
+        assertCanMutateGroupParameter(groupId, group, userId);
         if (!group.getRevision().equals(request.expectedRevision())) {
             throw concurrentModification();
         }
@@ -285,7 +498,7 @@ public class ParameterGroupService {
                 || !Objects.equals(group.getDescription(), description)
                 || ownerChanged;
         if (!definitionsChanged && !metadataChanged) {
-            return toResponse(group, existing, resolveSingleOwner(groupId, group.getOwnerUserId()));
+            return buildResponse(group, existing, resolveSingleOwner(groupId, group.getOwnerUserId()));
         }
         int nextVersion = definitionsChanged ? group.getVersion() + 1 : group.getVersion();
         int nextRevision = group.getRevision() + 1;
@@ -321,7 +534,74 @@ public class ParameterGroupService {
         GroupOwnerInfo responseOwner = ownerChanged
                 ? nextOwnerInfo
                 : resolveSingleOwner(groupId, group.getOwnerUserId());
-        return toResponse(group, saved, responseOwner);
+        return buildResponse(group, saved, responseOwner);
+    }
+
+    @Transactional
+    public ParameterGroupResponse updateGlobal(Long id, Long userId, UpdateParameterGroupRequest request) {
+        WbParameterGroup group = requireGlobalGroup(id);
+        if (!group.getRevision().equals(request.expectedRevision())) {
+            throw concurrentModification();
+        }
+
+        List<WbParameterDefinition> existing = selectDefinitions(id);
+        List<CanonicalDefinition> currentDefinitions = existing.stream()
+                .map(this::fromEntity)
+                .sorted(canonicalOrder())
+                .toList();
+        List<CanonicalDefinition> requestedDefinitions = normalizeDefinitions(request.definitions());
+        boolean definitionsChanged = !currentDefinitions.equals(requestedDefinitions);
+        String name = normalizeRequired(request.name(), "参数组名称不能为空");
+        String description = blankToNull(request.description());
+
+        boolean ownerChanged = request.ownerUserId() != null
+                && !Objects.equals(group.getOwnerUserId(), request.ownerUserId());
+        GroupOwnerInfo nextOwnerInfo = null;
+        if (ownerChanged) {
+            nextOwnerInfo = requireGlobalAdminOwner(request.ownerUserId());
+        }
+
+        boolean metadataChanged = !Objects.equals(group.getName(), name)
+                || !Objects.equals(group.getDescription(), description)
+                || ownerChanged;
+        if (!definitionsChanged && !metadataChanged) {
+            return buildResponse(group, existing, resolveSingleOwner(null, group.getOwnerUserId()));
+        }
+        int nextVersion = definitionsChanged ? group.getVersion() + 1 : group.getVersion();
+        int nextRevision = group.getRevision() + 1;
+
+        UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
+                .eq("id", id)
+                .eq("scope", SCOPE_GLOBAL)
+                .eq("revision", request.expectedRevision())
+                .set("name", name)
+                .set("description", description)
+                .set("updated_by", userId)
+                .set("version", nextVersion)
+                .set("revision", nextRevision);
+        if (ownerChanged) {
+            update.set("owner_user_id", nextOwnerInfo.userId());
+        }
+        if (groupMapper.update(null, update) != 1) {
+            throw concurrentModification();
+        }
+
+        List<WbParameterDefinition> saved = existing;
+        if (definitionsChanged) {
+            saved = replaceDefinitions(id, requestedDefinitions);
+        }
+        group.setName(name);
+        group.setDescription(description);
+        if (ownerChanged) {
+            group.setOwnerUserId(nextOwnerInfo.userId());
+        }
+        group.setUpdatedBy(userId);
+        group.setVersion(nextVersion);
+        group.setRevision(nextRevision);
+        GroupOwnerInfo responseOwner = ownerChanged
+                ? nextOwnerInfo
+                : resolveSingleOwner(null, group.getOwnerUserId());
+        return buildResponse(group, saved, responseOwner);
     }
 
     @Transactional
@@ -334,9 +614,100 @@ public class ParameterGroupService {
         return changeStatus(groupId, id, userId, ACTIVE);
     }
 
-    public ParameterPreviewResponse preview(Long groupId, Long id, ParameterPreviewRequest request) {
+    @Transactional
+    public ParameterGroupResponse archiveGlobal(Long id, Long userId) {
+        return changeGlobalStatus(id, userId, ARCHIVED);
+    }
+
+    @Transactional
+    public ParameterGroupResponse restoreGlobal(Long id, Long userId) {
+        return changeGlobalStatus(id, userId, ACTIVE);
+    }
+
+    public ParameterGroupSharingResponse getSharing(Long groupId, Long id) {
         WbParameterGroup group = requireGroup(groupId, id);
-        List<WbParameterDefinition> definitions = selectDefinitions(id);
+        String visibility = normalizeVisibilityOrDefault(group.getVisibility());
+        List<Long> targetGroupIds = findShareTargetIds(id);
+        List<ShareTargetGroupResponse> targets = resolveShareTargets(targetGroupIds);
+        return new ParameterGroupSharingResponse(id, visibility, targetGroupIds, targets);
+    }
+
+    @Transactional
+    public ParameterGroupSharingResponse updateSharing(Long groupId,
+                                                       Long id,
+                                                       Long operatorUserId,
+                                                       UpdateParameterGroupSharingRequest request) {
+        WbParameterGroup group = requireGroup(groupId, id);
+        String visibility = parseVisibility(request.visibility());
+
+        List<Long> targetIds = request.sharedGroupIds() == null
+                ? List.of()
+                : request.sharedGroupIds().stream().filter(Objects::nonNull).distinct().toList();
+
+        if (VISIBILITY_SHARED_GROUPS.equals(visibility)) {
+            if (targetIds.isEmpty()) {
+                throw badRequest("指定项目组共享时至少选择一个目标项目组");
+            }
+            if (targetIds.contains(groupId)) {
+                throw badRequest("不能将参数组共享给自身所属项目组");
+            }
+            validateTargetGroupsExist(targetIds);
+        } else {
+            targetIds = List.of();
+        }
+
+        if (shareMapper != null) {
+            shareMapper.delete(new LambdaQueryWrapper<WbParameterGroupShare>()
+                    .eq(WbParameterGroupShare::getParameterGroupId, id));
+            for (Long targetGroupId : targetIds) {
+                WbParameterGroupShare share = new WbParameterGroupShare();
+                share.setParameterGroupId(id);
+                share.setTargetGroupId(targetGroupId);
+                share.setCreatedBy(operatorUserId);
+                shareMapper.insert(share);
+            }
+        }
+
+        int nextRevision = group.getRevision() + 1;
+        UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
+                .eq("id", id)
+                .eq("group_id", groupId)
+                .eq("revision", group.getRevision())
+                .set("visibility", visibility)
+                .set("updated_by", operatorUserId)
+                .set("revision", nextRevision);
+        if (groupMapper.update(null, update) != 1) {
+            throw concurrentModification();
+        }
+
+        return new ParameterGroupSharingResponse(id, visibility, targetIds, resolveShareTargets(targetIds));
+    }
+
+    public List<ShareTargetGroupResponse> listShareTargetGroups(Long currentGroupId) {
+        if (projectGroupMapper == null) {
+            return List.of();
+        }
+        return projectGroupMapper.selectList(new LambdaQueryWrapper<WbProjectGroup>()
+                        .ne(WbProjectGroup::getId, currentGroupId)
+                        .orderByAsc(WbProjectGroup::getName))
+                .stream()
+                .filter(g -> g.getStatus() == null || "active".equalsIgnoreCase(g.getStatus()))
+                .map(g -> new ShareTargetGroupResponse(g.getId(), g.getName(), g.getDescription(), g.getStatus()))
+                .toList();
+    }
+
+    public ParameterPreviewResponse preview(Long groupId, Long id, ParameterPreviewRequest request) {
+        WbParameterGroup group = requireAccessibleGroup(groupId, id);
+        return previewEntity(group, request);
+    }
+
+    public ParameterPreviewResponse previewGlobal(Long id, ParameterPreviewRequest request) {
+        WbParameterGroup group = requireGlobalGroup(id);
+        return previewEntity(group, request);
+    }
+
+    private ParameterPreviewResponse previewEntity(WbParameterGroup group, ParameterPreviewRequest request) {
+        List<WbParameterDefinition> definitions = selectDefinitions(group.getId());
         boolean requiresPlannedTime = definitions.stream().anyMatch(definition ->
                 ParameterValueSource.SYSTEM_TIME.name().equals(definition.getValueSource())
                         && ParameterTimeBasis.PLANNED_TIME.name().equals(definition.getTimeBasis()));
@@ -349,6 +720,7 @@ public class ParameterGroupService {
         if (requiresExecutionStartTime && request.executionStartTime() == null) {
             throw badRequest("执行开始时间不能为空");
         }
+        String envCode = resolvePreviewEnvCode(request.envCode());
         ZoneId runtimeTimezone = parseTimezone(request.runtimeTimezone());
         OffsetDateTime plannedTime = resolvePreviewTime(
                 request.plannedTime(), runtimeTimezone, "计划时间");
@@ -367,26 +739,76 @@ public class ParameterGroupService {
         List<ParameterPreviewValueResponse> values = definitions.stream().map(definition -> {
             CanonicalDefinition canonical = fromEntity(definition);
             boolean overridden = overrides.containsKey(canonical.key());
-            String value = overridden
-                    ? parseOverride(canonical, overrides.get(canonical.key()))
-                    : resolveValue(canonical, request, runtimeTimezone);
+            if (overridden) {
+                return new ParameterPreviewValueResponse(
+                        canonical.key(),
+                        canonical.valueSource().name(),
+                        canonical.timeBasis() == null ? null : canonical.timeBasis().name(),
+                        parseOverride(canonical, overrides.get(canonical.key())),
+                        true,
+                        envCode,
+                        false
+                );
+            }
+            if (canonical.valueSource() == ParameterValueSource.CONSTANT) {
+                Map<String, String> envValues = canonical.envValues();
+                if (!RuntimeEnvironmentService.PROD_CODE.equals(envCode) && envValues.containsKey(envCode)) {
+                    return new ParameterPreviewValueResponse(
+                            canonical.key(),
+                            canonical.valueSource().name(),
+                            null,
+                            envValues.get(envCode),
+                            false,
+                            envCode,
+                            false
+                    );
+                }
+                boolean fallbackToProd = !RuntimeEnvironmentService.PROD_CODE.equals(envCode) && !envValues.isEmpty();
+                return new ParameterPreviewValueResponse(
+                        canonical.key(),
+                        canonical.valueSource().name(),
+                        null,
+                        canonical.constantValue(),
+                        false,
+                        RuntimeEnvironmentService.PROD_CODE,
+                        fallbackToProd
+                );
+            }
+            String value = resolveSystemTimeValue(canonical, request, runtimeTimezone);
             return new ParameterPreviewValueResponse(
                     canonical.key(),
                     canonical.valueSource().name(),
                     canonical.timeBasis() == null ? null : canonical.timeBasis().name(),
                     value,
-                    overridden
+                    false,
+                    envCode,
+                    false
             );
         }).toList();
 
         return new ParameterPreviewResponse(
                 group.getId(),
                 group.getVersion(),
+                envCode,
                 runtimeTimezone.getId(),
                 plannedTime,
                 executionStartTime,
                 values
         );
+    }
+
+    private String resolvePreviewEnvCode(@Nullable String requestedEnvCode) {
+        if (requestedEnvCode == null || requestedEnvCode.isBlank()) {
+            return RuntimeEnvironmentService.PROD_CODE;
+        }
+        String trimmed = requestedEnvCode.trim();
+        if (environmentService != null) {
+            return environmentService.requireActive(trimmed).getCode();
+        }
+        if (!ENV_CODE_PATTERN.matcher(trimmed).matches()) {
+            throw badRequest("运行环境编码不合法: " + trimmed);
+        }
+        return trimmed;
     }
 
     private OffsetDateTime resolvePreviewTime(LocalDateTime value,
@@ -407,6 +829,7 @@ public class ParameterGroupService {
 
     private ParameterGroupResponse changeStatus(Long groupId, Long id, Long userId, String status) {
         WbParameterGroup group = requireGroup(groupId, id);
+        assertCanMutateGroupParameter(groupId, group, userId);
         if (!status.equals(group.getStatus())) {
             int nextRevision = group.getRevision() + 1;
             UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
@@ -423,21 +846,72 @@ public class ParameterGroupService {
             group.setUpdatedBy(userId);
             group.setRevision(nextRevision);
         }
-        return toResponse(group, selectDefinitions(id), resolveSingleOwner(groupId, group.getOwnerUserId()));
+        return buildResponse(group, selectDefinitions(id), resolveSingleOwner(groupId, group.getOwnerUserId()));
+    }
+
+    private ParameterGroupResponse changeGlobalStatus(Long id, Long userId, String status) {
+        WbParameterGroup group = requireGlobalGroup(id);
+        if (!status.equals(group.getStatus())) {
+            int nextRevision = group.getRevision() + 1;
+            UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
+                    .eq("id", id)
+                    .eq("scope", SCOPE_GLOBAL)
+                    .eq("revision", group.getRevision())
+                    .set("status", status)
+                    .set("updated_by", userId)
+                    .set("revision", nextRevision);
+            if (groupMapper.update(null, update) != 1) {
+                throw concurrentModification();
+            }
+            group.setStatus(status);
+            group.setUpdatedBy(userId);
+            group.setRevision(nextRevision);
+        }
+        return buildResponse(group, selectDefinitions(id), resolveSingleOwner(null, group.getOwnerUserId()));
+    }
+
+    private void assertCanMutateGroupParameter(Long groupId, WbParameterGroup group, Long userId) {
+        if (Objects.equals(group.getOwnerUserId(), userId)) {
+            return;
+        }
+        if (groupOwnerService.canManageOthersOwnership(groupId, userId)) {
+            return;
+        }
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅项目组管理员或当前负责人可修改或归档参数组");
     }
 
     private WbParameterGroup requireGroup(Long groupId, Long id) {
         WbParameterGroup group = groupMapper.selectById(id);
-        if (group == null || !groupId.equals(group.getGroupId())) {
+        if (group == null || isGlobal(group) || !groupId.equals(group.getGroupId())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "参数组不存在");
         }
         return group;
     }
 
-    private void ensureCodeAvailable(Long groupId, String code) {
-        Long count = groupMapper.selectCount(new LambdaQueryWrapper<WbParameterGroup>()
-                .eq(WbParameterGroup::getGroupId, groupId)
-                .eq(WbParameterGroup::getCode, code));
+    private WbParameterGroup requireGlobalGroup(Long id) {
+        WbParameterGroup group = groupMapper.selectById(id);
+        if (group == null || !isGlobal(group)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "公共参数组不存在");
+        }
+        return group;
+    }
+
+    private WbParameterGroup requireAccessibleGroup(Long viewerGroupId, Long id) {
+        WbParameterGroup group = groupMapper.selectById(id);
+        if (!isAccessibleByGroup(viewerGroupId, group)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "参数组不存在");
+        }
+        return group;
+    }
+
+    private void ensureCodeAvailable(String scope, @Nullable Long groupId, String code) {
+        LambdaQueryWrapper<WbParameterGroup> wrapper = new LambdaQueryWrapper<WbParameterGroup>()
+                .eq(WbParameterGroup::getScope, scope)
+                .eq(WbParameterGroup::getCode, code);
+        if (SCOPE_GROUP.equals(scope)) {
+            wrapper.eq(WbParameterGroup::getGroupId, groupId);
+        }
+        Long count = groupMapper.selectCount(wrapper);
         if (count != null && count > 0) {
             throw conflict("参数组代码已存在: " + code);
         }
@@ -500,7 +974,8 @@ public class ParameterGroupService {
         String description = blankToNull(request.description());
         if (valueSource == ParameterValueSource.CONSTANT) {
             String constant = normalizeConstant(request.constantValue(), key);
-            return new CanonicalDefinition(key, valueSource, constant, null, null, 0,
+            Map<String, String> envValues = normalizeEnvValues(request.envValues(), key);
+            return new CanonicalDefinition(key, valueSource, constant, envValues, null, null, 0,
                     description, sortOrder);
         }
 
@@ -513,8 +988,35 @@ public class ParameterGroupService {
         } catch (IllegalArgumentException ex) {
             throw badRequest("时间格式不合法: " + key);
         }
-        return new CanonicalDefinition(key, valueSource, null, timeBasis, format,
+        return new CanonicalDefinition(key, valueSource, null, Map.of(), timeBasis, format,
                 offsetDays, description, sortOrder);
+    }
+
+    private Map<String, String> normalizeEnvValues(@Nullable Map<String, String> rawEnvValues, String key) {
+        if (rawEnvValues == null || rawEnvValues.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> sorted = new TreeMap<>();
+        for (Map.Entry<String, String> entry : rawEnvValues.entrySet()) {
+            String envCode = entry.getKey() == null ? "" : entry.getKey().trim();
+            if (envCode.isEmpty()) {
+                throw badRequest("环境编码不能为空: " + key);
+            }
+            if (RuntimeEnvironmentService.PROD_CODE.equals(envCode)) {
+                throw badRequest("生产环境请直接填写主参数值: " + key);
+            }
+            if (environmentService != null) {
+                environmentService.requireActiveNonProd(envCode);
+            } else if (!ENV_CODE_PATTERN.matcher(envCode).matches()) {
+                throw badRequest("运行环境编码不合法: " + envCode);
+            }
+            String value = entry.getValue();
+            if (value == null) {
+                continue;
+            }
+            sorted.put(envCode, value);
+        }
+        return sorted.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sorted));
     }
 
     private String normalizeConstant(String value, String key) {
@@ -524,12 +1026,9 @@ public class ParameterGroupService {
         return value;
     }
 
-    private String resolveValue(CanonicalDefinition definition,
-                                ParameterPreviewRequest request,
-                                ZoneId runtimeTimezone) {
-        if (definition.valueSource() == ParameterValueSource.CONSTANT) {
-            return definition.constantValue();
-        }
+    private String resolveSystemTimeValue(CanonicalDefinition definition,
+                                          ParameterPreviewRequest request,
+                                          ZoneId runtimeTimezone) {
         LocalDateTime referenceTime = definition.timeBasis() == ParameterTimeBasis.PLANNED_TIME
                 ? request.plannedTime()
                 : request.executionStartTime();
@@ -553,6 +1052,7 @@ public class ParameterGroupService {
                 entity.getParameterKey(),
                 ParameterValueSource.valueOf(entity.getValueSource()),
                 entity.getConstantValue(),
+                readEnvValuesJson(entity.getEnvValues()),
                 entity.getTimeBasis() == null ? null : ParameterTimeBasis.valueOf(entity.getTimeBasis()),
                 entity.getValueFormat(),
                 entity.getOffsetDays() == null ? 0 : entity.getOffsetDays(),
@@ -567,6 +1067,7 @@ public class ParameterGroupService {
         entity.setParameterKey(definition.key());
         entity.setValueSource(definition.valueSource().name());
         entity.setConstantValue(definition.constantValue());
+        entity.setEnvValues(writeEnvValuesJson(definition.envValues()));
         entity.setTimeBasis(definition.timeBasis() == null ? null : definition.timeBasis().name());
         entity.setValueFormat(definition.format());
         entity.setOffsetDays(definition.offsetDays());
@@ -575,25 +1076,154 @@ public class ParameterGroupService {
         return entity;
     }
 
-    private GroupOwnerInfo resolveSingleOwner(Long groupId, Long ownerUserId) {
+    private Map<String, String> readEnvValuesJson(@Nullable String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, String> parsed = objectMapper.readValue(json, ENV_VALUES_TYPE);
+            if (parsed == null || parsed.isEmpty()) {
+                return Map.of();
+            }
+            Map<String, String> sorted = new TreeMap<>();
+            parsed.forEach((k, v) -> {
+                if (k != null && !k.isBlank() && v != null) {
+                    sorted.put(k, v);
+                }
+            });
+            return sorted.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sorted));
+        } catch (JsonProcessingException ex) {
+            return Map.of();
+        }
+    }
+
+    @Nullable
+    private String writeEnvValuesJson(@Nullable Map<String, String> envValues) {
+        if (envValues == null || envValues.isEmpty()) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(envValues);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("序列化参数环境值失败", ex);
+        }
+    }
+
+    private PageResult<ParameterGroupSummaryResponse> buildSummaryPage(@Nullable Long contextGroupId,
+                                                                       IPage<WbParameterGroup> page) {
+        List<WbParameterGroup> records = page.getRecords();
+        List<Long> ids = records.stream().map(WbParameterGroup::getId).toList();
+        Map<Long, Long> counts = ids.isEmpty()
+                ? Map.of()
+                : definitionMapper.selectList(new LambdaQueryWrapper<WbParameterDefinition>()
+                        .in(WbParameterDefinition::getParameterGroupId, ids)).stream()
+                .collect(Collectors.groupingBy(WbParameterDefinition::getParameterGroupId, Collectors.counting()));
+
+        Map<Long, Integer> shareCounts = countSharesByParameterGroupIds(ids);
+        Map<Long, String> groupNames = resolveGroupNames(records.stream()
+                .map(WbParameterGroup::getGroupId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet()));
+
+        Map<Long, GroupOwnerInfo> ownerMap = resolveOwnersForMixedScope(contextGroupId, records);
+
+        PageResult<WbParameterGroup> raw = PageResult.of(page);
+        return raw.convert(group -> {
+            String scope = effectiveScope(group);
+            String sourceGroupName = SCOPE_GLOBAL.equals(scope)
+                    ? "系统公共"
+                    : groupNames.get(group.getGroupId());
+            return toSummary(
+                    group,
+                    scope,
+                    sourceGroupName,
+                    shareCounts.getOrDefault(group.getId(), 0),
+                    counts.getOrDefault(group.getId(), 0L),
+                    ownerMap.get(group.getOwnerUserId())
+            );
+        });
+    }
+
+    private Map<Long, GroupOwnerInfo> resolveOwnersForMixedScope(@Nullable Long contextGroupId,
+                                                                   List<WbParameterGroup> records) {
+        if (records.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, GroupOwnerInfo> merged = new HashMap<>();
+        Map<Long, List<Long>> ownerIdsByGroup = new LinkedHashMap<>();
+        List<Long> globalOwnerIds = new ArrayList<>();
+        for (WbParameterGroup record : records) {
+            if (record.getOwnerUserId() == null) {
+                continue;
+            }
+            if (isGlobal(record)) {
+                globalOwnerIds.add(record.getOwnerUserId());
+            } else {
+                Long ownerGroupId = record.getGroupId() != null ? record.getGroupId() : contextGroupId;
+                ownerIdsByGroup.computeIfAbsent(ownerGroupId, ignored -> new ArrayList<>())
+                        .add(record.getOwnerUserId());
+            }
+        }
+        if (!globalOwnerIds.isEmpty()) {
+            merged.putAll(groupOwnerService.resolveOwners(0L, globalOwnerIds));
+        }
+        for (Map.Entry<Long, List<Long>> entry : ownerIdsByGroup.entrySet()) {
+            merged.putAll(groupOwnerService.resolveOwners(entry.getKey(), entry.getValue()));
+        }
+        return merged;
+    }
+
+    private GroupOwnerInfo resolveSingleOwner(@Nullable Long groupId, @Nullable Long ownerUserId) {
         if (ownerUserId == null) {
             return null;
         }
-        return groupOwnerService.resolveOwners(groupId, List.of(ownerUserId)).get(ownerUserId);
+        Long resolveGroupId = groupId == null ? 0L : groupId;
+        return groupOwnerService.resolveOwners(resolveGroupId, List.of(ownerUserId)).get(ownerUserId);
     }
 
-    private ParameterGroupResponse toResponse(
+    private GroupOwnerInfo requireGlobalAdminOwner(Long ownerUserId) {
+        if (ownerUserId == null) {
+            throw badRequest("负责人不能为空");
+        }
+        if (userMapper != null) {
+            WbUser user = userMapper.selectById(ownerUserId);
+            if (user == null || !"ACTIVE".equals(user.getStatus())) {
+                throw badRequest("指定的负责人不存在或已停用");
+            }
+            if (!SystemRole.SYSTEM_ADMIN.name().equals(user.getSystemRole())) {
+                throw badRequest("公共参数组负责人必须是系统管理员");
+            }
+            return new GroupOwnerInfo(user.getId(), user.getUsername(), user.getDisplayName(), "ACTIVE");
+        }
+        return groupOwnerService.requireAssignableOwner(0L, ownerUserId);
+    }
+
+    private ParameterGroupResponse buildResponse(
             WbParameterGroup group,
             List<WbParameterDefinition> definitions,
-            GroupOwnerInfo ownerInfo) {
+            @Nullable GroupOwnerInfo ownerInfo) {
+        String scope = effectiveScope(group);
+        String visibility = normalizeVisibilityOrDefault(group.getVisibility());
+        String sourceGroupName = SCOPE_GLOBAL.equals(scope)
+                ? "系统公共"
+                : resolveGroupName(group.getGroupId());
+        List<Long> sharedGroupIds = SCOPE_GROUP.equals(scope) && VISIBILITY_SHARED_GROUPS.equals(visibility)
+                ? findShareTargetIds(group.getId())
+                : List.of();
         return new ParameterGroupResponse(
                 group.getId(),
+                scope,
+                group.getGroupId(),
+                sourceGroupName,
                 group.getCode(),
                 group.getName(),
                 group.getDescription(),
                 group.getVersion(),
                 group.getRevision(),
                 group.getStatus(),
+                visibility,
+                sharedGroupIds.size(),
+                sharedGroupIds,
                 group.getOwnerUserId(),
                 ownerInfo != null ? ownerInfo.effectiveName() : null,
                 ownerInfo != null ? ownerInfo.username() : null,
@@ -608,25 +1238,39 @@ public class ParameterGroupService {
 
     private ParameterDefinitionResponse toDefinitionResponse(WbParameterDefinition definition) {
         return new ParameterDefinitionResponse(
-                definition.getId(), definition.getParameterKey(), definition.getValueSource(),
-                definition.getConstantValue(), definition.getTimeBasis(),
-                definition.getValueFormat(), definition.getOffsetDays(),
-                definition.getDescription(), definition.getSortOrder()
+                definition.getId(),
+                definition.getParameterKey(),
+                definition.getValueSource(),
+                definition.getConstantValue(),
+                readEnvValuesJson(definition.getEnvValues()),
+                definition.getTimeBasis(),
+                definition.getValueFormat(),
+                definition.getOffsetDays(),
+                definition.getDescription(),
+                definition.getSortOrder()
         );
     }
 
     private ParameterGroupSummaryResponse toSummary(
             WbParameterGroup group,
+            String scope,
+            @Nullable String sourceGroupName,
+            int sharedGroupCount,
             long parameterCount,
-            GroupOwnerInfo ownerInfo) {
+            @Nullable GroupOwnerInfo ownerInfo) {
         return new ParameterGroupSummaryResponse(
                 group.getId(),
+                scope,
+                group.getGroupId(),
+                sourceGroupName,
                 group.getCode(),
                 group.getName(),
                 group.getDescription(),
                 group.getVersion(),
                 group.getRevision(),
                 group.getStatus(),
+                normalizeVisibilityOrDefault(group.getVisibility()),
+                sharedGroupCount,
                 parameterCount,
                 group.getOwnerUserId(),
                 ownerInfo != null ? ownerInfo.effectiveName() : null,
@@ -637,6 +1281,137 @@ public class ParameterGroupService {
                 group.getCreatedAt(),
                 group.getUpdatedAt()
         );
+    }
+
+    private Set<Long> findDirectSharedParameterGroupIds(Long viewerGroupId) {
+        if (shareMapper == null || viewerGroupId == null) {
+            return Set.of();
+        }
+        return shareMapper.selectList(new LambdaQueryWrapper<WbParameterGroupShare>()
+                        .eq(WbParameterGroupShare::getTargetGroupId, viewerGroupId))
+                .stream()
+                .map(WbParameterGroupShare::getParameterGroupId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+    }
+
+    private List<Long> findShareTargetIds(Long parameterGroupId) {
+        if (shareMapper == null || parameterGroupId == null) {
+            return List.of();
+        }
+        return shareMapper.selectList(new LambdaQueryWrapper<WbParameterGroupShare>()
+                        .eq(WbParameterGroupShare::getParameterGroupId, parameterGroupId)
+                        .orderByAsc(WbParameterGroupShare::getId))
+                .stream()
+                .map(WbParameterGroupShare::getTargetGroupId)
+                .filter(Objects::nonNull)
+                .toList();
+    }
+
+    private Map<Long, Integer> countSharesByParameterGroupIds(List<Long> ids) {
+        if (shareMapper == null || ids.isEmpty()) {
+            return Map.of();
+        }
+        return shareMapper.selectList(new LambdaQueryWrapper<WbParameterGroupShare>()
+                        .in(WbParameterGroupShare::getParameterGroupId, ids))
+                .stream()
+                .collect(Collectors.groupingBy(
+                        WbParameterGroupShare::getParameterGroupId,
+                        Collectors.collectingAndThen(Collectors.counting(), Long::intValue)
+                ));
+    }
+
+    private List<ShareTargetGroupResponse> resolveShareTargets(List<Long> groupIds) {
+        if (projectGroupMapper == null || groupIds.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, WbProjectGroup> groupsById = projectGroupMapper.selectBatchIds(groupIds).stream()
+                .filter(Objects::nonNull)
+                .collect(Collectors.toMap(WbProjectGroup::getId, Function.identity()));
+        List<ShareTargetGroupResponse> result = new ArrayList<>();
+        for (Long id : groupIds) {
+            WbProjectGroup group = groupsById.get(id);
+            if (group != null) {
+                result.add(new ShareTargetGroupResponse(
+                        group.getId(), group.getName(), group.getDescription(), group.getStatus()));
+            }
+        }
+        return result;
+    }
+
+    private void validateTargetGroupsExist(List<Long> targetIds) {
+        if (projectGroupMapper == null) {
+            return;
+        }
+        List<WbProjectGroup> groups = projectGroupMapper.selectBatchIds(targetIds);
+        if (groups.size() != targetIds.size()) {
+            throw badRequest("包含不存在的目标项目组");
+        }
+        boolean anyDisabled = groups.stream()
+                .anyMatch(g -> g.getStatus() != null && !"active".equalsIgnoreCase(g.getStatus()));
+        if (anyDisabled) {
+            throw badRequest("不能共享给已停用的项目组");
+        }
+    }
+
+    @Nullable
+    private String resolveGroupName(@Nullable Long groupId) {
+        if (projectGroupMapper == null || groupId == null) {
+            return null;
+        }
+        WbProjectGroup group = projectGroupMapper.selectById(groupId);
+        return group != null ? group.getName() : null;
+    }
+
+    private Map<Long, String> resolveGroupNames(Collection<Long> groupIds) {
+        if (projectGroupMapper == null || groupIds == null || groupIds.isEmpty()) {
+            return Map.of();
+        }
+        return projectGroupMapper.selectBatchIds(groupIds).stream()
+                .filter(Objects::nonNull)
+                .collect(Collectors.toMap(WbProjectGroup::getId, WbProjectGroup::getName));
+    }
+
+    private void applyStatusAndKeyword(LambdaQueryWrapper<WbParameterGroup> wrapper,
+                                       @Nullable String status,
+                                       @Nullable String keyword) {
+        if (status != null && !status.isBlank()) {
+            wrapper.eq(WbParameterGroup::getStatus, parseStatus(status));
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            String trimmed = keyword.trim();
+            wrapper.and(it -> it.like(WbParameterGroup::getName, trimmed)
+                    .or()
+                    .like(WbParameterGroup::getCode, trimmed));
+        }
+    }
+
+    private boolean isGlobal(WbParameterGroup group) {
+        return SCOPE_GLOBAL.equals(effectiveScope(group));
+    }
+
+    private String effectiveScope(WbParameterGroup group) {
+        if (group.getScope() != null && !group.getScope().isBlank()) {
+            return group.getScope();
+        }
+        return group.getGroupId() == null ? SCOPE_GLOBAL : SCOPE_GROUP;
+    }
+
+    private String normalizeVisibilityOrDefault(@Nullable String visibility) {
+        if (visibility == null || visibility.isBlank()) {
+            return VISIBILITY_PRIVATE;
+        }
+        return visibility;
+    }
+
+    private String parseVisibility(String visibility) {
+        String normalized = normalizeRequired(visibility, "可见范围不能为空").toUpperCase(Locale.ROOT);
+        if (!VISIBILITY_PRIVATE.equals(normalized)
+                && !VISIBILITY_SHARED_GROUPS.equals(normalized)
+                && !VISIBILITY_ALL_GROUPS.equals(normalized)) {
+            throw badRequest("不支持的共享范围: " + visibility);
+        }
+        return normalized;
     }
 
     private Comparator<CanonicalDefinition> canonicalOrder() {
@@ -717,6 +1492,7 @@ public class ParameterGroupService {
             String key,
             ParameterValueSource valueSource,
             String constantValue,
+            Map<String, String> envValues,
             ParameterTimeBasis timeBasis,
             String format,
             int offsetDays,

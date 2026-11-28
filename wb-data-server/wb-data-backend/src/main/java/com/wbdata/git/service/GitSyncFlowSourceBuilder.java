@@ -32,6 +32,9 @@ public final class GitSyncFlowSourceBuilder {
                                       String internalTokenEnv) {
         Long groupId = config.getGroupId();
         String branch = config.getBranch();
+        String envCode = config.getEnvCode() != null && !config.getEnvCode().isBlank()
+                ? config.getEnvCode().trim()
+                : ("main".equals(branch) ? "prod" : "dev");
         String namespace = buildKestraNamespace(groupId, branch);
         String syncFlowId = buildSyncFlowId(groupId, branch);
         boolean disabled = !Boolean.TRUE.equals(config.getEnabled());
@@ -65,6 +68,13 @@ public final class GitSyncFlowSourceBuilder {
                     branch: "%s"
                     username: "{{ outputs.resolve_git.username }}"
                     password: "{{ outputs.resolve_git.token }}"
+                  - id: sync_env_kv
+                    type: io.kestra.plugin.core.kv.Set
+                    namespace: %s
+                    key: wbdata_env
+                    value: "%s"
+                    kvType: STRING
+                    overwrite: true
                   - id: sync_flows
                     type: io.kestra.plugin.git.SyncFlows
                     url: "{{ outputs.resolve_git.repositoryUrl }}"
@@ -106,6 +116,8 @@ public final class GitSyncFlowSourceBuilder {
                 internalBaseUrlLine,
                 effectiveTokenEnv,
                 yamlDoubleQuoted(branch),
+                namespace,
+                yamlDoubleQuoted(envCode),
                 yamlDoubleQuoted(branch),
                 namespace,
                 yamlDoubleQuoted(branch),

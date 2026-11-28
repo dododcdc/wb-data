@@ -64,6 +64,14 @@ public class OfflineExecutionService {
     private final RepoLockManager repoLockManager;
     private final OfflineFlowYamlSupport yamlSupport = new OfflineFlowYamlSupport();
     private final ExecutionParameterResolver parameterResolver = new ExecutionParameterResolver();
+    @org.springframework.lang.Nullable
+    private com.wbdata.environment.service.RuntimeEnvironmentService runtimeEnvironmentService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRuntimeEnvironmentService(
+            @org.springframework.lang.Nullable com.wbdata.environment.service.RuntimeEnvironmentService runtimeEnvironmentService) {
+        this.runtimeEnvironmentService = runtimeEnvironmentService;
+    }
 
     public OfflineExecutionResponse createDebugExecution(DebugExecutionRequest request, Long requestedBy) {
         return createDebugExecution(request, Collections.emptyMap(), requestedBy);
@@ -85,6 +93,7 @@ public class OfflineExecutionService {
                 : localContext.parameterSnapshot();
         Map<String, String> overrides = parameterResolver.resolveOverrides(
                 parameterSnapshot, request.parameterOverrides());
+        String effectiveEnvCode = resolveDebugEnvCode(request.envCode());
         Set<String> actualSelectedTaskIds = getActualSelectedTaskIds(request);
         validateSelectedTaskTypes(request, actualSelectedTaskIds);
         String sourceRevision = yamlSupport.sha256Hex(request.content());
@@ -101,10 +110,11 @@ public class OfflineExecutionService {
                 sourceRevision,
                 request.mode(),
                 new java.util.ArrayList<>(actualSelectedTaskIds),
-                overrides.keySet()
+                overrides.keySet(),
+                effectiveEnvCode
         );
         Map<String, String> inputs = buildExecutionInputs(
-                request, parameterSnapshot, overrides);
+                request, parameterSnapshot, overrides, effectiveEnvCode);
 
         syncNamespaceFiles(request.groupId(), request.content(), debugNamespace, namespaceFileOverrides);
         kestraClient.upsertFlow(debugFlow);
@@ -137,8 +147,12 @@ public class OfflineExecutionService {
 
     private Map<String, String> buildExecutionInputs(DebugExecutionRequest request,
                                                      FlowParameterSnapshot snapshot,
-                                                     Map<String, String> overrides) {
+                                                     Map<String, String> overrides,
+                                                     String effectiveEnvCode) {
         Map<String, String> inputs = new LinkedHashMap<>(overrides);
+        if (hasEnvSensitiveParameters(snapshot) && effectiveEnvCode != null && !effectiveEnvCode.isBlank()) {
+            inputs.put(FlowParameterCompiler.ENV_INPUT, effectiveEnvCode);
+        }
         if (!requiresPlannedTimeContext(snapshot)) {
             return Collections.unmodifiableMap(inputs);
         }
@@ -155,6 +169,28 @@ public class OfflineExecutionService {
         Instant plannedTime = request.plannedTime().atOffset(validOffsets.getFirst()).toInstant();
         inputs.put(ExecutionTimeContext.PLANNED_TIME_INPUT, plannedTime.toString());
         return Collections.unmodifiableMap(inputs);
+    }
+
+    private String resolveDebugEnvCode(String requestedEnvCode) {
+        if (requestedEnvCode != null && !requestedEnvCode.isBlank()) {
+            String trimmed = requestedEnvCode.trim();
+            return runtimeEnvironmentService != null
+                    ? runtimeEnvironmentService.requireActive(trimmed).getCode()
+                    : trimmed;
+        }
+        return runtimeEnvironmentService != null
+                ? runtimeEnvironmentService.getDefaultDebugCode()
+                : com.wbdata.environment.service.RuntimeEnvironmentService.DEFAULT_DEV_CODE;
+    }
+
+    private boolean hasEnvSensitiveParameters(FlowParameterSnapshot snapshot) {
+        if (snapshot == null || snapshot.definitions() == null) {
+            return false;
+        }
+        return snapshot.definitions().stream()
+                .anyMatch(definition -> "CONSTANT".equals(definition.valueSource())
+                        && definition.envValues() != null
+                        && !definition.envValues().isEmpty());
     }
 
     private boolean requiresPlannedTimeContext(FlowParameterSnapshot snapshot) {
@@ -336,11 +372,13 @@ public class OfflineExecutionService {
             return null;
         }
         Set<String> overrideKeys = splitLabelValues(executionLabels.get("wbdataParameterOverrideKeys"));
+        String envCode = executionLabels.get("wbdataEnv");
         return parameterResolver.resolveExecution(
                 snapshot,
                 execution.inputs(),
                 new ExecutionTimeContext(readPlannedTime(execution), execution.startDate()),
-                overrideKeys);
+                overrideKeys,
+                envCode);
     }
 
     private Instant readPlannedTime(KestraExecutionSnapshot execution) {

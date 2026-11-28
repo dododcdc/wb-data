@@ -398,7 +398,7 @@ class OfflineFlowDocumentServiceTest {
         ParameterGroupService parameterGroupService = mock(ParameterGroupService.class);
         OfflineFlowDocumentService service = service(properties, repoLockManager, parameterGroupService);
         ParameterGroupResponse parameterGroup = parameterGroup(3, "ACTIVE");
-        when(parameterGroupService.get(1L, 12L)).thenReturn(parameterGroup);
+        when(parameterGroupService.getAccessible(1L, 12L)).thenReturn(parameterGroup);
         when(parameterGroupService.findByCode(1L, "daily_common")).thenReturn(Optional.of(parameterGroup));
 
         var response = service.saveFlowDocument(saveRequest(
@@ -412,7 +412,7 @@ class OfflineFlowDocumentServiceTest {
         Path snapshot = properties.resolveRepoPath(1L).resolve("_flows/example/.parameters.json");
         assertThat(snapshot).isRegularFile();
         assertThat(Files.readString(snapshot))
-                .contains("\"schemaVersion\" : 2")
+                .contains("\"schemaVersion\" : 3")
                 .contains("\"runtimeTimezone\" : \"Asia/Shanghai\"")
                 .contains("\"groupCode\" : \"daily_common\"")
                 .contains("\"groupVersion\" : 3")
@@ -433,7 +433,7 @@ class OfflineFlowDocumentServiceTest {
         RepoLockManager repoLockManager = new RepoLockManager();
         ParameterGroupService parameterGroupService = mock(ParameterGroupService.class);
         OfflineFlowDocumentService service = service(properties, repoLockManager, parameterGroupService);
-        when(parameterGroupService.get(1L, 12L)).thenReturn(parameterGroup(3, "ACTIVE"));
+        when(parameterGroupService.getAccessible(1L, 12L)).thenReturn(parameterGroup(3, "ACTIVE"));
         when(parameterGroupService.findByCode(1L, "daily_common"))
                 .thenReturn(Optional.of(parameterGroup(3, "ACTIVE")))
                 .thenReturn(Optional.of(parameterGroup(4, "ACTIVE")));
@@ -457,7 +457,7 @@ class OfflineFlowDocumentServiceTest {
         ParameterGroupService parameterGroupService = mock(ParameterGroupService.class);
         OfflineFlowDocumentService service = service(properties, repoLockManager, parameterGroupService);
         ParameterGroupResponse parameterGroup = parameterGroup(3, "ACTIVE");
-        when(parameterGroupService.get(1L, 12L)).thenReturn(parameterGroup);
+        when(parameterGroupService.getAccessible(1L, 12L)).thenReturn(parameterGroup);
         when(parameterGroupService.findByCode(1L, "daily_common")).thenReturn(Optional.of(parameterGroup));
 
         service.saveFlowDocument(saveRequest(runtimeSchedule(), new FlowParameterBindingRequest(12L, 3)));
@@ -474,14 +474,14 @@ class OfflineFlowDocumentServiceTest {
         RepoLockManager repoLockManager = new RepoLockManager();
         ParameterGroupService parameterGroupService = mock(ParameterGroupService.class);
         OfflineFlowDocumentService service = service(properties, repoLockManager, parameterGroupService);
-        when(parameterGroupService.get(1L, 12L)).thenReturn(parameterGroup(3, "ARCHIVED"));
+        when(parameterGroupService.getAccessible(1L, 12L)).thenReturn(parameterGroup(3, "ARCHIVED"));
 
         assertThatThrownBy(() -> service.saveFlowDocument(saveRequest(
                 null, new FlowParameterBindingRequest(12L, 3))))
                 .hasMessageContaining("已归档");
         assertThat(properties.resolveRepoPath(1L).resolve("_flows/example/flow.yaml")).doesNotExist();
 
-        when(parameterGroupService.get(1L, 12L)).thenReturn(parameterGroup(4, "ACTIVE"));
+        when(parameterGroupService.getAccessible(1L, 12L)).thenReturn(parameterGroup(4, "ACTIVE"));
         assertThatThrownBy(() -> service.saveFlowDocument(saveRequest(
                 null, new FlowParameterBindingRequest(12L, 3))))
                 .hasMessageContaining("版本已变化");
@@ -494,7 +494,7 @@ class OfflineFlowDocumentServiceTest {
         RepoLockManager repoLockManager = new RepoLockManager();
         ParameterGroupService parameterGroupService = mock(ParameterGroupService.class);
         OfflineFlowDocumentService service = service(properties, repoLockManager, parameterGroupService);
-        when(parameterGroupService.get(1L, 12L)).thenReturn(parameterGroup(3, "ACTIVE"));
+        when(parameterGroupService.getAccessible(1L, 12L)).thenReturn(parameterGroup(3, "ACTIVE"));
         when(parameterGroupService.findByCode(1L, "daily_common"))
                 .thenReturn(Optional.of(parameterGroup(3, "ACTIVE")))
                 .thenReturn(Optional.of(parameterGroup(3, "ARCHIVED")))
@@ -519,7 +519,7 @@ class OfflineFlowDocumentServiceTest {
         ParameterGroupService parameterGroupService = mock(ParameterGroupService.class);
         OfflineFlowDocumentService service = service(properties, repoLockManager, parameterGroupService);
         ParameterGroupResponse parameterGroup = parameterGroup(3, "ACTIVE");
-        when(parameterGroupService.get(1L, 12L)).thenReturn(parameterGroup);
+        when(parameterGroupService.getAccessible(1L, 12L)).thenReturn(parameterGroup);
         when(parameterGroupService.findByCode(1L, "daily_common")).thenReturn(Optional.of(parameterGroup));
         var saved = service.saveFlowDocument(saveRequest(
                 runtimeSchedule(), new FlowParameterBindingRequest(12L, 3)));
@@ -558,7 +558,7 @@ class OfflineFlowDocumentServiceTest {
         OfflineFlowDocumentService service = service(
                 properties, repoLockManager, parameterGroupService, dataSourceService);
         ParameterGroupResponse parameterGroup = parameterGroup(3, "ACTIVE");
-        when(parameterGroupService.get(1L, 12L)).thenReturn(parameterGroup);
+        when(parameterGroupService.getAccessible(1L, 12L)).thenReturn(parameterGroup);
         when(parameterGroupService.findByCode(1L, "daily_common")).thenReturn(Optional.of(parameterGroup));
         when(dataSourceService.getById(1L)).thenReturn(mysqlDataSource());
 
@@ -617,7 +617,7 @@ class OfflineFlowDocumentServiceTest {
         DataSourceService dataSourceService = mock(DataSourceService.class);
         OfflineFlowDocumentService service = service(
                 properties, repoLockManager, parameterGroupService, dataSourceService);
-        when(parameterGroupService.get(1L, 12L)).thenReturn(parameterGroup(3, "ACTIVE"));
+        when(parameterGroupService.getAccessible(1L, 12L)).thenReturn(parameterGroup(3, "ACTIVE"));
         when(dataSourceService.getById(1L)).thenReturn(mysqlDataSource());
 
         assertThatThrownBy(() -> service.saveFlowDocument(sqlSaveRequest(
@@ -642,7 +642,7 @@ class OfflineFlowDocumentServiceTest {
         OfflineFlowDocumentService service = service(
                 properties, repoLockManager, parameterGroupService, dataSourceService);
         ParameterGroupResponse parameterGroup = parameterGroup(3, "ACTIVE");
-        when(parameterGroupService.get(1L, 12L)).thenReturn(parameterGroup);
+        when(parameterGroupService.getAccessible(1L, 12L)).thenReturn(parameterGroup);
         when(parameterGroupService.findByCode(1L, "daily_common")).thenReturn(Optional.of(parameterGroup));
         when(dataSourceService.getById(1L)).thenReturn(mysqlDataSource());
 
@@ -689,7 +689,7 @@ class OfflineFlowDocumentServiceTest {
         OfflineProperties properties = offlineProperties();
         ParameterGroupService groups = mock(ParameterGroupService.class);
         ParameterGroupResponse group = parameterGroup(3, "ACTIVE");
-        when(groups.get(1L, 12L)).thenReturn(group);
+        when(groups.getAccessible(1L, 12L)).thenReturn(group);
         when(groups.findByCode(1L, "daily_common")).thenReturn(Optional.of(group));
         OfflineFlowDocumentService service = service(properties, new RepoLockManager(), groups);
         var saved = service.saveFlowDocument(transferParameterRequest("^[name]", new FlowParameterBindingRequest(12L, 3)));
@@ -736,7 +736,7 @@ class OfflineFlowDocumentServiceTest {
     void missingTransferPostParameterRejectsSaveBeforeWritingAnyManagedFiles() {
         OfflineProperties properties = offlineProperties();
         ParameterGroupService groups = mock(ParameterGroupService.class);
-        when(groups.get(1L, 12L)).thenReturn(parameterGroup(3, "ACTIVE"));
+        when(groups.getAccessible(1L, 12L)).thenReturn(parameterGroup(3, "ACTIVE"));
         OfflineFlowDocumentService service = service(properties, new RepoLockManager(), groups);
         assertThatThrownBy(() -> service.saveFlowDocument(
                 transferParameterRequest("^[missing]", new FlowParameterBindingRequest(12L, 3))))
@@ -1145,8 +1145,8 @@ class OfflineFlowDocumentServiceTest {
                 )
         );
 
-        when(parameterGroupService.get(1L, 101L)).thenReturn(group1);
-        when(parameterGroupService.get(1L, 102L)).thenReturn(group2);
+        when(parameterGroupService.getAccessible(1L, 101L)).thenReturn(group1);
+        when(parameterGroupService.getAccessible(1L, 102L)).thenReturn(group2);
         when(parameterGroupService.findByCode(1L, "biz_core")).thenReturn(Optional.of(group1));
         when(parameterGroupService.findByCode(1L, "global_common")).thenReturn(Optional.of(group2));
 

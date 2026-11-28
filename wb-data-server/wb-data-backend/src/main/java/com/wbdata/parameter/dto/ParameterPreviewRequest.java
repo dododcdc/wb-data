@@ -9,6 +9,14 @@ public record ParameterPreviewRequest(
         LocalDateTime executionStartTime,
         LocalDateTime plannedTime,
         @NotBlank String runtimeTimezone,
-        Map<String, String> overrides
+        Map<String, String> overrides,
+        String envCode
 ) {
+    public ParameterPreviewRequest(
+            LocalDateTime executionStartTime,
+            LocalDateTime plannedTime,
+            String runtimeTimezone,
+            Map<String, String> overrides) {
+        this(executionStartTime, plannedTime, runtimeTimezone, overrides, null);
+    }
 }

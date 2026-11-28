@@ -3,23 +3,34 @@ package com.wbdata.parameter.service;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wbdata.common.dto.PageQuery;
 import com.wbdata.common.dto.PageResult;
+import com.wbdata.environment.entity.WbRuntimeEnvironment;
+import com.wbdata.environment.service.RuntimeEnvironmentService;
 import com.wbdata.group.dto.GroupOwnerInfo;
 import com.wbdata.group.dto.TransferOwnerRequest;
 import com.wbdata.group.dto.TransferOwnerResponse;
+import com.wbdata.group.entity.WbProjectGroup;
+import com.wbdata.group.mapper.WbProjectGroupMapper;
 import com.wbdata.group.service.GroupOwnerService;
 import com.wbdata.parameter.dto.CreateParameterGroupRequest;
 import com.wbdata.parameter.dto.ParameterDefinitionRequest;
 import com.wbdata.parameter.dto.ParameterGroupResponse;
+import com.wbdata.parameter.dto.ParameterGroupSharingResponse;
 import com.wbdata.parameter.dto.ParameterGroupSummaryResponse;
 import com.wbdata.parameter.dto.ParameterPreviewRequest;
 import com.wbdata.parameter.dto.ParameterPreviewResponse;
 import com.wbdata.parameter.dto.UpdateParameterGroupRequest;
+import com.wbdata.parameter.dto.UpdateParameterGroupSharingRequest;
 import com.wbdata.parameter.entity.WbParameterDefinition;
 import com.wbdata.parameter.entity.WbParameterGroup;
+import com.wbdata.parameter.entity.WbParameterGroupShare;
 import com.wbdata.parameter.mapper.WbParameterDefinitionMapper;
 import com.wbdata.parameter.mapper.WbParameterGroupMapper;
+import com.wbdata.parameter.mapper.WbParameterGroupShareMapper;
+import com.wbdata.user.entity.WbUser;
+import com.wbdata.user.mapper.WbUserMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -42,6 +53,10 @@ class ParameterGroupServiceTest {
     private WbParameterGroupMapper groupMapper;
     private WbParameterDefinitionMapper definitionMapper;
     private GroupOwnerService groupOwnerService;
+    private WbParameterGroupShareMapper shareMapper;
+    private RuntimeEnvironmentService environmentService;
+    private WbProjectGroupMapper projectGroupMapper;
+    private WbUserMapper userMapper;
     private ParameterGroupService service;
 
     @BeforeEach
@@ -49,6 +64,11 @@ class ParameterGroupServiceTest {
         groupMapper = Mockito.mock(WbParameterGroupMapper.class);
         definitionMapper = Mockito.mock(WbParameterDefinitionMapper.class);
         groupOwnerService = Mockito.mock(GroupOwnerService.class);
+        shareMapper = Mockito.mock(WbParameterGroupShareMapper.class);
+        environmentService = Mockito.mock(RuntimeEnvironmentService.class);
+        projectGroupMapper = Mockito.mock(WbProjectGroupMapper.class);
+        userMapper = Mockito.mock(WbUserMapper.class);
+
         when(groupOwnerService.requireAssignableOwner(any(), any())).thenAnswer(invocation -> {
             Long userId = invocation.getArgument(1);
             return new GroupOwnerInfo(userId, "user" + userId, "用户" + userId, "ACTIVE");
@@ -64,11 +84,26 @@ class ParameterGroupServiceTest {
                     id -> new GroupOwnerInfo(id, "user" + id, "用户" + id, "ACTIVE")
             ));
         });
-        service = new ParameterGroupService(groupMapper, definitionMapper, groupOwnerService);
+        when(environmentService.requireActive("prod")).thenReturn(env("prod", true));
+        when(environmentService.requireActive("dev")).thenReturn(env("dev", false));
+        when(environmentService.requireActive("uat")).thenReturn(env("uat", false));
+        when(environmentService.requireActiveNonProd("dev")).thenReturn(env("dev", false));
+        when(environmentService.requireActiveNonProd("uat")).thenReturn(env("uat", false));
+
+        service = new ParameterGroupService(
+                groupMapper,
+                definitionMapper,
+                groupOwnerService,
+                shareMapper,
+                environmentService,
+                projectGroupMapper,
+                userMapper,
+                new ObjectMapper()
+        );
     }
 
     @Test
-    void createNormalizesAndPersistsCompleteAggregate() {
+    void createNormalizesAndPersistsCompleteAggregateWithEnvValues() {
         when(groupMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
         Mockito.doAnswer(invocation -> {
             WbParameterGroup group = invocation.getArgument(0);
@@ -81,21 +116,25 @@ class ParameterGroupServiceTest {
                 " 每日公共参数 ",
                 " 日常任务使用 ",
                 List.of(
-                        constant("count", "007", 1),
+                        new ParameterDefinitionRequest("ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads"), null, null, null, "ADS 库", 1),
                         systemTime("v_day", "PLANNED_TIME", "yyyyMMdd", -1, 2)
                 )
         ));
 
         assertThat(response.id()).isEqualTo(12L);
+        assertThat(response.scope()).isEqualTo("GROUP");
+        assertThat(response.visibility()).isEqualTo("PRIVATE");
         assertThat(response.version()).isEqualTo(1);
         assertThat(response.revision()).isEqualTo(1);
         assertThat(response.status()).isEqualTo("ACTIVE");
         assertThat(response.name()).isEqualTo("每日公共参数");
-        assertThat(response.definitions()).extracting(it -> it.key()).containsExactly("count", "v_day");
+        assertThat(response.definitions()).extracting(it -> it.key()).containsExactly("ADS", "v_day");
+        assertThat(response.definitions().get(0).envValues()).containsEntry("dev", "dev_ads");
 
         ArgumentCaptor<WbParameterDefinition> definition = ArgumentCaptor.forClass(WbParameterDefinition.class);
         verify(definitionMapper, Mockito.times(2)).insert(definition.capture());
-        assertThat(definition.getAllValues().get(0).getConstantValue()).isEqualTo("007");
+        assertThat(definition.getAllValues().get(0).getConstantValue()).isEqualTo("ads");
+        assertThat(definition.getAllValues().get(0).getEnvValues()).contains("\"dev\":\"dev_ads\"");
         assertThat(definition.getAllValues().get(1).getTimeBasis()).isEqualTo("PLANNED_TIME");
         assertThat(definition.getAllValues().get(1).getOffsetDays()).isEqualTo(-1);
         verify(definitionMapper, never()).delete(any(Wrapper.class));
@@ -122,26 +161,61 @@ class ParameterGroupServiceTest {
     }
 
     @Test
-    void changedDefinitionsIncrementVersionAndReplaceDefinitions() {
-        WbParameterGroup group = group(4L, 12L, 1, 4);
+    void changedDefinitionsOrEnvValuesIncrementVersionAndReplaceDefinitions() {
+        WbParameterGroup group = group(4L, 12L, 1, 4, 9L);
         when(groupMapper.selectById(12L)).thenReturn(group);
         when(definitionMapper.selectList(any(LambdaQueryWrapper.class)))
-                .thenReturn(List.of(constantEntity(12L, "name", "小明", 0)));
+                .thenReturn(List.of(constantEntity(12L, "ADS", "ads", 0)));
         when(groupMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
 
         ParameterGroupResponse response = service.update(4L, 12L, 9L, new UpdateParameterGroupRequest(
-                4, "每日参数", null, List.of(constant("name", "小红", 0))));
+                4, "每日参数", null,
+                List.of(new ParameterDefinitionRequest("ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads"), null, null, null, null, 0))));
 
         assertThat(response.version()).isEqualTo(2);
         assertThat(response.revision()).isEqualTo(5);
-        assertThat(response.definitions().get(0).constantValue()).isEqualTo("小红");
+        assertThat(response.definitions().get(0).envValues()).containsEntry("dev", "dev_ads");
         verify(definitionMapper).delete(any(Wrapper.class));
         verify(definitionMapper).insert(any(WbParameterDefinition.class));
     }
 
     @Test
+    void nonOwnerDeveloperCannotMutateOrArchiveOtherDevelopersParameterGroup() {
+        WbParameterGroup ownedBy8 = group(4L, 12L, 1, 4, 8L);
+        when(groupMapper.selectById(12L)).thenReturn(ownedBy8);
+        when(groupOwnerService.canManageOthersOwnership(4L, 9L)).thenReturn(false);
+
+        assertThatThrownBy(() -> service.update(4L, 12L, 9L, new UpdateParameterGroupRequest(
+                4, "改名", null, List.of(constant("name", "小红", 0)))))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("仅项目组管理员或当前负责人");
+
+        assertThatThrownBy(() -> service.archive(4L, 12L, 9L))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("仅项目组管理员或当前负责人");
+
+        ownedBy8.setStatus("ARCHIVED");
+        assertThatThrownBy(() -> service.restore(4L, 12L, 9L))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("仅项目组管理员或当前负责人");
+    }
+
+    @Test
+    void groupAdminCanMutateOtherDevelopersParameterGroup() {
+        WbParameterGroup ownedBy8 = group(4L, 12L, 1, 4, 8L);
+        when(groupMapper.selectById(12L)).thenReturn(ownedBy8);
+        when(groupOwnerService.canManageOthersOwnership(4L, 1L)).thenReturn(true);
+        when(definitionMapper.selectList(any(LambdaQueryWrapper.class)))
+                .thenReturn(List.of(constantEntity(12L, "name", "小明", 0)));
+        when(groupMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
+
+        ParameterGroupResponse response = service.archive(4L, 12L, 1L);
+        assertThat(response.status()).isEqualTo("ARCHIVED");
+    }
+
+    @Test
     void metadataOnlyUpdateKeepsDefinitionVersion() {
-        WbParameterGroup group = group(4L, 12L, 3, 7);
+        WbParameterGroup group = group(4L, 12L, 3, 7, 9L);
         when(groupMapper.selectById(12L)).thenReturn(group);
         when(definitionMapper.selectList(any(LambdaQueryWrapper.class)))
                 .thenReturn(List.of(constantEntity(12L, "name", "小明", 0)));
@@ -159,7 +233,7 @@ class ParameterGroupServiceTest {
 
     @Test
     void identicalUpdateDoesNotAdvanceRevision() {
-        WbParameterGroup group = group(4L, 12L, 3, 7);
+        WbParameterGroup group = group(4L, 12L, 3, 7, 9L);
         when(groupMapper.selectById(12L)).thenReturn(group);
         when(definitionMapper.selectList(any(LambdaQueryWrapper.class)))
                 .thenReturn(List.of(constantEntity(12L, "name", "小明", 0)));
@@ -175,7 +249,7 @@ class ParameterGroupServiceTest {
 
     @Test
     void staleExpectedRevisionIsRejectedBeforeMutation() {
-        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 4, 9));
+        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 4, 9, 9L));
 
         assertThatThrownBy(() -> service.update(4L, 12L, 9L, new UpdateParameterGroupRequest(
                 3, "每日参数", null, List.of(constant("name", "小明", 0)))))
@@ -187,35 +261,45 @@ class ParameterGroupServiceTest {
     }
 
     @Test
-    void previewResolvesEachTimeBasisInFlowTimezoneAndStringOverrides() {
-        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 2));
-        WbParameterDefinition count = constantEntity(12L, "count", "3", 0);
+    void previewResolvesEachTimeBasisAndEnvironmentValuesWithFallbackFlag() {
+        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 2, 1, 8L));
+        WbParameterDefinition ads = constantEntity(12L, "ADS", "ads", 0);
+        ads.setEnvValues("{\"dev\":\"dev_ads\"}");
+        WbParameterDefinition count = constantEntity(12L, "count", "3", 1);
         WbParameterDefinition plannedDay = systemTimeEntity(
-                12L, "v_plan_day", "PLANNED_TIME", "yyyyMMdd", -1, 1);
-        WbParameterDefinition startDay = systemTimeEntity(
-                12L, "v_start_day", "EXECUTION_START_TIME", "yyyyMMdd", 0, 2);
+                12L, "v_plan_day", "PLANNED_TIME", "yyyyMMdd", -1, 2);
         when(definitionMapper.selectList(any(LambdaQueryWrapper.class)))
-                .thenReturn(List.of(count, plannedDay, startDay));
+                .thenReturn(List.of(ads, count, plannedDay));
 
-        ParameterPreviewResponse response = service.preview(4L, 12L, new ParameterPreviewRequest(
-                LocalDateTime.parse("2026-01-02T05:00:00"),
+        ParameterPreviewResponse devPreview = service.preview(4L, 12L, new ParameterPreviewRequest(
+                null,
                 LocalDateTime.parse("2026-01-01T02:00:00"),
                 "Asia/Shanghai",
-                Map.of("count", "007")
+                Map.of("count", "007"),
+                "dev"
         ));
+        assertThat(devPreview.envCode()).isEqualTo("dev");
+        assertThat(devPreview.values().get(0).value()).isEqualTo("dev_ads");
+        assertThat(devPreview.values().get(0).fallbackToProd()).isFalse();
+        assertThat(devPreview.values().get(1).value()).isEqualTo("007");
+        assertThat(devPreview.values().get(2).value()).isEqualTo("20251231");
 
-        assertThat(response.runtimeTimezone()).isEqualTo("Asia/Shanghai");
-        assertThat(response.values()).extracting(it -> it.value())
-                .containsExactly("007", "20251231", "20260102");
-        assertThat(response.values()).extracting(it -> it.timeBasis())
-                .containsExactly(null, "PLANNED_TIME", "EXECUTION_START_TIME");
-        assertThat(response.values()).extracting(it -> it.overridden())
-                .containsExactly(true, false, false);
+        ParameterPreviewResponse uatPreview = service.preview(4L, 12L, new ParameterPreviewRequest(
+                null,
+                LocalDateTime.parse("2026-01-01T02:00:00"),
+                "Asia/Shanghai",
+                Map.of(),
+                "uat"
+        ));
+        assertThat(uatPreview.values().get(0).value()).isEqualTo("ads");
+        assertThat(uatPreview.values().get(0).resolvedEnvCode()).isEqualTo("prod");
+        assertThat(uatPreview.values().get(0).fallbackToProd()).isTrue();
+        assertThat(uatPreview.values().get(1).fallbackToProd()).isFalse();
     }
 
     @Test
     void previewRejectsMissingPlannedTimeWhenDefinitionNeedsIt() {
-        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 2));
+        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 2, 1, 8L));
         when(definitionMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(
                 systemTimeEntity(12L, "v_day", "PLANNED_TIME", "yyyyMMdd", 0, 0)
         ));
@@ -231,7 +315,7 @@ class ParameterGroupServiceTest {
 
     @Test
     void previewDoesNotRequireExecutionStartTimeWhenDefinitionsOnlyUsePlannedTime() {
-        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 2));
+        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 2, 1, 8L));
         when(definitionMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(
                 systemTimeEntity(12L, "v_day", "PLANNED_TIME", "yyyyMMdd", 0, 0)
         ));
@@ -249,7 +333,7 @@ class ParameterGroupServiceTest {
 
     @Test
     void previewRejectsNonexistentPlannedTimeInFlowTimezone() {
-        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 2));
+        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 2, 1, 8L));
         when(definitionMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(
                 systemTimeEntity(12L, "v_day", "PLANNED_TIME", "yyyyMMdd", 0, 0)
         ));
@@ -266,7 +350,7 @@ class ParameterGroupServiceTest {
 
     @Test
     void previewRejectsAmbiguousExecutionStartTimeInFlowTimezone() {
-        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 2));
+        when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 2, 1, 8L));
         when(definitionMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(
                 systemTimeEntity(12L, "v_start", "EXECUTION_START_TIME", "yyyyMMdd", 0, 0)
         ));
@@ -302,19 +386,88 @@ class ParameterGroupServiceTest {
     }
 
     @Test
-    void groupScopePreventsReadingAnotherGroupsParameterGroup() {
-        when(groupMapper.selectById(12L)).thenReturn(group(5L, 12L, 1));
-
-        assertThatThrownBy(() -> service.get(4L, 12L))
+    void groupScopePreventsReadingPrivateOtherGroupAndAllowsSharedOrGlobal() {
+        WbParameterGroup privateGroup5 = group(5L, 12L, 1, 1, 8L);
+        when(groupMapper.selectById(12L)).thenReturn(privateGroup5);
+        assertThatThrownBy(() -> service.getAccessible(4L, 12L))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("参数组不存在");
-        verify(definitionMapper, never()).selectList(any(LambdaQueryWrapper.class));
+
+        WbParameterGroup sharedGroup5 = group(5L, 13L, 1, 1, 8L);
+        sharedGroup5.setVisibility("SHARED_GROUPS");
+        when(groupMapper.selectById(13L)).thenReturn(sharedGroup5);
+        when(shareMapper.exists(any(LambdaQueryWrapper.class))).thenReturn(true);
+        when(definitionMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+        assertThat(service.getAccessible(4L, 13L).id()).isEqualTo(13L);
+
+        WbParameterGroup allGroups = group(5L, 14L, 1, 1, 8L);
+        allGroups.setVisibility("ALL_GROUPS");
+        when(groupMapper.selectById(14L)).thenReturn(allGroups);
+        assertThat(service.getAccessible(4L, 14L).id()).isEqualTo(14L);
+
+        WbParameterGroup globalGroup = group(null, 15L, 1, 1, 1L);
+        globalGroup.setScope("GLOBAL");
+        globalGroup.setVisibility("ALL_GROUPS");
+        when(groupMapper.selectById(15L)).thenReturn(globalGroup);
+        assertThat(service.getAccessible(4L, 15L).scope()).isEqualTo("GLOBAL");
+    }
+
+    @Test
+    void updateSharingSupportsThreeTiersAndRejectsSelfOrDisabledTargets() {
+        WbParameterGroup group = group(4L, 12L, 1, 2, 8L);
+        when(groupMapper.selectById(12L)).thenReturn(group);
+        when(groupMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
+
+        assertThatThrownBy(() -> service.updateSharing(4L, 12L, 1L,
+                new UpdateParameterGroupSharingRequest("SHARED_GROUPS", List.of(4L))))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("自身");
+
+        WbProjectGroup group5 = new WbProjectGroup();
+        group5.setId(5L);
+        group5.setName("项目组B");
+        group5.setStatus("active");
+        when(projectGroupMapper.selectBatchIds(List.of(5L))).thenReturn(List.of(group5));
+
+        ParameterGroupSharingResponse sharedResp = service.updateSharing(4L, 12L, 1L,
+                new UpdateParameterGroupSharingRequest("SHARED_GROUPS", List.of(5L)));
+        assertThat(sharedResp.visibility()).isEqualTo("SHARED_GROUPS");
+        assertThat(sharedResp.sharedGroupIds()).containsExactly(5L);
+        verify(shareMapper).insert(any(WbParameterGroupShare.class));
+
+        ParameterGroupSharingResponse allResp = service.updateSharing(4L, 12L, 1L,
+                new UpdateParameterGroupSharingRequest("ALL_GROUPS", List.of(5L)));
+        assertThat(allResp.visibility()).isEqualTo("ALL_GROUPS");
+        assertThat(allResp.sharedGroupIds()).isEmpty();
+    }
+
+    @Test
+    void createGlobalRequiresSystemAdminOwner() {
+        WbUser admin = new WbUser();
+        admin.setId(1L);
+        admin.setUsername("admin");
+        admin.setDisplayName("管理员");
+        admin.setStatus("ACTIVE");
+        admin.setSystemRole("SYSTEM_ADMIN");
+        when(userMapper.selectById(1L)).thenReturn(admin);
+        when(groupMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
+        Mockito.doAnswer(inv -> {
+            WbParameterGroup g = inv.getArgument(0);
+            g.setId(99L);
+            return 1;
+        }).when(groupMapper).insert(any(WbParameterGroup.class));
+
+        ParameterGroupResponse global = service.createGlobal(1L, new CreateParameterGroupRequest(
+                "dw_common", "数仓公共", null, List.of(constant("ODS", "ods", 0))));
+        assertThat(global.scope()).isEqualTo("GLOBAL");
+        assertThat(global.sourceGroupId()).isNull();
+        assertThat(global.visibility()).isEqualTo("ALL_GROUPS");
     }
 
     @Test
     void listReturnsParameterCountsWithoutOneQueryPerGroup() {
-        WbParameterGroup first = group(4L, 12L, 1);
-        WbParameterGroup second = group(4L, 13L, 2);
+        WbParameterGroup first = group(4L, 12L, 1, 1, 8L);
+        WbParameterGroup second = group(4L, 13L, 2, 1, 8L);
         Page<WbParameterGroup> page = new Page<>(1, 10, 2);
         page.setRecords(List.of(first, second));
         when(groupMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class))).thenReturn(page);
@@ -333,7 +486,7 @@ class ParameterGroupServiceTest {
 
     @Test
     void archiveChangesStatusWithoutChangingVersion() {
-        WbParameterGroup group = group(4L, 12L, 3, 6);
+        WbParameterGroup group = group(4L, 12L, 3, 6, 9L);
         when(groupMapper.selectById(12L)).thenReturn(group);
         when(definitionMapper.selectList(any(LambdaQueryWrapper.class)))
                 .thenReturn(List.of(constantEntity(12L, "name", "小明", 0)));
@@ -350,7 +503,7 @@ class ParameterGroupServiceTest {
 
     @Test
     void findByCodeReturnsCurrentAggregateForFlowStatusResolution() {
-        WbParameterGroup group = group(4L, 12L, 3);
+        WbParameterGroup group = group(4L, 12L, 3, 1, 8L);
         when(groupMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(group);
         when(definitionMapper.selectList(any(LambdaQueryWrapper.class)))
                 .thenReturn(List.of(constantEntity(12L, "name", "小明", 0)));
@@ -364,7 +517,7 @@ class ParameterGroupServiceTest {
 
     @Test
     void transferOwnerEnforcesAdminOrSelfOwnershipAndAllowsBatchHandover() {
-        WbParameterGroup ownedBy8 = group(4L, 12L, 3, 7);
+        WbParameterGroup ownedBy8 = group(4L, 12L, 3, 7, 8L);
         when(groupMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(ownedBy8));
         when(groupOwnerService.canManageOthersOwnership(4L, 9L)).thenReturn(false);
 
@@ -383,23 +536,30 @@ class ParameterGroupServiceTest {
         assertThat(response.targetOwnerName()).isEqualTo("用户10");
     }
 
-    private WbParameterGroup group(Long groupId, Long id, int version) {
-        return group(groupId, id, version, 1);
-    }
-
-    private WbParameterGroup group(Long groupId, Long id, int version, int revision) {
+    private WbParameterGroup group(Long groupId, Long id, int version, int revision, Long ownerUserId) {
         WbParameterGroup group = new WbParameterGroup();
         group.setId(id);
+        group.setScope(groupId == null ? "GLOBAL" : "GROUP");
         group.setGroupId(groupId);
         group.setCode("daily_common");
         group.setName("每日参数");
         group.setVersion(version);
         group.setRevision(revision);
         group.setStatus("ACTIVE");
-        group.setOwnerUserId(8L);
-        group.setCreatedBy(8L);
-        group.setUpdatedBy(8L);
+        group.setVisibility(groupId == null ? "ALL_GROUPS" : "PRIVATE");
+        group.setOwnerUserId(ownerUserId);
+        group.setCreatedBy(ownerUserId);
+        group.setUpdatedBy(ownerUserId);
         return group;
+    }
+
+    private WbRuntimeEnvironment env(String code, boolean isProd) {
+        WbRuntimeEnvironment env = new WbRuntimeEnvironment();
+        env.setCode(code);
+        env.setName(code.toUpperCase());
+        env.setIsProd(isProd);
+        env.setStatus("ACTIVE");
+        return env;
     }
 
     private ParameterDefinitionRequest constant(String key, String value, int sortOrder) {

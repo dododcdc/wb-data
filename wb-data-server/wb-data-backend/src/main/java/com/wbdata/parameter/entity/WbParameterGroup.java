@@ -12,13 +12,16 @@ import java.time.LocalDateTime;
 public class WbParameterGroup {
     @TableId(type = IdType.AUTO)
     private Long id;
+    private String scope;
     private Long groupId;
+    private Long scopeGroupId;
     private String code;
     private String name;
     private String description;
     private Integer version;
     private Integer revision;
     private String status;
+    private String visibility;
     private Long ownerUserId;
     private Long createdBy;
     private Long updatedBy;

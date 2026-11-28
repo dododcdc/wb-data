@@ -8,4 +8,10 @@ import com.wbdata.parameter.dto.ParameterGroupReferencesResponse;
 public interface ParameterGroupReferencePort {
 
     ParameterGroupReferencesResponse findReferences(Long groupId, String parameterGroupCode);
+
+    default ParameterGroupReferencesResponse findReferences(String scope,
+                                                            Long sourceGroupId,
+                                                            String parameterGroupCode) {
+        return findReferences(sourceGroupId, parameterGroupCode);
+    }
 }

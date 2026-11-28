@@ -9,9 +9,9 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
-import java.time.LocalDateTime;
 
 public record DebugDocumentExecutionRequest(
         Long groupId,
@@ -24,7 +24,8 @@ public record DebugDocumentExecutionRequest(
         @NotNull List<String> selectedTaskIds,
         @NotBlank String mode,
         Map<String, String> parameterOverrides,
-        LocalDateTime plannedTime
+        LocalDateTime plannedTime,
+        String envCode
 ) {
     public DebugDocumentExecutionRequest(Long groupId,
                                          String flowPath,
@@ -36,7 +37,7 @@ public record DebugDocumentExecutionRequest(
                                          List<String> selectedTaskIds,
                                          String mode) {
         this(groupId, flowPath, documentHash, documentUpdatedAt, stages, edges, layout,
-                selectedTaskIds, mode, Map.of(), null);
+                selectedTaskIds, mode, Map.of(), null, null);
     }
 
     public DebugDocumentExecutionRequest(Long groupId,
@@ -50,6 +51,21 @@ public record DebugDocumentExecutionRequest(
                                          String mode,
                                          Map<String, String> parameterOverrides) {
         this(groupId, flowPath, documentHash, documentUpdatedAt, stages, edges, layout,
-                selectedTaskIds, mode, parameterOverrides, null);
+                selectedTaskIds, mode, parameterOverrides, null, null);
+    }
+
+    public DebugDocumentExecutionRequest(Long groupId,
+                                         String flowPath,
+                                         String documentHash,
+                                         long documentUpdatedAt,
+                                         List<SaveOfflineFlowStageRequest> stages,
+                                         List<SaveOfflineFlowEdgeRequest> edges,
+                                         Map<String, NodePosition> layout,
+                                         List<String> selectedTaskIds,
+                                         String mode,
+                                         Map<String, String> parameterOverrides,
+                                         LocalDateTime plannedTime) {
+        this(groupId, flowPath, documentHash, documentUpdatedAt, stages, edges, layout,
+                selectedTaskIds, mode, parameterOverrides, plannedTime, null);
     }
 }

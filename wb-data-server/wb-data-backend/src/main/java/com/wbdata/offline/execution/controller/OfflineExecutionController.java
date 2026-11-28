@@ -64,7 +64,8 @@ public class OfflineExecutionController {
                 request.selectedTaskIds(),
                 request.mode(),
                 request.parameterOverrides(),
-                request.plannedTime()
+                request.plannedTime(),
+                request.envCode()
         );
         return Result.success(offlineExecutionService.createDebugExecution(resolvedRequest, context.user().id()));
     }
@@ -84,7 +85,8 @@ public class OfflineExecutionController {
                 request.selectedTaskIds(),
                 request.mode(),
                 request.parameterOverrides(),
-                request.plannedTime()
+                request.plannedTime(),
+                request.envCode()
         );
         var compiledDraft = offlineFlowDocumentService.compileFlowDraft(normalizedDocumentRequest);
         DebugExecutionRequest resolvedRequest = new DebugExecutionRequest(
@@ -94,7 +96,8 @@ public class OfflineExecutionController {
                 request.selectedTaskIds(),
                 request.mode(),
                 request.parameterOverrides(),
-                request.plannedTime()
+                request.plannedTime(),
+                request.envCode()
         );
         return Result.success(offlineExecutionService.createDebugExecution(
                 resolvedRequest,
@@ -111,7 +114,8 @@ public class OfflineExecutionController {
                 request.selectedTaskIds(),
                 request.mode(),
                 request.parameterOverrides(),
-                request.plannedTime()
+                request.plannedTime(),
+                request.envCode()
         );
     }
 

@@ -8,6 +8,7 @@ import com.wbdata.offline.parameter.dto.FlowParameterGroupBindingSnapshot;
 import com.wbdata.offline.parameter.dto.FlowParameterSnapshot;
 import com.wbdata.parameter.dto.ParameterDefinitionResponse;
 import com.wbdata.parameter.dto.ParameterGroupResponse;
+import com.wbdata.parameter.entity.WbParameterGroup;
 import com.wbdata.parameter.service.ParameterGroupService;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -19,10 +20,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 @Component
 public class FlowParameterBindingAssembler {
+
+    public static final int CURRENT_SCHEMA_VERSION = 3;
 
     public record ParameterSnapshotUpdate(boolean requested, FlowParameterSnapshot snapshot) {
     }
@@ -69,7 +73,7 @@ public class FlowParameterBindingAssembler {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "绑定参数组时必须提供 expectedVersion");
             }
 
-            ParameterGroupResponse group = parameterGroupService.get(groupId, binding.parameterGroupId());
+            ParameterGroupResponse group = parameterGroupService.getAccessible(groupId, binding.parameterGroupId());
             if ("ARCHIVED".equals(group.status())) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "已归档的参数组不能绑定到任务");
             }
@@ -82,6 +86,9 @@ public class FlowParameterBindingAssembler {
                     .toList();
 
             groupSnapshots.add(new FlowParameterGroupBindingSnapshot(
+                    group.scope(),
+                    group.sourceGroupId(),
+                    group.sourceGroupName(),
                     group.code(),
                     group.version(),
                     groupDefs
@@ -98,7 +105,7 @@ public class FlowParameterBindingAssembler {
 
         FlowParameterGroupBindingSnapshot firstGroup = groupSnapshots.get(0);
         FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
-                2,
+                CURRENT_SCHEMA_VERSION,
                 runtimeTimezone,
                 firstGroup.groupCode(),
                 firstGroup.groupVersion(),
@@ -114,12 +121,15 @@ public class FlowParameterBindingAssembler {
         if (effectiveSnapshot == null) {
             return requestedUpdate;
         }
-        if (effectiveSnapshot.schemaVersion() == 2
+        if ((effectiveSnapshot.schemaVersion() == 2 || effectiveSnapshot.schemaVersion() == CURRENT_SCHEMA_VERSION)
                 && runtimeTimezone.equals(effectiveSnapshot.runtimeTimezone())) {
             return requestedUpdate;
         }
+        int nextVersion = effectiveSnapshot.schemaVersion() >= CURRENT_SCHEMA_VERSION
+                ? effectiveSnapshot.schemaVersion()
+                : CURRENT_SCHEMA_VERSION;
         return new ParameterSnapshotUpdate(true, new FlowParameterSnapshot(
-                2,
+                nextVersion,
                 runtimeTimezone,
                 effectiveSnapshot.groupCode(),
                 effectiveSnapshot.groupVersion(),
@@ -162,42 +172,27 @@ public class FlowParameterBindingAssembler {
             Map<String, FlowParameterDefinitionSnapshot> mergedDefs = new LinkedHashMap<>();
             boolean anyOutdated = false;
             boolean anyArchived = false;
+            boolean anyRevoked = false;
             boolean anyMissing = false;
 
             for (FlowParameterGroupBindingSnapshot groupSnapshot : snapshot.groups()) {
-                Optional<ParameterGroupResponse> current = parameterGroupService.findByCode(groupId, groupSnapshot.groupCode());
-                if (current.isEmpty()) {
-                    anyMissing = true;
-                    itemResponses.add(new FlowParameterBindingItemResponse(
-                            null,
-                            groupSnapshot.groupCode(),
-                            null,
-                            groupSnapshot.groupVersion(),
-                            null,
-                            "MISSING",
-                            groupSnapshot.definitions()
-                    ));
-                } else {
-                    ParameterGroupResponse group = current.get();
-                    String status;
-                    if ("ARCHIVED".equals(group.status())) {
-                        status = "ARCHIVED";
-                        anyArchived = true;
-                    } else if (group.version().equals(groupSnapshot.groupVersion())) {
-                        status = "CURRENT";
-                    } else {
-                        status = "OUTDATED";
-                        anyOutdated = true;
+                FlowParameterBindingItemResponse item = resolveSingleBindingItem(
+                        groupId,
+                        groupSnapshot.scope(),
+                        groupSnapshot.sourceGroupId(),
+                        groupSnapshot.sourceGroupName(),
+                        groupSnapshot.groupCode(),
+                        groupSnapshot.groupVersion(),
+                        groupSnapshot.definitions()
+                );
+                itemResponses.add(item);
+                switch (item.status()) {
+                    case "MISSING" -> anyMissing = true;
+                    case "REVOKED" -> anyRevoked = true;
+                    case "ARCHIVED" -> anyArchived = true;
+                    case "OUTDATED" -> anyOutdated = true;
+                    default -> {
                     }
-                    itemResponses.add(new FlowParameterBindingItemResponse(
-                            group.id(),
-                            groupSnapshot.groupCode(),
-                            group.name(),
-                            groupSnapshot.groupVersion(),
-                            group.version(),
-                            status,
-                            groupSnapshot.definitions()
-                    ));
                 }
 
                 if (groupSnapshot.definitions() != null) {
@@ -208,7 +203,13 @@ public class FlowParameterBindingAssembler {
             }
 
             FlowParameterBindingItemResponse firstItem = itemResponses.get(0);
-            String compositeStatus = anyMissing ? "MISSING" : anyArchived ? "ARCHIVED" : anyOutdated ? "OUTDATED" : "CURRENT";
+            String compositeStatus = anyMissing
+                    ? "MISSING"
+                    : anyRevoked
+                        ? "REVOKED"
+                        : anyArchived
+                            ? "ARCHIVED"
+                            : anyOutdated ? "OUTDATED" : "CURRENT";
 
             return new FlowParameterBindingResponse(
                     firstItem.parameterGroupId(),
@@ -222,57 +223,91 @@ public class FlowParameterBindingAssembler {
             );
         }
 
-        Optional<ParameterGroupResponse> current = parameterGroupService.findByCode(groupId, snapshot.groupCode());
-        if (current.isEmpty()) {
-            FlowParameterBindingItemResponse item = new FlowParameterBindingItemResponse(
-                    null,
-                    snapshot.groupCode(),
-                    null,
-                    snapshot.groupVersion(),
-                    null,
-                    "MISSING",
-                    snapshot.definitions()
-            );
-            return new FlowParameterBindingResponse(
-                    null,
-                    snapshot.groupCode(),
-                    null,
-                    snapshot.groupVersion(),
-                    null,
-                    "MISSING",
-                    snapshot.definitions(),
-                    List.of(item)
-            );
-        }
-
-        ParameterGroupResponse group = current.get();
-        String status;
-        if ("ARCHIVED".equals(group.status())) {
-            status = "ARCHIVED";
-        } else if (group.version().equals(snapshot.groupVersion())) {
-            status = "CURRENT";
-        } else {
-            status = "OUTDATED";
-        }
-        FlowParameterBindingItemResponse item = new FlowParameterBindingItemResponse(
-                group.id(),
+        FlowParameterBindingItemResponse item = resolveSingleBindingItem(
+                groupId,
+                ParameterGroupService.SCOPE_GROUP,
+                groupId,
+                null,
                 snapshot.groupCode(),
-                group.name(),
                 snapshot.groupVersion(),
-                group.version(),
-                status,
                 snapshot.definitions()
         );
         return new FlowParameterBindingResponse(
-                group.id(),
-                snapshot.groupCode(),
-                group.name(),
-                snapshot.groupVersion(),
-                group.version(),
-                status,
+                item.parameterGroupId(),
+                item.code(),
+                item.name(),
+                item.boundVersion(),
+                item.currentVersion(),
+                item.status(),
                 snapshot.definitions(),
                 List.of(item)
         );
+    }
+
+    private FlowParameterBindingItemResponse resolveSingleBindingItem(
+            Long viewerGroupId,
+            String rawScope,
+            Long rawSourceGroupId,
+            String snapshotSourceGroupName,
+            String groupCode,
+            int boundVersion,
+            List<FlowParameterDefinitionSnapshot> definitions) {
+        String scope = rawScope == null || rawScope.isBlank() ? ParameterGroupService.SCOPE_GROUP : rawScope;
+        if (ParameterGroupService.SCOPE_GLOBAL.equals(scope)) {
+            Optional<ParameterGroupResponse> current = parameterGroupService.findGlobalByCode(groupCode);
+            if (current.isEmpty()) {
+                return new FlowParameterBindingItemResponse(
+                        null, ParameterGroupService.SCOPE_GLOBAL, null,
+                        snapshotSourceGroupName != null ? snapshotSourceGroupName : "系统公共",
+                        groupCode, null, boundVersion, null, "MISSING", definitions);
+            }
+            ParameterGroupResponse group = current.get();
+            String status = resolveStatus(group, boundVersion);
+            return new FlowParameterBindingItemResponse(
+                    group.id(), ParameterGroupService.SCOPE_GLOBAL, null, "系统公共",
+                    groupCode, group.name(), boundVersion, group.version(), status, definitions);
+        }
+
+        Long sourceGroupId = rawSourceGroupId != null ? rawSourceGroupId : viewerGroupId;
+        if (Objects.equals(sourceGroupId, viewerGroupId)) {
+            Optional<ParameterGroupResponse> current = parameterGroupService.findByCode(viewerGroupId, groupCode);
+            if (current.isEmpty()) {
+                return new FlowParameterBindingItemResponse(
+                        null, ParameterGroupService.SCOPE_GROUP, viewerGroupId, snapshotSourceGroupName,
+                        groupCode, null, boundVersion, null, "MISSING", definitions);
+            }
+            ParameterGroupResponse group = current.get();
+            String status = resolveStatus(group, boundVersion);
+            return new FlowParameterBindingItemResponse(
+                    group.id(), ParameterGroupService.SCOPE_GROUP, group.sourceGroupId(), group.sourceGroupName(),
+                    groupCode, group.name(), boundVersion, group.version(), status, definitions);
+        }
+
+        Optional<WbParameterGroup> entityOpt = parameterGroupService.findEntityByScopeAndCode(
+                ParameterGroupService.SCOPE_GROUP, sourceGroupId, groupCode);
+        if (entityOpt.isEmpty()) {
+            return new FlowParameterBindingItemResponse(
+                    null, ParameterGroupService.SCOPE_GROUP, sourceGroupId, snapshotSourceGroupName,
+                    groupCode, null, boundVersion, null, "MISSING", definitions);
+        }
+        WbParameterGroup entity = entityOpt.get();
+        if (!parameterGroupService.isAccessibleByGroup(viewerGroupId, entity)) {
+            return new FlowParameterBindingItemResponse(
+                    null, ParameterGroupService.SCOPE_GROUP, sourceGroupId, snapshotSourceGroupName,
+                    groupCode, entity.getName(), boundVersion, null, "REVOKED", definitions);
+        }
+        ParameterGroupResponse group = parameterGroupService.getAccessible(viewerGroupId, entity.getId());
+        String status = resolveStatus(group, boundVersion);
+        return new FlowParameterBindingItemResponse(
+                group.id(), ParameterGroupService.SCOPE_GROUP, group.sourceGroupId(), group.sourceGroupName(),
+                groupCode, group.name(), boundVersion, group.version(), status, definitions);
+    }
+
+    private String resolveStatus(ParameterGroupResponse group, int boundVersion) {
+        if ("ARCHIVED".equals(group.status())) {
+            return "ARCHIVED";
+        }
+        return group.version().equals(boundVersion) ? "CURRENT" : "OUTDATED";
     }
 
     private FlowParameterDefinitionSnapshot toSnapshotDefinition(ParameterDefinitionResponse definition) {
@@ -280,6 +315,9 @@ public class FlowParameterBindingAssembler {
                 definition.key(),
                 definition.valueSource(),
                 definition.constantValue(),
+                definition.envValues() == null || definition.envValues().isEmpty()
+                        ? null
+                        : definition.envValues(),
                 definition.format(),
                 definition.offsetDays(),
                 definition.description(),

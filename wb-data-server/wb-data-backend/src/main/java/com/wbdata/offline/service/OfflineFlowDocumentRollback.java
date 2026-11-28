@@ -196,7 +196,7 @@ final class OfflineFlowDocumentRollback {
             ParameterSnapshotUpdate normalized = parameterBindingAssembler.normalizeParameterSnapshotForSave(
                     new ParameterSnapshotUpdate(true, targetParam), targetParam, effectiveTimezone);
             snapshotToRegister = normalized.snapshot();
-            if (targetParam.schemaVersion() == 2 && snapshotToRegister.equals(targetParam)) {
+            if (targetParam.schemaVersion() >= 2 && snapshotToRegister.equals(targetParam)) {
                 Files.createDirectories(paramFile.getParent());
                 Files.writeString(paramFile, targetParamFile.get().content(), StandardCharsets.UTF_8);
             } else {
@@ -207,7 +207,7 @@ final class OfflineFlowDocumentRollback {
             Files.writeString(paramFile, targetParamFile.get().content(), StandardCharsets.UTF_8);
         }
 
-        if (snapshotToRegister.schemaVersion() == 2
+        if (snapshotToRegister.schemaVersion() >= 2
                 && snapshotToRegister.runtimeTimezone() != null
                 && !snapshotToRegister.runtimeTimezone().isBlank()) {
             String snapshotId = executionParameterSnapshotRegistry.register(groupId, snapshotToRegister);

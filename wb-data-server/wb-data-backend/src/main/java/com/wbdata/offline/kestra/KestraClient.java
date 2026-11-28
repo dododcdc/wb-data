@@ -10,6 +10,9 @@ public interface KestraClient {
 
     void upsertNamespaceFile(String namespace, String path, String content);
 
+    default void putNamespaceKv(String namespace, String key, String value) {
+    }
+
     default KestraExecutionSnapshot createExecution(String namespace, String flowId) {
         return createExecution(namespace, flowId, java.util.Map.of());
     }

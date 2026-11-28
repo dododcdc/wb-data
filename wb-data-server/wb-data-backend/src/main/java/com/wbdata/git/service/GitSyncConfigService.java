@@ -1,6 +1,8 @@
 package com.wbdata.git.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.wbdata.environment.entity.WbRuntimeEnvironment;
+import com.wbdata.environment.service.RuntimeEnvironmentService;
 import com.wbdata.git.dto.AddAllGitSyncConfigsResponse;
 import com.wbdata.git.dto.GitSyncConfigListResponse;
 import com.wbdata.git.dto.GitSyncConfigResponse;
@@ -10,29 +12,36 @@ import com.wbdata.git.entity.WbGitSyncConfig;
 import com.wbdata.git.mapper.WbGitSyncConfigMapper;
 import com.wbdata.offline.config.OfflineKestraProperties;
 import com.wbdata.offline.config.OfflineTransferProperties;
-import com.wbdata.offline.repo.service.GitCommandService;
-import com.wbdata.offline.repo.service.GitRepoPushedEvent;
 import com.wbdata.offline.kestra.KestraClient;
 import com.wbdata.offline.kestra.KestraExecutionSnapshot;
+import com.wbdata.offline.repo.service.GitCommandService;
+import com.wbdata.offline.repo.service.GitRepoPushedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class GitSyncConfigService {
     private static final String SYSTEM_NAMESPACE = GitSyncFlowSourceBuilder.SYSTEM_NAMESPACE;
+    private static final String MAIN_BRANCH = "main";
+    private static final String KV_ENV_KEY = "wbdata_env";
 
     private final WbGitSyncConfigMapper syncConfigMapper;
     private final OfflinePublishRecordService publishRecordService;
@@ -42,46 +51,69 @@ public class GitSyncConfigService {
     private final OfflineKestraProperties kestraProperties;
     private final GitSyncProperties syncProperties;
     private final OfflineTransferProperties transferProperties;
+    @Nullable
+    private RuntimeEnvironmentService runtimeEnvironmentService;
+
+    @Autowired(required = false)
+    public void setRuntimeEnvironmentService(@Nullable RuntimeEnvironmentService runtimeEnvironmentService) {
+        this.runtimeEnvironmentService = runtimeEnvironmentService;
+    }
 
     public GitSyncConfigListResponse list(Long groupId) {
         List<WbGitSyncConfig> configs = syncConfigMapper.selectList(groupQuery(groupId));
+        Map<String, String> envNames = resolveEnvNames();
         return new GitSyncConfigListResponse(
-                configs.stream().map(this::toResponse).toList(),
+                configs.stream().map(cfg -> toResponse(cfg, envNames)).toList(),
                 knownBranches(groupId).stream().toList(),
                 syncProperties.getSyncCron()
         );
     }
 
     public List<GitSyncConfigResponse> listEnabledSyncConfigs(Long groupId) {
+        Map<String, String> envNames = resolveEnvNames();
         return syncConfigMapper.selectList(new LambdaQueryWrapper<WbGitSyncConfig>()
                         .eq(WbGitSyncConfig::getGroupId, groupId)
                         .eq(WbGitSyncConfig::getEnabled, true)
                         .orderByAsc(WbGitSyncConfig::getBranch))
                 .stream()
-                .map(this::toResponse)
+                .map(cfg -> toResponse(cfg, envNames))
                 .toList();
     }
 
     public GitSyncConfigResponse create(Long groupId, String branch) {
+        return create(groupId, branch, null, false);
+    }
+
+    @Transactional
+    public GitSyncConfigResponse create(Long groupId, String branch, @Nullable String requestedEnvCode, boolean replaceExisting) {
         WbGitConfig gitConfig = gitConfigService.requireDecryptedConfig(groupId);
         String normalizedBranch = normalizeBranch(branch);
         ensureKnownBranch(groupId, normalizedBranch);
+        String resolvedEnvCode = resolveBranchEnvCode(normalizedBranch, requestedEnvCode);
 
         WbGitSyncConfig existing = syncConfigMapper.selectOne(groupBranchQuery(groupId, normalizedBranch));
         if (existing != null) {
+            ensureEnvExclusivity(groupId, existing.getId(), resolvedEnvCode, replaceExisting);
             existing.setGitConfigId(gitConfig.getId());
+            existing.setEnvCode(resolvedEnvCode);
             upsertSyncFlow(existing);
+            if (Boolean.TRUE.equals(existing.getEnabled())) {
+                syncNamespaceEnvKv(groupId, normalizedBranch, resolvedEnvCode);
+            }
             syncConfigMapper.updateById(existing);
             return toResponse(existing);
         }
 
         ensureNoIdentifierCollision(groupId, normalizedBranch, syncConfigMapper.selectList(groupQuery(groupId)));
+        ensureEnvExclusivity(groupId, null, resolvedEnvCode, replaceExisting);
         WbGitSyncConfig config = new WbGitSyncConfig();
         config.setGroupId(groupId);
         config.setGitConfigId(gitConfig.getId());
         config.setBranch(normalizedBranch);
+        config.setEnvCode(resolvedEnvCode);
         config.setEnabled(true);
         upsertSyncFlow(config);
+        syncNamespaceEnvKv(groupId, normalizedBranch, resolvedEnvCode);
         syncConfigMapper.insert(config);
         return toResponse(config);
     }
@@ -91,12 +123,17 @@ public class GitSyncConfigService {
         Set<String> branches = knownBranches(groupId);
         List<WbGitSyncConfig> currentConfigs = syncConfigMapper.selectList(groupQuery(groupId));
         Map<String, WbGitSyncConfig> existingByBranch = currentConfigs.stream()
-                .collect(java.util.stream.Collectors.toMap(
+                .collect(Collectors.toMap(
                         WbGitSyncConfig::getBranch,
                         Function.identity(),
                         (left, right) -> left,
-                        java.util.LinkedHashMap::new
+                        LinkedHashMap::new
                 ));
+
+        String defaultDebugEnv = defaultDebugEnvCode();
+        boolean hasActiveDefaultDebug = currentConfigs.stream()
+                .anyMatch(cfg -> Boolean.TRUE.equals(cfg.getEnabled())
+                        && defaultDebugEnv.equals(effectiveEnvCode(cfg)));
 
         int created = 0;
         int existing = 0;
@@ -106,35 +143,90 @@ public class GitSyncConfigService {
             if (config != null) {
                 existing++;
                 config.setGitConfigId(gitConfig.getId());
+                if (config.getEnvCode() == null || config.getEnvCode().isBlank()) {
+                    config.setEnvCode(MAIN_BRANCH.equals(branch) ? RuntimeEnvironmentService.PROD_CODE : defaultDebugEnv);
+                }
                 upsertSyncFlow(config);
+                if (Boolean.TRUE.equals(config.getEnabled())) {
+                    syncNamespaceEnvKv(groupId, branch, effectiveEnvCode(config));
+                }
                 syncConfigMapper.updateById(config);
                 continue;
             }
             ensureNoIdentifierCollision(groupId, branch, accumulatedConfigs);
+            boolean shouldEnable;
+            String envCode;
+            if (MAIN_BRANCH.equals(branch)) {
+                envCode = RuntimeEnvironmentService.PROD_CODE;
+                shouldEnable = true;
+            } else {
+                envCode = defaultDebugEnv;
+                shouldEnable = RuntimeEnvironmentService.DEFAULT_DEV_CODE.equals(branch) && !hasActiveDefaultDebug;
+                if (shouldEnable) {
+                    hasActiveDefaultDebug = true;
+                }
+            }
             config = new WbGitSyncConfig();
             config.setGroupId(groupId);
             config.setGitConfigId(gitConfig.getId());
             config.setBranch(branch);
-            config.setEnabled(true);
+            config.setEnvCode(envCode);
+            config.setEnabled(shouldEnable);
             upsertSyncFlow(config);
+            if (shouldEnable) {
+                syncNamespaceEnvKv(groupId, branch, envCode);
+            }
             syncConfigMapper.insert(config);
             accumulatedConfigs.add(config);
             created++;
         }
 
         List<WbGitSyncConfig> configs = syncConfigMapper.selectList(groupQuery(groupId));
+        Map<String, String> envNames = resolveEnvNames();
         return new AddAllGitSyncConfigsResponse(
                 created,
                 existing,
-                configs.stream().map(this::toResponse).toList()
+                configs.stream().map(cfg -> toResponse(cfg, envNames)).toList()
         );
     }
 
     public GitSyncConfigResponse setEnabled(Long groupId, Long id, boolean enabled) {
+        return setEnabled(groupId, id, enabled, false);
+    }
+
+    @Transactional
+    public GitSyncConfigResponse setEnabled(Long groupId, Long id, boolean enabled, boolean replaceExisting) {
         WbGitSyncConfig config = requireConfig(groupId, id);
-        config.setEnabled(enabled);
         gitConfigService.requireDecryptedConfig(groupId);
+        String envCode = effectiveEnvCode(config);
+        if (enabled) {
+            ensureEnvExclusivity(groupId, id, envCode, replaceExisting);
+        }
+        config.setEnabled(enabled);
+        config.setEnvCode(envCode);
         upsertSyncFlow(config);
+        if (enabled) {
+            syncNamespaceEnvKv(groupId, config.getBranch(), envCode);
+        } else {
+            cleanupNamespaceFlows(groupId, config.getBranch());
+        }
+        syncConfigMapper.updateById(config);
+        return toResponse(config);
+    }
+
+    @Transactional
+    public GitSyncConfigResponse updateEnv(Long groupId, Long id, String requestedEnvCode, boolean replaceExisting) {
+        WbGitSyncConfig config = requireConfig(groupId, id);
+        gitConfigService.requireDecryptedConfig(groupId);
+        String nextEnvCode = resolveBranchEnvCode(config.getBranch(), requestedEnvCode);
+        if (Boolean.TRUE.equals(config.getEnabled())) {
+            ensureEnvExclusivity(groupId, id, nextEnvCode, replaceExisting);
+        }
+        config.setEnvCode(nextEnvCode);
+        upsertSyncFlow(config);
+        if (Boolean.TRUE.equals(config.getEnabled())) {
+            syncNamespaceEnvKv(groupId, config.getBranch(), nextEnvCode);
+        }
         syncConfigMapper.updateById(config);
         return toResponse(config);
     }
@@ -142,6 +234,7 @@ public class GitSyncConfigService {
     public void delete(Long groupId, Long id) {
         WbGitSyncConfig config = requireConfig(groupId, id);
         kestraClient.deleteFlow(SYSTEM_NAMESPACE, GitSyncFlowSourceBuilder.buildSyncFlowId(groupId, config.getBranch()));
+        cleanupNamespaceFlows(groupId, config.getBranch());
         syncConfigMapper.deleteById(id);
     }
 
@@ -199,6 +292,88 @@ public class GitSyncConfigService {
         triggerBranchAfterPush(event.publishRecordId(), event.groupId(), event.branch());
     }
 
+    private String resolveBranchEnvCode(String branch, @Nullable String requestedEnvCode) {
+        if (MAIN_BRANCH.equals(branch)) {
+            if (requestedEnvCode != null && !requestedEnvCode.isBlank()
+                    && !RuntimeEnvironmentService.PROD_CODE.equals(requestedEnvCode.trim())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "main 分支必须绑定生产环境 (prod)");
+            }
+            return RuntimeEnvironmentService.PROD_CODE;
+        }
+        String candidate = requestedEnvCode == null || requestedEnvCode.isBlank()
+                ? defaultDebugEnvCode()
+                : requestedEnvCode.trim();
+        if (runtimeEnvironmentService != null) {
+            WbRuntimeEnvironment env = runtimeEnvironmentService.requireActive(candidate);
+            if (Boolean.TRUE.equals(env.getIsProd())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅 main 分支可绑定生产环境");
+            }
+            return env.getCode();
+        }
+        if (RuntimeEnvironmentService.PROD_CODE.equals(candidate)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅 main 分支可绑定生产环境");
+        }
+        return candidate;
+    }
+
+    private void ensureEnvExclusivity(Long groupId, @Nullable Long selfId, String envCode, boolean replaceExisting) {
+        List<WbGitSyncConfig> activeOnEnv = syncConfigMapper.selectList(new LambdaQueryWrapper<WbGitSyncConfig>()
+                .eq(WbGitSyncConfig::getGroupId, groupId)
+                .eq(WbGitSyncConfig::getEnvCode, envCode)
+                .eq(WbGitSyncConfig::getEnabled, true));
+        if (activeOnEnv == null || activeOnEnv.isEmpty()) {
+            return;
+        }
+        List<WbGitSyncConfig> conflicts = activeOnEnv.stream()
+                .filter(item -> selfId == null || !selfId.equals(item.getId()))
+                .toList();
+        if (conflicts.isEmpty()) {
+            return;
+        }
+        if (!replaceExisting) {
+            String conflictBranches = conflicts.stream().map(WbGitSyncConfig::getBranch).collect(Collectors.joining("、"));
+            String envLabel = resolveEnvName(envCode);
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "环境「" + envLabel + "」当前已有启用中的同步分支：" + conflictBranches + "。请先停用原分支或确认切换"
+            );
+        }
+        for (WbGitSyncConfig conflict : conflicts) {
+            conflict.setEnabled(false);
+            upsertSyncFlow(conflict);
+            cleanupNamespaceFlows(groupId, conflict.getBranch());
+            syncConfigMapper.updateById(conflict);
+        }
+    }
+
+    private void syncNamespaceEnvKv(Long groupId, String branch, String envCode) {
+        String namespace = GitSyncFlowSourceBuilder.buildKestraNamespace(groupId, branch);
+        kestraClient.putNamespaceKv(namespace, KV_ENV_KEY, envCode);
+    }
+
+    private void cleanupNamespaceFlows(Long groupId, String branch) {
+        String namespace = GitSyncFlowSourceBuilder.buildKestraNamespace(groupId, branch);
+        try {
+            Map<String, String> flows = kestraClient.exportNamespaceFlowSources(namespace);
+            if (flows == null || flows.isEmpty()) {
+                return;
+            }
+            for (String flowId : flows.keySet()) {
+                if (flowId != null && !flowId.isBlank()) {
+                    kestraClient.deleteFlow(namespace, flowId);
+                }
+            }
+        } catch (ResponseStatusException ex) {
+            if (ex.getStatusCode().value() != HttpStatus.NOT_FOUND.value()) {
+                log.warn("清理已停用同步分支的 Kestra Flow 失败: groupId={}, branch={}, namespace={}, reason={}",
+                        groupId, branch, namespace, ex.getMessage());
+            }
+        } catch (RuntimeException ex) {
+            log.warn("清理已停用同步分支的 Kestra Flow 失败: groupId={}, branch={}, namespace={}, reason={}",
+                    groupId, branch, namespace, ex.getMessage());
+        }
+    }
+
     private void upsertSyncFlow(WbGitSyncConfig config) {
         kestraClient.upsertFlow(GitSyncFlowSourceBuilder.buildSyncFlowSource(
                 config,
@@ -219,7 +394,7 @@ public class GitSyncConfigService {
     private Set<String> knownBranches(Long groupId) {
         return gitCommandService.listRemoteBranchNames(groupId).stream()
                 .filter(name -> name != null && !name.isBlank())
-                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     private void ensureKnownBranch(Long groupId, String branch) {
@@ -250,10 +425,19 @@ public class GitSyncConfigService {
     }
 
     private GitSyncConfigResponse toResponse(WbGitSyncConfig config) {
+        return toResponse(config, resolveEnvNames());
+    }
+
+    private GitSyncConfigResponse toResponse(WbGitSyncConfig config, Map<String, String> envNames) {
+        String envCode = effectiveEnvCode(config);
+        String envName = envNames.getOrDefault(envCode,
+                RuntimeEnvironmentService.PROD_CODE.equals(envCode) ? "生产环境" : envCode);
         return new GitSyncConfigResponse(
                 config.getId(),
                 config.getGroupId(),
                 config.getBranch(),
+                envCode,
+                envName,
                 GitSyncFlowSourceBuilder.buildKestraNamespace(config.getGroupId(), config.getBranch()),
                 GitSyncFlowSourceBuilder.buildSyncFlowId(config.getGroupId(), config.getBranch()),
                 Boolean.TRUE.equals(config.getEnabled()),
@@ -264,6 +448,39 @@ public class GitSyncConfigService {
                 config.getLastDeployedAt(),
                 config.getDeploymentEvidence()
         );
+    }
+
+    private String effectiveEnvCode(WbGitSyncConfig config) {
+        if (config.getEnvCode() != null && !config.getEnvCode().isBlank()) {
+            return config.getEnvCode().trim();
+        }
+        return MAIN_BRANCH.equals(config.getBranch())
+                ? RuntimeEnvironmentService.PROD_CODE
+                : RuntimeEnvironmentService.DEFAULT_DEV_CODE;
+    }
+
+    private String defaultDebugEnvCode() {
+        if (runtimeEnvironmentService != null) {
+            return runtimeEnvironmentService.getDefaultDebugCode();
+        }
+        return RuntimeEnvironmentService.DEFAULT_DEV_CODE;
+    }
+
+    private Map<String, String> resolveEnvNames() {
+        if (runtimeEnvironmentService == null) {
+            return Map.of("prod", "生产环境", "dev", "测试环境");
+        }
+        return runtimeEnvironmentService.list(null).stream()
+                .collect(Collectors.toMap(
+                        env -> env.code(),
+                        env -> env.name(),
+                        (left, right) -> left,
+                        LinkedHashMap::new
+                ));
+    }
+
+    private String resolveEnvName(String envCode) {
+        return resolveEnvNames().getOrDefault(envCode, envCode);
     }
 
     private LambdaQueryWrapper<WbGitSyncConfig> groupQuery(Long groupId) {
@@ -284,5 +501,4 @@ public class GitSyncConfigService {
         }
         return branch.trim();
     }
-
 }

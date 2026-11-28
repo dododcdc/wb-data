@@ -553,4 +553,21 @@ class KestraHttpClientTest {
         assertThat(requestCaptor.getAllValues().get(0).uri().toString())
                 .isEqualTo("http://localhost:8090/api/v1/main/namespaces/g4-main/files?path=%2Fscripts%2Fdemo%2Fnode_1.sql");
     }
+
+    @Test
+    void putNamespaceKvWritesJsonStringValue() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        ArgumentCaptor<HttpRequest> requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        when(httpClient.send(requestCaptor.capture(), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(200, ""));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        client.putNamespaceKv("g4-dev", "wbdata_env", "dev");
+
+        HttpRequest request = requestCaptor.getValue();
+        assertThat(request.method()).isEqualTo("PUT");
+        assertThat(request.uri()).isEqualTo(URI.create("http://localhost:8090/api/v1/main/namespaces/g4-dev/kv/wbdata_env"));
+        assertThat(request.headers().firstValue("Content-Type")).contains("application/json");
+        assertThat(new String(readBody(request), java.nio.charset.StandardCharsets.UTF_8)).isEqualTo("\"dev\"");
+    }
 }

@@ -143,6 +143,21 @@ final class OfflineFlowYamlSupport {
                 sourceRevision, mode, selectedTaskIds, parameterOverrideKeys);
     }
 
+    String buildDebugFlow(String source,
+                          String debugNamespace,
+                          String flowPath,
+                          Long groupId,
+                          Long requestedBy,
+                          String branch,
+                          String sourceRevision,
+                          String mode,
+                          List<String> selectedTaskIds,
+                          Set<String> parameterOverrideKeys,
+                          String envCode) {
+        return debugYaml.buildDebugFlow(source, debugNamespace, flowPath, groupId, requestedBy, branch,
+                sourceRevision, mode, selectedTaskIds, parameterOverrideKeys, envCode);
+    }
+
     String applyParameterSnapshotId(String source, String snapshotId) {
         Map<String, Object> root = yaml.loadRoot(source);
         Map<String, Object> labels = new LinkedHashMap<>();

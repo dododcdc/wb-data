@@ -16,6 +16,7 @@ public class WbParameterDefinition {
     private String parameterKey;
     private String valueSource;
     private String constantValue;
+    private String envValues;
     private String timeBasis;
     private String valueFormat;
     private Integer offsetDays;

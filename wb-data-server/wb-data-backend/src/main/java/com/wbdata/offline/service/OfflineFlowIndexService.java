@@ -79,10 +79,26 @@ public class OfflineFlowIndexService {
     private volatile boolean startupReconciled = false;
     @Nullable
     private GitWorktreeManager gitWorktreeManager;
+    @Nullable
+    private com.wbdata.offline.mapper.WbOfflineFlowParameterRefMapper parameterRefMapper;
+    private com.fasterxml.jackson.databind.ObjectMapper objectMapper = new com.fasterxml.jackson.databind.ObjectMapper();
 
     @Autowired(required = false)
     public void setGitWorktreeManager(@Nullable GitWorktreeManager gitWorktreeManager) {
         this.gitWorktreeManager = gitWorktreeManager;
+    }
+
+    @Autowired(required = false)
+    public void setParameterRefMapper(
+            @Nullable com.wbdata.offline.mapper.WbOfflineFlowParameterRefMapper parameterRefMapper) {
+        this.parameterRefMapper = parameterRefMapper;
+    }
+
+    @Autowired(required = false)
+    public void setObjectMapper(@Nullable com.fasterxml.jackson.databind.ObjectMapper objectMapper) {
+        if (objectMapper != null) {
+            this.objectMapper = objectMapper;
+        }
     }
 
     public OfflineFlowIndexService(OfflineProperties offlineProperties,
@@ -281,6 +297,9 @@ public class OfflineFlowIndexService {
                     existing.setFileSize(stat.size());
                     existing.setUpdatedAt(LocalDateTime.now());
                     indexMapper.updateById(existing);
+                    if (parameterRefMapper != null && existing.getId() != null) {
+                        parameterRefMapper.updateFlowPathAndBranch(existing.getId(), newNormalized, branch);
+                    }
                     return;
                 }
                 if (diskContent != null) {
@@ -357,6 +376,9 @@ public class OfflineFlowIndexService {
                     row.setFileSize(stat.size());
                     row.setUpdatedAt(LocalDateTime.now());
                     indexMapper.updateById(row);
+                    if (parameterRefMapper != null && row.getId() != null) {
+                        parameterRefMapper.updateFlowPathAndBranch(row.getId(), nextPath, branch);
+                    }
                 }
             });
         } catch (RuntimeException ex) {
@@ -876,6 +898,71 @@ public class OfflineFlowIndexService {
                 dependencyMapper.insert(edge);
             }
         }
+        syncParameterRefs(groupId, branch, normalizedPath, entity.getId());
+    }
+
+    private void syncParameterRefs(Long groupId, String branch, String normalizedFlowPath, Long flowIndexId) {
+        if (parameterRefMapper == null || flowIndexId == null) {
+            return;
+        }
+        parameterRefMapper.deleteByFlowIndexId(flowIndexId);
+        Path repoPath = resolveEffectiveRepoPath(groupId);
+        Path flowFile = repoPath.resolve(normalizedFlowPath).normalize();
+        Path parent = flowFile.getParent();
+        if (parent == null || !parent.startsWith(repoPath)) {
+            return;
+        }
+        Path paramFile = parent.resolve(".parameters.json");
+        if (!Files.isRegularFile(paramFile)) {
+            return;
+        }
+        try {
+            String json = Files.readString(paramFile, StandardCharsets.UTF_8);
+            com.wbdata.offline.parameter.dto.FlowParameterSnapshot snapshot =
+                    com.wbdata.offline.parameter.service.FlowParameterSnapshotCodec.read(objectMapper, json);
+            if (snapshot.groups() != null && !snapshot.groups().isEmpty()) {
+                for (var bound : snapshot.groups()) {
+                    if (bound == null || bound.groupCode() == null || bound.groupCode().isBlank()) {
+                        continue;
+                    }
+                    String scope = bound.scope() == null || bound.scope().isBlank() ? "GROUP" : bound.scope();
+                    Long sourceGroupId = "GLOBAL".equals(scope)
+                            ? null
+                            : (bound.sourceGroupId() != null ? bound.sourceGroupId() : groupId);
+                    insertParameterRef(flowIndexId, groupId, normalizedFlowPath, branch,
+                            scope, sourceGroupId, bound.groupCode(), bound.groupVersion());
+                }
+            } else if (snapshot.groupCode() != null && !snapshot.groupCode().isBlank()) {
+                insertParameterRef(flowIndexId, groupId, normalizedFlowPath, branch,
+                        "GROUP", groupId, snapshot.groupCode(), snapshot.groupVersion());
+            }
+        } catch (IOException | RuntimeException ex) {
+            log.warn("解析任务参数快照失败，跳过引用索引写入: groupId={}, path={}", groupId, normalizedFlowPath, ex);
+        }
+    }
+
+    private void insertParameterRef(Long flowIndexId,
+                                    Long flowGroupId,
+                                    String flowPath,
+                                    String branch,
+                                    String scope,
+                                    @Nullable Long sourceGroupId,
+                                    String code,
+                                    int boundVersion) {
+        var ref = new com.wbdata.offline.entity.WbOfflineFlowParameterRef();
+        ref.setFlowIndexId(flowIndexId);
+        ref.setFlowGroupId(flowGroupId);
+        ref.setFlowPath(flowPath);
+        ref.setBranch(branch);
+        ref.setParamScope(scope);
+        ref.setSourceGroupId(sourceGroupId);
+        ref.setParamGroupCode(code);
+        ref.setBoundVersion(boundVersion);
+        parameterRefMapper.insert(ref);
+    }
+
+    private Path resolveEffectiveRepoPath(Long groupId) {
+        return offlineProperties.resolveRepoPath(groupId);
     }
 
     private ParsedFlowProjection parseForProjection(@Nullable String yamlContent) {

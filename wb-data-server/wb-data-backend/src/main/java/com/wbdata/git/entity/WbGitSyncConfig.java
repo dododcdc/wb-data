@@ -20,6 +20,8 @@ public class WbGitSyncConfig {
 
     private String branch;
 
+    private String envCode;
+
     private Boolean enabled;
 
     private LocalDateTime lastSyncAt;

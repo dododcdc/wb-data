@@ -284,6 +284,54 @@ class GitSyncConfigServiceTest {
         verify(kestraClient, never()).upsertFlow(any(String.class));
     }
 
+    @Test
+    void createAndUpdateEnv_enforceMainProdRuleAndSameEnvExclusivityWithReplacementCleanup() {
+        WbGitSyncConfigMapper mapper = Mockito.mock(WbGitSyncConfigMapper.class);
+        GitConfigService gitConfigService = Mockito.mock(GitConfigService.class);
+        GitCommandService gitCommandService = Mockito.mock(GitCommandService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        GitSyncConfigService service = service(mapper, gitConfigService, gitCommandService, kestraClient);
+
+        when(gitConfigService.requireDecryptedConfig(4L)).thenReturn(gitConfig(99L));
+        when(gitCommandService.listRemoteBranchNames(4L)).thenReturn(List.of("main", "xxx1", "xxx2"));
+
+        // Non-main branch cannot bind prod
+        assertThatThrownBy(() -> service.create(4L, "xxx1", "prod", false))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("仅 main 分支可绑定生产环境");
+
+        // Conflict when xxx1 is already active on dev
+        WbGitSyncConfig xxx1 = existing("xxx1");
+        xxx1.setId(10L);
+        xxx1.setEnvCode("dev");
+        when(mapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(xxx1));
+        when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+
+        assertThatThrownBy(() -> service.create(4L, "xxx2", "dev", false))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("xxx1");
+
+        // replaceExisting=true disables xxx1, cleans up its namespace flows, and enables xxx2
+        String xxx1Ns = GitSyncFlowSourceBuilder.buildKestraNamespace(4L, "xxx1");
+        String xxx2Ns = GitSyncFlowSourceBuilder.buildKestraNamespace(4L, "xxx2");
+        when(kestraClient.exportNamespaceFlowSources(xxx1Ns)).thenReturn(Map.of("daily_flow", "id: daily_flow"));
+        doAnswer(inv -> {
+            WbGitSyncConfig entity = inv.getArgument(0);
+            entity.setId(11L);
+            return 1;
+        }).when(mapper).insert(any(WbGitSyncConfig.class));
+
+        GitSyncConfigResponse created = service.create(4L, "xxx2", "dev", true);
+
+        assertThat(created.branch()).isEqualTo("xxx2");
+        assertThat(created.envCode()).isEqualTo("dev");
+        assertThat(xxx1.getEnabled()).isFalse();
+        verify(kestraClient).deleteFlow(xxx1Ns, "daily_flow");
+        verify(kestraClient).putNamespaceKv(xxx2Ns, "wbdata_env", "dev");
+        verify(mapper).updateById(xxx1);
+        verify(mapper).insert(any(WbGitSyncConfig.class));
+    }
+
     private GitSyncConfigService service() {
         return service(
                 Mockito.mock(WbGitSyncConfigMapper.class),

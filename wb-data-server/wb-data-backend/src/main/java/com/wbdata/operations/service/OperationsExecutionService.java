@@ -81,6 +81,7 @@ public class OperationsExecutionService {
     private static final String NO_PARAMETER_OVERRIDES_LABEL_VALUE = "__none__";
     private static final Set<String> SYSTEM_INPUT_KEYS = Set.of(
             ExecutionTimeContext.PLANNED_TIME_INPUT,
+            "wbdata_env",
             "wbdata_bypass_gate",
             OfflineFlowInspector.RERUN_TASKS_INPUT
     );
@@ -937,9 +938,39 @@ public class OperationsExecutionService {
                 snapshot,
                 execution.inputs(),
                 new ExecutionTimeContext(readPlannedTime(execution), execution.startDate()),
-                splitLabelValues(labels(execution).get(PARAMETER_OVERRIDE_KEYS_LABEL))
+                splitLabelValues(labels(execution).get(PARAMETER_OVERRIDE_KEYS_LABEL)),
+                resolveExecutionEnvCode(groupId, execution)
         );
         return new ParameterDetail(resolution.status(), resolution.parameters());
+    }
+
+    private String resolveExecutionEnvCode(Long groupId, KestraExecutionSnapshot execution) {
+        if (execution.inputs() != null) {
+            String fromInput = execution.inputs().get("wbdata_env");
+            if (fromInput != null && !fromInput.isBlank()) {
+                return fromInput.trim();
+            }
+        }
+        String fromLabel = labels(execution).get("wbdataEnv");
+        if (fromLabel != null && !fromLabel.isBlank()) {
+            return fromLabel.trim();
+        }
+        if (execution.namespace() != null && gitSyncConfigService != null && groupId != null) {
+            try {
+                List<GitSyncConfigResponse> configs = gitSyncConfigService.list(groupId).configs();
+                if (configs != null) {
+                    for (GitSyncConfigResponse cfg : configs) {
+                        if (execution.namespace().equals(cfg.namespace())
+                                && cfg.envCode() != null && !cfg.envCode().isBlank()) {
+                            return cfg.envCode();
+                        }
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // fallback to prod if sync config lookup fails
+            }
+        }
+        return "prod";
     }
 
     private boolean hasNonSystemInputs(Map<String, String> inputs) {

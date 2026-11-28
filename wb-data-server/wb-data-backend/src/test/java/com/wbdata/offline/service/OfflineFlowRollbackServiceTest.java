@@ -196,7 +196,7 @@ class OfflineFlowRollbackServiceTest {
                 50L, "biz_date", "业务日期", "", 1, 1, "PUBLISHED",
                 1L, 1L, LocalDateTime.now(), LocalDateTime.now(),
                 List.of(new ParameterDefinitionResponse(1L, "dt", "CONSTANT", "20261101", null, null, 0, "", 0)));
-        when(f.parameterGroupService.get(GROUP_ID, 50L)).thenReturn(groupV1);
+        when(f.parameterGroupService.getAccessible(GROUP_ID, 50L)).thenReturn(groupV1);
         when(f.parameterGroupService.findByCode(GROUP_ID, "biz_date")).thenReturn(Optional.of(groupV1));
 
         f.save(GROUP_ID, "example", List.of(

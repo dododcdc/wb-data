@@ -24,10 +24,10 @@ public class ExecutionParameterSnapshotRegistry {
     private final ObjectMapper objectMapper;
 
     public String register(Long groupId, FlowParameterSnapshot snapshot) {
-        if (snapshot.schemaVersion() != 2
+        if ((snapshot.schemaVersion() != 2 && snapshot.schemaVersion() != 3)
                 || snapshot.runtimeTimezone() == null
                 || snapshot.runtimeTimezone().isBlank()) {
-            throw new IllegalArgumentException("执行参数快照必须包含任务运行时区并使用 schemaVersion 2");
+            throw new IllegalArgumentException("执行参数快照必须包含任务运行时区并使用 schemaVersion 2 或 3");
         }
         try {
             ZoneId.of(snapshot.runtimeTimezone());

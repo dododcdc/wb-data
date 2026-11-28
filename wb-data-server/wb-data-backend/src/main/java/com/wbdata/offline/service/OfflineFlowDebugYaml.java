@@ -47,6 +47,21 @@ final class OfflineFlowDebugYaml {
                           String mode,
                           List<String> selectedTaskIds,
                           Set<String> parameterOverrideKeys) {
+        return buildDebugFlow(source, debugNamespace, flowPath, groupId, requestedBy, branch,
+                sourceRevision, mode, selectedTaskIds, parameterOverrideKeys, null);
+    }
+
+    String buildDebugFlow(String source,
+                          String debugNamespace,
+                          String flowPath,
+                          Long groupId,
+                          Long requestedBy,
+                          String branch,
+                          String sourceRevision,
+                          String mode,
+                          List<String> selectedTaskIds,
+                          Set<String> parameterOverrideKeys,
+                          String envCode) {
         Map<String, Object> root = yaml.loadRoot(source);
         root.put("namespace", debugNamespace);
         root.remove("triggers");
@@ -65,6 +80,11 @@ final class OfflineFlowDebugYaml {
         labels.put("wbdataDebugNamespace", debugNamespace);
         labels.put("wbdataSourceRevision", sourceRevision);
         labels.put("wbdataSelectedTaskIds", String.join("---", new LinkedHashSet<>(selectedTaskIds)));
+        if (envCode != null && !envCode.isBlank()) {
+            labels.put("wbdataEnv", envCode.trim());
+        } else {
+            labels.remove("wbdataEnv");
+        }
         if (parameterOverrideKeys == null || parameterOverrideKeys.isEmpty()) {
             labels.remove("wbdataParameterOverrideKeys");
         } else {

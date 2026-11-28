@@ -161,6 +161,31 @@ class ExecutionParameterResolverTest {
     }
 
     @Test
+    void resolvesConstantEnvValuesWithProdFallbackAndOverridePrecedence() {
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(3, "Asia/Shanghai", "dw", 1, List.of(
+                new FlowParameterDefinitionSnapshot(
+                        "ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads"),
+                        null, 0, null, 0, null),
+                new FlowParameterDefinitionSnapshot(
+                        "region", "CONSTANT", "CN", null,
+                        null, 0, null, 1, null)
+        ));
+
+        var devRes = resolver.resolveExecution(snapshot, Map.of("wbdata_env", "dev"), null, Set.of(), "dev");
+        assertThat(devRes.parameters()).extracting(p -> p.key() + "=" + p.value() + ":" + p.source())
+                .containsExactly("ADS=dev_ads:CONSTANT", "region=CN:CONSTANT");
+
+        var uatFallbackRes = resolver.resolveExecution(snapshot, Map.of(), null, Set.of(), "uat");
+        assertThat(uatFallbackRes.parameters()).extracting(p -> p.key() + "=" + p.value())
+                .containsExactly("ADS=ads", "region=CN");
+
+        var overrideRes = resolver.resolveExecution(
+                snapshot, Map.of("ADS", "dev_zhangsan"), null, Set.of("ADS"), "dev");
+        assertThat(overrideRes.parameters()).extracting(p -> p.key() + "=" + p.value() + ":" + p.source())
+                .containsExactly("ADS=dev_zhangsan:MANUAL_OVERRIDE", "region=CN:CONSTANT");
+    }
+
+    @Test
     void reportsPendingForOnlyTheMissingClockWithoutImplicitFallback() {
         FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "UTC", "daily", 3, List.of(
                 new FlowParameterDefinitionSnapshot(

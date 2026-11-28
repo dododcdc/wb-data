@@ -1,21 +1,21 @@
 package com.wbdata.offline.parameter.service;
 
+import com.wbdata.offline.parameter.dto.ExecutionParameterValueResponse;
 import com.wbdata.offline.parameter.dto.FlowParameterDefinitionSnapshot;
 import com.wbdata.offline.parameter.dto.FlowParameterSnapshot;
-import com.wbdata.offline.parameter.dto.ExecutionParameterValueResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.List;
 import java.util.Set;
-import java.util.ArrayList;
 
 public final class ExecutionParameterResolver {
 
@@ -60,8 +60,17 @@ public final class ExecutionParameterResolver {
                                        Map<String, String> executionInputs,
                                        ExecutionTimeContext timeContext,
                                        Set<String> manualOverrideKeys) {
+        return resolveExecution(snapshot, executionInputs, timeContext, manualOverrideKeys, null);
+    }
+
+    public Resolution resolveExecution(FlowParameterSnapshot snapshot,
+                                       Map<String, String> executionInputs,
+                                       ExecutionTimeContext timeContext,
+                                       Set<String> manualOverrideKeys,
+                                       String runtimeEnvCode) {
         Map<String, String> inputs = executionInputs == null ? Map.of() : executionInputs;
         Set<String> overrideKeys = manualOverrideKeys == null ? Set.of() : manualOverrideKeys;
+        String effectiveEnvCode = resolveEffectiveEnvCode(runtimeEnvCode, inputs);
         List<ExecutionParameterValueResponse> parameters = new ArrayList<>();
         boolean pending = false;
         boolean unavailable = false;
@@ -76,7 +85,7 @@ public final class ExecutionParameterResolver {
                 unavailable = unavailable || value == null;
             } else if ("CONSTANT".equals(definition.valueSource())) {
                 source = "CONSTANT";
-                value = definition.constantValue();
+                value = resolveConstantValue(definition, effectiveEnvCode);
                 unavailable = unavailable || value == null;
             } else if (explicitValue != null) {
                 source = "EXPLICIT_INPUT";
@@ -95,6 +104,26 @@ public final class ExecutionParameterResolver {
         }
         String status = unavailable ? "UNAVAILABLE" : pending ? "PENDING" : "AVAILABLE";
         return new Resolution(status, List.copyOf(parameters));
+    }
+
+    private String resolveEffectiveEnvCode(String runtimeEnvCode, Map<String, String> inputs) {
+        if (runtimeEnvCode != null && !runtimeEnvCode.isBlank()) {
+            return runtimeEnvCode.trim();
+        }
+        String fromInput = inputs.get("wbdata_env");
+        if (fromInput != null && !fromInput.isBlank()) {
+            return fromInput.trim();
+        }
+        return "prod";
+    }
+
+    private String resolveConstantValue(FlowParameterDefinitionSnapshot definition, String envCode) {
+        if (envCode != null && !"prod".equals(envCode)
+                && definition.envValues() != null
+                && definition.envValues().containsKey(envCode)) {
+            return definition.envValues().get(envCode);
+        }
+        return definition.constantValue();
     }
 
     private Instant resolveReferenceTime(FlowParameterDefinitionSnapshot definition,

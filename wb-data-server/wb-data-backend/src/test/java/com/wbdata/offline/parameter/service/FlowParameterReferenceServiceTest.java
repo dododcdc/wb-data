@@ -88,6 +88,37 @@ class FlowParameterReferenceServiceTest {
         verify(lockManager).withLock(eq(1L), Mockito.<java.util.function.Supplier<?>>any());
     }
 
+    @Test
+    void findReferencesUsesCrossGroupIndexWithGroupBreakdownWhenAvailable() {
+        var refMapper = Mockito.mock(com.wbdata.offline.mapper.WbOfflineFlowParameterRefMapper.class);
+        var groupMapper = Mockito.mock(com.wbdata.group.mapper.WbProjectGroupMapper.class);
+
+        var row1 = new com.wbdata.offline.entity.WbOfflineFlowParameterRef();
+        row1.setFlowGroupId(1L);
+        row1.setFlowPath("_flows/a/flow.yaml");
+        var row2 = new com.wbdata.offline.entity.WbOfflineFlowParameterRef();
+        row2.setFlowGroupId(2L);
+        row2.setFlowPath("_flows/b/flow.yaml");
+
+        Mockito.when(refMapper.findByTarget("GROUP", 1L, "a_exports")).thenReturn(java.util.List.of(row1, row2));
+        var g1 = new com.wbdata.group.entity.WbProjectGroup();
+        g1.setId(1L);
+        g1.setName("项目组A");
+        var g2 = new com.wbdata.group.entity.WbProjectGroup();
+        g2.setId(2L);
+        g2.setName("项目组B");
+        Mockito.when(groupMapper.selectBatchIds(Mockito.anyCollection())).thenReturn(java.util.List.of(g1, g2));
+
+        service.setParameterRefMapper(refMapper);
+        service.setProjectGroupMapper(groupMapper);
+
+        var resp = service.findReferences("GROUP", 1L, "a_exports");
+        assertThat(resp.totalCount()).isEqualTo(2);
+        assertThat(resp.groupBreakdown()).hasSize(2);
+        assertThat(resp.groupBreakdown().get(0).groupName()).isEqualTo("项目组A");
+        assertThat(resp.groupBreakdown().get(1).groupName()).isEqualTo("项目组B");
+    }
+
     private void writeSnapshot(Path repo, String flowDir, String content) throws Exception {
         Path dir = repo.resolve(flowDir);
         Files.createDirectories(dir);

@@ -49,7 +49,7 @@ public class FlowParameterSnapshotStore {
                 || snapshot.groupVersion() < 1 || snapshot.definitions() == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "参数快照内容不完整");
         }
-        if (snapshot.schemaVersion() == 2) {
+        if (snapshot.schemaVersion() >= 2) {
             validateRuntimeTimezone(snapshot.runtimeTimezone());
         }
         return Optional.of(new SnapshotFile(
@@ -61,9 +61,9 @@ public class FlowParameterSnapshotStore {
     }
 
     public void write(Path repoPath, String flowPath, FlowParameterSnapshot snapshot) throws IOException {
-        if (snapshot.schemaVersion() != 2) {
+        if (snapshot.schemaVersion() != 2 && snapshot.schemaVersion() != 3) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "新参数快照必须使用 schemaVersion 2");
+                    "新参数快照必须使用 schemaVersion 2 或 3");
         }
         validateRuntimeTimezone(snapshot.runtimeTimezone());
         Path path = resolve(repoPath, flowPath);

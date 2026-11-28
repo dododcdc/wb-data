@@ -4,6 +4,7 @@ import com.wbdata.auth.context.RequireGroupAuth;
 import com.wbdata.auth.context.GroupAuthContext;
 import com.wbdata.auth.enums.Permission;
 import com.wbdata.git.dto.CreateGitSyncConfigRequest;
+import com.wbdata.git.dto.UpdateGitSyncConfigEnvRequest;
 import com.wbdata.git.dto.UpdateGitSyncConfigStatusRequest;
 import org.junit.jupiter.api.Test;
 
@@ -19,6 +20,7 @@ class GitSyncConfigControllerPermissionTest {
         Method create = GitSyncConfigController.class.getMethod("create", GroupAuthContext.class, CreateGitSyncConfigRequest.class);
         Method createAll = GitSyncConfigController.class.getMethod("createAllKnownBranches", GroupAuthContext.class);
         Method updateStatus = GitSyncConfigController.class.getMethod("updateStatus", GroupAuthContext.class, Long.class, UpdateGitSyncConfigStatusRequest.class);
+        Method updateEnv = GitSyncConfigController.class.getMethod("updateEnv", GroupAuthContext.class, Long.class, UpdateGitSyncConfigEnvRequest.class);
         Method trigger = GitSyncConfigController.class.getMethod("trigger", GroupAuthContext.class, Long.class);
         Method delete = GitSyncConfigController.class.getMethod("delete", GroupAuthContext.class, Long.class);
 
@@ -26,6 +28,7 @@ class GitSyncConfigControllerPermissionTest {
         assertThat(auth(create).value()).isEqualTo(Permission.GROUP_SETTINGS);
         assertThat(auth(createAll).value()).isEqualTo(Permission.GROUP_SETTINGS);
         assertThat(auth(updateStatus).value()).isEqualTo(Permission.GROUP_SETTINGS);
+        assertThat(auth(updateEnv).value()).isEqualTo(Permission.GROUP_SETTINGS);
         assertThat(auth(trigger).value()).isEqualTo(Permission.GROUP_SETTINGS);
         assertThat(auth(delete).value()).isEqualTo(Permission.GROUP_SETTINGS);
     }

@@ -271,6 +271,31 @@ class FlowParameterCompilerTest {
     }
 
     @Test
+    void compilesEnvSensitiveConstantsWithDynamicKvExpressionAndEnvInput() {
+        FlowParameterCompiler.Compilation result = compiler.compile(
+                new FlowParameterSnapshot(3, "Asia/Shanghai", "dw", 1, List.of(
+                        new FlowParameterDefinitionSnapshot(
+                                "ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads", "uat", "uat_ads"),
+                                null, 0, null, 0, null),
+                        constant("region", "CN", 1)
+                )),
+                List.of(new OfflineFlowNode("hive_1", "HIVE_SQL", "scripts/task.hql", null, null, null)),
+                Map.of("scripts/task.hql", "select * from ^[ADS].orders where region = ^[region]"),
+                Map.of()
+        );
+
+        assertThat(result.inputs()).containsExactly(
+                Map.of("id", "ADS", "type", "STRING", "required", false),
+                Map.of("id", "region", "type", "STRING", "defaults", "CN"),
+                Map.of("id", "wbdata_env", "type", "STRING", "required", false)
+        );
+        assertThat(result.parametersForTask("hive_1")).isEqualTo(
+                "{{ {\"ADS\": (inputs.ADS ?? ({\"dev\": \"dev_ads\", \"uat\": \"uat_ads\"}[inputs.wbdata_env ?? kv('wbdata_env', errorOnMissing=false) ?? \"prod\"] ?? \"ads\")), "
+                        + "\"region\": inputs.region} | toJson }}"
+        );
+    }
+
+    @Test
     void ignoresTransferParametersInsideSqlComments() {
         TransferConfig config = transfer("id = 1 -- ^[missing_where]\n", "literal",
                 "id /* ^[missing_expression] */", List.of("select 1 -- ^[missing_pre]\n"),

@@ -2,12 +2,20 @@ package com.wbdata.offline.parameter.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wbdata.group.entity.WbProjectGroup;
+import com.wbdata.group.mapper.WbProjectGroupMapper;
 import com.wbdata.offline.config.OfflineProperties;
+import com.wbdata.offline.entity.WbOfflineFlowParameterRef;
+import com.wbdata.offline.mapper.WbOfflineFlowParameterRefMapper;
 import com.wbdata.offline.repo.service.RepoLockManager;
+import com.wbdata.offline.service.OfflineFlowIndexService;
 import com.wbdata.parameter.dto.ParameterGroupReferencesResponse;
+import com.wbdata.parameter.dto.ParameterGroupReferencesResponse.GroupReferenceSummary;
 import com.wbdata.parameter.service.ParameterGroupReferencePort;
+import com.wbdata.parameter.service.ParameterGroupService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -19,7 +27,13 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 public class FlowParameterReferenceService implements ParameterGroupReferencePort {
@@ -30,6 +44,12 @@ public class FlowParameterReferenceService implements ParameterGroupReferencePor
     private final OfflineProperties offlineProperties;
     private final ObjectMapper objectMapper;
     private final RepoLockManager repoLockManager;
+    @Nullable
+    private WbOfflineFlowParameterRefMapper parameterRefMapper;
+    @Nullable
+    private OfflineFlowIndexService offlineFlowIndexService;
+    @Nullable
+    private WbProjectGroupMapper projectGroupMapper;
 
     @Autowired
     public FlowParameterReferenceService(OfflineProperties offlineProperties,
@@ -44,10 +64,103 @@ public class FlowParameterReferenceService implements ParameterGroupReferencePor
         this(offlineProperties, objectMapper, new RepoLockManager());
     }
 
+    @Autowired(required = false)
+    public void setParameterRefMapper(@Nullable WbOfflineFlowParameterRefMapper parameterRefMapper) {
+        this.parameterRefMapper = parameterRefMapper;
+    }
+
+    @Autowired(required = false)
+    public void setOfflineFlowIndexService(@Nullable OfflineFlowIndexService offlineFlowIndexService) {
+        this.offlineFlowIndexService = offlineFlowIndexService;
+    }
+
+    @Autowired(required = false)
+    public void setProjectGroupMapper(@Nullable WbProjectGroupMapper projectGroupMapper) {
+        this.projectGroupMapper = projectGroupMapper;
+    }
+
     @Override
     public ParameterGroupReferencesResponse findReferences(Long groupId, String parameterGroupCode) {
-        References refs = scan(groupId, parameterGroupCode);
-        return new ParameterGroupReferencesResponse(refs.totalCount(), refs.sampleFlows());
+        return findReferences(ParameterGroupService.SCOPE_GROUP, groupId, parameterGroupCode);
+    }
+
+    @Override
+    public ParameterGroupReferencesResponse findReferences(String scope,
+                                                           Long sourceGroupId,
+                                                           String parameterGroupCode) {
+        String effectiveScope = scope == null || scope.isBlank()
+                ? ParameterGroupService.SCOPE_GROUP
+                : scope;
+        if (parameterRefMapper != null && (offlineFlowIndexService == null || offlineFlowIndexService.isEnabled())) {
+            if (offlineFlowIndexService != null) {
+                offlineFlowIndexService.ensureGlobalIndexReady();
+            }
+            Long effectiveSourceGroupId = ParameterGroupService.SCOPE_GLOBAL.equals(effectiveScope)
+                    ? null
+                    : sourceGroupId;
+            List<WbOfflineFlowParameterRef> rows = parameterRefMapper.findByTarget(
+                    effectiveScope, effectiveSourceGroupId, parameterGroupCode);
+            return buildIndexedResponse(rows);
+        }
+        if (sourceGroupId == null) {
+            return new ParameterGroupReferencesResponse(0, List.of(), List.of());
+        }
+        References refs = scan(sourceGroupId, parameterGroupCode);
+        return new ParameterGroupReferencesResponse(refs.totalCount(), refs.sampleFlows(), List.of());
+    }
+
+    private ParameterGroupReferencesResponse buildIndexedResponse(List<WbOfflineFlowParameterRef> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return new ParameterGroupReferencesResponse(0, List.of(), List.of());
+        }
+        Map<Long, Set<String>> pathsByGroup = new LinkedHashMap<>();
+        Set<String> allDistinctFlows = new LinkedHashSet<>();
+        for (WbOfflineFlowParameterRef row : rows) {
+            if (row == null || row.getFlowGroupId() == null || row.getFlowPath() == null) {
+                continue;
+            }
+            String flowDir = toFlowDir(row.getFlowPath());
+            pathsByGroup.computeIfAbsent(row.getFlowGroupId(), ignored -> new LinkedHashSet<>()).add(flowDir);
+            allDistinctFlows.add(flowDir);
+        }
+        if (pathsByGroup.isEmpty()) {
+            return new ParameterGroupReferencesResponse(0, List.of(), List.of());
+        }
+
+        Map<Long, String> groupNames = resolveGroupNames(pathsByGroup.keySet());
+        int totalCount = 0;
+        List<GroupReferenceSummary> breakdown = new ArrayList<>();
+        for (Map.Entry<Long, Set<String>> entry : pathsByGroup.entrySet()) {
+            Long gid = entry.getKey();
+            List<String> sortedFlows = entry.getValue().stream().sorted().toList();
+            totalCount += sortedFlows.size();
+            breakdown.add(new GroupReferenceSummary(
+                    gid,
+                    groupNames.getOrDefault(gid, "项目组 #" + gid),
+                    sortedFlows.size(),
+                    sortedFlows.stream().limit(SAMPLE_LIMIT).toList()
+            ));
+        }
+
+        List<String> sampleFlows = allDistinctFlows.stream().sorted().limit(SAMPLE_LIMIT).toList();
+        return new ParameterGroupReferencesResponse(totalCount, sampleFlows, breakdown);
+    }
+
+    private Map<Long, String> resolveGroupNames(Set<Long> groupIds) {
+        if (projectGroupMapper == null || groupIds.isEmpty()) {
+            return Map.of();
+        }
+        return projectGroupMapper.selectBatchIds(groupIds).stream()
+                .filter(Objects::nonNull)
+                .collect(Collectors.toMap(WbProjectGroup::getId, WbProjectGroup::getName));
+    }
+
+    private String toFlowDir(String flowPath) {
+        String normalized = flowPath.replace('\\', '/');
+        if (normalized.endsWith("/flow.yaml")) {
+            return normalized.substring(0, normalized.length() - "/flow.yaml".length());
+        }
+        return normalized;
     }
 
     public References scan(Long groupId, String groupCode) {

@@ -1,10 +1,9 @@
 package com.wbdata.offline.service;
 
-import com.wbdata.offline.parameter.service.ExecutionTimeContext;
-import com.wbdata.offline.parameter.service.ScriptParameterRenderer;
-
 import com.wbdata.offline.parameter.dto.FlowParameterDefinitionSnapshot;
 import com.wbdata.offline.parameter.dto.FlowParameterSnapshot;
+import com.wbdata.offline.parameter.service.ExecutionTimeContext;
+import com.wbdata.offline.parameter.service.ScriptParameterRenderer;
 import com.wbdata.offline.transfer.dto.TransferConfig;
 import com.wbdata.offline.transfer.service.TransferParameters;
 import org.springframework.http.HttpStatus;
@@ -18,8 +17,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 final class FlowParameterCompiler {
+    static final String ENV_INPUT = "wbdata_env";
+
     private final SqlNamedParameterScanner scanner = new SqlNamedParameterScanner();
 
     Compilation compile(FlowParameterSnapshot snapshot,
@@ -109,7 +111,12 @@ final class FlowParameterCompiler {
         input.put("id", definition.key());
         input.put("type", "STRING");
         if ("CONSTANT".equals(definition.valueSource())) {
-            input.put("defaults", parseConstant(definition));
+            String prodValue = parseConstant(definition);
+            if (hasEnvValues(definition)) {
+                input.put("required", false);
+            } else {
+                input.put("defaults", prodValue);
+            }
         } else if ("SYSTEM_TIME".equals(definition.valueSource())) {
             validateSystemTime(definition, runtimeTimezone);
             input.put("required", false);
@@ -134,6 +141,15 @@ final class FlowParameterCompiler {
                     "required", false
             ));
         }
+        boolean needsEnvInput = definitions.stream()
+                .anyMatch(definition -> "CONSTANT".equals(definition.valueSource()) && hasEnvValues(definition));
+        if (needsEnvInput) {
+            inputs.add(Map.of(
+                    "id", ENV_INPUT,
+                    "type", "STRING",
+                    "required", false
+            ));
+        }
         return List.copyOf(inputs);
     }
 
@@ -143,6 +159,10 @@ final class FlowParameterCompiler {
             throw badRequest("常量参数“" + definition.key() + "”缺少值");
         }
         return value;
+    }
+
+    private boolean hasEnvValues(FlowParameterDefinitionSnapshot definition) {
+        return definition.envValues() != null && !definition.envValues().isEmpty();
     }
 
     private void validateSystemTime(FlowParameterDefinitionSnapshot definition,
@@ -183,7 +203,25 @@ final class FlowParameterCompiler {
     private String buildValueExpression(FlowParameterDefinitionSnapshot definition,
                                         String runtimeTimezone) {
         if ("CONSTANT".equals(definition.valueSource())) {
-            return "inputs." + definition.key();
+            String prodValue = parseConstant(definition);
+            if (!hasEnvValues(definition)) {
+                return "inputs." + definition.key();
+            }
+            Map<String, String> sorted = new TreeMap<>(definition.envValues());
+            List<String> mapEntries = new ArrayList<>();
+            for (Map.Entry<String, String> entry : sorted.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    mapEntries.add("\"" + escapeExpressionString(entry.getKey()) + "\": \""
+                            + escapeExpressionString(entry.getValue()) + "\"");
+                }
+            }
+            if (mapEntries.isEmpty()) {
+                return "inputs." + definition.key();
+            }
+            String envMap = "{" + String.join(", ", mapEntries) + "}";
+            String envSelector = "inputs." + ENV_INPUT + " ?? kv('" + ENV_INPUT + "', errorOnMissing=false) ?? \"prod\"";
+            return "(inputs." + definition.key() + " ?? (" + envMap + "[" + envSelector + "] ?? \""
+                    + escapeExpressionString(prodValue) + "\"))";
         }
         validateSystemTime(definition, runtimeTimezone);
         int offset = definition.offsetDays() == null ? 0 : definition.offsetDays();
