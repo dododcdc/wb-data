@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { AxiosError } from 'axios';
 import type { Edge, Node } from '@xyflow/react';
+import { listEnvironments, type RuntimeEnvironment } from '../../../api/environments';
 import {
     createOfflineDocumentDebugExecution,
     getOfflineExecution,
@@ -59,6 +60,8 @@ export function useFlowExecutionAndSchedule({
     const [executionContextDialogOpen, setExecutionContextDialogOpenState] = useState(false);
     const [plannedTime, setPlannedTime] = useState('');
     const [parameterOverrides, setParameterOverrides] = useState<Record<string, string>>({});
+    const [environments, setEnvironments] = useState<RuntimeEnvironment[]>([]);
+    const [executionEnvCode, setExecutionEnvCode] = useState('dev');
     const [executionSubmitting, setExecutionSubmitting] = useState(false);
     const [executions, setExecutions] = useState<OfflineExecutionListItem[]>([]);
     const [executionsLoading, setExecutionsLoading] = useState(false);
@@ -80,10 +83,42 @@ export function useFlowExecutionAndSchedule({
     const groupIdRef = useRef(groupId);
     const actionVersionRef = useRef(0);
     const scheduleLoadVersionRef = useRef(0);
+    const defaultDebugEnvCode = useMemo(
+        () => environments.find((env) => !env.isProd && env.isDefaultDebug)?.code
+            ?? environments.find((env) => !env.isProd)?.code
+            ?? 'dev',
+        [environments],
+    );
+
+    useEffect(() => {
+        let active = true;
+        listEnvironments('ACTIVE')
+            .then((list) => {
+                if (active && Array.isArray(list)) {
+                    setEnvironments(list);
+                    const nextDefault = list.find((env) => !env.isProd && env.isDefaultDebug)?.code
+                        ?? list.find((env) => !env.isProd)?.code
+                        ?? 'dev';
+                    setExecutionEnvCode(nextDefault);
+                }
+            })
+            .catch(() => {});
+        return () => {
+            active = false;
+        };
+    }, []);
+
     const executionTimeRequirement = useMemo(
         () => flowDocument
             ? getExecutionTimeRequirement(flowDocument)
-            : { requiresConfiguration: false, requiresPlannedTime: false, timezone: null, parameterKeys: [] },
+            : {
+                requiresConfiguration: false,
+                requiresPlannedTime: false,
+                hasConstantParameters: false,
+                hasEnvSensitiveParameters: false,
+                timezone: null,
+                parameterKeys: [],
+            },
         [flowDocument],
     );
 
@@ -104,8 +139,9 @@ export function useFlowExecutionAndSchedule({
         if (!open) {
             setPlannedTime('');
             setParameterOverrides({});
+            setExecutionEnvCode(defaultDebugEnvCode);
         }
-    }, []);
+    }, [defaultDebugEnvCode]);
 
     const resetExecutionAndSchedule = useCallback(() => {
         setSchedule(null);
@@ -234,11 +270,17 @@ export function useFlowExecutionAndSchedule({
         return true;
     }, [activeFlowPath, flowDocument, groupId, nodeEditorOpen, selectedTaskIds.length, showFeedback]);
 
-    const submitExecution = useCallback(async (selectedPlannedTime?: string, overrides?: Record<string, string>) => {
+    const submitExecution = useCallback(async (
+        selectedPlannedTime?: string,
+        overrides?: Record<string, string>,
+        selectedEnvCode?: string,
+    ) => {
         if (!groupId || !activeFlowPath || !flowDocument) return;
         setExecutionSubmitting(true);
         try {
             const effectiveOverrides = overrides ?? parameterOverrides;
+            const effectiveEnvCode = selectedEnvCode
+                ?? (executionTimeRequirement.requiresConfiguration ? executionEnvCode : undefined);
             const response = await createOfflineDocumentDebugExecution(buildDraftExecutionRequest({
                 groupId,
                 flowPath: activeFlowPath,
@@ -248,6 +290,7 @@ export function useFlowExecutionAndSchedule({
                 selectedTaskIds,
                 plannedTime: selectedPlannedTime,
                 parameterOverrides: effectiveOverrides,
+                envCode: effectiveEnvCode,
             }));
             showFeedback({
                 tone: 'success',
@@ -257,6 +300,7 @@ export function useFlowExecutionAndSchedule({
             setExecutionContextDialogOpen(false);
             setPlannedTime('');
             setParameterOverrides({});
+            setExecutionEnvCode(defaultDebugEnvCode);
             openExecutionDialog();
             await refreshExecutions(response.executionId);
         } catch (error) {
@@ -268,12 +312,13 @@ export function useFlowExecutionAndSchedule({
         } finally {
             setExecutionSubmitting(false);
         }
-    }, [activeFlowPath, canvasEdgesRef, canvasNodesRef, flowDocument, groupId, openExecutionDialog, parameterOverrides, refreshExecutions, selectedTaskIds, setExecutionContextDialogOpen, showFeedback]);
+    }, [activeFlowPath, canvasEdgesRef, canvasNodesRef, defaultDebugEnvCode, executionEnvCode, executionTimeRequirement.requiresConfiguration, flowDocument, groupId, openExecutionDialog, parameterOverrides, refreshExecutions, selectedTaskIds, setExecutionContextDialogOpen, showFeedback]);
 
     const execute = useCallback(async () => {
         if (!validateExecutionRequest()) return;
         if (executionTimeRequirement.requiresConfiguration) {
             setParameterOverrides({});
+            setExecutionEnvCode(defaultDebugEnvCode);
             if (executionTimeRequirement.requiresPlannedTime) {
                 setPlannedTime(defaultPlannedTimeValue(executionTimeRequirement.timezone));
             }
@@ -281,7 +326,7 @@ export function useFlowExecutionAndSchedule({
             return;
         }
         await submitExecution();
-    }, [executionTimeRequirement.requiresConfiguration, executionTimeRequirement.requiresPlannedTime, executionTimeRequirement.timezone, setExecutionContextDialogOpen, submitExecution, validateExecutionRequest]);
+    }, [defaultDebugEnvCode, executionTimeRequirement.requiresConfiguration, executionTimeRequirement.requiresPlannedTime, executionTimeRequirement.timezone, setExecutionContextDialogOpen, submitExecution, validateExecutionRequest]);
 
     const confirmExecution = useCallback(async () => {
         if (!validateExecutionRequest()) return;
@@ -293,8 +338,8 @@ export function useFlowExecutionAndSchedule({
             });
             return;
         }
-        await submitExecution(plannedTime, parameterOverrides);
-    }, [executionTimeRequirement.requiresPlannedTime, parameterOverrides, plannedTime, showFeedback, submitExecution, validateExecutionRequest]);
+        await submitExecution(plannedTime, parameterOverrides, executionEnvCode);
+    }, [executionEnvCode, executionTimeRequirement.requiresPlannedTime, parameterOverrides, plannedTime, showFeedback, submitExecution, validateExecutionRequest]);
 
     const stopExecution = useCallback(async (executionId: string) => {
         if (!groupId || !activeFlowPath) return;
@@ -557,6 +602,9 @@ export function useFlowExecutionAndSchedule({
         setPlannedTime,
         parameterOverrides,
         setParameterOverrides,
+        environments,
+        executionEnvCode,
+        setExecutionEnvCode,
         executionSubmitting,
         executions,
         executionsLoading,

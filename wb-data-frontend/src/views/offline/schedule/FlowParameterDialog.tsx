@@ -16,8 +16,8 @@ import type {
     FlowParameterDefinitionSnapshot,
 } from '../../../api/offline';
 import {
+    getAvailableParameterGroups,
     getParameterGroup,
-    getParameterGroupPage,
     type ParameterGroup,
     type ParameterGroupSummary,
 } from '../../../api/parameterGroups';
@@ -54,6 +54,9 @@ interface FlowParameterDialogProps {
 function toBindingItem(group: ParameterGroup): FlowParameterBindingItem {
     return {
         parameterGroupId: group.id,
+        scope: group.scope,
+        sourceGroupId: group.sourceGroupId,
+        sourceGroupName: group.sourceGroupName,
         code: group.code,
         name: group.name,
         boundVersion: group.version,
@@ -63,6 +66,7 @@ function toBindingItem(group: ParameterGroup): FlowParameterBindingItem {
             key: definition.key,
             valueSource: definition.valueSource,
             constantValue: definition.constantValue,
+            envValues: definition.envValues,
             format: definition.format,
             offsetDays: definition.offsetDays,
             timeBasis: definition.timeBasis,
@@ -132,7 +136,7 @@ export function FlowParameterDialog({
 
         setLoadingGroups(true);
         let active = true;
-        getParameterGroupPage({ groupId, page: 1, size: 100, status: 'ACTIVE' })
+        getAvailableParameterGroups({ groupId, page: 1, size: 100 })
             .then((page) => {
                 if (active) {
                     setAvailableGroups(page?.records || []);
@@ -250,16 +254,23 @@ export function FlowParameterDialog({
         const boundIdSet = new Set(boundItems.map((it) => it.parameterGroupId).filter(Boolean));
         return availableGroups
             .filter((g) => !boundIdSet.has(g.id))
-            .map((g) => ({
-                value: String(g.id),
-                label: g.name,
-                subLabel: g.code,
-                badge: `v${g.version}`,
-                count: g.parameterCount,
-                description: g.description,
-                keywords: [g.code, g.name, g.description || ''],
-            }));
-    }, [availableGroups, boundItems]);
+            .map((g) => {
+                const scopeLabel = g.scope === 'GLOBAL'
+                    ? '系统公共'
+                    : (g.sourceGroupId != null && g.sourceGroupId !== groupId
+                        ? `共享自 ${g.sourceGroupName || '其他组'}`
+                        : null);
+                return {
+                    value: String(g.id),
+                    label: g.name,
+                    subLabel: scopeLabel ? `${g.code} · ${scopeLabel}` : g.code,
+                    badge: `v${g.version}`,
+                    count: g.parameterCount,
+                    description: g.description,
+                    keywords: [g.code, g.name, g.description || '', g.sourceGroupName || '', scopeLabel || ''],
+                };
+            });
+    }, [availableGroups, boundItems, groupId]);
 
     // Compute merged parameter definitions & overridden status map
     const { mergedDefinitions, overriddenKeysByGroupIndex } = useMemo(() => {
@@ -310,6 +321,7 @@ export function FlowParameterDialog({
     const compositeStatus = useMemo((): FlowParameterBinding['status'] => {
         if (boundItems.length === 0) return 'CURRENT';
         if (boundItems.some((it) => it.status === 'MISSING')) return 'MISSING';
+        if (boundItems.some((it) => it.status === 'REVOKED')) return 'REVOKED';
         if (boundItems.some((it) => it.status === 'ARCHIVED')) return 'ARCHIVED';
         if (boundItems.some((it) => it.status === 'OUTDATED')) return 'OUTDATED';
         return 'CURRENT';
@@ -489,10 +501,19 @@ export function FlowParameterDialog({
                                                 <span className="flow-parameter-card-meta">
                                                     v{item.boundVersion} · {item.definitions.length} 个参数
                                                 </span>
+                                                {item.scope === 'GLOBAL' ? (
+                                                    <span className="flow-parameter-badge is-scope-global">系统公共</span>
+                                                ) : item.sourceGroupId != null && item.sourceGroupId !== groupId ? (
+                                                    <span className="flow-parameter-badge is-scope-shared">
+                                                        来自 {item.sourceGroupName || '其他项目组'}
+                                                    </span>
+                                                ) : null}
                                                 {!readOnly && item.status === 'OUTDATED' ? (
                                                     <span className="flow-parameter-badge is-outdated">
                                                         有新版 v{item.currentVersion}
                                                     </span>
+                                                ) : !readOnly && item.status === 'REVOKED' ? (
+                                                    <span className="flow-parameter-badge is-revoked">共享已撤销</span>
                                                 ) : !readOnly && item.status === 'ARCHIVED' ? (
                                                     <span className="flow-parameter-badge is-archived">已归档</span>
                                                 ) : !readOnly && item.status === 'MISSING' ? (

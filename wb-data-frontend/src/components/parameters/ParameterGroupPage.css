@@ -877,3 +877,282 @@
 .parameter-archive-references strong {
     color: var(--color-text-primary);
 }
+
+.parameter-scope-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-secondary);
+}
+
+.parameter-scope-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: 0.8rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+}
+
+.parameter-scope-tab:hover {
+    color: var(--color-text-primary);
+}
+
+.parameter-scope-tab.is-active {
+    background: var(--color-bg-primary);
+    color: var(--color-text-primary);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.parameter-scope-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 0.72rem;
+    font-weight: 500;
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-secondary);
+    white-space: nowrap;
+}
+
+.parameter-scope-badge.is-global {
+    background: rgba(59, 130, 246, 0.1);
+    color: #2563eb;
+}
+
+.parameter-scope-badge.is-shared {
+    background: rgba(16, 185, 129, 0.12);
+    color: #059669;
+}
+
+.parameter-env-values-grid {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px dashed var(--color-border);
+    background: var(--color-bg-secondary);
+}
+
+.parameter-env-values-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.76rem;
+    color: var(--color-text-secondary);
+}
+
+.parameter-env-values-row {
+    display: grid;
+    grid-template-columns: minmax(110px, auto) 1fr;
+    align-items: center;
+    gap: 10px;
+}
+
+.parameter-env-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.8rem;
+    color: var(--color-text-secondary);
+}
+
+.parameter-env-code-pill {
+    font-family: ui-monospace, monospace;
+    font-size: 0.72rem;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-muted);
+}
+
+.parameter-sharing-dialog {
+    width: min(540px, calc(100vw - 24px));
+    max-width: 540px;
+}
+
+.parameter-sharing-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px 0;
+}
+
+.parameter-sharing-options {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.parameter-sharing-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-primary);
+    cursor: pointer;
+}
+
+.parameter-sharing-option.is-selected {
+    border-color: var(--color-focus);
+    background: color-mix(in srgb, var(--color-focus) 5%, transparent);
+}
+
+.parameter-sharing-option input {
+    margin-top: 3px;
+}
+
+.parameter-sharing-option-icon {
+    margin-top: 2px;
+    color: var(--color-text-secondary);
+    flex-shrink: 0;
+}
+
+.parameter-sharing-option-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.parameter-sharing-option-title {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.parameter-sharing-option-desc {
+    font-size: 0.76rem;
+    color: var(--color-text-secondary);
+}
+
+.parameter-sharing-targets {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-secondary);
+}
+
+.parameter-sharing-targets-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.78rem;
+    color: var(--color-text-secondary);
+}
+
+.parameter-sharing-target-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    background: var(--color-bg-primary);
+}
+
+.parameter-sharing-target-search input {
+    width: 130px;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    font-size: 0.78rem;
+    color: var(--color-text-primary);
+}
+
+.parameter-sharing-target-list {
+    max-height: 180px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.parameter-sharing-target-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.82rem;
+}
+
+.parameter-sharing-target-item:hover {
+    background: var(--color-bg-tertiary);
+}
+
+.parameter-sharing-target-name {
+    flex: 1;
+    color: var(--color-text-primary);
+}
+
+.parameter-sharing-target-tag {
+    font-size: 0.72rem;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(16, 185, 129, 0.12);
+    color: #059669;
+}
+
+.parameter-sharing-empty {
+    margin: 12px 0;
+    text-align: center;
+    font-size: 0.8rem;
+    color: var(--color-text-muted);
+}
+
+.parameter-sharing-warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    background: rgba(245, 158, 11, 0.08);
+    color: #b45309;
+    font-size: 0.78rem;
+    line-height: 1.45;
+}
+
+.parameter-sharing-error {
+    margin: 0;
+}
+
+.parameter-preview-env-select {
+    width: 180px;
+    height: 32px;
+    background: var(--color-bg-primary);
+    font-size: 0.82rem;
+}
+
+.parameter-preview-fallback-tag {
+    margin-left: 6px;
+    font-size: 0.7rem;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(245, 158, 11, 0.14);
+    color: #b45309;
+    font-weight: 500;
+}

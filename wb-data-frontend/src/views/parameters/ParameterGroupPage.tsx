@@ -8,6 +8,8 @@ import {
     getParameterGroupOwners,
     getParameterGroupPage,
     getParameterGroupReferences,
+    getSharedParameterGroups,
+    getSystemParameterGroupPage,
     restoreParameterGroup,
     transferParameterGroupOwner,
 } from '../../api/parameterGroups';
@@ -23,10 +25,11 @@ import { useDelayedBusy } from '../../hooks/useDelayedBusy';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
 import { getErrorMessage } from '../../utils/error';
 import { useAuthStore } from '../../utils/auth';
-import ParameterGroupDialog from './ParameterGroupDialog';
-import ParameterPreviewDialog from './ParameterPreviewDialog';
-import { ParameterGroupTable } from './ParameterGroupTable';
-import './ParameterGroupPage.css';
+import ParameterGroupDialog from '../../components/parameters/ParameterGroupDialog';
+import ParameterGroupSharingDialog from './ParameterGroupSharingDialog';
+import ParameterPreviewDialog from '../../components/parameters/ParameterPreviewDialog';
+import { ParameterGroupTable } from '../../components/parameters/ParameterGroupTable';
+import '../../components/parameters/ParameterGroupPage.css';
 
 const DEFAULT_PAGE_SIZE = 20;
 
@@ -42,6 +45,7 @@ export default function ParameterGroupPage() {
     const [dialogOpen, setDialogOpen] = useState(false);
     const [editingId, setEditingId] = useState<number | null>(null);
     const [previewTarget, setPreviewTarget] = useState<ParameterGroupSummary | null>(null);
+    const [sharingTarget, setSharingTarget] = useState<ParameterGroupSummary | null>(null);
     const [actionTarget, setActionTarget] = useState<ParameterGroupSummary | null>(null);
     const [keywordInput, setKeywordInput] = useState(searchParams.get('keyword') ?? '');
     const [actionError, setActionError] = useState('');
@@ -66,6 +70,8 @@ export default function ParameterGroupPage() {
     const systemAdmin = useAuthStore((state) => state.systemAdmin);
     const groupId = currentGroup?.id;
     const currentUserId = userInfo?.id ?? null;
+    const rawTab = searchParams.get('tab');
+    const activeTab: 'group' | 'shared' | 'global' = rawTab === 'shared' || rawTab === 'global' ? rawTab : 'group';
     const keyword = searchParams.get('keyword')?.trim() || undefined;
     const currentPage = parsePositiveInteger(searchParams.get('page'), 1);
     const pageSize = parsePositiveInteger(searchParams.get('size'), DEFAULT_PAGE_SIZE);
@@ -74,7 +80,8 @@ export default function ParameterGroupPage() {
     const rawOwner = parsePositiveInteger(searchParams.get('owner'), 0);
     const ownerUserId = rawOwner > 0 ? rawOwner : undefined;
     const canWrite = groupId != null && (systemAdmin || permissions.includes('parameter.write'));
-    const canManageOthersOwnership = systemAdmin || permissions.includes('member.manage');
+    const canManageOthersOwnership = systemAdmin || currentGroup?.role === 'GROUP_ADMIN' || permissions.includes('member.manage');
+    const canManageSharing = systemAdmin || permissions.includes('group.settings') || currentGroup?.role === 'GROUP_ADMIN';
 
     useEffect(() => {
         setSelectedIds([]);
@@ -98,22 +105,40 @@ export default function ParameterGroupPage() {
     }, [keyword, keywordInput, searchParams, setSearchParams]);
 
     const pageQuery = useQuery({
-        queryKey: ['parameter-groups', groupId, currentPage, pageSize, keyword, status, ownerUserId],
-        queryFn: () => getParameterGroupPage({
-            groupId: groupId!,
-            page: currentPage,
-            size: pageSize,
-            keyword,
-            status,
-            ...(ownerUserId != null ? { ownerUserId } : {}),
-        }),
+        queryKey: ['parameter-groups', groupId, activeTab, currentPage, pageSize, keyword, status, ownerUserId],
+        queryFn: () => {
+            if (activeTab === 'shared') {
+                return getSharedParameterGroups({
+                    groupId: groupId!,
+                    page: currentPage,
+                    size: pageSize,
+                    keyword,
+                });
+            }
+            if (activeTab === 'global') {
+                return getSystemParameterGroupPage({
+                    page: currentPage,
+                    size: pageSize,
+                    keyword,
+                    status: 'ACTIVE',
+                });
+            }
+            return getParameterGroupPage({
+                groupId: groupId!,
+                page: currentPage,
+                size: pageSize,
+                keyword,
+                status,
+                ...(ownerUserId != null ? { ownerUserId } : {}),
+            });
+        },
         enabled: groupId != null,
     });
 
     const ownerSummaryQuery = useQuery({
         queryKey: ['parameter-group-owners', groupId],
         queryFn: () => getParameterGroupOwners(groupId!).then((res) => res ?? []),
-        enabled: groupId != null,
+        enabled: groupId != null && activeTab === 'group',
         staleTime: 30_000,
     });
 
@@ -277,36 +302,63 @@ export default function ParameterGroupPage() {
                             onChange={(event) => setKeywordInput(event.target.value)}
                         />
                     </label>
-                    <div className="parameter-status-filter">
-                        <SimpleSelect
-                            ariaLabel="状态筛选"
-                            value={status ?? 'ALL'}
-                            className="parameter-status-select"
-                            options={[
-                                { value: 'ALL', label: '全部状态' },
-                                { value: 'ACTIVE', label: '使用中' },
-                                { value: 'ARCHIVED', label: '已归档' },
-                            ]}
-                            onChange={(value) => patchSearchParams((next) => {
-                                if (value === 'ALL') next.delete('status');
-                                else next.set('status', value);
-                                next.delete('page');
-                            })}
-                        />
+                    <div className="parameter-scope-tabs" role="tablist" aria-label="参数组分类">
+                        {([
+                            { id: 'group', label: '本项目组' },
+                            { id: 'shared', label: '跨组共享给我' },
+                            { id: 'global', label: '系统公共' },
+                        ] as const).map((tab) => (
+                            <button
+                                key={tab.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={activeTab === tab.id}
+                                className={`parameter-scope-tab${activeTab === tab.id ? ' is-active' : ''}`}
+                                onClick={() => patchSearchParams((next) => {
+                                    if (tab.id === 'group') next.delete('tab');
+                                    else next.set('tab', tab.id);
+                                    next.delete('page');
+                                    setSelectedIds([]);
+                                })}
+                            >
+                                {tab.label}
+                            </button>
+                        ))}
                     </div>
-                    <SimpleSelect
-                        ariaLabel="负责人筛选"
-                        value={ownerUserId != null ? String(ownerUserId) : 'ALL'}
-                        className="parameter-owner-select"
-                        options={ownerFilterOptions}
-                        onChange={(value) => patchSearchParams((next) => {
-                            if (value === 'ALL') next.delete('owner');
-                            else next.set('owner', value);
-                            next.delete('page');
-                        })}
-                    />
+                    {activeTab === 'group' ? (
+                        <>
+                            <div className="parameter-status-filter">
+                                <SimpleSelect
+                                    ariaLabel="状态筛选"
+                                    value={status ?? 'ALL'}
+                                    className="parameter-status-select"
+                                    options={[
+                                        { value: 'ALL', label: '全部状态' },
+                                        { value: 'ACTIVE', label: '使用中' },
+                                        { value: 'ARCHIVED', label: '已归档' },
+                                    ]}
+                                    onChange={(value) => patchSearchParams((next) => {
+                                        if (value === 'ALL') next.delete('status');
+                                        else next.set('status', value);
+                                        next.delete('page');
+                                    })}
+                                />
+                            </div>
+                            <SimpleSelect
+                                ariaLabel="负责人筛选"
+                                value={ownerUserId != null ? String(ownerUserId) : 'ALL'}
+                                className="parameter-owner-select"
+                                options={ownerFilterOptions}
+                                onChange={(value) => patchSearchParams((next) => {
+                                    if (value === 'ALL') next.delete('owner');
+                                    else next.set('owner', value);
+                                    next.delete('page');
+                                })}
+                            />
+                        </>
+                    ) : null}
                 </div>
-                {canWrite ? (
+                {canWrite && activeTab === 'group' ? (
                     <div className="parameter-toolbar-actions">
                         <Button
                             type="button"
@@ -329,7 +381,7 @@ export default function ParameterGroupPage() {
             {actionError ? <p className="parameter-page-error" role="alert">{actionError}</p> : null}
 
             <div className="parameter-table-panel">
-                {canWrite && selectedIds.length > 0 ? (
+                {canWrite && activeTab === 'group' && selectedIds.length > 0 ? (
                     <div className="wb-list-selection-bar">
                         <span className="wb-list-selection-count">已选 {selectedIds.length} 个参数组</span>
                         <div className="wb-list-selection-actions">
@@ -345,15 +397,17 @@ export default function ParameterGroupPage() {
                 ) : null}
                 <ParameterGroupTable
                     data={records}
-                    canWrite={canWrite}
+                    mode={activeTab}
+                    canWrite={activeTab === 'group' && canWrite}
                     canManageOthersOwnership={canManageOthersOwnership}
                     currentUserId={currentUserId}
-                    selectedIds={selectedIds}
-                    onToggleRow={handleToggleRow}
-                    onToggleAll={handleToggleAll}
-                    onTransferOwner={openSingleTransferDialog}
+                    selectedIds={activeTab === 'group' ? selectedIds : []}
+                    onToggleRow={activeTab === 'group' ? handleToggleRow : undefined}
+                    onToggleAll={activeTab === 'group' ? handleToggleAll : undefined}
+                    onManageSharing={activeTab === 'group' && canManageSharing ? setSharingTarget : undefined}
+                    onTransferOwner={activeTab === 'group' ? openSingleTransferDialog : undefined}
                     errorMessage={pageQuery.error instanceof Error ? pageQuery.error.message : ''}
-                    hasActiveFilter={Boolean(keyword || status || ownerUserId != null)}
+                    hasActiveFilter={Boolean(keyword || (activeTab === 'group' && (status || ownerUserId != null)))}
                     hasFooter={total > 0}
                     isLoading={pageQuery.isLoading && !pageQuery.data}
                     isRefreshing={isRefreshing}
@@ -419,10 +473,19 @@ export default function ParameterGroupPage() {
                     />
                     <ParameterPreviewDialog
                         open={previewTarget != null}
+                        scope={previewTarget?.scope === 'GLOBAL' || activeTab === 'global' ? 'GLOBAL' : 'GROUP'}
                         groupId={groupId}
                         parameterGroup={previewTarget}
                         onOpenChange={(open) => {
                             if (!open) setPreviewTarget(null);
+                        }}
+                    />
+                    <ParameterGroupSharingDialog
+                        open={sharingTarget != null}
+                        groupId={groupId}
+                        target={sharingTarget}
+                        onOpenChange={(open) => {
+                            if (!open) setSharingTarget(null);
                         }}
                     />
                 </>
@@ -443,7 +506,10 @@ export default function ParameterGroupPage() {
                                     （{referencesQuery.data.sampleFlows.join('、')}
                                     {referencesQuery.data.totalCount > referencesQuery.data.sampleFlows.length
                                         ? ` 等 ${referencesQuery.data.totalCount} 个`
-                                        : ''}）。
+                                        : ''}）
+                                    {referencesQuery.data.groupBreakdown && referencesQuery.data.groupBreakdown.length > 0
+                                        ? `，分布：${referencesQuery.data.groupBreakdown.map((g) => `${g.groupName} ${g.count} 个`).join('、')}`
+                                        : ''}。
                                     归档后这些任务将显示「已归档」，且无法升级绑定版本。
                                 </span>
                             ) : (

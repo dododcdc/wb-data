@@ -210,6 +210,7 @@ vi.mock('../../api/parameterGroups', async () => {
     return {
         ...actual,
         getParameterGroupPage: vi.fn(),
+        getAvailableParameterGroups: vi.fn(),
         getParameterGroup: vi.fn(),
     };
 });
@@ -568,15 +569,16 @@ describe('OfflineWorkbench commit UI', () => {
         vi.mocked(offlineApi.getOfflineFlowCommitStatus).mockResolvedValue({ groupId: 1, flowPath: '_flows/example/flow.yaml', dirty: true });
         vi.mocked(offlineApi.listBranches).mockResolvedValue(makeBranchList());
         const parameterApi = await import('../../api/parameterGroups');
-        vi.mocked(parameterApi.getParameterGroupPage).mockResolvedValue({
+        const paramPageResult = {
             records: [{
                 id: 8,
+                scope: 'GROUP' as const,
                 code: 'daily_common',
                 name: '日常公共参数',
                 description: '公共日期参数',
                 version: 3,
                 revision: 4,
-                status: 'ACTIVE',
+                status: 'ACTIVE' as const,
                 parameterCount: 1,
                 createdBy: 7,
                 updatedBy: 7,
@@ -587,7 +589,9 @@ describe('OfflineWorkbench commit UI', () => {
             size: 100,
             current: 1,
             pages: 1,
-        });
+        };
+        vi.mocked(parameterApi.getParameterGroupPage).mockResolvedValue(paramPageResult);
+        vi.mocked(parameterApi.getAvailableParameterGroups).mockResolvedValue(paramPageResult);
         vi.mocked(parameterApi.getParameterGroup).mockResolvedValue({
             id: 8,
             code: 'daily_common',

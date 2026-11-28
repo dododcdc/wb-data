@@ -390,6 +390,21 @@
     color: var(--color-danger, #ef4444);
 }
 
+.flow-parameter-badge.is-revoked {
+    background: rgba(245, 158, 11, 0.14);
+    color: #b45309;
+}
+
+.flow-parameter-badge.is-scope-global {
+    background: rgba(59, 130, 246, 0.12);
+    color: #2563eb;
+}
+
+.flow-parameter-badge.is-scope-shared {
+    background: rgba(16, 185, 129, 0.12);
+    color: #059669;
+}
+
 .flow-parameter-error {
     display: flex;
     align-items: center;

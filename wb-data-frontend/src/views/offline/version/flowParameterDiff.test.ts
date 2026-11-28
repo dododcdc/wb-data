@@ -72,4 +72,20 @@ describe('diffParameterDefinitions', () => {
             },
         ]);
     });
+
+    it('detects envValues differences and ignores empty env entries', () => {
+        const before = [snapshot({ key: 'ADS', constantValue: 'ads', envValues: { dev: 'dev_ads' } })];
+        const same = [definition({ key: 'ADS', constantValue: 'ads', envValues: { dev: 'dev_ads', uat: '' } })];
+        expect(diffParameterDefinitions(before, same)).toEqual([]);
+
+        const changed = [definition({ key: 'ADS', constantValue: 'ads', envValues: { dev: 'test_ads' } })];
+        expect(diffParameterDefinitions(before, changed)).toEqual([
+            {
+                key: 'ADS',
+                kind: 'changed',
+                before: '固定值: ads（dev=dev_ads）',
+                after: '固定值: ads（dev=test_ads）',
+            },
+        ]);
+    });
 });

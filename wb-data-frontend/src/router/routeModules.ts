@@ -9,6 +9,8 @@ export const loadOperationsInstancePageModule = () => import('../views/operation
 export const loadParameterGroupPageModule = () => import('../views/parameters/ParameterGroupPage');
 export const loadUserListModule = () => import('../views/users/UserList');
 export const loadGroupListModule = () => import('../views/groups/GroupList');
+export const loadSystemEnvironmentPageModule = () => import('../views/system/SystemEnvironmentPage');
+export const loadSystemParameterGroupPageModule = () => import('../views/system/SystemParameterGroupPage');
 export const loadGroupSettingsModule = () => import('../views/group-settings/GroupSettingsPage');
 export const loadNotFoundModule = () => import('../views/core/NotFound');
 export const loadNoGroupStateModule = () => import('../views/core/NoGroupState');

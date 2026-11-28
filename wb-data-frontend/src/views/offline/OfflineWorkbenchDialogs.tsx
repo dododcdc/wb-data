@@ -131,10 +131,13 @@ export function OfflineWorkbenchDialogs({
                 definitions={flowDocument?.parameterBinding?.definitions}
                 plannedTime={flowExecutionAndSchedule.plannedTime}
                 parameterOverrides={flowExecutionAndSchedule.parameterOverrides}
+                envCode={flowExecutionAndSchedule.executionEnvCode}
+                environments={flowExecutionAndSchedule.environments}
                 pending={flowExecutionAndSchedule.executionSubmitting}
                 onOpenChange={flowExecutionAndSchedule.setExecutionContextDialogOpen}
                 onPlannedTimeChange={flowExecutionAndSchedule.setPlannedTime}
                 onParameterOverridesChange={flowExecutionAndSchedule.setParameterOverrides}
+                onEnvCodeChange={flowExecutionAndSchedule.setExecutionEnvCode}
                 onConfirm={() => void flowExecutionAndSchedule.confirmExecution()}
             />
 

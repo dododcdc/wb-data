@@ -17,6 +17,7 @@ export interface DebugExecutionRequest {
     mode: OfflineExecutionMode;
     parameterOverrides?: Record<string, string>;
     plannedTime?: string;
+    envCode?: string;
 }
 
 export interface SavedDebugExecutionRequest {
@@ -26,6 +27,7 @@ export interface SavedDebugExecutionRequest {
     mode: OfflineExecutionMode;
     parameterOverrides?: Record<string, string>;
     plannedTime?: string;
+    envCode?: string;
 }
 
 export interface DebugDocumentExecutionRequest {
@@ -40,6 +42,7 @@ export interface DebugDocumentExecutionRequest {
     mode: OfflineExecutionMode;
     parameterOverrides?: Record<string, string>;
     plannedTime?: string;
+    envCode?: string;
 }
 
 export interface OfflineExecutionResponse {

@@ -50,6 +50,8 @@ describe('getExecutionTimeRequirement', () => {
         expect(getExecutionTimeRequirement(document)).toEqual({
             requiresConfiguration: true,
             requiresPlannedTime: true,
+            hasConstantParameters: false,
+            hasEnvSensitiveParameters: false,
             timezone: 'Asia/Shanghai',
             parameterKeys: ['v_day'],
         });
@@ -68,6 +70,29 @@ describe('getExecutionTimeRequirement', () => {
         expect(getExecutionTimeRequirement(document)).toEqual({
             requiresConfiguration: true,
             requiresPlannedTime: false,
+            hasConstantParameters: true,
+            hasEnvSensitiveParameters: false,
+            timezone: null,
+            parameterKeys: [],
+        });
+    });
+
+    it('detects env-sensitive constant parameters when envValues are configured', () => {
+        const document = documentWithPlannedParameter();
+        document.parameterBinding!.definitions = [{
+            key: 'ADS',
+            valueSource: 'CONSTANT',
+            constantValue: 'ads',
+            envValues: { dev: 'dev_ads' },
+            offsetDays: 0,
+            sortOrder: 0,
+        }];
+
+        expect(getExecutionTimeRequirement(document)).toEqual({
+            requiresConfiguration: true,
+            requiresPlannedTime: false,
+            hasConstantParameters: true,
+            hasEnvSensitiveParameters: true,
             timezone: null,
             parameterKeys: [],
         });

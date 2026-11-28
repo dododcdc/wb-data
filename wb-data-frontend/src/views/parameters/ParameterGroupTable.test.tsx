@@ -30,6 +30,7 @@ function renderTable(overrides: Partial<ComponentProps<typeof ParameterGroupTabl
     const props: ComponentProps<typeof ParameterGroupTable> = {
         data: [record],
         canWrite: true,
+        currentUserId: 1,
         isLoading: false,
         isRefreshing: false,
         errorMessage: '',
@@ -128,7 +129,32 @@ describe('ParameterGroupTable', () => {
         fireEvent.click(screen.getByRole('menuitem', { name: '转移负责人' }));
         expect(props.onTransferOwner).toHaveBeenCalledWith(ownGroup);
 
-        fireEvent.click(screen.getByRole('button', { name: '他人的参数组的更多操作' }));
-        expect(screen.queryByRole('menuitem', { name: '转移负责人' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '编辑他人的参数组' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '他人的参数组的更多操作' })).toBeNull();
+    });
+
+    it('exposes sharing action when onManageSharing is provided and renders shared tab read-only', () => {
+        const onManageSharing = vi.fn();
+        renderTable({
+            onManageSharing,
+            data: [{ ...record, visibility: 'SHARED_GROUPS', sharedGroupCount: 2 }],
+        });
+
+        expect(screen.getByText('共享 2 组')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: '日常公共参数的更多操作' }));
+        fireEvent.click(screen.getByRole('menuitem', { name: '共享设置' }));
+        expect(onManageSharing).toHaveBeenCalled();
+
+        cleanup();
+        renderTable({
+            mode: 'shared',
+            canWrite: false,
+            data: [{ ...record, scope: 'GROUP', sourceGroupId: 9, sourceGroupName: '数仓核心组' }],
+        });
+
+        expect(screen.getByText('数仓核心组')).toBeTruthy();
+        expect(screen.getByRole('button', { name: '预览日常公共参数' })).toBeTruthy();
+        expect(screen.queryByRole('button', { name: '编辑日常公共参数' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '日常公共参数的更多操作' })).toBeNull();
     });
 });

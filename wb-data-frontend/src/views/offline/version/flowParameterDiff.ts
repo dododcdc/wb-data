@@ -5,6 +5,7 @@ export interface ParameterDefinitionLike {
     key: string;
     valueSource: 'CONSTANT' | 'SYSTEM_TIME';
     constantValue?: string | null;
+    envValues?: Record<string, string>;
     timeBasis?: 'PLANNED_TIME' | 'EXECUTION_START_TIME' | null;
     format?: string | null;
     offsetDays: number;
@@ -19,11 +20,21 @@ export interface ParameterDiffEntry {
     after?: string;
 }
 
+function canonicalEnvEntries(envValues?: Record<string, string>): Array<[string, string]> {
+    if (!envValues) return [];
+    return Object.entries(envValues)
+        .filter((entry): entry is [string, string] => entry[1] != null && entry[1] !== '')
+        .sort(([a], [b]) => a.localeCompare(b));
+}
+
 export function describeParameterDefinition(definition: ParameterDefinitionLike) {
     if (definition.valueSource === 'CONSTANT') {
-        return definition.constantValue != null && definition.constantValue !== ''
+        const base = definition.constantValue != null && definition.constantValue !== ''
             ? `固定值: ${definition.constantValue}`
             : '固定值';
+        const envEntries = canonicalEnvEntries(definition.envValues);
+        if (envEntries.length === 0) return base;
+        return `${base}（${envEntries.map(([k, v]) => `${k}=${v}`).join(', ')}）`;
     }
     const basis = definition.timeBasis === 'EXECUTION_START_TIME' ? '执行开始时间' : '计划时间';
     const offset = definition.offsetDays === 0
@@ -32,9 +43,19 @@ export function describeParameterDefinition(definition: ParameterDefinitionLike)
     return `${basis} · ${definition.format || 'yyyyMMdd'}${offset}`;
 }
 
+function sameEnvValues(a?: Record<string, string>, b?: Record<string, string>) {
+    const entriesA = canonicalEnvEntries(a);
+    const entriesB = canonicalEnvEntries(b);
+    if (entriesA.length !== entriesB.length) return false;
+    return entriesA.every(([key, value], index) => (
+        entriesB[index][0] === key && entriesB[index][1] === value
+    ));
+}
+
 function sameValueSemantics(a: ParameterDefinitionLike, b: ParameterDefinitionLike) {
     return a.valueSource === b.valueSource
         && (a.constantValue ?? null) === (b.constantValue ?? null)
+        && sameEnvValues(a.envValues, b.envValues)
         && (a.timeBasis ?? null) === (b.timeBasis ?? null)
         && (a.format ?? null) === (b.format ?? null)
         && a.offsetDays === b.offsetDays;

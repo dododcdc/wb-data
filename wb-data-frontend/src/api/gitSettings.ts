@@ -20,6 +20,8 @@ export interface GitSyncConfig {
     id: number;
     groupId: number;
     branch: string;
+    envCode?: string;
+    envName?: string;
     namespace: string;
     syncFlowId: string;
     enabled: boolean;
@@ -77,8 +79,13 @@ export const getGitSyncConfigs = (groupId: number) => {
     return request.get<unknown, GitSyncConfigList>(groupScopedPath(groupId, '/git/sync-config'));
 };
 
-export const createGitSyncConfig = (groupId: number, branch: string) => {
-    return request.post<unknown, GitSyncConfig>(groupScopedPath(groupId, '/git/sync-config'), { branch }, {
+export const createGitSyncConfig = (
+    groupId: number,
+    branch: string,
+    options?: { envCode?: string; replaceExisting?: boolean },
+) => {
+    const body = options ? { branch, ...options } : { branch };
+    return request.post<unknown, GitSyncConfig>(groupScopedPath(groupId, '/git/sync-config'), body, {
         headers: { 'Content-Type': 'application/json' },
     });
 };
@@ -87,8 +94,26 @@ export const createAllGitSyncConfigs = (groupId: number) => {
     return request.post<unknown, AddAllGitSyncConfigsResponse>(groupScopedPath(groupId, '/git/sync-config/all-known-branches'));
 };
 
-export const updateGitSyncConfigStatus = (groupId: number, id: number, enabled: boolean) => {
-    return request.patch<unknown, GitSyncConfig>(groupScopedPath(groupId, `/git/sync-config/${id}/status`), { enabled }, {
+export const updateGitSyncConfigStatus = (
+    groupId: number,
+    id: number,
+    enabled: boolean,
+    replaceExisting?: boolean,
+) => {
+    const body = replaceExisting === undefined ? { enabled } : { enabled, replaceExisting };
+    return request.patch<unknown, GitSyncConfig>(groupScopedPath(groupId, `/git/sync-config/${id}/status`), body, {
+        headers: { 'Content-Type': 'application/json' },
+    });
+};
+
+export const updateGitSyncConfigEnv = (
+    groupId: number,
+    id: number,
+    envCode: string,
+    replaceExisting?: boolean,
+) => {
+    const body = replaceExisting === undefined ? { envCode } : { envCode, replaceExisting };
+    return request.patch<unknown, GitSyncConfig>(groupScopedPath(groupId, `/git/sync-config/${id}/env`), body, {
         headers: { 'Content-Type': 'application/json' },
     });
 };

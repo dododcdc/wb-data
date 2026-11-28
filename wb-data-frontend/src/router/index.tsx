@@ -23,6 +23,8 @@ import {
     loadUnauthorizedModule,
     loadUserListModule,
     loadGroupListModule,
+    loadSystemEnvironmentPageModule,
+    loadSystemParameterGroupPageModule,
     loadGroupSettingsModule,
 } from './routeModules';
 
@@ -37,6 +39,8 @@ const ParameterGroupPage = lazy(loadParameterGroupPageModule);
 const Query = lazy(loadQueryModule);
 const UserList = lazy(loadUserListModule);
 const GroupList = lazy(loadGroupListModule);
+const SystemEnvironmentPage = lazy(loadSystemEnvironmentPageModule);
+const SystemParameterGroupPage = lazy(loadSystemParameterGroupPageModule);
 const GroupSettings = lazy(loadGroupSettingsModule);
 const NotFound = lazy(loadNotFoundModule);
 const NoGroupState = lazy(loadNoGroupStateModule);
@@ -188,6 +192,26 @@ const router = createBrowserRouter([
                             {
                                 index: true,
                                 element: withRouteSuspense(<GroupList />),
+                            },
+                        ],
+                    },
+                    {
+                        path: 'system/environments',
+                        element: <RequireSystemAdmin />,
+                        children: [
+                            {
+                                index: true,
+                                element: withRouteSuspense(<SystemEnvironmentPage />),
+                            },
+                        ],
+                    },
+                    {
+                        path: 'system/parameters',
+                        element: <RequireSystemAdmin />,
+                        children: [
+                            {
+                                index: true,
+                                element: withRouteSuspense(<SystemParameterGroupPage />),
                             },
                         ],
                     },

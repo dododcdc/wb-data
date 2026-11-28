@@ -14,6 +14,8 @@ const {
   triggerGitSyncConfig,
   deleteGitSyncConfig,
   updateGitSyncConfigStatus,
+  updateGitSyncConfigEnv,
+  listEnvironments,
 } = vi.hoisted(() => ({
   getGitConfig: vi.fn(),
   getGitSyncConfigs: vi.fn(),
@@ -21,6 +23,12 @@ const {
   triggerGitSyncConfig: vi.fn(),
   deleteGitSyncConfig: vi.fn(),
   updateGitSyncConfigStatus: vi.fn(),
+  updateGitSyncConfigEnv: vi.fn(),
+  listEnvironments: vi.fn(),
+}));
+
+vi.mock('../../api/environments', () => ({
+  listEnvironments,
 }));
 
 vi.mock('../../api/gitSettings', () => ({
@@ -30,10 +38,21 @@ vi.mock('../../api/gitSettings', () => ({
   triggerGitSyncConfig,
   deleteGitSyncConfig,
   updateGitSyncConfigStatus,
+  updateGitSyncConfigEnv,
 }));
 
 beforeEach(() => {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
   getGitConfig.mockResolvedValue({ provider: 'github', username: 'alice', baseUrl: 'https://github.com', tokenMasked: true });
+  listEnvironments.mockResolvedValue([
+    { id: 1, code: 'prod', name: '生产环境', description: null, isProd: true, isDefaultDebug: false, isBuiltin: true, status: 'ACTIVE', sortOrder: 0 },
+    { id: 2, code: 'dev', name: '测试环境', description: null, isProd: false, isDefaultDebug: true, isBuiltin: true, status: 'ACTIVE', sortOrder: 10 },
+    { id: 3, code: 'uat', name: '验收环境', description: null, isProd: false, isDefaultDebug: false, isBuiltin: false, status: 'ACTIVE', sortOrder: 20 },
+  ]);
   getGitSyncConfigs.mockResolvedValue({
     configs: [],
     availableBranches: ['main', 'feature/policy-review'],
@@ -302,5 +321,83 @@ describe('KestraSyncSettingsTab', () => {
     expect(await screen.findByText('自动同步')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '同步一次 main' })).toBeNull();
     expect(screen.queryByRole('button', { name: '移出同步 main' })).toBeNull();
+  });
+
+  it('locks main to prod, switches non-main branch env, and handles 409 replacement confirm', async () => {
+    getGitConfig.mockResolvedValueOnce({ provider: 'github', username: 'alice', baseUrl: 'https://github.com', tokenMasked: true });
+    getGitSyncConfigs.mockResolvedValueOnce({
+      configs: [
+        {
+          id: 7,
+          groupId: 1,
+          branch: 'main',
+          envCode: 'prod',
+          namespace: 'g1-main',
+          syncFlowId: 'sync-flows-g1-main',
+          enabled: true,
+          lastSyncAt: null,
+          lastSyncStatus: null,
+          lastSyncMessage: null,
+          lastDeployedSha: null,
+          lastDeployedAt: null,
+          deploymentEvidence: 'UNCONFIRMED',
+        },
+        {
+          id: 8,
+          groupId: 1,
+          branch: 'dev',
+          envCode: 'dev',
+          namespace: 'g1-dev',
+          syncFlowId: 'sync-flows-g1-dev',
+          enabled: true,
+          lastSyncAt: null,
+          lastSyncStatus: null,
+          lastSyncMessage: null,
+          lastDeployedSha: null,
+          lastDeployedAt: null,
+          deploymentEvidence: 'UNCONFIRMED',
+        },
+      ],
+      availableBranches: ['main', 'dev'],
+      syncCron: '*/5 * * * *',
+    });
+
+    updateGitSyncConfigEnv.mockRejectedValueOnce({
+      response: { status: 409, data: { message: '环境 uat 已被分支 release-1 占用，请确认是否停用并切换' } },
+    });
+    updateGitSyncConfigEnv.mockResolvedValueOnce({
+      id: 8,
+      groupId: 1,
+      branch: 'dev',
+      envCode: 'uat',
+      namespace: 'g1-dev',
+      syncFlowId: 'sync-flows-g1-dev',
+      enabled: true,
+      lastSyncAt: null,
+      lastSyncStatus: null,
+      lastSyncMessage: null,
+      lastDeployedSha: null,
+      lastDeployedAt: null,
+      deploymentEvidence: 'UNCONFIRMED',
+    });
+
+    renderWithQuery(<KestraSyncSettingsTab groupId={1} canEdit={true} />);
+
+    expect(await screen.findByText('生产环境 (prod)')).toBeTruthy();
+    const devEnvSelect = screen.getByRole('combobox', { name: 'dev 运行环境' });
+    fireEvent.click(devEnvSelect);
+    const uatOption = await screen.findByRole('option', { name: '验收环境 (uat)' });
+    fireEvent.click(uatOption);
+
+    await waitFor(() => {
+      expect(updateGitSyncConfigEnv).toHaveBeenCalledWith(1, 8, 'uat');
+    });
+
+    expect(await screen.findByRole('dialog', { name: '运行环境占用确认' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '停用原分支并切换' }));
+
+    await waitFor(() => {
+      expect(updateGitSyncConfigEnv).toHaveBeenCalledWith(1, 8, 'uat', true);
+    });
   });
 });

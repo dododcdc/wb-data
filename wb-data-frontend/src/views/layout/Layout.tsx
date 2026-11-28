@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import type { LucideIcon } from 'lucide-react';
-import { Activity, Braces, ChevronDown, Database, FolderOpen, Home, Layers, LogOut, Search, Settings, Shield, Users } from 'lucide-react';
+import { Activity, Braces, ChevronDown, Database, FolderOpen, Globe, Home, Layers, LogOut, Search, Settings, Shield, Users } from 'lucide-react';
 import { useAuthStore } from '../../utils/auth';
 import { logout } from '../../api/auth';
 import { selectAuthGroup } from '../../hooks/useAuthContext';
@@ -27,6 +27,8 @@ import {
     loadParameterGroupPageModule,
     loadQueryModule,
     loadUserListModule,
+    loadSystemEnvironmentPageModule,
+    loadSystemParameterGroupPageModule,
 } from '../../router/routeModules';
 import { useDelayedBusy } from '../../hooks/useDelayedBusy';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
@@ -104,6 +106,8 @@ export default function Layout() {
                 children: [
                     { path: '/users', label: '用户管理', icon: Users },
                     { path: '/groups', label: '项目组管理', icon: FolderOpen },
+                    { path: '/system/environments', label: '环境管理', icon: Globe },
+                    { path: '/system/parameters', label: '公共参数组', icon: Braces },
                 ],
             });
         }
@@ -268,6 +272,16 @@ export default function Layout() {
 
             if (path === '/groups') {
                 prefetchModule(loadGroupListModule);
+                return;
+            }
+
+            if (path === '/system/environments') {
+                prefetchModule(loadSystemEnvironmentPageModule);
+                return;
+            }
+
+            if (path === '/system/parameters') {
+                prefetchModule(loadSystemParameterGroupPageModule);
             }
         };
     }, [currentGroup?.id, queryClient]);

@@ -1,6 +1,8 @@
-import { useState } from 'react';
-import { ChevronDown, ChevronRight, LoaderCircle, SlidersHorizontal } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ChevronDown, ChevronRight, LoaderCircle, SlidersHorizontal } from 'lucide-react';
+import type { RuntimeEnvironment } from '../../../api/environments';
 import type { FlowParameterDefinitionSnapshot } from '../../../api/offline';
+import { SimpleSelect } from '../../../components/SimpleSelect';
 import { Button } from '../../../components/ui/button';
 import { DateTimePicker } from '../../../components/ui/DateTimePicker';
 import {
@@ -20,10 +22,13 @@ interface ExecutionTimeContextDialogProps {
     definitions?: FlowParameterDefinitionSnapshot[];
     plannedTime: string;
     parameterOverrides?: Record<string, string>;
+    envCode?: string;
+    environments?: RuntimeEnvironment[];
     pending: boolean;
     onOpenChange: (open: boolean) => void;
     onPlannedTimeChange: (value: string) => void;
     onParameterOverridesChange?: (overrides: Record<string, string>) => void;
+    onEnvCodeChange?: (envCode: string) => void;
     onConfirm: () => void;
 }
 
@@ -34,15 +39,60 @@ export function ExecutionTimeContextDialog({
     definitions = [],
     plannedTime,
     parameterOverrides = {},
+    envCode = 'dev',
+    environments,
     pending,
     onOpenChange,
     onPlannedTimeChange,
     onParameterOverridesChange,
+    onEnvCodeChange,
     onConfirm,
 }: ExecutionTimeContextDialogProps) {
     const [overridesExpanded, setOverridesExpanded] = useState(false);
+    const [warningConfirmed, setWarningConfirmed] = useState(false);
     const requiresPlannedTime = parameterKeys.length > 0;
     const hasDefinitions = definitions.length > 0;
+    const constantDefinitions = useMemo(
+        () => definitions.filter((definition) => definition.valueSource === 'CONSTANT'),
+        [definitions],
+    );
+    const hasConstantParameters = constantDefinitions.length > 0;
+    const hasEnvSensitiveParameters = useMemo(
+        () => constantDefinitions.some(
+            (definition) => definition.envValues != null && Object.keys(definition.envValues).length > 0,
+        ),
+        [constantDefinitions],
+    );
+    const showEnvSelector = Boolean(onEnvCodeChange && hasConstantParameters);
+    const envOptions = useMemo(() => {
+        const list = environments && environments.length > 0
+            ? environments
+            : [
+                { code: 'dev', name: '测试环境' },
+                { code: 'prod', name: '生产环境' },
+            ];
+        return list.map((env) => ({ value: env.code, label: `${env.name} (${env.code})` }));
+    }, [environments]);
+
+    const fallbackKeys = useMemo(() => {
+        if (!hasEnvSensitiveParameters || envCode === 'prod') return [];
+        return constantDefinitions
+            .filter((def) => {
+                if (def.key in parameterOverrides) return false;
+                const envVal = def.envValues?.[envCode];
+                return envVal == null || envVal === '';
+            })
+            .map((def) => def.key);
+    }, [constantDefinitions, envCode, hasEnvSensitiveParameters, parameterOverrides]);
+
+    const isProdSelected = showEnvSelector && envCode === 'prod';
+    const hasFallbackWarning = showEnvSelector && envCode !== 'prod' && fallbackKeys.length > 0;
+    const requiresRiskConfirmation = isProdSelected || hasFallbackWarning;
+
+    const overridesSignature = JSON.stringify(parameterOverrides);
+    useEffect(() => {
+        setWarningConfirmed(false);
+    }, [open, envCode, overridesSignature]);
 
     const handleOverrideChange = (key: string, value: string) => {
         if (!onParameterOverridesChange) return;
@@ -78,6 +128,48 @@ export function ExecutionTimeContextDialog({
                 </DialogHeader>
 
                 <div className="px-6 py-4 space-y-4">
+                    {showEnvSelector ? (
+                        <div>
+                            <label className="mb-1.5 block text-sm font-medium">
+                                运行环境
+                            </label>
+                            <SimpleSelect
+                                ariaLabel="调试运行环境"
+                                value={envCode}
+                                disabled={pending}
+                                options={envOptions}
+                                onChange={(value) => onEnvCodeChange?.(value)}
+                            />
+                        </div>
+                    ) : null}
+
+                    {requiresRiskConfirmation ? (
+                        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 space-y-2 text-xs text-amber-800 dark:text-amber-300" role="alert">
+                            <div className="flex items-start gap-2">
+                                <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+                                <span>
+                                    {isProdSelected
+                                        ? '当前选择了生产环境（prod），调试将直接使用生产参数值，请注意数据写入与影响范围。'
+                                        : `参数 ${fallbackKeys.join('、')} 未配置 ${envCode} 环境值，将回退使用生产值。请确认或下方覆盖后再执行。`}
+                                </span>
+                            </div>
+                            <label className="flex items-center gap-2 font-medium cursor-pointer select-none">
+                                <input
+                                    type="checkbox"
+                                    checked={warningConfirmed}
+                                    disabled={pending}
+                                    className="size-4 accent-amber-600"
+                                    onChange={(e) => setWarningConfirmed(e.target.checked)}
+                                />
+                                <span>
+                                    {isProdSelected
+                                        ? '我已知晓风险，确认使用生产环境参数调试'
+                                        : '我已知晓上述参数将回退生产值，继续调试'}
+                                </span>
+                            </label>
+                        </div>
+                    ) : null}
+
                     {requiresPlannedTime ? (
                         <div>
                             <label className="mb-1.5 block text-sm font-medium">
@@ -128,8 +220,17 @@ export function ExecutionTimeContextDialog({
                                 <div className="mt-3 space-y-2.5 max-h-48 overflow-y-auto pr-1">
                                     {definitions.map((def) => {
                                         const isOverridden = def.key in parameterOverrides;
+                                        const effectiveConstantValue = def.valueSource === 'CONSTANT'
+                                            ? (envCode !== 'prod' && def.envValues?.[envCode] != null && def.envValues[envCode] !== ''
+                                                ? def.envValues[envCode]
+                                                : (def.constantValue ?? '""'))
+                                            : null;
+                                        const isEnvFallback = def.valueSource === 'CONSTANT'
+                                            && hasEnvSensitiveParameters
+                                            && envCode !== 'prod'
+                                            && !(def.envValues?.[envCode]);
                                         const desc = def.valueSource === 'CONSTANT'
-                                            ? `固定值: ${def.constantValue ?? '""'}`
+                                            ? `生效值 (${envCode}): ${effectiveConstantValue}${isEnvFallback ? ' · 回退生产' : ''}`
                                             : `时间 (${def.timeBasis === 'EXECUTION_START_TIME' ? '执行开始时间' : '计划时间'})`;
 
                                         return (
@@ -172,7 +273,10 @@ export function ExecutionTimeContextDialog({
                     <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
                         取消
                     </Button>
-                    <Button onClick={onConfirm} disabled={pending || (requiresPlannedTime && !plannedTime)}>
+                    <Button
+                        onClick={onConfirm}
+                        disabled={pending || (requiresPlannedTime && !plannedTime) || (requiresRiskConfirmation && !warningConfirmed)}
+                    >
                         {pending ? <LoaderCircle className="animate-spin" /> : null}
                         开始执行
                     </Button>

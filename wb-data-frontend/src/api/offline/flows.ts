@@ -97,6 +97,7 @@ export interface FlowParameterDefinitionSnapshot {
     key: string;
     valueSource: 'CONSTANT' | 'SYSTEM_TIME';
     constantValue?: string | null;
+    envValues?: Record<string, string>;
     format?: string | null;
     offsetDays: number;
     timeBasis?: 'PLANNED_TIME' | 'EXECUTION_START_TIME' | null;
@@ -104,23 +105,31 @@ export interface FlowParameterDefinitionSnapshot {
     sortOrder: number;
 }
 
+export type FlowParameterBindingStatus = 'CURRENT' | 'OUTDATED' | 'ARCHIVED' | 'MISSING' | 'REVOKED';
+
 export interface FlowParameterBindingItem {
     parameterGroupId?: number | null;
+    scope?: 'GLOBAL' | 'GROUP';
+    sourceGroupId?: number | null;
+    sourceGroupName?: string | null;
     code: string;
     name?: string | null;
     boundVersion: number;
     currentVersion?: number | null;
-    status: 'CURRENT' | 'OUTDATED' | 'ARCHIVED' | 'MISSING';
+    status: FlowParameterBindingStatus;
     definitions: FlowParameterDefinitionSnapshot[];
 }
 
 export interface FlowParameterBinding {
     parameterGroupId?: number | null;
+    scope?: 'GLOBAL' | 'GROUP';
+    sourceGroupId?: number | null;
+    sourceGroupName?: string | null;
     code: string;
     name?: string | null;
     boundVersion: number;
     currentVersion?: number | null;
-    status: 'CURRENT' | 'OUTDATED' | 'ARCHIVED' | 'MISSING';
+    status: FlowParameterBindingStatus;
     definitions: FlowParameterDefinitionSnapshot[];
     bindings?: FlowParameterBindingItem[];
 }

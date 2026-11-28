@@ -3,6 +3,8 @@ import type { OfflineFlowDocument } from '../../../api/offline';
 export interface ExecutionTimeRequirement {
     requiresConfiguration: boolean;
     requiresPlannedTime: boolean;
+    hasConstantParameters: boolean;
+    hasEnvSensitiveParameters: boolean;
     timezone: string | null;
     parameterKeys: string[];
 }
@@ -14,10 +16,18 @@ export function getExecutionTimeRequirement(document: OfflineFlowDocument): Exec
         && (definition.timeBasis ?? 'PLANNED_TIME') === 'PLANNED_TIME'
     )).map((definition) => definition.key);
     const requiresPlannedTime = parameterKeys.length > 0;
+    const hasConstantParameters = definitions.some((definition) => definition.valueSource === 'CONSTANT');
+    const hasEnvSensitiveParameters = definitions.some((definition) => (
+        definition.valueSource === 'CONSTANT'
+        && definition.envValues != null
+        && Object.keys(definition.envValues).length > 0
+    ));
 
     return {
         requiresConfiguration: definitions.length > 0,
         requiresPlannedTime,
+        hasConstantParameters,
+        hasEnvSensitiveParameters,
         timezone: requiresPlannedTime ? document.runtimeTimezone ?? null : null,
         parameterKeys,
     };

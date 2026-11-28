@@ -10,14 +10,23 @@ import {
     getParameterGroupOwners,
     getParameterGroupPage,
     getParameterGroupReferences,
+    getParameterGroupSharing,
+    getSharedParameterGroups,
+    getShareTargetGroups,
+    getSystemParameterGroupPage,
     previewParameterGroup,
     transferParameterGroupOwner,
     updateParameterGroup,
 } from '../../api/parameterGroups';
+import { listEnvironments } from '../../api/environments';
 import { getGroupOwnerCandidates } from '../../api/groupSettings';
 import { useAuthStore } from '../../utils/auth';
 import { TooltipProvider } from '../../components/ui/tooltip';
 import ParameterGroupPage from './ParameterGroupPage';
+
+vi.mock('../../api/environments', () => ({
+    listEnvironments: vi.fn(),
+}));
 
 vi.mock('../../api/parameterGroups', () => ({
     archiveParameterGroup: vi.fn(),
@@ -26,17 +35,28 @@ vi.mock('../../api/parameterGroups', () => ({
     getParameterGroupOwners: vi.fn(),
     getParameterGroupPage: vi.fn(),
     getParameterGroupReferences: vi.fn(),
+    getParameterGroupSharing: vi.fn(),
+    getSharedParameterGroups: vi.fn(),
+    getShareTargetGroups: vi.fn(),
+    getSystemParameterGroupPage: vi.fn(),
+    getSystemParameterGroupReferences: vi.fn(),
     previewParameterGroup: vi.fn(),
     restoreParameterGroup: vi.fn(),
     transferParameterGroupOwner: vi.fn(),
     updateParameterGroup: vi.fn(),
+    updateParameterGroupSharing: vi.fn(),
 }));
 
 vi.mock('../../api/groupSettings', () => ({
     getGroupOwnerCandidates: vi.fn(),
 }));
 
+const listEnvironmentsMock = vi.mocked(listEnvironments);
 const getParameterGroupPageMock = vi.mocked(getParameterGroupPage);
+const getSharedParameterGroupsMock = vi.mocked(getSharedParameterGroups);
+const getSystemParameterGroupPageMock = vi.mocked(getSystemParameterGroupPage);
+const getParameterGroupSharingMock = vi.mocked(getParameterGroupSharing);
+const getShareTargetGroupsMock = vi.mocked(getShareTargetGroups);
 const getParameterGroupOwnersMock = vi.mocked(getParameterGroupOwners);
 const transferParameterGroupOwnerMock = vi.mocked(transferParameterGroupOwner);
 const getGroupOwnerCandidatesMock = vi.mocked(getGroupOwnerCandidates);
@@ -58,6 +78,31 @@ describe('ParameterGroupPage', () => {
             permissions: ['parameter.read', 'parameter.write'],
             contextLoaded: true,
         });
+        listEnvironmentsMock.mockResolvedValue([
+            { id: 1, code: 'prod', name: '生产环境', description: null, isProd: true, isDefaultDebug: false, isBuiltin: true, status: 'ACTIVE', sortOrder: 0, createdAt: '', updatedAt: '' },
+            { id: 2, code: 'dev', name: '测试环境', description: null, isProd: false, isDefaultDebug: true, isBuiltin: true, status: 'ACTIVE', sortOrder: 10, createdAt: '', updatedAt: '' },
+        ]);
+        getSharedParameterGroupsMock.mockResolvedValue({
+            records: [],
+            total: 0,
+            size: 20,
+            current: 1,
+            pages: 0,
+        });
+        getSystemParameterGroupPageMock.mockResolvedValue({
+            records: [],
+            total: 0,
+            size: 20,
+            current: 1,
+            pages: 0,
+        });
+        getParameterGroupSharingMock.mockResolvedValue({
+            parameterGroupId: 12,
+            visibility: 'PRIVATE',
+            sharedGroupIds: [],
+            sharedGroups: [],
+        });
+        getShareTargetGroupsMock.mockResolvedValue([]);
         getParameterGroupOwnersMock.mockResolvedValue([
             { userId: 1, username: 'alice', displayName: 'Alice', status: 'ACTIVE', count: 1 },
             { userId: 2, username: 'bob', displayName: 'Bob', status: 'ACTIVE', count: 1 },
@@ -81,7 +126,11 @@ describe('ParameterGroupPage', () => {
                     version: 3,
                     revision: 8,
                     status: 'ACTIVE',
+                    visibility: 'PRIVATE',
                     parameterCount: 2,
+                    ownerUserId: 1,
+                    ownerName: 'Alice',
+                    ownerUsername: 'alice',
                     createdBy: 1,
                     updatedBy: 1,
                     createdAt: '2026-08-14T08:00:00Z',
@@ -102,6 +151,7 @@ describe('ParameterGroupPage', () => {
             revision: 1,
             status: 'ACTIVE',
             parameterCount: 2,
+            ownerUserId: 1,
             createdBy: 1,
             updatedBy: 1,
             createdAt: '2026-08-15T09:00:00Z',
@@ -592,5 +642,108 @@ describe('ParameterGroupPage', () => {
             fromOwnerUserId: 1,
             targetOwnerUserId: 2,
         }));
+    });
+
+    it('switches across group, shared, and global tabs cleanly', async () => {
+        getSharedParameterGroupsMock.mockResolvedValueOnce({
+            records: [{
+                id: 30,
+                scope: 'GROUP',
+                sourceGroupId: 9,
+                sourceGroupName: '数仓核心组',
+                code: 'dw_shared',
+                name: '数仓共享库名',
+                description: null,
+                version: 2,
+                revision: 2,
+                status: 'ACTIVE',
+                parameterCount: 1,
+                createdBy: 2,
+                updatedBy: 2,
+                createdAt: '2026-08-14T08:00:00Z',
+                updatedAt: '2026-08-15T08:30:00Z',
+            }],
+            total: 1,
+            size: 20,
+            current: 1,
+            pages: 1,
+        });
+        getSystemParameterGroupPageMock.mockResolvedValueOnce({
+            records: [{
+                id: 40,
+                scope: 'GLOBAL',
+                code: 'sys_common',
+                name: '系统全局时间',
+                description: null,
+                version: 1,
+                revision: 1,
+                status: 'ACTIVE',
+                parameterCount: 1,
+                createdBy: 1,
+                updatedBy: 1,
+                createdAt: '2026-08-14T08:00:00Z',
+                updatedAt: '2026-08-15T08:30:00Z',
+            }],
+            total: 1,
+            size: 20,
+            current: 1,
+            pages: 1,
+        });
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+        });
+        render(
+            <TooltipProvider><QueryClientProvider client={queryClient}>
+                <MemoryRouter>
+                    <ParameterGroupPage />
+                </MemoryRouter>
+            </QueryClientProvider></TooltipProvider>,
+        );
+
+        expect(await screen.findByText('日常公共参数')).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('tab', { name: '跨组共享给我' }));
+        expect(await screen.findByText('数仓共享库名')).toBeTruthy();
+        expect(screen.getByText('数仓核心组')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: '新建参数组' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '编辑数仓共享库名' })).toBeNull();
+
+        fireEvent.click(screen.getByRole('tab', { name: '系统公共' }));
+        expect(await screen.findByText('系统全局时间')).toBeTruthy();
+        expect(screen.getByText('系统公共', { selector: 'span' })).toBeTruthy();
+    });
+
+    it('creates parameter group with non-prod env override values', async () => {
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+        });
+        render(
+            <TooltipProvider><QueryClientProvider client={queryClient}>
+                <MemoryRouter>
+                    <ParameterGroupPage />
+                </MemoryRouter>
+            </QueryClientProvider></TooltipProvider>,
+        );
+
+        fireEvent.click(await screen.findByRole('button', { name: '新建参数组' }));
+        fireEvent.change(screen.getByLabelText('参数组名称'), { target: { value: '数仓分层参数' } });
+        fireEvent.change(screen.getByLabelText('参数名 1'), { target: { value: 'ADS' } });
+        fireEvent.change(screen.getByLabelText('固定值 1'), { target: { value: 'ads' } });
+        fireEvent.change(await screen.findByLabelText('dev 环境值 1'), { target: { value: 'dev_ads' } });
+
+        fireEvent.click(screen.getByRole('button', { name: '创建参数组' }));
+
+        await waitFor(() => expect(createParameterGroupMock).toHaveBeenCalledWith(
+            5,
+            expect.objectContaining({
+                name: '数仓分层参数',
+                definitions: [expect.objectContaining({
+                    key: 'ADS',
+                    constantValue: 'ads',
+                    envValues: { dev: 'dev_ads' },
+                })],
+            }),
+        ));
     });
 });

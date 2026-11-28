@@ -2,14 +2,14 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FlowParameterBinding } from '../../../api/offline';
-import { getParameterGroup, getParameterGroupPage } from '../../../api/parameterGroups';
+import { getAvailableParameterGroups, getParameterGroup } from '../../../api/parameterGroups';
 import { FlowParameterDialog } from './FlowParameterDialog';
 
 vi.mock('../../../api/parameterGroups', async () => {
     const actual = await vi.importActual<typeof import('../../../api/parameterGroups')>('../../../api/parameterGroups');
     return {
         ...actual,
-        getParameterGroupPage: vi.fn(),
+        getAvailableParameterGroups: vi.fn(),
         getParameterGroup: vi.fn(),
     };
 });
@@ -72,7 +72,7 @@ const outdatedBinding: FlowParameterBinding = {
 
 describe('FlowParameterDialog', () => {
     beforeEach(() => {
-        vi.mocked(getParameterGroupPage).mockResolvedValue({
+        vi.mocked(getAvailableParameterGroups).mockResolvedValue({
             records: [
                 {
                     id: 8,
@@ -526,7 +526,7 @@ describe('FlowParameterDialog', () => {
     });
 
     it('supports read-only online snapshot viewing without fetching active groups or exposing mutations', () => {
-        vi.mocked(getParameterGroupPage).mockClear();
+        vi.mocked(getAvailableParameterGroups).mockClear();
         const onOpenChange = vi.fn();
         const onStage = vi.fn();
         const snapshotBinding = {
@@ -561,7 +561,7 @@ describe('FlowParameterDialog', () => {
             />,
         );
 
-        expect(getParameterGroupPage).not.toHaveBeenCalled();
+        expect(getAvailableParameterGroups).not.toHaveBeenCalled();
         expect(screen.getByText('线上只读')).toBeTruthy();
         expect(screen.getByText(/rev1234/)).toBeTruthy();
         expect(screen.queryByRole('combobox', { name: '参数组' })).toBeNull();
@@ -593,5 +593,59 @@ describe('FlowParameterDialog', () => {
             />,
         );
         expect(screen.getByText('当前线上版本未引用任何参数组。')).toBeTruthy();
+    });
+
+    it('renders scope badges and REVOKED status without offering version upgrade', () => {
+        const revokedSharedBinding: FlowParameterBinding = {
+            parameterGroupId: 22,
+            scope: 'GROUP',
+            sourceGroupId: 9,
+            sourceGroupName: '数仓核心组',
+            code: 'dw_ads',
+            name: 'ADS库名参数',
+            boundVersion: 1,
+            currentVersion: 2,
+            status: 'REVOKED',
+            definitions: [],
+            bindings: [
+                {
+                    parameterGroupId: 22,
+                    scope: 'GROUP',
+                    sourceGroupId: 9,
+                    sourceGroupName: '数仓核心组',
+                    code: 'dw_ads',
+                    name: 'ADS库名参数',
+                    boundVersion: 1,
+                    currentVersion: 2,
+                    status: 'REVOKED',
+                    definitions: [],
+                },
+                {
+                    parameterGroupId: 23,
+                    scope: 'GLOBAL',
+                    code: 'sys_env',
+                    name: '系统全局参数',
+                    boundVersion: 1,
+                    currentVersion: 1,
+                    status: 'CURRENT',
+                    definitions: [],
+                },
+            ],
+        };
+
+        render(
+            <FlowParameterDialog
+                open
+                groupId={1}
+                binding={revokedSharedBinding}
+                onOpenChange={vi.fn()}
+                onStage={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByText('来自 数仓核心组')).toBeTruthy();
+        expect(screen.getByText('共享已撤销')).toBeTruthy();
+        expect(screen.getByText('系统公共')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: '更新到最新版本' })).toBeNull();
     });
 });

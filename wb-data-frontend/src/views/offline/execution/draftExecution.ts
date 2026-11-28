@@ -11,6 +11,7 @@ interface BuildDraftExecutionRequestParams {
     selectedTaskIds: string[];
     plannedTime?: string;
     parameterOverrides?: Record<string, string>;
+    envCode?: string;
 }
 
 function buildFallbackCanvasNodes(flowDocument: OfflineFlowDocument): Node[] {
@@ -38,6 +39,7 @@ export function buildDraftExecutionRequest({
     selectedTaskIds,
     plannedTime,
     parameterOverrides,
+    envCode,
 }: BuildDraftExecutionRequestParams): DebugDocumentExecutionRequest {
     const effectiveCanvasNodes = canvasNodes.length > 0 ? canvasNodes : buildFallbackCanvasNodes(flowDocument);
     const effectiveCanvasEdges = canvasEdges.length > 0 ? canvasEdges : buildFallbackCanvasEdges(flowDocument);
@@ -67,5 +69,6 @@ export function buildDraftExecutionRequest({
         mode: 'SELECTED',
         ...(plannedTime ? { plannedTime } : {}),
         ...(parameterOverrides && Object.keys(parameterOverrides).length > 0 ? { parameterOverrides } : {}),
+        ...(envCode ? { envCode } : {}),
     };
 }
