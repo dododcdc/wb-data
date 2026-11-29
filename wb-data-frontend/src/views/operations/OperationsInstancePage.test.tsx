@@ -404,14 +404,14 @@ describe('OperationsInstancePage', () => {
     it('opens upstream drawer with timing details and drills into accessible upstream', async () => {
         getOperationsInstanceDiagnosisMock.mockResolvedValue(buildDiagnosis({
             state: 'WAITING_UPSTREAM',
-            reason: '依赖闸门等待上游同期实例: 组二/task_b',
+            reason: '等待上游实例完成: 组二/task_b',
             upstreams: [
                 {
                     groupId: 2,
                     groupName: '组二',
                     flowId: 'task_b',
                     namespace: 'g2-feature-policy-review',
-                    scheduleKey: '2026-06-07',
+                    scheduleKey: '2026-06-07T05',
                     state: 'NOT_FIRED',
                     satisfied: false,
                     accessible: true,
@@ -440,9 +440,11 @@ describe('OperationsInstancePage', () => {
 
         const drawer = await screen.findByRole('dialog', { name: '上游实例' });
         expect(within(drawer).getByText('组二 / task_b')).toBeTruthy();
+        expect(within(drawer).getByText('期次 2026-06-07T05')).toBeTruthy();
         expect(within(drawer).getByText('task_c')).toBeTruthy();
-        expect(within(drawer).getByText('未满足闸门')).toBeTruthy();
-        expect(within(drawer).getByText('已满足闸门')).toBeTruthy();
+        expect(within(drawer).getByText('期次 2026-06-07')).toBeTruthy();
+        expect(within(drawer).getByText('未就绪')).toBeTruthy();
+        expect(within(drawer).getByText('已就绪')).toBeTruthy();
         expect(within(drawer).getByText(formatBrowserDateTime('2026-06-07T01:00:00Z'))).toBeTruthy();
         expect(within(drawer).getByText(formatBrowserDateTime('2026-06-07T01:00:05Z'))).toBeTruthy();
         expect(within(drawer).getByText(formatBrowserDateTime('2026-06-07T01:02:15Z'))).toBeTruthy();
@@ -454,7 +456,7 @@ describe('OperationsInstancePage', () => {
         await waitFor(() => expect(getOperationsInstanceDiagnosisMock).toHaveBeenCalledWith(2, {
             branch: 'feature/policy-review',
             flowId: 'task_b',
-            scheduleKey: '2026-06-07',
+            scheduleKey: '2026-06-07T05',
         }));
     });
 

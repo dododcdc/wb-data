@@ -157,4 +157,22 @@ class ScheduleKeysTest {
         assertThat(ScheduleKeys.previousPeriodKey(SchedulePeriod.HOURLY, "not a cron", discreteThreeAm))
                 .isEqualTo("2026-01-02T02");
     }
+
+    @Test
+    void latestFireAtOrBefore_handlesInclusiveBoundaryAndSubSeconds() {
+        String cron = "0 1,5,14 * * *";
+        ZonedDateTime beforeFive = ZonedDateTime.parse("2026-10-06T04:59:59+08:00[Asia/Shanghai]");
+        ZonedDateTime exactFive = ZonedDateTime.parse("2026-10-06T05:00:00+08:00[Asia/Shanghai]");
+        ZonedDateTime fiveWithMillis = ZonedDateTime.parse("2026-10-06T05:00:00.500+08:00[Asia/Shanghai]");
+        ZonedDateTime fivePlusSec = ZonedDateTime.parse("2026-10-06T05:00:30+08:00[Asia/Shanghai]");
+        ZonedDateTime sixAm = ZonedDateTime.parse("2026-10-06T06:00:00+08:00[Asia/Shanghai]");
+
+        assertThat(ScheduleKeys.latestFireAtOrBefore(cron, beforeFive))
+                .contains(ZonedDateTime.parse("2026-10-06T01:00:00+08:00[Asia/Shanghai]"));
+        assertThat(ScheduleKeys.latestFireAtOrBefore(cron, exactFive)).contains(exactFive);
+        assertThat(ScheduleKeys.latestFireAtOrBefore(cron, fiveWithMillis)).contains(exactFive);
+        assertThat(ScheduleKeys.latestFireAtOrBefore(cron, fivePlusSec)).contains(exactFive);
+        assertThat(ScheduleKeys.latestFireAtOrBefore(cron, sixAm)).contains(exactFive);
+        assertThat(ScheduleKeys.latestFireAtOrBefore("invalid", sixAm)).isEmpty();
+    }
 }

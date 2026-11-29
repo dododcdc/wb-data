@@ -11,8 +11,6 @@ import { getErrorMessage } from '../../../utils/error';
 import { ScheduleDialog } from './ScheduleDialog';
 import {
     DEFAULT_PERIOD_PARTS,
-    formatHourlyHoursLabel,
-    getMissingHourlyHours,
     parsePeriodPartsFromCron,
 } from './ScheduleUtils';
 import './DependencyDialog.css';
@@ -66,21 +64,12 @@ function OpenScheduleDialog({
     const protectedPeriod = dependents?.length === 0 ? openingPeriod : savedPeriod ?? openingPeriod;
     const hasTarget = groupId !== null && Boolean(path);
     const hasUpstream = Boolean(dependencyConfig?.dependencies.length);
+    const hasDependents = Boolean(dependents && dependents.length > 0);
+    const hasDependencies = hasUpstream || hasDependents;
     const loading = hasTarget && dependents === null && loadError === null;
-    const periodChangeDisabled = !hasTarget || dependents === null || hasUpstream || dependents.length > 0;
+    const periodChangeDisabled = !hasTarget || dependents === null;
     const periodMismatch = periodChangeDisabled && props.period !== protectedPeriod;
-    const hourlyDependentConflicts = props.period === 'HOURLY' && dependents
-        ? dependents.flatMap((item) => {
-            if (item.period !== 'HOURLY') return [];
-            const missing = getMissingHourlyHours(item.cron, props.cron);
-            if (missing === null) {
-                return [{ item, reason: '下游小时调度时间不可用' }];
-            }
-            return missing.length > 0
-                ? [{ item, reason: `缺少 ${formatHourlyHoursLabel(missing)}` }]
-                : [];
-        })
-        : [];
+    const customBlocked = !periodChangeDisabled && hasDependencies && props.period === 'CUSTOM';
 
     useEffect(() => {
         if (groupId === null || !path) return;
@@ -103,11 +92,8 @@ function OpenScheduleDialog({
     const guardStaging = (action: () => void) => {
         // Both Save and Toggle stage the parent's current period. Never replace
         // the draft here: refusing the action preserves all other edits.
-        if (periodMismatch) {
+        if (periodMismatch || customBlocked) {
             setBlocked(true);
-            return;
-        }
-        if (hourlyDependentConflicts.length > 0) {
             return;
         }
         setBlocked(false);
@@ -115,9 +101,9 @@ function OpenScheduleDialog({
     };
 
     const isQuietReady = !loading && hasTarget && !loadError && !hasUpstream && dependents?.length === 0
-        && !periodMismatch && hourlyDependentConflicts.length === 0 && !blocked;
-    const hasLockNotice = Boolean(hasUpstream || (dependents && dependents.length > 0));
-    const hasAlert = Boolean(!hasTarget || loadError || periodMismatch || hourlyDependentConflicts.length > 0 || blocked);
+        && !periodMismatch && !customBlocked && !blocked;
+    const hasLockNotice = Boolean(hasDependencies);
+    const hasAlert = Boolean(!hasTarget || loadError || periodMismatch || customBlocked || blocked);
 
     const dependencyNotice = (
         <section
@@ -143,10 +129,10 @@ function OpenScheduleDialog({
                     <Button type="button" variant="outline" size="sm" onClick={retry}>重试</Button>
                 </div>
             ) : null}
-            {hasUpstream ? <p className="offline-schedule-dependency-text">本任务存在前置依赖。修改调度频率前，请先解除本任务的前置依赖；仍可调整同频率的计划时间。</p> : null}
+            {hasUpstream ? <p className="offline-schedule-dependency-text">本任务存在前置依赖。调整调度频率或计划时间会影响跨频率/跨时区任务的最近一次对齐对象，请确认上下游预期。</p> : null}
             {dependents && dependents.length > 0 ? (
                 <div className="offline-schedule-dependents-block">
-                    <p className="offline-schedule-dependency-text">以下下游任务依赖本任务，请先在下游任务中解除依赖，再修改调度频率。仍可调整同频率的计划时间。</p>
+                    <p className="offline-schedule-dependency-text">以下下游任务依赖本任务。调整调度频率或计划时间会影响下游的对齐对象，不支持改为自定义频率。</p>
                     <details open={dependents.length <= 3} className="offline-schedule-dependents-details">
                         <summary className="offline-schedule-dependents-summary">
                             下游任务（{dependents.length}）
@@ -170,16 +156,9 @@ function OpenScheduleDialog({
                 </div>
             ) : null}
             {dependents?.length === 0 && !hasUpstream ? <p className="offline-schedule-dependency-ready-text">未发现下游依赖，可调整调度频率和计划时间。</p> : null}
-            {hourlyDependentConflicts.length > 0 ? (
-                <p role="alert" className="offline-schedule-dependency-alert-text">
-                    当前小时设置未覆盖以下下游任务：
-                    {hourlyDependentConflicts
-                        .map(({ item, reason }) => `${item.groupName || `项目组 ${item.groupId}`} / ${item.flowId}（${reason}）`)
-                        .join('；')}
-                    。请扩大执行小时范围或先在下游解除依赖。
-                </p>
-            ) : null}
-            {periodMismatch ? (
+            {customBlocked ? (
+                <p role="alert" className="offline-schedule-dependency-alert-text">存在前置或下游依赖，不能切换为自定义频率，请先解除依赖或改回标准调度频率。</p>
+            ) : periodMismatch ? (
                 <div className="offline-schedule-dependency-action-row">
                     <p role="alert" className="offline-schedule-dependency-alert-text">当前草稿频率与受保护频率「{PERIOD_LABELS[protectedPeriod]}」不同，暂不能暂存或切换自动调度。其他编辑已保留；请先恢复频率，或解除依赖后重新打开。</p>
                     {protectedPeriod !== 'CUSTOM' ? (
@@ -197,7 +176,7 @@ function OpenScheduleDialog({
                         </Button>
                     ) : null}
                 </div>
-            ) : hourlyDependentConflicts.length > 0 ? null : blocked ? <p role="alert" className="offline-schedule-dependency-alert-text">当前暂不能修改调度频率，仍可调整同频率的计划时间。其他编辑已保留。</p> : null}
+            ) : blocked ? <p role="alert" className="offline-schedule-dependency-alert-text">当前暂不能修改调度频率，仍可调整同频率的计划时间。其他编辑已保留。</p> : null}
         </section>
     );
 

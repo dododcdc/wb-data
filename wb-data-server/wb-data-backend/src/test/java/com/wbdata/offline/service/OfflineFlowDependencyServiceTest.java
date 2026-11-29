@@ -134,19 +134,31 @@ class OfflineFlowDependencyServiceTest {
     }
 
     @Test
-    void rejectsDifferentPeriod() throws Exception {
+    void allowsCrossPeriodDependenciesBetweenStandardPeriods() throws Exception {
         Fixture fixture = new Fixture();
-        fixture.writeFlow(1L, "hourly_upstream", fixture.scheduledFlow("hourly_upstream", 1L, "0 * * * *", "HOURLY", Map.of()));
-        fixture.writeFlow(1L, "daily_task", fixture.scheduledFlow("daily_task", 1L, "0 2 * * *", "DAILY", Map.of()));
+        fixture.writeFlow(1L, "hourly_upstream", fixture.scheduledFlow("hourly_upstream", 1L, "0 1,5,14 * * *", "HOURLY", Map.of()));
+        fixture.writeFlow(1L, "daily_task", fixture.scheduledFlow("daily_task", 1L, "0 6 * * *", "DAILY", Map.of()));
+        fixture.writeFlow(1L, "weekly_task", fixture.scheduledFlow("weekly_task", 1L, "0 8 * * 1", "WEEKLY", Map.of()));
 
-        assertThatThrownBy(() -> fixture.service().updateConfig(
+        OfflineDependencyConfigResponse dailyResponse = fixture.service().updateConfig(
                 fixture.request(1L, "_flows/daily_task/flow.yaml",
                         List.of(new OfflineFlowDependencyRef(1L, "hourly_upstream")),
                         OfflineFailurePolicy.CONTINUE, OfflineCrossGroupDependency.ALLOW),
-                fixture.groups(1L)))
-                .isInstanceOfSatisfying(ResponseStatusException.class,
-                        ex -> assertThat(ex.getStatusCode().value()).isEqualTo(422))
-                .hasMessageContaining("相同调度频率");
+                fixture.groups(1L));
+        assertThat(dailyResponse.dependencies()).hasSize(1);
+        assertThat(dailyResponse.dependencies().getFirst().period()).isEqualTo(OfflineSchedulePeriod.HOURLY);
+
+        // 小时任务也可以依赖天任务、周任务也可以依赖天任务
+        OfflineDependencyConfigResponse hourlyResponse = fixture.service().updateConfig(
+                fixture.request(1L, "_flows/hourly_upstream/flow.yaml",
+                        List.of(), OfflineFailurePolicy.CONTINUE, OfflineCrossGroupDependency.ALLOW),
+                fixture.groups(1L));
+        assertThat(hourlyResponse.dependencies()).isEmpty();
+        fixture.service().updateConfig(
+                fixture.request(1L, "_flows/weekly_task/flow.yaml",
+                        List.of(new OfflineFlowDependencyRef(1L, "daily_task")),
+                        OfflineFailurePolicy.CONTINUE, OfflineCrossGroupDependency.ALLOW),
+                fixture.groups(1L));
     }
 
     @Test
@@ -341,57 +353,46 @@ class OfflineFlowDependencyServiceTest {
     }
 
     @Test
-    void assertPeriodChangeAllowedBlocksOnlyWhenDependentsExist() throws Exception {
+    void assertPeriodChangeAllowedAllowsStandardTransitionsAndBlocksCustomWhenDependentsExist() throws Exception {
         Fixture fixture = new Fixture();
         fixture.writeFlow(1L, "task_a", fixture.scheduledFlow("task_a", 1L, "0 1 * * *", "DAILY", Map.of()));
         fixture.writeFlow(1L, "free_task", fixture.scheduledFlow("free_task", 1L, "0 1 * * *", "DAILY", Map.of()));
         fixture.writeFlow(1L, "downstream", fixture.scheduledFlow("downstream", 1L, "0 2 * * *", "DAILY",
                 Map.of("wbdataDependencies", "\"1:task_a\"")));
 
-        // 无下游：允许改频率
+        // 无下游：允许改任意频率（含 CUSTOM）
         fixture.service().assertPeriodChangeAllowed(
-                1L, "_flows/free_task/flow.yaml", OfflineSchedulePeriod.HOURLY, fixture.groups(1L));
-        // 频率未变：允许
+                1L, "_flows/free_task/flow.yaml", OfflineSchedulePeriod.CUSTOM, fixture.groups(1L));
+        // 有下游：标准频率之间切换允许
         fixture.service().assertPeriodChangeAllowed(
-                1L, "_flows/task_a/flow.yaml", OfflineSchedulePeriod.DAILY, fixture.groups(1L));
+                1L, "_flows/task_a/flow.yaml", OfflineSchedulePeriod.HOURLY, fixture.groups(1L));
 
         assertThatThrownBy(() -> fixture.service().assertPeriodChangeAllowed(
-                1L, "_flows/task_a/flow.yaml", OfflineSchedulePeriod.HOURLY, fixture.groups(1L)))
+                1L, "_flows/task_a/flow.yaml", OfflineSchedulePeriod.CUSTOM, fixture.groups(1L)))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         ex -> assertThat(ex.getStatusCode().value()).isEqualTo(422))
-                .hasMessageContaining("不能修改调度频率")
+                .hasMessageContaining("不能修改为非标准调度频率")
                 .hasMessageContaining("downstream");
     }
 
     @Test
-    void hourlyDependenciesRequireUpstreamHoursToCoverDownstreamHours() throws Exception {
+    void hourlyDependenciesAllowPartialCoverageAndCrossScheduleEdits() throws Exception {
         Fixture fixture = new Fixture();
         fixture.writeFlow(1L, "up_all", fixture.scheduledFlow("up_all", 1L, "0 * * * *", "HOURLY", Map.of()));
         fixture.writeFlow(1L, "up_even", fixture.scheduledFlow("up_even", 1L, "0 8-22/2 * * *", "HOURLY", Map.of()));
-        fixture.writeFlow(1L, "down_subset", fixture.scheduledFlow("down_subset", 1L, "10 8,10,14 * * *", "HOURLY", Map.of()));
         fixture.writeFlow(1L, "down_extra", fixture.scheduledFlow("down_extra", 1L, "10 1,8,14 * * *", "HOURLY", Map.of()));
 
-        // 全天 24 小时及覆盖偶数小时均允许依赖
         fixture.service().updateConfig(
-                fixture.request(1L, "_flows/down_subset/flow.yaml",
+                fixture.request(1L, "_flows/down_extra/flow.yaml",
                         List.of(new OfflineFlowDependencyRef(1L, "up_all"), new OfflineFlowDependencyRef(1L, "up_even")),
                         OfflineFailurePolicy.CONTINUE, OfflineCrossGroupDependency.ALLOW),
                 fixture.groups(1L));
 
-        // 缺少 01 时被拒绝，且报错指明缺少小时
-        assertThatThrownBy(() -> fixture.service().updateConfig(
-                fixture.request(1L, "_flows/down_extra/flow.yaml",
-                        List.of(new OfflineFlowDependencyRef(1L, "up_even")),
-                        OfflineFailurePolicy.CONTINUE, OfflineCrossGroupDependency.ALLOW),
-                fixture.groups(1L)))
-                .isInstanceOfSatisfying(ResponseStatusException.class,
-                        ex -> assertThat(ex.getStatusCode().value()).isEqualTo(422))
-                .hasMessageContaining("调度小时未覆盖本任务")
-                .hasMessageContaining("01 时");
+        assertThat(fixture.readFlow(1L, "down_extra")).contains("1:up_even");
     }
 
     @Test
-    void assertScheduleChangeAllowedGuardsDownstreamHourlySubsetWithoutLeakingHiddenDependents() throws Exception {
+    void assertScheduleChangeAllowedPermitsHourlyNarrowingAndProtectsCustomWithoutLeakingHiddenDependents() throws Exception {
         Fixture fixture = new Fixture();
         fixture.writeFlow(1L, "upstream", fixture.scheduledFlow("upstream", 1L, "0 * * * *", "HOURLY", Map.of()));
         fixture.writeFlow(1L, "visible_down", fixture.scheduledFlow("visible_down", 1L, "15 1,3,14 * * *", "HOURLY",
@@ -399,21 +400,15 @@ class OfflineFlowDependencyServiceTest {
         fixture.writeFlow(2L, "secret_down", fixture.scheduledFlow("secret_down", 2L, "15 1,3,20 * * *", "HOURLY",
                 Map.of("wbdataDependencies", "\"1:upstream\"")));
 
-        // 上游收窄为 1,3,14,20 仍覆盖所有下游：允许
+        // 调整小时范围或切换其他标准频率均允许
         fixture.service().assertScheduleChangeAllowed(
-                1L, "_flows/upstream/flow.yaml", OfflineSchedulePeriod.HOURLY, "5 1,3,14,20 * * *", fixture.groups(1L, 2L));
+                1L, "_flows/upstream/flow.yaml", OfflineSchedulePeriod.HOURLY, "0 1,3,20 * * *", fixture.groups(1L, 2L));
+        fixture.service().assertScheduleChangeAllowed(
+                1L, "_flows/upstream/flow.yaml", OfflineSchedulePeriod.DAILY, "0 5 * * *", fixture.groups(1L));
 
-        // 缺少可见下游所需 14 时：拒绝并点名 visible_down
+        // 切为 CUSTOM 且存在无权查看的跨组下游时：拒绝但脱敏不泄露 secret_down
         assertThatThrownBy(() -> fixture.service().assertScheduleChangeAllowed(
-                1L, "_flows/upstream/flow.yaml", OfflineSchedulePeriod.HOURLY, "0 1,3,20 * * *", fixture.groups(1L, 2L)))
-                .isInstanceOfSatisfying(ResponseStatusException.class,
-                        ex -> assertThat(ex.getStatusCode().value()).isEqualTo(422))
-                .hasMessageContaining("调度小时超出当前配置")
-                .hasMessageContaining("visible_down");
-
-        // 缺少无权查看的跨组下游所需 20 时：拒绝但脱敏不泄露 secret_down
-        assertThatThrownBy(() -> fixture.service().assertScheduleChangeAllowed(
-                1L, "_flows/upstream/flow.yaml", OfflineSchedulePeriod.HOURLY, "0 1,3,14 * * *", fixture.groups(1L)))
+                1L, "_flows/upstream/flow.yaml", OfflineSchedulePeriod.CUSTOM, "*/5 * * * *", fixture.groups(1L)))
                 .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
                     assertThat(ex.getStatusCode().value()).isEqualTo(422);
                     assertThat(ex.getReason()).contains("无权查看的下游任务");

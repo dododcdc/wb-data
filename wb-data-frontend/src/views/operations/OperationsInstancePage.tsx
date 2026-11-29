@@ -1248,9 +1248,16 @@ export default function OperationsInstancePage() {
                                                         {!upstream.accessible && <Lock size={13} aria-label="无权限" />}
                                                         {displayName}
                                                     </span>
-                                                    <span className={`operations-instance-upstream-gate${upstream.satisfied ? ' is-satisfied' : ' is-waiting'}`}>
-                                                        {upstream.satisfied ? '已满足闸门' : '未满足闸门'}
-                                                    </span>
+                                                    <div className="operations-instance-upstream-meta">
+                                                        <span className={`operations-instance-upstream-gate${upstream.satisfied ? ' is-satisfied' : ' is-waiting'}`}>
+                                                            {upstream.satisfied ? '已就绪' : '未就绪'}
+                                                        </span>
+                                                        {upstream.scheduleKey ? (
+                                                            <span className="operations-instance-upstream-period">
+                                                                期次 {upstream.scheduleKey}
+                                                            </span>
+                                                        ) : null}
+                                                    </div>
                                                 </div>
                                                 <div className="operations-instance-upstream-right">
                                                     <StatusPill state={upstream.state} />

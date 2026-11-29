@@ -1,5 +1,6 @@
 package io.wbdata.kestra.core;
 
+import com.wbdata.schedule.DependencyAlignment;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.executions.Execution;
@@ -74,7 +75,7 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
             State.Type.KILLED, State.Type.CANCELLED, State.Type.RETRIED);
     private static final int HEARTBEAT_POLLS = 20;
 
-    @Schema(title = "前置任务列表", description = "仅允许相同调度频率；留空表示无需等待前置任务（仍按 failurePolicy 校验上一期状态）")
+    @Schema(title = "前置任务列表", description = "支持同频率及跨频率/跨时区对齐；留空表示无需等待前置任务（仍按 failurePolicy 校验上一期状态）")
     @Builder.Default
     private List<Upstream> upstreams = List.of();
 
@@ -137,7 +138,7 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
         }
 
         List<ResolvedUpstream> resolved = resolveUpstreams(runContext, flowRepository, tenant,
-                runContext.flowInfo().namespace());
+                runContext.flowInfo().namespace(), ownPeriod, ownCron, ownZone, planned);
         if (resolved.isEmpty()) {
             logger.info("未配置前置任务，闸门直接通过 (scheduleKey={})", scheduleKey);
             return WaitOutput.builder().scheduleKey(scheduleKey).bypassed(false).build();
@@ -148,32 +149,32 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
         Duration interval = runContext.render(pollInterval).as(Duration.class).orElse(Duration.ofSeconds(30));
 
         logger.info("依赖闸门口径：scheduleKey={}，前置={}，超时边界={}", scheduleKey,
-                resolved.stream().map(ResolvedUpstream::displayName).toList(), deadline);
+                resolved.stream().map(upstream -> upstream.displayName(scheduleKey)).toList(), deadline);
         return waitLoop(logger, executionRepository, tenant, resolved, scheduleKey, deadline, interval, ownZone, pageable);
     }
 
     private WaitOutput waitLoop(Logger logger, ExecutionRepositoryInterface executionRepository, String tenant,
-                                List<ResolvedUpstream> resolved, String scheduleKey, ZonedDateTime deadline,
+                                List<ResolvedUpstream> resolved, String ownScheduleKey, ZonedDateTime deadline,
                                 Duration interval, ZoneId zone, Pageable pageable) {
         List<String> lastWaiting = List.of();
         long polls = 0;
         while (true) {
             List<String> waiting = new ArrayList<>();
             for (ResolvedUpstream upstream : resolved) {
-                if (!isSatisfied(executionRepository, tenant, upstream, scheduleKey, pageable)) {
-                    waiting.add(upstream.displayName());
+                if (!isSatisfied(executionRepository, tenant, upstream, pageable)) {
+                    waiting.add(upstream.displayName(ownScheduleKey));
                 }
             }
             if (waiting.isEmpty()) {
-                logger.info("所有前置同期实例已 SUCCESS (scheduleKey={})，闸门通过", scheduleKey);
-                return WaitOutput.builder().scheduleKey(scheduleKey).bypassed(false).build();
+                logger.info("所有前置目标实例已 SUCCESS (scheduleKey={})，闸门通过", ownScheduleKey);
+                return WaitOutput.builder().scheduleKey(ownScheduleKey).bypassed(false).build();
             }
             if (!ZonedDateTime.now(zone).isBefore(deadline)) {
-                logger.warn("等待前置任务超时 (scheduleKey={}, deadline={}, 仍未就绪: {})", scheduleKey, deadline, waiting);
-                throw new GateTimeoutException("等待前置任务同期 " + scheduleKey + " 实例超过一个调度周期: " + waiting);
+                logger.warn("等待前置任务超时 (scheduleKey={}, deadline={}, 仍未就绪: {})", ownScheduleKey, deadline, waiting);
+                throw new GateTimeoutException("等待前置任务 " + ownScheduleKey + " 对应实例超过一个调度周期: " + waiting);
             }
             if (!waiting.equals(lastWaiting) || polls % HEARTBEAT_POLLS == 0) {
-                logger.info("等待前置任务同期 {} 实例 SUCCESS: {}", scheduleKey, waiting);
+                logger.info("等待前置任务实例 SUCCESS (ownScheduleKey={}): {}", ownScheduleKey, waiting);
                 lastWaiting = List.copyOf(waiting);
             }
             polls++;
@@ -213,9 +214,9 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
     }
 
     private boolean isSatisfied(ExecutionRepositoryInterface executionRepository, String tenant,
-                                ResolvedUpstream upstream, String scheduleKey, Pageable pageable) {
+                                ResolvedUpstream upstream, Pageable pageable) {
         return matchingExecutions(executionRepository, tenant, upstream.namespace(), upstream.flowId(),
-                upstream.period(), upstream.zone(), scheduleKey, pageable)
+                upstream.period(), upstream.zone(), upstream.targetScheduleKey(), pageable)
                 .stream().anyMatch(e -> SATISFIED_STATES.contains(e.getState().getCurrent()));
     }
 
@@ -233,7 +234,9 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
     }
 
     private List<ResolvedUpstream> resolveUpstreams(RunContext runContext, FlowRepositoryInterface flowRepository,
-                                                    String tenant, String ownNamespace)
+                                                    String tenant, String ownNamespace,
+                                                    SchedulePeriod ownPeriod, String ownCron,
+                                                    ZoneId ownZone, ZonedDateTime planned)
             throws IllegalVariableEvaluationException {
         String selfGroupId = renderRequired(runContext, this.selfGroupId, "selfGroupId");
         List<ResolvedUpstream> resolved = new ArrayList<>();
@@ -252,13 +255,25 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
             if (schedule == null) {
                 throw new IllegalStateException("前置任务 " + namespace + "/" + flowId + " 未配置调度，无法对齐计划业务期");
             }
+            String upstreamCron = schedule.getCron();
+            if (upstreamCron == null || upstreamCron.isBlank()) {
+                throw new IllegalStateException("前置任务 " + namespace + "/" + flowId + " 调度 Cron 为空，无法计算依赖对齐");
+            }
             String periodLabel = flow.getLabels() == null ? null : flow.getLabels().stream()
                     .filter(label -> SCHEDULE_PERIOD_LABEL.equals(label.key()))
                     .map(io.kestra.core.models.Label::value).findFirst().orElse(null);
             SchedulePeriod upstreamPeriod = SchedulePeriod.parse(periodLabel);
             ZoneId upstreamZone = ZoneId.of(schedule.getTimezone() == null || schedule.getTimezone().isBlank()
                     ? "UTC" : schedule.getTimezone());
-            resolved.add(new ResolvedUpstream(namespace, flowId, upstreamPeriod, upstreamZone));
+            DependencyAlignment.Target target = DependencyAlignment.resolve(
+                            ownPeriod.toStandardPeriod(), ownCron, ownZone, planned,
+                            upstreamPeriod.toStandardPeriod(), upstreamCron, upstreamZone,
+                            ScheduleKeys.CRON_FIRE_LOOKUP)
+                    .orElseThrow(() -> new IllegalStateException(
+                            "前置任务 " + namespace + "/" + flowId + " 调度 Cron 无法解析，无法计算依赖对齐"));
+            resolved.add(new ResolvedUpstream(
+                    namespace, flowId, upstreamPeriod, upstreamZone,
+                    target.mode(), target.upstreamScheduleKey()));
         }
         return resolved;
     }
@@ -340,9 +355,16 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
         return runContext.render(property).as(String.class);
     }
 
-    record ResolvedUpstream(String namespace, String flowId, SchedulePeriod period, ZoneId zone) {
-        String displayName() {
-            return namespace + "/" + flowId;
+    record ResolvedUpstream(String namespace,
+                            String flowId,
+                            SchedulePeriod period,
+                            ZoneId zone,
+                            DependencyAlignment.Mode mode,
+                            String targetScheduleKey) {
+        String displayName(String ownScheduleKey) {
+            return targetScheduleKey.equals(ownScheduleKey)
+                    ? namespace + "/" + flowId
+                    : namespace + "/" + flowId + "[" + targetScheduleKey + "]";
         }
     }
 

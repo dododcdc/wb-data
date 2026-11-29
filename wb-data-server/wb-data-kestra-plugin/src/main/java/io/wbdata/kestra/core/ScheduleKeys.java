@@ -4,10 +4,12 @@ import com.cronutils.model.CronType;
 import com.cronutils.model.definition.CronDefinitionBuilder;
 import com.cronutils.model.time.ExecutionTime;
 import com.cronutils.parser.CronParser;
+import com.wbdata.schedule.DependencyAlignment;
 import com.wbdata.schedule.SchedulePeriodKeys;
 
 import java.time.Duration;
 import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 
 /**
@@ -19,6 +21,18 @@ public final class ScheduleKeys {
 
     private static final CronParser UNIX_CRON_PARSER =
             new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.UNIX));
+
+    public static final DependencyAlignment.CronFireLookup CRON_FIRE_LOOKUP = new DependencyAlignment.CronFireLookup() {
+        @Override
+        public Optional<ZonedDateTime> latestFireAtOrBefore(String cron, ZonedDateTime cutoffInZone) {
+            return ScheduleKeys.latestFireAtOrBefore(cron, cutoffInZone);
+        }
+
+        @Override
+        public Optional<ZonedDateTime> plannedFireInPeriod(String cron, ZonedDateTime periodStart, ZonedDateTime periodEnd) {
+            return ScheduleKeys.plannedFireInPeriod(cron, periodStart, periodEnd);
+        }
+    };
 
     private ScheduleKeys() {
     }
@@ -67,6 +81,34 @@ public final class ScheduleKeys {
         }
         try {
             return ExecutionTime.forCron(UNIX_CRON_PARSER.parse(cron.trim())).nextExecution(plannedTime);
+        } catch (IllegalArgumentException ex) {
+            return Optional.empty();
+        }
+    }
+
+    /** 不晚于指定时刻（按分钟截断以匹配 5 段 UNIX Cron 精度）的最近一次计划点火点。 */
+    public static Optional<ZonedDateTime> latestFireAtOrBefore(String cron, ZonedDateTime cutoffInZone) {
+        if (cron == null || cron.isBlank() || cutoffInZone == null) {
+            return Optional.empty();
+        }
+        try {
+            ExecutionTime executionTime = ExecutionTime.forCron(UNIX_CRON_PARSER.parse(cron.trim()));
+            ZonedDateTime floor = cutoffInZone.truncatedTo(ChronoUnit.MINUTES);
+            return executionTime.isMatch(floor) ? Optional.of(floor) : executionTime.lastExecution(floor);
+        } catch (IllegalArgumentException ex) {
+            return Optional.empty();
+        }
+    }
+
+    /** 指定业务期 [periodStart, periodEnd) 内的首次计划点火点。 */
+    public static Optional<ZonedDateTime> plannedFireInPeriod(String cron, ZonedDateTime periodStart, ZonedDateTime periodEnd) {
+        if (cron == null || cron.isBlank() || periodStart == null || periodEnd == null) {
+            return Optional.empty();
+        }
+        try {
+            return ExecutionTime.forCron(UNIX_CRON_PARSER.parse(cron.trim()))
+                    .nextExecution(periodStart.minusSeconds(1))
+                    .filter(fire -> fire.isBefore(periodEnd));
         } catch (IllegalArgumentException ex) {
             return Optional.empty();
         }

@@ -574,6 +574,155 @@ class OperationsInstanceDiagnosisServiceTest {
         assertThat(unblocked.upstreams().getFirst().state()).isEqualTo("SUCCESS");
     }
 
+    @Test
+    void crossPeriodDailyDependingOnDiscreteHourlyMatchesLatestBeforeAndDrillsToUpstreamKey() {
+        Fixture fixture = new Fixture(Instant.parse("2026-10-06T00:00:00Z"));
+        fixture.stubOwnFlow("""
+                id: task_a
+                namespace: g4-main
+                labels:
+                  wbdataSchedulePeriod: DAILY
+                  wbdataDependencies: "2:hourly_src"
+                triggers:
+                  - id: schedule
+                    type: io.kestra.plugin.core.trigger.Schedule
+                    cron: "0 6 * * *"
+                    timezone: Asia/Shanghai
+                tasks: []
+                """);
+        when(fixture.kestraClient.getFlowSource("g2-main", "hourly_src")).thenReturn("""
+                id: hourly_src
+                namespace: g2-main
+                labels:
+                  wbdataSchedulePeriod: HOURLY
+                triggers:
+                  - id: schedule
+                    type: io.kestra.plugin.core.trigger.Schedule
+                    cron: "0 1,5,14 * * *"
+                    timezone: Asia/Shanghai
+                tasks: []
+                """);
+        fixture.stubExecutions("g4-main", "task_a", List.of(
+                execution("exec-a", "g4-main", "task_a", "RUNNING", "2026-10-05T22:00:00Z",
+                        "2026-10-05T22:00:05Z", List.of(taskRun("wb_upstream_gate", "RUNNING")), Map.of())));
+        // 只有 01:00 成功时，目标 05:00 仍未满足
+        fixture.stubExecutions("g2-main", "hourly_src", List.of(
+                execution("exec-h1", "g2-main", "hourly_src", "SUCCESS", "2026-10-05T17:00:00Z",
+                        "2026-10-05T17:00:05Z", List.of(), Map.of())));
+
+        OperationsInstanceDiagnosisResponse waiting = fixture.service.diagnose(
+                4L, "main", "task_a", "2026-10-06", fixture.accessibleGroups());
+
+        assertThat(waiting.state()).isEqualTo(OperationsInstanceDiagnosisService.STATE_WAITING_UPSTREAM);
+        assertThat(waiting.upstreams()).hasSize(1);
+        assertThat(waiting.upstreams().getFirst().scheduleKey()).isEqualTo("2026-10-06T05");
+        assertThat(waiting.upstreams().getFirst().plannedAt()).isEqualTo(Instant.parse("2026-10-05T21:00:00Z"));
+        assertThat(waiting.upstreams().getFirst().satisfied()).isFalse();
+
+        // 05:00 成功后满足闸门
+        fixture.stubExecutions("g2-main", "hourly_src", List.of(
+                execution("exec-h5", "g2-main", "hourly_src", "SUCCESS", "2026-10-05T21:00:00Z",
+                        "2026-10-05T21:00:05Z", List.of(), Map.of()),
+                execution("exec-h1", "g2-main", "hourly_src", "SUCCESS", "2026-10-05T17:00:00Z",
+                        "2026-10-05T17:00:05Z", List.of(), Map.of())));
+
+        OperationsInstanceDiagnosisResponse satisfied = fixture.service.diagnose(
+                4L, "main", "task_a", "2026-10-06", fixture.accessibleGroups());
+
+        assertThat(satisfied.upstreams().getFirst().scheduleKey()).isEqualTo("2026-10-06T05");
+        assertThat(satisfied.upstreams().getFirst().satisfied()).isTrue();
+        assertThat(satisfied.upstreams().getFirst().executionId()).isEqualTo("exec-h5");
+    }
+
+    @Test
+    void crossTimezoneHourlyMatchesUtcUpstreamOnAbsoluteTimeline() {
+        Fixture fixture = new Fixture(Instant.parse("2026-10-06T01:00:00Z"));
+        fixture.stubOwnFlow("""
+                id: task_a
+                namespace: g4-main
+                labels:
+                  wbdataSchedulePeriod: HOURLY
+                  wbdataDependencies: "2:utc_hourly"
+                triggers:
+                  - id: schedule
+                    type: io.kestra.plugin.core.trigger.Schedule
+                    cron: "30 * * * *"
+                    timezone: Asia/Shanghai
+                tasks: []
+                """);
+        when(fixture.kestraClient.getFlowSource("g2-main", "utc_hourly")).thenReturn("""
+                id: utc_hourly
+                namespace: g2-main
+                labels:
+                  wbdataSchedulePeriod: HOURLY
+                triggers:
+                  - id: schedule
+                    type: io.kestra.plugin.core.trigger.Schedule
+                    cron: "0 * * * *"
+                    timezone: UTC
+                tasks: []
+                """);
+        fixture.stubExecutions("g4-main", "task_a", List.of(
+                execution("exec-a", "g4-main", "task_a", "SUCCESS", "2026-10-06T00:30:00Z",
+                        "2026-10-06T00:30:05Z", List.of(taskRun("wb_upstream_gate", "SUCCESS")), Map.of())));
+        fixture.stubExecutions("g2-main", "utc_hourly", List.of(
+                execution("exec-utc-00", "g2-main", "utc_hourly", "SUCCESS", "2026-10-06T00:00:00Z",
+                        "2026-10-06T00:00:05Z", List.of(), Map.of())));
+
+        OperationsInstanceDiagnosisResponse response = fixture.service.diagnose(
+                4L, "main", "task_a", "2026-10-06T08", fixture.accessibleGroups());
+
+        assertThat(response.upstreams()).hasSize(1);
+        assertThat(response.upstreams().getFirst().scheduleKey()).isEqualTo("2026-10-06T00");
+        assertThat(response.upstreams().getFirst().satisfied()).isTrue();
+    }
+
+    @Test
+    void hourlyDependingOnDailyAlignsPreviousAndSameDayAcrossDayBoundary() {
+        Fixture fixture = new Fixture(Instant.parse("2026-10-06T12:00:00Z"));
+        fixture.stubOwnFlow("""
+                id: task_a
+                namespace: g4-main
+                labels:
+                  wbdataSchedulePeriod: HOURLY
+                  wbdataDependencies: "2:daily_dim"
+                triggers:
+                  - id: schedule
+                    type: io.kestra.plugin.core.trigger.Schedule
+                    cron: "0 * * * *"
+                    timezone: Asia/Shanghai
+                tasks: []
+                """);
+        when(fixture.kestraClient.getFlowSource("g2-main", "daily_dim")).thenReturn("""
+                id: daily_dim
+                namespace: g2-main
+                labels:
+                  wbdataSchedulePeriod: DAILY
+                triggers:
+                  - id: schedule
+                    type: io.kestra.plugin.core.trigger.Schedule
+                    cron: "0 1 * * *"
+                    timezone: Asia/Shanghai
+                tasks: []
+                """);
+        fixture.stubExecutions("g4-main", "task_a", List.of());
+        fixture.stubExecutions("g2-main", "daily_dim", List.of(
+                execution("exec-d5", "g2-main", "daily_dim", "SUCCESS", "2026-10-04T17:00:00Z",
+                        "2026-10-04T17:00:05Z", List.of(), Map.of()),
+                execution("exec-d6", "g2-main", "daily_dim", "SUCCESS", "2026-10-05T17:00:00Z",
+                        "2026-10-05T17:00:05Z", List.of(), Map.of())));
+
+        OperationsInstanceDiagnosisResponse midnight = fixture.service.diagnose(
+                4L, "main", "task_a", "2026-10-06T00", fixture.accessibleGroups());
+        assertThat(midnight.upstreams().getFirst().scheduleKey()).isEqualTo("2026-10-05");
+        assertThat(midnight.upstreams().getFirst().satisfied()).isTrue();
+
+        OperationsInstanceDiagnosisResponse eightAm = fixture.service.diagnose(
+                4L, "main", "task_a", "2026-10-06T08", fixture.accessibleGroups());
+        assertThat(eightAm.upstreams().getFirst().scheduleKey()).isEqualTo("2026-10-06");
+        assertThat(eightAm.upstreams().getFirst().satisfied()).isTrue();
+    }
+
     private static String dailyFlowYaml(String dependencies, String failurePolicy, boolean disabled) {
         StringBuilder labels = new StringBuilder("labels:\n  wbdataSchedulePeriod: DAILY\n");
         if (dependencies != null) {

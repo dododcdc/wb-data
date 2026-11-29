@@ -23,6 +23,7 @@ import com.wbdata.operations.dto.OperationsInstanceExecutionItem;
 import com.wbdata.operations.dto.OperationsInstanceUpstreamItem;
 import com.wbdata.operations.entity.WbOperationExecutionAction;
 import com.wbdata.operations.mapper.WbOperationExecutionActionMapper;
+import com.wbdata.schedule.DependencyAlignment;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -151,8 +152,8 @@ public class OperationsInstanceDiagnosisService {
                 .collect(Collectors.toMap(ProjectGroupContextItem::id, ProjectGroupContextItem::name, (a, b) -> a));
         List<OperationsInstanceUpstreamItem> upstreams = new ArrayList<>();
         for (OfflineFlowDependencyRef dependency : flow.dependencies()) {
-            upstreams.add(diagnoseUpstream(dependency, branch.trim(), resolvedKey,
-                    readableGroupIds, groupNames, now));
+            upstreams.add(diagnoseUpstream(dependency, branch.trim(), schedule.period(), schedule.cron(),
+                    zone, plannedFire, resolvedKey, readableGroupIds, groupNames, now));
         }
 
         String state;
@@ -166,7 +167,7 @@ public class OperationsInstanceDiagnosisService {
                         .toList();
                 if (isGateActive(representativeSnapshot) && !waiting.isEmpty()) {
                     state = STATE_WAITING_UPSTREAM;
-                    reason = "依赖闸门等待上游同期实例: " + formatUpstreamNames(waiting, groupNames);
+                    reason = "等待上游实例完成: " + formatUpstreamNames(waiting, groupNames);
                 } else {
                     state = representative.status();
                 }
@@ -186,8 +187,8 @@ public class OperationsInstanceDiagnosisService {
                             .filter(upstream -> !upstream.satisfied())
                             .toList();
                     reason = waiting.isEmpty()
-                            ? "依赖闸门等待上游同期实例超过一个调度周期"
-                            : "等待上游同期实例超过一个调度周期: " + formatUpstreamNames(waiting, groupNames);
+                            ? "等待上游实例超过一个调度周期"
+                            : "等待上游实例超过一个调度周期: " + formatUpstreamNames(waiting, groupNames);
                 }
             } else if ("RETRIED".equals(nullSafe(representative.status()))) {
                 state = "RETRIED";
@@ -264,7 +265,11 @@ public class OperationsInstanceDiagnosisService {
 
     private OperationsInstanceUpstreamItem diagnoseUpstream(OfflineFlowDependencyRef dependency,
                                                             String branch,
-                                                            String scheduleKey,
+                                                            OfflineSchedulePeriod downstreamPeriod,
+                                                            String downstreamCron,
+                                                            ZoneId downstreamZone,
+                                                            ZonedDateTime downstreamPlannedFire,
+                                                            String downstreamScheduleKey,
                                                             Set<Long> readableGroupIds,
                                                             Map<Long, String> groupNames,
                                                             ZonedDateTime now) {
@@ -277,7 +282,7 @@ public class OperationsInstanceDiagnosisService {
             if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
                 return new OperationsInstanceUpstreamItem(dependency.groupId(),
                         groupNames.get(dependency.groupId()), dependency.flowId(), upstreamNamespace,
-                        scheduleKey, STATE_UNSYNCED, false, accessible, null);
+                        downstreamScheduleKey, STATE_UNSYNCED, false, accessible, null);
             }
             throw ex;
         }
@@ -287,16 +292,27 @@ public class OperationsInstanceDiagnosisService {
                 || upstreamSchedule.period() == OfflineSchedulePeriod.CUSTOM) {
             return new OperationsInstanceUpstreamItem(dependency.groupId(),
                     groupNames.get(dependency.groupId()), dependency.flowId(), upstreamNamespace,
-                    scheduleKey, STATE_UNSYNCED, false, accessible, null);
+                    downstreamScheduleKey, STATE_UNSYNCED, false, accessible, null);
         }
         ZoneId upstreamZone = upstreamSchedule.timezone() == null || upstreamSchedule.timezone().isBlank()
                 ? ZoneId.of("UTC") : ZoneId.of(upstreamSchedule.timezone().trim());
+        Optional<DependencyAlignment.Target> targetOpt = DependencyAlignment.resolve(
+                downstreamPeriod.toStandardPeriod(), downstreamCron, downstreamZone, downstreamPlannedFire,
+                upstreamSchedule.period().toStandardPeriod(), upstreamSchedule.cron(), upstreamZone,
+                OperationsScheduleWindows.CRON_FIRE_LOOKUP);
+        if (targetOpt.isEmpty()) {
+            return new OperationsInstanceUpstreamItem(dependency.groupId(),
+                    groupNames.get(dependency.groupId()), dependency.flowId(), upstreamNamespace,
+                    downstreamScheduleKey, STATE_UNSYNCED, false, accessible, null);
+        }
+        DependencyAlignment.Target target = targetOpt.get();
+        String upstreamScheduleKey = target.upstreamScheduleKey();
         ZonedDateTime upstreamNow = now.withZoneSameInstant(upstreamZone);
         ZonedDateTime periodStart = OperationsScheduleWindows.periodStart(
-                upstreamSchedule.period(), scheduleKey, upstreamZone);
+                upstreamSchedule.period(), upstreamScheduleKey, upstreamZone);
         ZonedDateTime periodEnd = OperationsScheduleWindows.periodEnd(upstreamSchedule.period(), periodStart);
         List<KestraExecutionSnapshot> matches = findPeriodExecutions(upstreamNamespace, dependency.flowId(),
-                upstreamSchedule.period(), upstreamZone, scheduleKey, periodStart, periodEnd, upstreamNow);
+                upstreamSchedule.period(), upstreamZone, upstreamScheduleKey, periodStart, periodEnd, upstreamNow);
         KestraExecutionSnapshot representative = matches.isEmpty() ? null : matches.getFirst();
         boolean satisfied = matches.stream()
                 .anyMatch(execution -> SATISFIED_STATES.contains(OperationsForceSuccess.effectiveStatus(execution)));
@@ -311,10 +327,7 @@ public class OperationsInstanceDiagnosisService {
                 : executionPlannedTime(representative, upstreamZone);
         Instant plannedAt = representativePlanned != null
                 ? representativePlanned.toInstant()
-                : OperationsScheduleWindows.cronTime(upstreamSchedule.cron())
-                        .flatMap(cronTime -> OperationsScheduleWindows.plannedFire(cronTime, periodStart, periodEnd))
-                        .map(ZonedDateTime::toInstant)
-                        .orElse(null);
+                : (target.expectedUpstreamFire() != null ? target.expectedUpstreamFire().toInstant() : null);
         Instant startDate = representative == null
                 ? null
                 : (representative.startDate() != null ? representative.startDate() : representative.createdAt());
@@ -322,7 +335,7 @@ public class OperationsInstanceDiagnosisService {
         Long durationMs = durationMs(startDate, endDate);
         return new OperationsInstanceUpstreamItem(dependency.groupId(),
                 groupNames.get(dependency.groupId()), dependency.flowId(), upstreamNamespace,
-                scheduleKey, state, satisfied, accessible,
+                upstreamScheduleKey, state, satisfied, accessible,
                 representative == null ? null : representative.id(),
                 plannedAt, startDate, endDate, durationMs);
     }
@@ -359,7 +372,9 @@ public class OperationsInstanceDiagnosisService {
                                                                ZonedDateTime periodEnd,
                                                                ZonedDateTime now) {
         Instant from = periodStart.minusDays(1).toInstant();
-        Instant searchEnd = OperationsScheduleWindows.shiftPeriod(period, periodEnd, 1).toInstant();
+        Instant shiftedEnd = OperationsScheduleWindows.shiftPeriod(period, periodEnd, 1).toInstant();
+        Instant dayAfterEnd = periodEnd.plusDays(1).toInstant();
+        Instant searchEnd = shiftedEnd.isAfter(dayAfterEnd) ? shiftedEnd : dayAfterEnd;
         Instant to = now.toInstant().isBefore(searchEnd) ? now.toInstant() : searchEnd;
         if (!from.isBefore(to)) {
             return List.of();

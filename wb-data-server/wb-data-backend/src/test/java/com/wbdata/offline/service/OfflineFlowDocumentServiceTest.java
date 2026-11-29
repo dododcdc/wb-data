@@ -120,17 +120,23 @@ class OfflineFlowDocumentServiceTest {
     }
 
     @Test
-    void documentEndpointValidatesDraftFrequencyAndRejectsUpstreamMismatchWithoutWrites() throws Exception {
+    void documentEndpointValidatesDraftFrequencyAndRejectsCustomMismatchWithoutWrites() throws Exception {
         DocumentEndpointFixture fixture = new DocumentEndpointFixture();
         fixture.save(1L, "upstream", runtimeSchedule(), null, 1L);
         var settings = new OfflineFlowDependencySettings(List.of(new OfflineFlowDependencyRef(1L, "upstream")), null, null);
         var hourly = new OfflineFlowSchedule("0 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.HOURLY);
+        var custom = new OfflineFlowSchedule("*/5 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.CUSTOM);
+        fixture.save(1L, "custom_upstream", custom, null, 1L);
         fixture.save(1L, "downstream", hourly, null, 1L);
-        // Persisted HOURLY must not prevent switching to DAILY and adding the dependency in one save.
+        // 标准频率之间切换（HOURLY -> DAILY）并添加依赖，一次保存即可通过
         fixture.save(1L, "downstream", runtimeSchedule(), settings, 1L);
+        assertThat(fixture.save(1L, "downstream", hourly, null, 1L).schedule()).isEqualTo(hourly);
         var before = fixture.files();
 
-        assertThatThrownBy(() -> fixture.save(1L, "downstream", hourly, null, 1L))
+        assertThatThrownBy(() -> fixture.save(1L, "downstream", custom, null, 1L))
+                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> assertThat(ex.getStatusCode().value()).isEqualTo(400));
+        assertThatThrownBy(() -> fixture.save(1L, "downstream", null,
+                new OfflineFlowDependencySettings(List.of(new OfflineFlowDependencyRef(1L, "custom_upstream")), null, null), 1L))
                 .isInstanceOfSatisfying(ResponseStatusException.class, ex -> assertThat(ex.getStatusCode().value()).isEqualTo(422));
 
         assertThat(fixture.files()).isEqualTo(before);
@@ -145,9 +151,9 @@ class OfflineFlowDocumentServiceTest {
         fixture.save(2L, "private_downstream", runtimeSchedule(),
                 new OfflineFlowDependencySettings(List.of(new OfflineFlowDependencyRef(1L, "upstream")), null, null), 1L, 2L);
         var before = fixture.files();
-        var hourly = new OfflineFlowSchedule("0 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.HOURLY);
+        var custom = new OfflineFlowSchedule("*/5 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.CUSTOM);
 
-        assertThatThrownBy(() -> fixture.save(1L, "upstream", hourly, null, 1L))
+        assertThatThrownBy(() -> fixture.save(1L, "upstream", custom, null, 1L))
                 .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
                     assertThat(ex.getStatusCode().value()).isEqualTo(422);
                     assertThat(ex.getReason()).contains("无权查看").doesNotContain("private_downstream", "group-2");

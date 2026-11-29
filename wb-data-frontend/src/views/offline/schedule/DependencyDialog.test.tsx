@@ -185,7 +185,7 @@ describe('DependencyDialog', () => {
         ['不能依赖当前任务', { flowId: 'current' }],
         ['未配置标准调度频率', { hasSchedule: false, period: null }],
         ['未配置标准调度频率', { period: 'CUSTOM', cron: '0 1,8 * * *' }],
-        ['与当前任务调度频率不同', { period: 'WEEKLY', cron: '0 2 * * 1' }],
+        ['调度时间不可用，无法计算依赖对齐', { cron: 'invalid cron' }],
         ['该任务不允许跨项目组依赖', { groupId: 2, crossGroupDependency: 'DENY' }],
     ] as const)('disables a candidate and shows the reason: %s (%j)', async (reason, overrides) => {
         const candidate = makeCandidate(overrides);
@@ -208,19 +208,31 @@ describe('DependencyDialog', () => {
         expect(stageButton().disabled).toBe(false); // Policies alone do not require a schedule.
     });
 
-    it('uses the current draft frequency and allows a paused same-frequency task with a different time and timezone', async () => {
-        const candidate = makeCandidate({ period: 'WEEKLY', cron: '45 9 * * 5', timezone: 'UTC', enabled: false, crossGroupDependency: 'DENY' });
+    it('allows cross-period and cross-timezone dependencies with alignment preview and 3-occurrence details', async () => {
+        const candidate = makeCandidate({
+            flowId: 'hourly_src',
+            period: 'HOURLY',
+            cron: '0 1,5,14 * * *',
+            timezone: 'UTC',
+            enabled: false,
+            crossGroupDependency: 'DENY',
+        });
         vi.mocked(searchOfflineDependencyCandidates).mockResolvedValue([candidate]);
-        const { props, rerender } = renderDialog();
+        renderDialog({
+            document: makeDocument({
+                schedule: { period: 'DAILY', cron: '0 6 * * *', timezone: 'Asia/Shanghai', enabled: true },
+            }),
+        });
         await loaded();
-        expect(addButton().disabled).toBe(true);
-        rerender(<DependencyDialog {...props} document={makeDocument({
-            schedule: { period: 'WEEKLY', cron: '0 2 * * 1', timezone: 'Asia/Shanghai', enabled: true },
-        })} />);
-        expect(addButton().disabled).toBe(false); // Same-group DENY does not prohibit this reference.
-        fireEvent.click(addButton());
+        const candidateRow = addButton('数据平台', 'hourly_src').closest('li')!;
+        expect(addButton('数据平台', 'hourly_src').disabled).toBe(false);
+        expect(within(candidateRow).getByText('跨频率 · 跨时区 · 按计划时间前最近一次对齐')).toBeTruthy();
+
+        fireEvent.click(addButton('数据平台', 'hourly_src'));
+        const selected = screen.getByRole('list', { name: '已选前置任务' });
+        expect(within(selected).getByText(/最近一次对齐 · 下次 .* \(Asia\/Shanghai\) → 等上游 .* \(UTC\)/)).toBeTruthy();
+        expect(within(selected).getByText('查看未来 3 次对齐')).toBeTruthy();
         expect(stageButton().disabled).toBe(false);
-        expect(searchOfflineDependencyCandidates).toHaveBeenCalledTimes(1);
     });
 
     it('enforces the 20-ref limit without preventing removals', async () => {
@@ -367,7 +379,7 @@ describe('DependencyDialog', () => {
     });
 
     it('allows removing selected tasks that are no longer eligible', async () => {
-        vi.mocked(searchOfflineDependencyCandidates).mockResolvedValue([makeCandidate({ period: 'MONTHLY', cron: '0 2 1 * *' })]);
+        vi.mocked(searchOfflineDependencyCandidates).mockResolvedValue([makeCandidate({ period: 'CUSTOM', cron: '*/5 * * * *' })]);
         renderDialog({ document: makeDocument({ dependencyConfig: {
             dependencies: [{ groupId: 1, flowId: 'upstream' }], failurePolicy: 'CONTINUE', crossGroupDependency: 'ALLOW',
         } }) });
@@ -489,10 +501,10 @@ describe('DependencyDialog', () => {
         expect(props.onClose).toHaveBeenCalledOnce();
     });
 
-    it('enforces hourly coverage subset when selecting or validating hourly upstreams', async () => {
+    it('allows partial hourly coverage via LATEST_BEFORE while keeping SAME_PERIOD for fully covered hourly upstreams', async () => {
         vi.mocked(searchOfflineDependencyCandidates).mockResolvedValue([
-            makeCandidate({ flowId: 'up_covered', period: 'HOURLY', cron: '0 * * * *' }),
-            makeCandidate({ flowId: 'up_partial', period: 'HOURLY', cron: '0 8-22 * * *' }),
+            makeCandidate({ flowId: 'up_covered', period: 'HOURLY', cron: '0 * * * *', timezone: 'UTC' }),
+            makeCandidate({ flowId: 'up_partial', period: 'HOURLY', cron: '0 8-22 * * *', timezone: 'UTC' }),
         ]);
         const { props } = renderDialog({
             document: makeDocument({
@@ -508,15 +520,17 @@ describe('DependencyDialog', () => {
 
         expect(addButton('数据平台', 'up_covered').disabled).toBe(false);
         const selected = screen.getByRole('list', { name: '已选前置任务' });
-        expect(within(selected).getByText(/前置调度小时未覆盖当前任务（缺少 01、03 时）/)).toBeTruthy();
-        expect(stageButton().disabled).toBe(true);
-
-        fireEvent.click(screen.getByRole('button', { name: '移除 数据平台 / up_partial' }));
-        fireEvent.click(addButton('数据平台', 'up_covered'));
+        expect(within(selected).getByText(/最近一次对齐 · 下次/)).toBeTruthy();
         expect(stageButton().disabled).toBe(false);
+
+        fireEvent.click(addButton('数据平台', 'up_covered'));
+        expect(within(selected).getByText(/同周期对齐 · 下次/)).toBeTruthy();
         fireEvent.click(stageButton());
         expect(props.onStage).toHaveBeenCalledWith({
-            dependencies: [{ groupId: 1, flowId: 'up_covered' }],
+            dependencies: [
+                { groupId: 1, flowId: 'up_partial' },
+                { groupId: 1, flowId: 'up_covered' },
+            ],
             failurePolicy: 'CONTINUE',
             crossGroupDependency: 'ALLOW',
         });

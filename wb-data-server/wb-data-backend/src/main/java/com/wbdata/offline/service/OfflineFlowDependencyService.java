@@ -1,5 +1,8 @@
 package com.wbdata.offline.service;
 
+import com.cronutils.model.CronType;
+import com.cronutils.model.definition.CronDefinitionBuilder;
+import com.cronutils.parser.CronParser;
 import com.wbdata.auth.dto.ProjectGroupContextItem;
 import com.wbdata.auth.enums.Permission;
 import com.wbdata.auth.enums.SystemRole;
@@ -18,7 +21,6 @@ import com.wbdata.offline.schedule.dto.OfflineDependentItemResponse;
 import com.wbdata.offline.schedule.dto.OfflineFlowDependencyRef;
 import com.wbdata.offline.schedule.dto.OfflineFlowDependencySettings;
 import com.wbdata.offline.schedule.dto.UpdateOfflineDependenciesRequest;
-import com.wbdata.schedule.HourlyCronHours;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
@@ -51,6 +53,8 @@ public class OfflineFlowDependencyService {
 
     static final int MAX_DEPENDENCIES = 20;
     private static final int MAX_CANDIDATE_LIMIT = 500;
+    private static final CronParser UNIX_CRON_PARSER =
+            new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.UNIX));
 
     private final OfflineProperties offlineProperties;
     private final OfflineFlowContentService offlineFlowContentService;
@@ -174,7 +178,9 @@ public class OfflineFlowDependencyService {
                         || !Objects.equals(
                                 existingSchedule == null ? null : existingSchedule.period(),
                                 targetSchedule == null ? null : targetSchedule.period())
-                        || hourlyHoursChanged(existingSchedule, targetSchedule);
+                        || !Objects.equals(
+                                existingSchedule == null ? null : existingSchedule.cron(),
+                                targetSchedule == null ? null : targetSchedule.cron());
                 validateConfig(self, targetSchedule, settings, accessibleGroups, graphView, validateUpstreamStrictly);
                 return save.get();
             });
@@ -204,23 +210,14 @@ public class OfflineFlowDependencyService {
                     || !Objects.equals(
                             existingSchedule == null ? null : existingSchedule.period(),
                             targetSchedule == null ? null : targetSchedule.period())
-                    || hourlyHoursChanged(existingSchedule, targetSchedule);
+                    || !Objects.equals(
+                            existingSchedule == null ? null : existingSchedule.cron(),
+                            targetSchedule == null ? null : targetSchedule.cron());
             if (topologyContractChanged) {
                 return SaveFastPathOutcome.fallback();
             }
             return SaveFastPathOutcome.completed(save.get());
         });
-    }
-
-    private boolean hourlyHoursChanged(@Nullable OfflineFlowYamlSupport.ScheduleData existingSchedule,
-                                     @Nullable OfflineFlowYamlSupport.ScheduleData targetSchedule) {
-        return existingSchedule != null
-                && targetSchedule != null
-                && existingSchedule.period() == OfflineSchedulePeriod.HOURLY
-                && targetSchedule.period() == OfflineSchedulePeriod.HOURLY
-                && !Objects.equals(
-                        HourlyCronHours.parseHourlyCronHours(existingSchedule.cron()),
-                        HourlyCronHours.parseHourlyCronHours(targetSchedule.cron()));
     }
 
     public OfflineDependencyConfigResponse updateConfig(UpdateOfflineDependenciesRequest request,
@@ -336,25 +333,12 @@ public class OfflineFlowDependencyService {
                 && dependents.stream().anyMatch(item -> !item.groupId().equals(self.groupId()))) {
             throw invalid("存在跨项目组下游依赖，不能关闭跨项目组依赖开关，请先解除相关依赖");
         }
-        List<FlowDependencySnapshot> incompatible = dependents.stream()
-                .filter(item -> schedule == null || !standard(schedule.period()) || item.period() != schedule.period())
-                .toList();
-        if (!incompatible.isEmpty()) {
-            throw invalid("存在下游任务依赖，不能修改调度频率: "
-                    + formatDependents(incompatible, accessibleGroups) + "，请先解除依赖");
+        if (!dependents.isEmpty() && (schedule == null || !standard(schedule.period()))) {
+            throw invalid("存在下游任务依赖，不能修改为非标准调度频率: "
+                    + formatDependents(dependents, accessibleGroups) + "，请先解除依赖");
         }
-        if (schedule != null && schedule.period() == OfflineSchedulePeriod.HOURLY) {
-            List<FlowDependencySnapshot> incompatibleHours = dependents.stream()
-                    .filter(item -> item.period() == OfflineSchedulePeriod.HOURLY)
-                    .filter(item -> HourlyCronHours.parseHourlyCronHours(schedule.cron()).isEmpty()
-                            || HourlyCronHours.missingHours(item.cron(), schedule.cron())
-                                    .map(missing -> !missing.isEmpty())
-                                    .orElse(true))
-                    .toList();
-            if (!incompatibleHours.isEmpty()) {
-                throw invalid("存在下游任务依赖的调度小时超出当前配置: "
-                        + formatDependents(incompatibleHours, accessibleGroups) + "，请先调整下游或解除依赖");
-            }
+        if (!dependents.isEmpty() && !isValidUnixCron(schedule.cron())) {
+            throw invalid("存在下游任务依赖，调度 Cron 不合法，无法计算依赖对齐");
         }
     }
 
@@ -367,6 +351,8 @@ public class OfflineFlowDependencyService {
         boolean selfHasStandardPeriod = standard(schedule == null ? null : schedule.period());
         if (!refs.isEmpty() && !selfHasStandardPeriod) {
             issues.add("本任务需先配置标准调度频率，才能配置前置依赖");
+        } else if (!refs.isEmpty() && !isValidUnixCron(schedule.cron())) {
+            issues.add("本任务的调度 Cron 不合法，无法计算依赖对齐");
         }
         Set<Long> accessibleIds = groupNames(accessibleGroups).keySet();
         List<OfflineFlowDependencyRef> accessibleRefs = refs.stream()
@@ -387,25 +373,9 @@ public class OfflineFlowDependencyService {
                 issues.add("前置任务 " + ref.flowId() + " 未配置标准调度频率，无法依赖");
                 continue;
             }
-            if (selfHasStandardPeriod && upstream.period() != schedule.period()) {
-                issues.add("仅支持相同调度频率的任务依赖: " + ref.flowId());
+            if (!isValidUnixCron(upstream.cron())) {
+                issues.add("前置任务 " + ref.flowId() + " 的调度 Cron 不合法，无法依赖");
                 continue;
-            }
-            if (selfHasStandardPeriod && schedule.period() == OfflineSchedulePeriod.HOURLY) {
-                if (HourlyCronHours.parseHourlyCronHours(schedule.cron()).isEmpty()) {
-                    issues.add("本任务的小时调度配置不合法");
-                    continue;
-                }
-                if (HourlyCronHours.parseHourlyCronHours(upstream.cron()).isEmpty()) {
-                    issues.add("前置任务 " + ref.flowId() + " 的小时调度配置不合法，无法依赖");
-                    continue;
-                }
-                List<Integer> missingHours = HourlyCronHours.missingHours(schedule.cron(), upstream.cron()).orElse(List.of());
-                if (!missingHours.isEmpty()) {
-                    issues.add("前置任务 " + ref.flowId() + " 的调度小时未覆盖本任务（缺少 "
-                            + HourlyCronHours.formatHours(missingHours) + "）");
-                    continue;
-                }
             }
             if (!ref.groupId().equals(self.groupId())
                     && upstream.crossGroupDependency() == OfflineCrossGroupDependency.DENY) {
@@ -413,6 +383,18 @@ public class OfflineFlowDependencyService {
             }
         }
         return List.copyOf(issues);
+    }
+
+    private boolean isValidUnixCron(@Nullable String cron) {
+        if (cron == null || cron.isBlank()) {
+            return false;
+        }
+        try {
+            UNIX_CRON_PARSER.parse(cron.trim());
+            return true;
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
     }
 
     private boolean standard(OfflineSchedulePeriod period) {

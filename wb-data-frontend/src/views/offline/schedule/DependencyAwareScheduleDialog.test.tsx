@@ -121,19 +121,17 @@ describe('DependencyAwareScheduleDialog', () => {
         expect(getOfflineDependents).toHaveBeenCalledOnce();
     });
 
-    it('locks frequency for upstream dependencies without disabling time changes or staging', async () => {
+    it('allows standard frequency changes for upstream dependencies while warning about alignment impact', async () => {
         const { props } = renderDialog({ dependencyConfig: upstream });
-        await screen.findByText(/请先解除本任务的前置依赖/);
+        await screen.findByText(/会影响跨频率\/跨时区任务的最近一次对齐对象/);
         await waitFor(() => expect(screen.getByRole('region').getAttribute('aria-busy')).toBe('false'));
-        expect(currentDialog().periodChangeDisabled).toBe(true);
+        expect(currentDialog().periodChangeDisabled).toBe(false);
         act(() => {
-            currentDialog().onPeriodChange('HOURLY');
-            currentDialog().onPeriodChange('DAILY', parts);
+            currentDialog().onPeriodChange('HOURLY', parts);
             currentDialog().onSave();
             currentDialog().onToggle(true);
         });
-        expect(props.onPeriodChange).toHaveBeenCalledOnce();
-        expect(props.onPeriodChange).toHaveBeenCalledWith('DAILY', parts);
+        expect(props.onPeriodChange).toHaveBeenCalledWith('HOURLY', parts);
         expect(props.onSave).toHaveBeenCalledOnce();
         expect(props.onToggle).toHaveBeenCalledWith(true);
     });
@@ -158,12 +156,12 @@ describe('DependencyAwareScheduleDialog', () => {
         expect(screen.getByText('数据分析 / daily_report')).toBeTruthy();
         expect(screen.getByText('项目组 4 / daily_report')).toBeTruthy();
         expect(screen.getAllByText(dependent.path)).toHaveLength(2);
-        expect(screen.getByText(/请先在下游任务中解除依赖/)).toBeTruthy();
-        expect(screen.getByText(/请先解除本任务的前置依赖/)).toBeTruthy();
+        expect(screen.getByText(/不支持改为自定义频率/)).toBeTruthy();
+        expect(screen.getByText(/会影响跨频率\/跨时区任务的最近一次对齐对象/)).toBeTruthy();
         expect(list.style.maxHeight).toBe('128px');
         expect(list.tabIndex).toBe(0);
         expect(list.closest('p')).toBeNull();
-        expect(currentDialog().periodChangeDisabled).toBe(true);
+        expect(currentDialog().periodChangeDisabled).toBe(false);
     });
 
     it('collapses long downstream lists rather than filling the schedule body', async () => {
@@ -174,44 +172,42 @@ describe('DependencyAwareScheduleDialog', () => {
         expect(summary.tagName).toBe('SUMMARY');
     });
 
-    it.each([true, false])('blocks save and toggle(%s) against persisted period, not a staged schedule snapshot', async (enabled) => {
+    it.each([true, false])('blocks save and toggle(%s) when switching to CUSTOM with dependents, while allowing standard period switches', async (enabled) => {
         vi.mocked(getOfflineDependents).mockResolvedValue([dependent]);
-        const { props } = renderDialog({ savedPeriod: 'HOURLY', period: 'WEEKLY', cron: '30 6 * * 1' });
+        const { props, rerender } = renderDialog({ savedPeriod: 'HOURLY', period: 'WEEKLY', cron: '30 6 * * 1' });
         await screen.findByRole('list', { name: '下游任务' });
         act(() => { currentDialog().onSave(); currentDialog().onToggle(enabled); });
-        expect(props.onSave).not.toHaveBeenCalled();
-        expect(props.onToggle).not.toHaveBeenCalled();
-        expect(props.onPeriodChange).not.toHaveBeenCalled();
-        expect(currentDialog().cron).toBe('30 6 * * 1');
-        expect(currentDialog().period).toBe('WEEKLY');
-        expect(screen.getByRole('alert').textContent).toContain('受保护频率「每小时」');
-        expect(screen.getByRole('alert').textContent).toContain('其他编辑已保留');
+        expect(props.onSave).toHaveBeenCalledOnce();
+        expect(props.onToggle).toHaveBeenCalledWith(enabled);
+
+        rerender(<DependencyAwareScheduleDialog {...props} savedPeriod="HOURLY" period="CUSTOM" cron="*/5 * * * *" />);
+        act(() => { currentDialog().onSave(); currentDialog().onToggle(enabled); });
+        expect(props.onSave).toHaveBeenCalledOnce();
+        expect(props.onToggle).toHaveBeenCalledOnce();
+        expect(screen.getByRole('alert').textContent).toContain('不能切换为自定义频率');
     });
 
-    it('allows explicit restoration while preserving the current time parts', async () => {
+    it('allows explicit standard period switch even if savedPeriod differed', async () => {
         vi.mocked(getOfflineDependents).mockResolvedValue([dependent]);
         const { props, rerender } = renderDialog({ savedPeriod: 'DAILY', period: 'WEEKLY', cron: '30 7 * * 1' });
         await screen.findByRole('list', { name: '下游任务' });
-        fireEvent.click(screen.getByRole('button', { name: '恢复为每天' }));
+        act(() => currentDialog().onPeriodChange('DAILY', parts));
         expect(props.onPeriodChange).toHaveBeenCalledWith('DAILY', parts);
         rerender(<DependencyAwareScheduleDialog {...props} period="DAILY" cron="30 7 * * *" />);
         act(() => currentDialog().onSave());
         expect(props.onSave).toHaveBeenCalledOnce();
-        expect(screen.queryByText(/当前草稿频率/)).toBeNull();
+        expect(screen.queryByRole('alert')).toBeNull();
     });
 
-    it('keeps mismatched draft time edits but never stages their protected frequency', async () => {
+    it('keeps CUSTOM blocked when dependency check completed with dependents', async () => {
         vi.mocked(getOfflineDependents).mockResolvedValue([dependent]);
-        const { props } = renderDialog({ savedPeriod: 'DAILY', period: 'WEEKLY' });
+        const { props } = renderDialog({ savedPeriod: 'DAILY', period: 'CUSTOM', cron: '*/5 * * * *' });
         await screen.findByRole('list', { name: '下游任务' });
         act(() => {
-            currentDialog().onPeriodChange('WEEKLY', parts);
-            currentDialog().onPeriodChange('MONTHLY', parts);
             currentDialog().onSave();
         });
-        expect(props.onPeriodChange).toHaveBeenCalledOnce();
-        expect(props.onPeriodChange).toHaveBeenCalledWith('WEEKLY', parts);
         expect(props.onSave).not.toHaveBeenCalled();
+        expect(screen.getByRole('alert').textContent).toContain('不能切换为自定义频率');
     });
 
     it('fails closed for changed frequency during loading and failure but allows same-frequency edits and retry', async () => {
@@ -250,7 +246,7 @@ describe('DependencyAwareScheduleDialog', () => {
         expect(props.onSave).toHaveBeenCalledOnce();
         expect(props.onToggle).toHaveBeenCalledWith(true);
         expect(screen.queryByText(/当前草稿频率/)).toBeNull();
-        expect(currentDialog().periodChangeDisabled).toBe(true);
+        expect(currentDialog().periodChangeDisabled).toBe(false);
     });
 
     it('uses current frequency rather than a draft schedule when no schedule is persisted', async () => {
@@ -266,7 +262,7 @@ describe('DependencyAwareScheduleDialog', () => {
         const { props } = renderDialog({ savedPeriod: 'CUSTOM', period: 'CUSTOM', cron: '0 1,8 * * *' });
         await screen.findByRole('list', { name: '下游任务' });
         act(() => currentDialog().onPeriodChange('DAILY', parts));
-        expect(props.onPeriodChange).not.toHaveBeenCalled();
+        expect(props.onPeriodChange).toHaveBeenCalledWith('DAILY', parts);
         expect(currentDialog().period).toBe('CUSTOM');
     });
 
@@ -279,7 +275,7 @@ describe('DependencyAwareScheduleDialog', () => {
         expect(currentDialog().periodChangeDisabled).toBe(true);
         await act(async () => next.resolve([dependent]));
         await act(async () => old.resolve([]));
-        expect(currentDialog().periodChangeDisabled).toBe(true);
+        expect(currentDialog().periodChangeDisabled).toBe(false);
         expect(screen.getByRole('list', { name: '下游任务' })).toBeTruthy();
         expect(getOfflineDependents).toHaveBeenCalledTimes(2);
     });
@@ -318,11 +314,11 @@ describe('DependencyAwareScheduleDialog', () => {
         expect(props.onPeriodChange).not.toHaveBeenCalled();
     });
 
-    it('blocks staging when narrowed hourly hours uncover a downstream hourly dependent and unblocks once covered', async () => {
+    it('allows narrowing hourly hours when a downstream hourly dependent exists', async () => {
         vi.mocked(getOfflineDependents).mockResolvedValue([
             { ...dependent, flowId: 'hourly_child', period: 'HOURLY', cron: '15 1,3,14 * * *' },
         ]);
-        const { props, rerender } = renderDialog({
+        const { props } = renderDialog({
             savedPeriod: 'HOURLY',
             period: 'HOURLY',
             cron: '0 8-22 * * *',
@@ -334,32 +330,12 @@ describe('DependencyAwareScheduleDialog', () => {
         });
 
         await screen.findByRole('list', { name: '下游任务' });
-        const alert = screen.getByRole('alert');
-        expect(alert.textContent).toContain('hourly_child');
-        expect(alert.textContent).toContain('缺少 01、03 时');
-
+        expect(screen.queryByRole('alert')).toBeNull();
         act(() => {
             currentDialog().onSave();
             currentDialog().onToggle(false);
         });
-        expect(props.onSave).not.toHaveBeenCalled();
-        expect(props.onToggle).not.toHaveBeenCalled();
-
-        rerender(
-            <DependencyAwareScheduleDialog
-                {...props}
-                savedPeriod="HOURLY"
-                period="HOURLY"
-                cron="0 1,3,14,20 * * *"
-                schedule={{
-                    groupId: 1, path: '_flows/example/flow.yaml', triggerId: 'schedule',
-                    cron: '0 * * * *', period: 'HOURLY', timezone: 'Asia/Shanghai',
-                    enabled: true, contentHash: 'hash', fileUpdatedAt: 1,
-                }}
-            />,
-        );
-        expect(screen.queryByRole('alert')).toBeNull();
-        act(() => currentDialog().onSave());
         expect(props.onSave).toHaveBeenCalledOnce();
+        expect(props.onToggle).toHaveBeenCalledWith(false);
     });
 });

@@ -21,12 +21,13 @@ import {
     DialogTitle,
 } from '../../../components/ui/dialog';
 import {
-    formatHourlyHoursLabel,
+    buildDependencyAlignmentPreview,
     formatHourlyScheduleSummary,
-    getMissingHourlyHours,
     inferPeriodFromCron,
     isValidCronExpression,
+    normalizeTimezone,
     parsePeriodPartsFromCron,
+    resolveDependencyAlignmentMode,
 } from './ScheduleUtils';
 import './ScheduleDialog.css';
 import './DependencyDialog.css';
@@ -112,16 +113,38 @@ function unavailableReason(candidate: OfflineDependencyCandidate, groupId: numbe
     if (candidate.groupId === groupId && candidate.flowId === document.flowId) return '不能依赖当前任务';
     if (!standardPeriod(document.schedule?.period)) return '当前任务未配置标准调度频率，请先配置调度';
     if (!candidate.hasSchedule || !standardPeriod(candidate.period)) return '未配置标准调度频率';
-    if (candidate.period !== document.schedule?.period) return '与当前任务调度频率不同';
-    if (candidate.period === 'HOURLY') {
-        const missingHours = getMissingHourlyHours(document.schedule?.cron, candidate.cron);
-        if (missingHours === null) return '小时调度时间不可用，无法校验依赖覆盖关系';
-        if (missingHours.length > 0) {
-            return `前置调度小时未覆盖当前任务（缺少 ${formatHourlyHoursLabel(missingHours)}）`;
-        }
+    if (
+        !document.schedule?.cron?.trim()
+        || !isValidCronExpression(document.schedule.cron, document.schedule.timezone || undefined)
+        || !candidate.cron?.trim()
+        || !isValidCronExpression(candidate.cron, candidate.timezone || undefined)
+    ) {
+        return '调度时间不可用，无法计算依赖对齐';
     }
     if (candidate.groupId !== groupId && candidate.crossGroupDependency === 'DENY') return '该任务不允许跨项目组依赖';
     return null;
+}
+
+function candidateAlignmentHint(candidate: OfflineDependencyCandidate, document: OfflineFlowDocument): string | null {
+    const ownSchedule = document.schedule;
+    if (!ownSchedule || !standardPeriod(ownSchedule.period) || !standardPeriod(candidate.period)) {
+        return null;
+    }
+    const mode = resolveDependencyAlignmentMode(ownSchedule, candidate);
+    if (mode !== 'LATEST_BEFORE') {
+        return null;
+    }
+    const tags: string[] = [];
+    if (candidate.period !== ownSchedule.period) {
+        tags.push('跨频率');
+    }
+    if (normalizeTimezone(candidate.timezone) !== normalizeTimezone(ownSchedule.timezone)) {
+        tags.push('跨时区');
+    }
+    if (tags.length === 0) {
+        tags.push('部分小时覆盖');
+    }
+    return `${tags.join(' · ')} · 按计划时间前最近一次对齐`;
 }
 
 function CandidateMeta({ candidate }: { candidate: OfflineDependencyCandidate }) {
@@ -347,29 +370,57 @@ function DependencyDialogSession({
                             emptyDescription={readOnly ? '当前线上版本未配置前置依赖。' : '从下方候选任务中添加。'}
                         >
                             <ul className="offline-dependency-list offline-dependency-selected" aria-label="已选前置任务" tabIndex={0}>
-                                {selectedItems.map(({ ref, candidate, reason }, index) => (
-                                    <li key={refKey(ref)} className="offline-dependency-row">
-                                        <div className="offline-dependency-row-content">
-                                            {candidate ? <TaskSummary candidate={candidate} /> : (
-                                                <div className="offline-dependency-task">
-                                                    <span className="offline-dependency-task-name">{load.status === 'ready' ? '不可见前置任务' : '前置任务'} {index + 1}</span>
-                                                    {load.status === 'error' ? <span className="offline-dependency-meta">任务信息暂不可用</span> : null}
-                                                </div>
-                                            )}
-                                            {reason ? <p className="offline-dependency-invalid">{reason}</p> : null}
-                                        </div>
-                                        {!readOnly ? (
-                                            <Button
-                                                type="button"
-                                                variant="ghost"
-                                                size="icon-sm"
-                                                disabled={!effectiveCanWrite}
-                                                aria-label={candidate ? `移除 ${groupLabel(candidate)} / ${candidate.flowId}` : `移除前置任务 ${index + 1}`}
-                                                onClick={() => remove(ref)}
-                                            ><X size={14} aria-hidden="true" /></Button>
-                                        ) : null}
-                                    </li>
-                                ))}
+                                {selectedItems.map(({ ref, candidate, reason }, index) => {
+                                    const preview = candidate && !reason
+                                        ? buildDependencyAlignmentPreview(document.schedule, candidate, 3)
+                                        : null;
+                                    const firstPair = preview?.pairs[0];
+                                    const modeLabel = preview?.mode === 'LATEST_BEFORE' ? '最近一次对齐' : '同周期对齐';
+                                    return (
+                                        <li key={refKey(ref)} className="offline-dependency-row">
+                                            <div className="offline-dependency-row-content">
+                                                {candidate ? <TaskSummary candidate={candidate} /> : (
+                                                    <div className="offline-dependency-task">
+                                                        <span className="offline-dependency-task-name">{load.status === 'ready' ? '不可见前置任务' : '前置任务'} {index + 1}</span>
+                                                        {load.status === 'error' ? <span className="offline-dependency-meta">任务信息暂不可用</span> : null}
+                                                    </div>
+                                                )}
+                                                {reason ? <p className="offline-dependency-invalid">{reason}</p> : null}
+                                                {preview && firstPair ? (
+                                                    <div className="offline-dependency-alignment">
+                                                        <p className="offline-dependency-alignment-summary">
+                                                            {modeLabel} · 下次 {firstPair.downstreamLabel} → 等上游 {firstPair.upstreamLabel}
+                                                        </p>
+                                                        {preview.pairs.length > 1 ? (
+                                                            <details className="offline-dependency-alignment-details">
+                                                                <summary>查看未来 {preview.pairs.length} 次对齐</summary>
+                                                                <div className="offline-dependency-alignment-list">
+                                                                    {preview.pairs.map((pair) => (
+                                                                        <div key={pair.downstreamIso} className="offline-dependency-alignment-item">
+                                                                            <span>{pair.downstreamLabel}</span>
+                                                                            <span aria-hidden="true">→</span>
+                                                                            <span>{pair.upstreamLabel}</span>
+                                                                        </div>
+                                                                    ))}
+                                                                </div>
+                                                            </details>
+                                                        ) : null}
+                                                    </div>
+                                                ) : null}
+                                            </div>
+                                            {!readOnly ? (
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon-sm"
+                                                    disabled={!effectiveCanWrite}
+                                                    aria-label={candidate ? `移除 ${groupLabel(candidate)} / ${candidate.flowId}` : `移除前置任务 ${index + 1}`}
+                                                    onClick={() => remove(ref)}
+                                                ><X size={14} aria-hidden="true" /></Button>
+                                            ) : null}
+                                        </li>
+                                    );
+                                })}
                             </ul>
                         </ListShell>
                     </section>
@@ -432,11 +483,13 @@ function DependencyDialogSession({
                                             const selected = selectedKeys.has(refKey(candidate));
                                             const reason = unavailableReason(candidate, groupId, document)
                                                 ?? (!selected && atLimit ? '已达到 20 个前置任务上限' : null);
+                                            const alignmentHint = reason ? null : candidateAlignmentHint(candidate, document);
                                             return (
                                                 <li key={refKey(candidate)} className="offline-dependency-row">
                                                     <div className="offline-dependency-row-content">
                                                         <TaskSummary candidate={candidate} />
                                                         {reason ? <p className="offline-dependency-hint">{reason}</p> : null}
+                                                        {!reason && alignmentHint ? <p className="offline-dependency-hint">{alignmentHint}</p> : null}
                                                     </div>
                                                     <Button
                                                         type="button"

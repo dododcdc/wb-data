@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
     ALL_HOURS,
     buildCronFromPeriodParts,
+    buildDependencyAlignmentPreview,
     formatHourlyScheduleSummary,
     getMissingHourlyHours,
     inferPeriodFromCron,
+    normalizeTimezone,
     parsePeriodPartsFromCron,
+    resolveDependencyAlignmentMode,
 } from './ScheduleUtils';
 
 describe('inferPeriodFromCron', () => {
@@ -160,5 +163,134 @@ describe('hourly dependency helpers', () => {
         expect(formatHourlyScheduleSummary(15, parsePeriodPartsFromCron('15 8-22 * * *')?.hourly)).toBe('08–22 时 · 15 分');
         expect(formatHourlyScheduleSummary(15, parsePeriodPartsFromCron('15 8-22/2 * * *')?.hourly)).toBe('08–22 时（每 2 小时）· 15 分');
         expect(formatHourlyScheduleSummary(15, parsePeriodPartsFromCron('15 1,3,14 * * *')?.hourly)).toBe('01、03、14 时 · 15 分');
+    });
+});
+
+describe('dependency alignment helpers', () => {
+    it('normalizes equivalent UTC aliases and distinguishes SAME_PERIOD vs LATEST_BEFORE', () => {
+        expect(normalizeTimezone(null)).toBe('UTC');
+        expect(normalizeTimezone('Etc/UTC')).toBe('UTC');
+        expect(normalizeTimezone('Asia/Shanghai')).toBe('Asia/Shanghai');
+
+        expect(resolveDependencyAlignmentMode(
+            { period: 'DAILY', cron: '0 2 * * *', timezone: 'Asia/Shanghai' },
+            { period: 'DAILY', cron: '0 3 * * *', timezone: 'Asia/Shanghai' },
+        )).toBe('SAME_PERIOD');
+
+        expect(resolveDependencyAlignmentMode(
+            { period: 'DAILY', cron: '0 2 * * *', timezone: 'Etc/UTC' },
+            { period: 'DAILY', cron: '0 3 * * *', timezone: null },
+        )).toBe('SAME_PERIOD');
+
+        expect(resolveDependencyAlignmentMode(
+            { period: 'DAILY', cron: '0 6 * * *', timezone: 'Asia/Shanghai' },
+            { period: 'HOURLY', cron: '0 1,5,14 * * *', timezone: 'Asia/Shanghai' },
+        )).toBe('LATEST_BEFORE');
+
+        expect(resolveDependencyAlignmentMode(
+            { period: 'HOURLY', cron: '15 6,16 * * *', timezone: 'Asia/Shanghai' },
+            { period: 'HOURLY', cron: '0 1,5,14 * * *', timezone: 'Asia/Shanghai' },
+        )).toBe('LATEST_BEFORE');
+
+        expect(resolveDependencyAlignmentMode(
+            { period: 'DAILY', cron: '0 6 * * *', timezone: 'Asia/Shanghai' },
+            { period: 'DAILY', cron: '0 1 * * *', timezone: 'UTC' },
+        )).toBe('LATEST_BEFORE');
+    });
+
+    it('aligns daily downstream to discrete hourly upstream at 06:00 -> 05:00, exact 05:00 -> 05:00, and 00:30 -> prior day 14:00', () => {
+        const now = new Date('2026-10-05T15:00:00Z'); // 2026-10-05 23:00 Asia/Shanghai
+        const upstream = { period: 'HOURLY' as const, cron: '0 1,5,14 * * *', timezone: 'Asia/Shanghai' };
+
+        const at6 = buildDependencyAlignmentPreview(
+            { period: 'DAILY', cron: '0 6 * * *', timezone: 'Asia/Shanghai' },
+            upstream,
+            3,
+            now,
+        );
+        expect(at6?.mode).toBe('LATEST_BEFORE');
+        expect(at6?.crossPeriod).toBe(true);
+        expect(at6?.crossTimezone).toBe(false);
+        expect(at6?.pairs.map((pair) => [pair.downstreamLabel, pair.upstreamLabel])).toEqual([
+            ['2026-10-06 06:00', '2026-10-06 05:00'],
+            ['2026-10-07 06:00', '2026-10-07 05:00'],
+            ['2026-10-08 06:00', '2026-10-08 05:00'],
+        ]);
+
+        const atExact5 = buildDependencyAlignmentPreview(
+            { period: 'DAILY', cron: '0 5 * * *', timezone: 'Asia/Shanghai' },
+            upstream,
+            1,
+            now,
+        );
+        expect(atExact5?.pairs[0].downstreamLabel).toBe('2026-10-06 05:00');
+        expect(atExact5?.pairs[0].upstreamLabel).toBe('2026-10-06 05:00');
+
+        const at0030 = buildDependencyAlignmentPreview(
+            { period: 'DAILY', cron: '30 0 * * *', timezone: 'Asia/Shanghai' },
+            upstream,
+            1,
+            now,
+        );
+        expect(at0030?.pairs[0].downstreamLabel).toBe('2026-10-06 00:30');
+        expect(at0030?.pairs[0].upstreamLabel).toBe('2026-10-05 14:00');
+    });
+
+    it('aligns hourly downstream to daily upstream across midnight boundary', () => {
+        const now = new Date('2026-10-05T15:30:00Z'); // 2026-10-05 23:30 Asia/Shanghai
+        const preview = buildDependencyAlignmentPreview(
+            { period: 'HOURLY', cron: '0 0,8 * * *', timezone: 'Asia/Shanghai' },
+            { period: 'DAILY', cron: '0 1 * * *', timezone: 'Asia/Shanghai' },
+            2,
+            now,
+        );
+        expect(preview?.mode).toBe('LATEST_BEFORE');
+        expect(preview?.pairs.map((pair) => [pair.downstreamLabel, pair.upstreamLabel])).toEqual([
+            ['2026-10-06 00:00', '2026-10-05 01:00'],
+            ['2026-10-06 08:00', '2026-10-06 01:00'],
+        ]);
+    });
+
+    it('keeps SAME_PERIOD alignment when same period & timezone even if upstream fires later', () => {
+        const now = new Date('2026-10-05T16:00:00Z'); // 2026-10-06 00:00 Asia/Shanghai
+        const preview = buildDependencyAlignmentPreview(
+            { period: 'DAILY', cron: '0 2 * * *', timezone: 'Asia/Shanghai' },
+            { period: 'DAILY', cron: '0 3 * * *', timezone: 'Asia/Shanghai' },
+            2,
+            now,
+        );
+        expect(preview?.mode).toBe('SAME_PERIOD');
+        expect(preview?.pairs.map((pair) => [pair.downstreamLabel, pair.upstreamLabel])).toEqual([
+            ['2026-10-06 02:00', '2026-10-06 03:00'],
+            ['2026-10-07 02:00', '2026-10-07 03:00'],
+        ]);
+    });
+
+    it('formats cross-timezone pairs with each task timezone', () => {
+        const now = new Date('2026-10-05T23:30:00Z');
+        const hourlyCross = buildDependencyAlignmentPreview(
+            { period: 'HOURLY', cron: '30 * * * *', timezone: 'Asia/Shanghai' },
+            { period: 'HOURLY', cron: '0 * * * *', timezone: 'UTC' },
+            1,
+            now,
+        );
+        expect(hourlyCross?.mode).toBe('LATEST_BEFORE');
+        expect(hourlyCross?.crossTimezone).toBe(true);
+        expect(hourlyCross?.pairs[0]).toMatchObject({
+            downstreamLabel: '2026-10-06 08:30 (Asia/Shanghai)',
+            upstreamLabel: '2026-10-06 00:00 (UTC)',
+        });
+
+        const dailyCross = buildDependencyAlignmentPreview(
+            { period: 'DAILY', cron: '0 18 * * *', timezone: 'Asia/Shanghai' },
+            { period: 'DAILY', cron: '0 1 * * *', timezone: 'America/New_York' },
+            1,
+            now,
+        );
+        expect(dailyCross?.mode).toBe('LATEST_BEFORE');
+        expect(dailyCross?.pairs[0]).toMatchObject({
+            downstreamLabel: '2026-10-06 18:00 (Asia/Shanghai)',
+            upstreamLabel: '2026-10-06 01:00 (America/New_York)',
+        });
     });
 });

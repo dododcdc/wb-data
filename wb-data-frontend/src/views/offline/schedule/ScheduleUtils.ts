@@ -270,3 +270,201 @@ export function buildCronFromPeriodParts(period: Exclude<OfflineSchedulePeriod, 
 }
 
 export const DEFAULT_PERIOD_PARTS: SchedulePeriodParts = { minute: 0, hour: 2, dayOfMonth: 1, dayOfWeek: 1, month: 1 };
+
+export type DependencyAlignmentMode = 'SAME_PERIOD' | 'LATEST_BEFORE';
+
+export interface AlignmentScheduleInput {
+    period: OfflineSchedulePeriod | null | undefined;
+    cron: string | null | undefined;
+    timezone: string | null | undefined;
+}
+
+export interface DependencyAlignmentPair {
+    downstreamIso: string;
+    upstreamIso: string;
+    downstreamLabel: string;
+    upstreamLabel: string;
+}
+
+export interface DependencyAlignmentPreview {
+    mode: DependencyAlignmentMode;
+    crossPeriod: boolean;
+    crossTimezone: boolean;
+    pairs: DependencyAlignmentPair[];
+}
+
+function isStandardPeriod(period: OfflineSchedulePeriod | null | undefined): period is Exclude<OfflineSchedulePeriod, 'CUSTOM'> {
+    return period != null && period !== 'CUSTOM';
+}
+
+export function normalizeTimezone(tz: string | null | undefined): string {
+    const trimmed = tz?.trim();
+    if (!trimmed) return 'UTC';
+    try {
+        const resolved = new Intl.DateTimeFormat('en-US', { timeZone: trimmed }).resolvedOptions().timeZone;
+        if (resolved === 'Etc/UTC' || resolved === 'Etc/GMT' || resolved === 'GMT' || resolved === 'UTC') {
+            return 'UTC';
+        }
+        return resolved || trimmed;
+    } catch {
+        return trimmed;
+    }
+}
+
+export function resolveDependencyAlignmentMode(
+    downstream: AlignmentScheduleInput | null | undefined,
+    upstream: AlignmentScheduleInput | null | undefined,
+): DependencyAlignmentMode {
+    if (!downstream || !upstream || !isStandardPeriod(downstream.period) || !isStandardPeriod(upstream.period)) {
+        return 'LATEST_BEFORE';
+    }
+    if (downstream.period !== upstream.period) {
+        return 'LATEST_BEFORE';
+    }
+    if (normalizeTimezone(downstream.timezone) !== normalizeTimezone(upstream.timezone)) {
+        return 'LATEST_BEFORE';
+    }
+    if (downstream.period === 'HOURLY') {
+        const missing = getMissingHourlyHours(downstream.cron, upstream.cron);
+        if (missing === null || missing.length > 0) {
+            return 'LATEST_BEFORE';
+        }
+    }
+    return 'SAME_PERIOD';
+}
+
+function getZonedParts(date: Date, timezone: string): { year: string; month: string; day: string; hour: string; minute: string } {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: timezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        hourCycle: 'h23',
+    }).formatToParts(date);
+    const map: Record<string, string> = {};
+    for (const part of parts) {
+        if (part.type !== 'literal') map[part.type] = part.value;
+    }
+    return {
+        year: map.year ?? '0000',
+        month: map.month ?? '01',
+        day: map.day ?? '01',
+        hour: map.hour === '24' ? '00' : (map.hour ?? '00'),
+        minute: map.minute ?? '00',
+    };
+}
+
+function isoWeekKey(yearNum: number, monthNum: number, dayNum: number): string {
+    const utc = new Date(Date.UTC(yearNum, monthNum - 1, dayNum));
+    const dayOfWeek = utc.getUTCDay() || 7;
+    utc.setUTCDate(utc.getUTCDate() + 4 - dayOfWeek);
+    const weekYear = utc.getUTCFullYear();
+    const yearStart = new Date(Date.UTC(weekYear, 0, 1));
+    const weekNo = Math.ceil(((utc.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+    return `${String(weekYear).padStart(4, '0')}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+function scheduleKeyForDate(
+    period: Exclude<OfflineSchedulePeriod, 'CUSTOM'>,
+    date: Date,
+    timezone: string,
+): string {
+    const { year, month, day, hour } = getZonedParts(date, timezone);
+    switch (period) {
+        case 'HOURLY': return `${year}-${month}-${day}T${hour}`;
+        case 'DAILY': return `${year}-${month}-${day}`;
+        case 'WEEKLY': return isoWeekKey(Number(year), Number(month), Number(day));
+        case 'MONTHLY': return `${year}-${month}`;
+        case 'YEARLY': return year;
+    }
+}
+
+function samePeriodLookbackMs(period: Exclude<OfflineSchedulePeriod, 'CUSTOM'>): number {
+    switch (period) {
+        case 'HOURLY': return 2 * 3600 * 1000;
+        case 'DAILY': return 2 * 86400 * 1000;
+        case 'WEEKLY': return 8 * 86400 * 1000;
+        case 'MONTHLY': return 32 * 86400 * 1000;
+        case 'YEARLY': return 367 * 86400 * 1000;
+    }
+}
+
+function formatAlignmentTime(iso: string, timezone: string, includeZone: boolean): string {
+    const base = formatPreviewTime(iso, timezone);
+    return includeZone ? `${base} (${timezone})` : base;
+}
+
+export function buildDependencyAlignmentPreview(
+    downstream: AlignmentScheduleInput | null | undefined,
+    upstream: AlignmentScheduleInput | null | undefined,
+    count = 3,
+    now: Date = new Date(),
+): DependencyAlignmentPreview | null {
+    if (
+        !downstream
+        || !upstream
+        || !isStandardPeriod(downstream.period)
+        || !isStandardPeriod(upstream.period)
+        || !downstream.cron?.trim()
+        || !upstream.cron?.trim()
+    ) {
+        return null;
+    }
+    const downTz = normalizeTimezone(downstream.timezone);
+    const upTz = normalizeTimezone(upstream.timezone);
+    const crossPeriod = downstream.period !== upstream.period;
+    const crossTimezone = downTz !== upTz;
+    const mode = resolveDependencyAlignmentMode(downstream, upstream);
+
+    try {
+        const downExpr = CronExpressionParser.parse(downstream.cron.trim(), { currentDate: now, tz: downTz });
+        const pairs: DependencyAlignmentPair[] = [];
+        for (let i = 0; i < count; i += 1) {
+            const downDate = downExpr.next().toDate();
+            let upDate: Date | null = null;
+            if (mode === 'LATEST_BEFORE') {
+                const flooredMs = Math.floor(downDate.getTime() / 1000) * 1000;
+                const upExpr = CronExpressionParser.parse(upstream.cron.trim(), {
+                    currentDate: new Date(flooredMs + 1000),
+                    tz: upTz,
+                });
+                upDate = upExpr.prev().toDate();
+            } else {
+                const targetKey = scheduleKeyForDate(downstream.period, downDate, downTz);
+                const start = new Date(downDate.getTime() - samePeriodLookbackMs(downstream.period));
+                const upExpr = CronExpressionParser.parse(upstream.cron.trim(), { currentDate: start, tz: upTz });
+                for (let step = 0; step < 64; step += 1) {
+                    const candidate = upExpr.next().toDate();
+                    const candidateKey = scheduleKeyForDate(upstream.period, candidate, upTz);
+                    if (candidateKey === targetKey) {
+                        upDate = candidate;
+                        break;
+                    }
+                    if (candidateKey > targetKey) {
+                        break;
+                    }
+                }
+            }
+            if (!upDate) {
+                continue;
+            }
+            const downstreamIso = downDate.toISOString();
+            const upstreamIso = upDate.toISOString();
+            pairs.push({
+                downstreamIso,
+                upstreamIso,
+                downstreamLabel: formatAlignmentTime(downstreamIso, downTz, crossTimezone),
+                upstreamLabel: formatAlignmentTime(upstreamIso, upTz, crossTimezone),
+            });
+        }
+        if (pairs.length === 0) {
+            return null;
+        }
+        return { mode, crossPeriod, crossTimezone, pairs };
+    } catch {
+        return null;
+    }
+}
