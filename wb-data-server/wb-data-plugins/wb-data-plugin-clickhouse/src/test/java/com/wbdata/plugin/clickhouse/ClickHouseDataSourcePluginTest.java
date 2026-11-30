@@ -60,4 +60,21 @@ class ClickHouseDataSourcePluginTest {
                 1L, "CLICKHOUSE", "localhost", 8123, "default?ssl=false", "wbdata", "wbdata123", Map.of())))
                 .isInstanceOf(DataSourceException.class);
     }
+
+    @Test
+    void dialectMetadataProvidesClickHouseKeywordsFunctionsAndTypes() {
+        ClickHouseDataSourcePlugin plugin = new ClickHouseDataSourcePlugin();
+        var dialect = plugin.getDialectMetadata();
+
+        assertThat(dialect.keywords()).contains("SELECT", "PREWHERE", "ARRAY JOIN", "FINAL");
+        assertThat(dialect.dataTypes()).contains("Int64", "String", "DateTime64", "LowCardinality");
+        assertThat(dialect.functions())
+                .isNotEmpty()
+                .allSatisfy(fn -> {
+                    assertThat(fn.name()).isNotBlank();
+                    assertThat(fn.signature()).isNotBlank();
+                    assertThat(fn.description()).isNotBlank();
+                })
+                .anySatisfy(fn -> assertThat(fn.name()).isEqualTo("uniqExact"));
+    }
 }

@@ -5,6 +5,8 @@ import com.wbdata.datasource.plugin.DataSourceConnectionInfoFactory;
 import com.wbdata.datasource.plugin.DataSourcePluginRegistry;
 import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.plugin.api.DataSourcePlugin;
+import com.wbdata.plugin.api.DialectMetadata;
+import com.wbdata.plugin.api.FunctionMetadata;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -49,6 +51,22 @@ class MetadataServiceImplTest {
         when(plugin.getDatabases(Mockito.any())).thenReturn(List.of("db1", "db2"));
 
         assertThat(service.getDatabases(1L)).containsExactly("db1", "db2");
+    }
+
+    @Test
+    void getDialectMetadataByTypeNormalizesNodeKindsAndUnknownTypes() {
+        DialectMetadata hiveDialect = new DialectMetadata(
+                List.of("SELECT", "LATERAL VIEW"),
+                List.of(new FunctionMetadata("NVL", "空值替换", "NVL(${1:a}, ${2:b})")),
+                List.of("STRING")
+        );
+        when(pluginRegistry.getPlugin("HIVE")).thenReturn(Optional.of(plugin));
+        when(plugin.getDialectMetadata()).thenReturn(hiveDialect);
+        when(pluginRegistry.getPlugin("UNKNOWN")).thenReturn(Optional.empty());
+
+        assertThat(service.getDialectMetadataByType(" hive_sql ")).isEqualTo(hiveDialect);
+        assertThat(service.getDialectMetadataByType("UNKNOWN").keywords()).isEmpty();
+        assertThat(service.getDialectMetadataByType("   ").keywords()).isEmpty();
     }
 
     private static DataSource dataSource() {

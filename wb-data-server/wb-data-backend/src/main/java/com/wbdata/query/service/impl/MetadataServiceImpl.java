@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 @Service
 @RequiredArgsConstructor
@@ -67,8 +68,29 @@ public class MetadataServiceImpl implements MetadataService {
             return new DialectMetadata(null, null, null);
         }
 
-        return pluginRegistry.getPlugin(ds.getType())
+        return getDialectMetadataByType(ds.getType());
+    }
+
+    @Override
+    public DialectMetadata getDialectMetadataByType(String dataSourceType) {
+        String normalizedType = normalizePluginType(dataSourceType);
+        if (normalizedType == null) {
+            return new DialectMetadata(null, null, null);
+        }
+
+        return pluginRegistry.getPlugin(normalizedType)
                 .map(DataSourcePlugin::getDialectMetadata)
                 .orElseGet(() -> new DialectMetadata(null, null, null));
+    }
+
+    private static String normalizePluginType(String dataSourceType) {
+        if (dataSourceType == null || dataSourceType.isBlank()) {
+            return null;
+        }
+        String normalized = dataSourceType.trim().toUpperCase(Locale.ROOT);
+        if ("HIVE_SQL".equals(normalized)) {
+            return "HIVE";
+        }
+        return normalized;
     }
 }

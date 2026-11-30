@@ -72,4 +72,21 @@ class HiveDataSourcePluginTest {
         assertThat(detail.partitionColumns()).isEmpty();
         assertThat(detail.partitioned()).isFalse();
     }
+
+    @Test
+    void dialectMetadataProvidesHiveKeywordsFunctionsAndTypes() {
+        HiveDataSourcePlugin plugin = new HiveDataSourcePlugin();
+        var dialect = plugin.getDialectMetadata();
+
+        assertThat(dialect.keywords()).contains("SELECT", "INSERT OVERWRITE TABLE", "LATERAL VIEW");
+        assertThat(dialect.dataTypes()).contains("STRING", "BIGINT", "ARRAY", "MAP");
+        assertThat(dialect.functions())
+                .isNotEmpty()
+                .allSatisfy(fn -> {
+                    assertThat(fn.name()).isNotBlank();
+                    assertThat(fn.signature()).isNotBlank();
+                    assertThat(fn.description()).isNotBlank();
+                })
+                .anySatisfy(fn -> assertThat(fn.name()).isEqualTo("GET_JSON_OBJECT"));
+    }
 }

@@ -82,4 +82,21 @@ class MySqlDataSourcePluginTest {
                 1L, "MYSQL", "localhost", 3306, "demo?autoDeserialize=true", "root", "root", Map.of())))
                 .isInstanceOf(DataSourceException.class);
     }
+
+    @Test
+    void dialectMetadataProvidesMySqlKeywordsFunctionsAndTypes() {
+        MySqlDataSourcePlugin plugin = new MySqlDataSourcePlugin();
+        var dialect = plugin.getDialectMetadata();
+
+        assertThat(dialect.keywords()).contains("SELECT", "ON DUPLICATE KEY UPDATE", "STRAIGHT_JOIN");
+        assertThat(dialect.dataTypes()).contains("VARCHAR", "DATETIME", "JSON");
+        assertThat(dialect.functions())
+                .isNotEmpty()
+                .allSatisfy(fn -> {
+                    assertThat(fn.name()).isNotBlank();
+                    assertThat(fn.signature()).isNotBlank();
+                    assertThat(fn.description()).isNotBlank();
+                })
+                .anySatisfy(fn -> assertThat(fn.name()).isEqualTo("DATE_FORMAT"));
+    }
 }

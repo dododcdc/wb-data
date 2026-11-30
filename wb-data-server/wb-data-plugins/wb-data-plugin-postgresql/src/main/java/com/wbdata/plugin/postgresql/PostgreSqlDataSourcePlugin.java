@@ -5,6 +5,8 @@ import com.wbdata.plugin.api.ColumnMetadata;
 import com.wbdata.plugin.api.DataSourceConnectionInfo;
 import com.wbdata.plugin.api.DataSourceException;
 import com.wbdata.plugin.api.DataSourcePluginDescriptor;
+import com.wbdata.plugin.api.DialectMetadata;
+import com.wbdata.plugin.api.FunctionMetadata;
 import com.wbdata.plugin.api.PageResult;
 import com.wbdata.plugin.api.PluginFieldDescriptor;
 import com.wbdata.plugin.api.TableSummary;
@@ -20,6 +22,89 @@ import java.util.Locale;
 import java.util.Set;
 
 public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
+
+    private static final DialectMetadata DIALECT_METADATA = new DialectMetadata(
+            List.of(
+                    "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IN", "IS", "NULL", "EXISTS",
+                    "BETWEEN", "LIKE", "ILIKE", "SIMILAR TO", "DISTINCT", "DISTINCT ON", "AS",
+                    "JOIN", "INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL OUTER JOIN", "CROSS JOIN",
+                    "LATERAL", "ON", "USING", "GROUP BY", "HAVING", "ORDER BY", "ASC", "DESC",
+                    "NULLS FIRST", "NULLS LAST", "LIMIT", "OFFSET", "FETCH FIRST", "FILTER",
+                    "UNION", "UNION ALL", "INTERSECT", "EXCEPT", "WITH", "RECURSIVE", "MATERIALIZED",
+                    "OVER", "PARTITION BY", "WINDOW", "CASE", "WHEN", "THEN", "ELSE", "END", "CAST",
+                    "INSERT INTO", "VALUES", "ON CONFLICT", "DO NOTHING", "DO UPDATE", "RETURNING",
+                    "UPDATE", "SET", "DELETE", "TRUNCATE", "CREATE TABLE", "DROP TABLE", "ALTER TABLE",
+                    "SCHEMA", "SEQUENCE", "VIEW", "EXPLAIN", "EXPLAIN ANALYZE", "TRUE", "FALSE"
+            ),
+            List.of(
+                    new FunctionMetadata("COUNT", "统计行数", "COUNT(${1:*})"),
+                    new FunctionMetadata("SUM", "数值求和", "SUM(${1:expr})"),
+                    new FunctionMetadata("AVG", "计算平均值", "AVG(${1:expr})"),
+                    new FunctionMetadata("MIN", "获取最小值", "MIN(${1:expr})"),
+                    new FunctionMetadata("MAX", "获取最大值", "MAX(${1:expr})"),
+                    new FunctionMetadata("STRING_AGG", "分组拼接字符串", "STRING_AGG(${1:expr}, '${2:,}')"),
+                    new FunctionMetadata("ARRAY_AGG", "分组聚合为数组", "ARRAY_AGG(${1:expr})"),
+                    new FunctionMetadata("JSONB_AGG", "分组聚合为 JSONB 数组", "JSONB_AGG(${1:expr})"),
+                    new FunctionMetadata("BOOL_AND", "组内布尔全为真", "BOOL_AND(${1:expr})"),
+                    new FunctionMetadata("BOOL_OR", "组内布尔任一为真", "BOOL_OR(${1:expr})"),
+                    new FunctionMetadata("PERCENTILE_CONT", "连续百分位数", "PERCENTILE_CONT(${1:0.5}) WITHIN GROUP (ORDER BY ${2:col})"),
+                    new FunctionMetadata("ROW_NUMBER", "窗口行号", "ROW_NUMBER() OVER (${1:PARTITION BY col ORDER BY col})"),
+                    new FunctionMetadata("RANK", "并列跳跃排名", "RANK() OVER (${1:PARTITION BY col ORDER BY col})"),
+                    new FunctionMetadata("DENSE_RANK", "并列连续排名", "DENSE_RANK() OVER (${1:PARTITION BY col ORDER BY col})"),
+                    new FunctionMetadata("LAG", "获取前 N 行的值", "LAG(${1:expr}, ${2:1}) OVER (${3:ORDER BY col})"),
+                    new FunctionMetadata("LEAD", "获取后 N 行的值", "LEAD(${1:expr}, ${2:1}) OVER (${3:ORDER BY col})"),
+                    new FunctionMetadata("FIRST_VALUE", "获取窗口首行值", "FIRST_VALUE(${1:expr}) OVER (${2:ORDER BY col})"),
+                    new FunctionMetadata("LAST_VALUE", "获取窗口末行值", "LAST_VALUE(${1:expr}) OVER (${2:ORDER BY col})"),
+                    new FunctionMetadata("NTILE", "窗口分桶编号", "NTILE(${1:4}) OVER (${2:ORDER BY col})"),
+                    new FunctionMetadata("CONCAT", "拼接多个字符串", "CONCAT(${1:str1}, ${2:str2})"),
+                    new FunctionMetadata("CONCAT_WS", "按分隔符拼接字符串", "CONCAT_WS('${1:,}', ${2:str1}, ${3:str2})"),
+                    new FunctionMetadata("SUBSTRING", "截取子串", "SUBSTRING(${1:str} FROM ${2:1} FOR ${3:10})"),
+                    new FunctionMetadata("SPLIT_PART", "按分隔符提取第 N 段", "SPLIT_PART(${1:str}, '${2:,}', ${3:1})"),
+                    new FunctionMetadata("REGEXP_REPLACE", "正则替换字符串", "REGEXP_REPLACE(${1:str}, '${2:pattern}', '${3:replace}', '${4:g}')"),
+                    new FunctionMetadata("REGEXP_MATCHES", "正则提取匹配数组", "REGEXP_MATCHES(${1:str}, '${2:pattern}')"),
+                    new FunctionMetadata("LENGTH", "返回字符长度", "LENGTH(${1:str})"),
+                    new FunctionMetadata("TRIM", "去除首尾空白或指定字符", "TRIM(${1:str})"),
+                    new FunctionMetadata("REPLACE", "替换字符串内容", "REPLACE(${1:str}, '${2:from}', '${3:to}')"),
+                    new FunctionMetadata("UPPER", "转换为大写", "UPPER(${1:str})"),
+                    new FunctionMetadata("LOWER", "转换为小写", "LOWER(${1:str})"),
+                    new FunctionMetadata("LEFT", "从左侧截取字符", "LEFT(${1:str}, ${2:len})"),
+                    new FunctionMetadata("RIGHT", "从右侧截取字符", "RIGHT(${1:str}, ${2:len})"),
+                    new FunctionMetadata("LPAD", "左侧填充字符至指定长度", "LPAD(${1:str}, ${2:len}, '${3:0}')"),
+                    new FunctionMetadata("RPAD", "右侧填充字符至指定长度", "RPAD(${1:str}, ${2:len}, '${3:0}')"),
+                    new FunctionMetadata("POSITION", "查找子串首次出现位置", "POSITION('${1:substr}' IN ${2:str})"),
+                    new FunctionMetadata("NOW", "当前事务时间戳", "NOW()"),
+                    new FunctionMetadata("CURRENT_DATE", "当前日期", "CURRENT_DATE"),
+                    new FunctionMetadata("CURRENT_TIMESTAMP", "当前时间戳", "CURRENT_TIMESTAMP"),
+                    new FunctionMetadata("DATE_TRUNC", "按精度截断时间戳", "DATE_TRUNC('${1:day}', ${2:ts})"),
+                    new FunctionMetadata("DATE_PART", "提取日期时间字段", "DATE_PART('${1:day}', ${2:ts})"),
+                    new FunctionMetadata("EXTRACT", "提取日期时间字段", "EXTRACT(${1:DAY} FROM ${2:ts})"),
+                    new FunctionMetadata("TO_CHAR", "按格式串转字符串", "TO_CHAR(${1:expr}, '${2:YYYY-MM-DD}')"),
+                    new FunctionMetadata("TO_DATE", "按格式串解析日期", "TO_DATE(${1:str}, '${2:YYYY-MM-DD}')"),
+                    new FunctionMetadata("TO_TIMESTAMP", "按格式串解析时间戳", "TO_TIMESTAMP(${1:str}, '${2:YYYY-MM-DD HH24:MI:SS}')"),
+                    new FunctionMetadata("AGE", "计算时间间隔", "AGE(${1:ts1}, ${2:ts2})"),
+                    new FunctionMetadata("COALESCE", "返回首个非空表达式", "COALESCE(${1:expr1}, ${2:expr2})"),
+                    new FunctionMetadata("NULLIF", "相等时返回 NULL", "NULLIF(${1:expr1}, ${2:expr2})"),
+                    new FunctionMetadata("GREATEST", "返回多个参数最大值", "GREATEST(${1:expr1}, ${2:expr2})"),
+                    new FunctionMetadata("LEAST", "返回多个参数最小值", "LEAST(${1:expr1}, ${2:expr2})"),
+                    new FunctionMetadata("ROUND", "四舍五入保留小数位", "ROUND(${1:num}, ${2:2})"),
+                    new FunctionMetadata("FLOOR", "向下取整", "FLOOR(${1:num})"),
+                    new FunctionMetadata("CEIL", "向上取整", "CEIL(${1:num})"),
+                    new FunctionMetadata("ABS", "取绝对值", "ABS(${1:num})"),
+                    new FunctionMetadata("CAST", "显式类型转换", "CAST(${1:expr} AS ${2:TEXT})"),
+                    new FunctionMetadata("JSONB_EXTRACT_PATH_TEXT", "按路径提取 JSONB 文本", "JSONB_EXTRACT_PATH_TEXT(${1:doc}, '${2:key}')"),
+                    new FunctionMetadata("JSONB_BUILD_OBJECT", "构造 JSONB 对象", "JSONB_BUILD_OBJECT('${1:key}', ${2:val})"),
+                    new FunctionMetadata("JSONB_ARRAY_ELEMENTS", "展开 JSONB 数组为多行", "JSONB_ARRAY_ELEMENTS(${1:doc})"),
+                    new FunctionMetadata("UNNEST", "展开数组为多行", "UNNEST(${1:arr})"),
+                    new FunctionMetadata("ARRAY_LENGTH", "返回数组指定维度长度", "ARRAY_LENGTH(${1:arr}, ${2:1})"),
+                    new FunctionMetadata("GENERATE_SERIES", "生成等差序列", "GENERATE_SERIES(${1:1}, ${2:10})")
+            ),
+            List.of(
+                    "SMALLINT", "INTEGER", "BIGINT", "NUMERIC", "DECIMAL", "REAL", "DOUBLE PRECISION",
+                    "SMALLSERIAL", "SERIAL", "BIGSERIAL", "BOOLEAN", "CHAR", "VARCHAR", "TEXT",
+                    "BYTEA", "DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "INTERVAL", "UUID",
+                    "JSON", "JSONB", "INET", "CIDR", "ARRAY"
+            )
+    );
 
     private static final String DEFAULT_DATABASE = "postgres";
     private static final String DEFAULT_SCHEMA = "public";
@@ -58,6 +143,11 @@ public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlug
     @Override
     public DataSourcePluginDescriptor descriptor() {
         return DESCRIPTOR;
+    }
+
+    @Override
+    public DialectMetadata getDialectMetadata() {
+        return DIALECT_METADATA;
     }
 
     @Override

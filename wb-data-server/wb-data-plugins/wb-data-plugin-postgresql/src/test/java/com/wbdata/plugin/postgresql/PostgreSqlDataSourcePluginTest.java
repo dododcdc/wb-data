@@ -209,6 +209,23 @@ class PostgreSqlDataSourcePluginTest {
         assertThat(colCalls).containsExactly("analytics|public|users", "analytics|dwd|orders");
     }
 
+    @Test
+    void dialectMetadataProvidesPostgreSqlKeywordsFunctionsAndTypes() {
+        PostgreSqlDataSourcePlugin plugin = new PostgreSqlDataSourcePlugin();
+        var dialect = plugin.getDialectMetadata();
+
+        assertThat(dialect.keywords()).contains("SELECT", "ILIKE", "ON CONFLICT");
+        assertThat(dialect.dataTypes()).contains("JSONB", "TIMESTAMPTZ", "UUID");
+        assertThat(dialect.functions())
+                .isNotEmpty()
+                .allSatisfy(fn -> {
+                    assertThat(fn.name()).isNotBlank();
+                    assertThat(fn.signature()).isNotBlank();
+                    assertThat(fn.description()).isNotBlank();
+                })
+                .anySatisfy(fn -> assertThat(fn.name()).isEqualTo("DATE_TRUNC"));
+    }
+
     private static ResultSet resultSet(List<Map<String, Object>> rows) {
         final int[] cursor = {-1};
         return proxy(ResultSet.class, (proxy, method, args) -> switch (method.getName()) {
