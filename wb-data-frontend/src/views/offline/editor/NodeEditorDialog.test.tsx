@@ -1,4 +1,5 @@
 import { cleanup, render, screen, fireEvent } from '@testing-library/react';
+import { useEffect, useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NodeEditorDialog } from './NodeEditorDialog';
 import type { OfflineFlowNode } from '../../../api/offline';
@@ -8,13 +9,51 @@ import type { DataSourceOption } from '../../../components/DataSourceSelect';
 const dataSourceSelectPropsSpy = vi.fn();
 const sqlEditorPropsSpy = vi.fn();
 const transferNodeDialogPropsSpy = vi.fn();
+const sqlCompletionDisposeSpy = vi.fn();
+const registerSqlCompletionProviderSpy = vi.fn(() => ({ dispose: sqlCompletionDisposeSpy }));
+const useNodeEditorSqlCompletionSpy = vi.fn((params?: unknown) => {
+    void params;
+    return {
+        registerCompletionProvider: registerSqlCompletionProviderSpy,
+    };
+});
 
 // Mock the shared SqlEditor to verify SQL nodes use it
 vi.mock('../../../components/sql-editor/SqlEditor', () => ({
-    SqlEditor: (props: { value: string; options?: unknown }) => {
+    SqlEditor: (props: {
+        value: string;
+        options?: unknown;
+        onChange?: (value: string) => void;
+        onMount?: (editor: {
+            focus: () => void;
+            getModel: () => null;
+            getValue: () => string;
+            setValue: (next: string) => void;
+        }, monaco: Record<string, unknown>) => void;
+    }) => {
         sqlEditorPropsSpy(props);
+        const valueRef = useRef(props.value);
+        const onChangeRef = useRef(props.onChange);
+        const onMountRef = useRef(props.onMount);
+        valueRef.current = props.value;
+        onChangeRef.current = props.onChange;
+        onMountRef.current = props.onMount;
+
+        useEffect(() => {
+            onMountRef.current?.({
+                focus: vi.fn(),
+                getModel: () => null,
+                getValue: () => valueRef.current,
+                setValue: (next: string) => onChangeRef.current?.(next),
+            }, {});
+        }, []);
+
         return <div data-testid="shared-sql-editor">{props.value}</div>;
     },
+}));
+
+vi.mock('./useNodeEditorSqlCompletion', () => ({
+    useNodeEditorSqlCompletion: (params: unknown) => useNodeEditorSqlCompletionSpy(params),
 }));
 
 // Mock the sql editor module for Shell nodes
@@ -73,6 +112,9 @@ afterEach(() => {
     dataSourceSelectPropsSpy.mockClear();
     sqlEditorPropsSpy.mockClear();
     transferNodeDialogPropsSpy.mockClear();
+    sqlCompletionDisposeSpy.mockClear();
+    registerSqlCompletionProviderSpy.mockClear();
+    useNodeEditorSqlCompletionSpy.mockClear();
 });
 
 const makeSqlNode = (overrides?: Partial<OfflineFlowNode>): OfflineFlowNode => ({
@@ -518,5 +560,65 @@ describe('NodeEditorDialog', () => {
         expect(onTempSave).not.toHaveBeenCalled();
         expect(onDraftChange).not.toHaveBeenCalled();
         expect(onTransferChange).not.toHaveBeenCalled();
+    });
+
+    it('registers SQL completion for editable SQL nodes and skips registration in read-only mode', () => {
+        const params = [
+            {
+                key: 'biz_date',
+                valueSource: 'CONSTANT' as const,
+                constantValue: '2026-11-14',
+                offsetDays: 0,
+                sortOrder: 1,
+            },
+        ];
+
+        const { rerender, unmount } = render(
+            <TooltipProvider>
+                <NodeEditorDialog
+                    open
+                    groupId={1}
+                    activeNode={makeSqlNode({ kind: 'MYSQL', dataSourceId: 7 })}
+                    content="SELECT 1"
+                    parameterDefinitions={params}
+                    onOpenChange={() => {}}
+                    onTempSave={() => {}}
+                    onContentChange={() => {}}
+                />
+            </TooltipProvider>,
+        );
+
+        expect(useNodeEditorSqlCompletionSpy).toHaveBeenCalledWith(expect.objectContaining({
+            open: true,
+            readOnly: false,
+            groupId: 1,
+            nodeKind: 'MYSQL',
+            dataSourceId: 7,
+            parameterDefinitions: params,
+        }));
+        expect(registerSqlCompletionProviderSpy).toHaveBeenCalledTimes(1);
+
+        registerSqlCompletionProviderSpy.mockClear();
+
+        rerender(
+            <TooltipProvider>
+                <NodeEditorDialog
+                    open
+                    readOnly
+                    groupId={1}
+                    activeNode={makeSqlNode({ kind: 'MYSQL', dataSourceId: 7 })}
+                    content="SELECT 1"
+                    parameterDefinitions={params}
+                    onOpenChange={() => {}}
+                    onTempSave={() => {}}
+                    onContentChange={() => {}}
+                />
+            </TooltipProvider>,
+        );
+
+        expect(sqlCompletionDisposeSpy).toHaveBeenCalled();
+        expect(registerSqlCompletionProviderSpy).not.toHaveBeenCalled();
+
+        unmount();
     });
 });

@@ -56,7 +56,6 @@ export default function Query() {
         handleTableScroll, handleTableScrollRef, toggleTableExpand, tableScrollElement,
         columnCache, loadingColumns, loadColumns,
         dialectMetadata,
-        activeDsIdRef, activeDbRef,
     } = metadata;
 
     // ---- Layout state ----
@@ -211,8 +210,8 @@ export default function Query() {
         databases,
         columnCache,
         dialectMetadata,
-        activeDsId: activeDsIdRef.current,
-        activeDb: activeDbRef.current,
+        activeDsId: selectedDsId,
+        activeDb: selectedDb,
         loadColumns,
     });
 
@@ -222,7 +221,7 @@ export default function Query() {
 
         // Register custom completion provider for SQL (scene-owned)
         completionProviderRef.current?.dispose();
-        completionProviderRef.current = registerCompletionProvider(monaco);
+        completionProviderRef.current = registerCompletionProvider(monaco, editor);
 
         // Register query-specific actions (Cmd/Ctrl+Enter for execution)
         queryEditorActionsDisposeRef.current?.();

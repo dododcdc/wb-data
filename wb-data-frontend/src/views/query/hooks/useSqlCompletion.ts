@@ -1,23 +1,28 @@
 /**
- * SQL 智能补全 hook
- * 从 Query.tsx 的 handleEditorDidMount 中提取，负责所有 Monaco 补全逻辑。
- *
- * 职责：
- * 1. 根据光标位置判断上下文（SELECT list / WHERE / FROM / 表.字段）
- * 2. 根据上下文提供数据库、表、字段、关键字、函数等补全建议
- * 3. 支持异步加载字段信息（通过 loadColumns）
+ * 自助查询 SQL 智能补全 hook
+ * 基于共享 SQL 补全内核（createSqlCompletionProvider + sharedSqlCompletionMetadataStore），
+ * 支持跨库补全、与左侧边栏分页解耦的表检索，以及方言函数/关键字补全。
  */
 
-import { useCallback, useRef, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type * as Monaco from 'monaco-editor';
-import type { TableSummary, ColumnMetadata, DialectMetadata } from '../../../api/query';
-import { getCurrentStatement, parseSqlSourceTables, isSelectListContext, isExpressionClauseContext } from '../sqlUtils';
-import { FALLBACK_SQL_KEYWORDS } from '../queryConstants';
-
-// ==================== Types ====================
+import {
+    getDialectMetadata,
+    getMetadataColumns,
+    getMetadataDatabases,
+    getMetadataTables,
+    type ColumnMetadata,
+    type DialectMetadata,
+    type TableSummary,
+} from '../../../api/query';
+import { registerSqlCompletionProvider } from '../../../components/sql-editor/completion/createSqlCompletionProvider';
+import {
+    sharedSqlCompletionMetadataStore,
+    type SqlCompletionMetadataClient,
+} from '../../../components/sql-editor/completion/sqlCompletionMetadataStore';
 
 export interface SqlCompletionDeps {
-    /** 当前可用的表列表 */
+    /** 当前可用的表列表（侧边栏兜底） */
     tables: TableSummary[];
     /** 当前可用的数据库列表 */
     databases: string[];
@@ -29,41 +34,24 @@ export interface SqlCompletionDeps {
     activeDsId: string;
     /** 当前活跃的数据库名 */
     activeDb: string;
-    /** 异步加载指定表的字段 */
+    /** 异步加载指定表的字段（同步更新侧边栏缓存） */
     loadColumns: (dsId: number, dbName: string, tableName: string) => Promise<ColumnMetadata[] | null>;
 }
 
-// ==================== Internal helpers ====================
-
-/**
- * 构建前缀匹配排名，用于 sortText 排序。
- * - '0' = 精确匹配
- * - '1' = 前缀匹配
- * - '2' = 包含匹配
- * - '3' = 不匹配
- */
-function buildPrefixRank(candidate: string, normalizedWord: string): string {
-    const normalizedCandidate = candidate.toLowerCase();
-    if (!normalizedWord) return '2';
-    if (normalizedCandidate === normalizedWord) return '0';
-    if (normalizedCandidate.startsWith(normalizedWord)) return '1';
-    if (normalizedCandidate.includes(normalizedWord)) return '2';
-    return '3';
+function buildScopeKey(dsId: string): string {
+    return dsId ? `query:${dsId}` : '';
 }
 
-// ==================== Hook ====================
+function createQueryMetadataClient(dsId: number): SqlCompletionMetadataClient {
+    return {
+        getDatabases: () => getMetadataDatabases(dsId),
+        getTables: (databaseName, keyword, size) => getMetadataTables(dsId, databaseName, keyword, 1, size),
+        getColumns: (databaseName, tableName) => getMetadataColumns(dsId, databaseName, tableName),
+        getDialect: () => getDialectMetadata(dsId),
+    };
+}
 
-/**
- * 提供 SQL 补全 provider 的注册函数。
- *
- * 用法（在 handleEditorDidMount 中）：
- * ```
- * const provider = registerCompletionProvider(monaco);
- * completionProviderRef.current = provider;
- * ```
- */
 export function useSqlCompletion(deps: SqlCompletionDeps) {
-    // 所有依赖都通过 ref 传递，避免 provider 重建
     const tablesRef = useRef(deps.tables);
     const databasesRef = useRef(deps.databases);
     const columnCacheRef = useRef(deps.columnCache);
@@ -80,326 +68,90 @@ export function useSqlCompletion(deps: SqlCompletionDeps) {
     useEffect(() => { activeDbRef.current = deps.activeDb; }, [deps.activeDb]);
     useEffect(() => { loadColumnsRef.current = deps.loadColumns; }, [deps.loadColumns]);
 
-    /**
-     * 注册 Monaco 补全 provider，返回 disposable。
-     * 调用方需自行管理 dispose 生命周期。
-     */
-    const registerCompletionProvider = useCallback((monaco: typeof Monaco) => {
-        return monaco.languages.registerCompletionItemProvider('sql', {
-            triggerCharacters: ['.', ' '],
-            provideCompletionItems: async (model, position) => {
-                const word = model.getWordUntilPosition(position);
-                const fullText = model.getValue();
-                const cursorOffset = model.getOffsetAt(position);
-                const currentStatement = getCurrentStatement(fullText, cursorOffset);
-                const textBeforeCursor = currentStatement.textBeforeCursor;
-                const statementSourceTables = parseSqlSourceTables(currentStatement.text);
+    // 将页面已获取的元数据同步注入共享缓存，避免重复请求
+    useEffect(() => {
+        const scopeKey = buildScopeKey(deps.activeDsId);
+        if (!scopeKey) return;
+        if (deps.databases.length > 0) {
+            sharedSqlCompletionMetadataStore.seedDatabases(scopeKey, deps.databases);
+        }
+        if (deps.dialectMetadata) {
+            sharedSqlCompletionMetadataStore.seedDialect(scopeKey, deps.dialectMetadata);
+        }
+        if (deps.activeDb) {
+            deps.columnCache.forEach((cols, tableName) => {
+                sharedSqlCompletionMetadataStore.seedColumns(scopeKey, deps.activeDb, tableName, cols);
+            });
+        }
+    }, [deps.activeDb, deps.activeDsId, deps.columnCache, deps.databases, deps.dialectMetadata]);
 
-                const range: Monaco.IRange = {
-                    startLineNumber: position.lineNumber,
-                    endLineNumber: position.lineNumber,
-                    startColumn: word.startColumn,
-                    endColumn: word.endColumn,
-                };
+    const registerCompletionProvider = useCallback((
+        monaco: typeof Monaco,
+        editor?: Monaco.editor.IStandaloneCodeEditor,
+    ) => {
+        return registerSqlCompletionProvider(monaco, () => {
+            const dsIdStr = activeDsIdRef.current;
+            const numericDsId = Number(dsIdStr);
+            const hasValidDs = Boolean(dsIdStr) && Number.isFinite(numericDsId) && numericDsId > 0;
+            const scopeKey = buildScopeKey(dsIdStr);
+            const activeDb = activeDbRef.current;
+            const client = hasValidDs ? createQueryMetadataClient(numericDsId) : null;
 
-                const suggestions: Monaco.languages.CompletionItem[] = [];
-                const suggestionKeys = new Set<string>();
-                const currentTables = tablesRef.current;
-                const currentDatabases = databasesRef.current;
-                const currentColumnCache = columnCacheRef.current;
-                const currentDialect = dialectMetadataRef.current;
-                const normalizedWord = (word.word || '').toLowerCase();
-                const selectedDatabase = activeDbRef.current.toLowerCase();
-                const aliases = statementSourceTables.reduce<Record<string, string>>((acc, sourceTable) => {
-                    if (sourceTable.alias) {
-                        acc[sourceTable.alias.toLowerCase()] = sourceTable.tableName.toLowerCase();
+            const cachedActiveTables = scopeKey && activeDb
+                ? sharedSqlCompletionMetadataStore.getCachedTables(scopeKey, activeDb)
+                : undefined;
+
+            return {
+                scopeKey,
+                activeDb,
+                databases: databasesRef.current,
+                tables: cachedActiveTables ?? tablesRef.current,
+                dialectMetadata: dialectMetadataRef.current,
+                getTargetModelUri: () => editor?.getModel?.()?.uri?.toString() ?? null,
+                loadTablesForDatabase: async (databaseName, keyword) => {
+                    if (!client || !scopeKey || !databaseName) {
+                        return databaseName.toLowerCase() === activeDb.toLowerCase() ? tablesRef.current : [];
                     }
-                    return acc;
-                }, {});
-
-                // ---- Helper: deduplicated push ----
-                const pushSuggestion = (
-                    item: Monaco.languages.CompletionItem,
-                    categoryRank: string,
-                    dedupeKey?: string,
-                ) => {
-                    const labelText = typeof item.label === 'string' ? item.label : item.label.label;
-                    const key = dedupeKey ?? `${item.kind}:${labelText.toLowerCase()}:${item.detail ?? ''}`;
-                    if (suggestionKeys.has(key)) return;
-
-                    suggestionKeys.add(key);
-                    suggestions.push({
-                        ...item,
-                        sortText: `${categoryRank}${buildPrefixRank(labelText, normalizedWord)}-${labelText.toLowerCase()}`,
-                    });
-                };
-
-                // ---- Helper: push columns for all source tables ----
-                const pushSourceColumnSuggestions = async (categoryRank: string) => {
-                    const sourceColumns = await Promise.all(statementSourceTables.map(async sourceTable => {
-                        const normalizedDatabase = sourceTable.databaseName?.toLowerCase();
-                        if (normalizedDatabase && normalizedDatabase !== selectedDatabase) {
-                            return { sourceTable, columns: null, resolvedTableName: sourceTable.tableName };
+                    try {
+                        return await sharedSqlCompletionMetadataStore.getTablesForDatabase(
+                            scopeKey,
+                            databaseName,
+                            client,
+                            keyword,
+                        );
+                    } catch {
+                        return databaseName.toLowerCase() === activeDb.toLowerCase() ? tablesRef.current : [];
+                    }
+                },
+                loadColumnsForTable: async (databaseName, tableName) => {
+                    if (!client || !scopeKey || !databaseName || !tableName) {
+                        return null;
+                    }
+                    if (databaseName.toLowerCase() === activeDb.toLowerCase()) {
+                        const cols = await loadColumnsRef.current(numericDsId, databaseName, tableName);
+                        if (cols) {
+                            sharedSqlCompletionMetadataStore.seedColumns(scopeKey, databaseName, tableName, cols);
                         }
-
-                        const matchedTable = currentTables.find(table => table.name.toLowerCase() === sourceTable.tableName.toLowerCase());
-                        const resolvedTableName = matchedTable?.name || sourceTable.tableName;
-                        let cachedCols = currentColumnCache.get(resolvedTableName) || currentColumnCache.get(sourceTable.tableName);
-
-                        if (!cachedCols) {
-                            const dsId = activeDsIdRef.current;
-                            const db = activeDbRef.current;
-                            if (dsId && db) {
-                                cachedCols = await loadColumnsRef.current(
-                                    Number(dsId),
-                                    db,
-                                    matchedTable?.name || sourceTable.tableName,
-                                ) || undefined;
+                        return cols;
+                    }
+                    return sharedSqlCompletionMetadataStore.getColumnsForTable(scopeKey, databaseName, tableName, client);
+                },
+                getCachedColumns: (databaseName, tableName) => {
+                    if (databaseName.toLowerCase() === activeDb.toLowerCase()) {
+                        const direct = columnCacheRef.current.get(tableName);
+                        if (direct) return direct;
+                        const lowerTarget = tableName.toLowerCase();
+                        for (const [key, cols] of columnCacheRef.current.entries()) {
+                            if (key.toLowerCase() === lowerTarget) {
+                                return cols;
                             }
                         }
-
-                        return { sourceTable, columns: cachedCols ?? null, resolvedTableName };
-                    }));
-
-                    sourceColumns.forEach(({ sourceTable, columns, resolvedTableName }) => {
-                        if (!columns) return;
-
-                        const needsQualifiedInsert = Boolean(sourceTable.alias) || statementSourceTables.length > 1;
-                        const qualifier = sourceTable.alias || resolvedTableName;
-
-                        columns.forEach(col => {
-                            const insertText = needsQualifiedInsert ? `${qualifier}.${col.name}` : col.name;
-                            const sourceLabel = sourceTable.alias
-                                ? `${sourceTable.alias} (${resolvedTableName})`
-                                : resolvedTableName;
-
-                            pushSuggestion({
-                                label: col.name,
-                                kind: monaco.languages.CompletionItemKind.Field,
-                                insertText,
-                                filterText: `${col.name} ${insertText} ${resolvedTableName}`,
-                                detail: `${sourceLabel} Column (${col.type})`,
-                                documentation: col.remarks,
-                                range,
-                            }, categoryRank, `source-column:${sourceLabel.toLowerCase()}:${col.name.toLowerCase()}`);
-                        });
-                    });
-                };
-
-                // ================================================================
-                // 1. Column suggestions for "table." or "alias."
-                // ================================================================
-                const lastDotIndex = textBeforeCursor.lastIndexOf('.');
-                if (lastDotIndex !== -1) {
-                    const parts = textBeforeCursor.trim().split(/[\s,()=<>]+/);
-                    const lastPart = parts[parts.length - 1];
-
-                    const dotParts = lastPart.split('.');
-                    if (dotParts.length >= 2) {
-                        const identifier = dotParts[dotParts.length - 2].toLowerCase();
-                        const isDatabaseQualifier = currentDatabases.some(db => db.toLowerCase() === identifier);
-                        if (isDatabaseQualifier) {
-                            if (identifier === selectedDatabase) {
-                                currentTables.forEach(table => {
-                                    pushSuggestion({
-                                        label: table.name,
-                                        kind: monaco.languages.CompletionItemKind.Struct,
-                                        insertText: table.name,
-                                        detail: `Table in ${identifier}`,
-                                        documentation: table.remarks,
-                                        range,
-                                    }, '10', `db-table:${identifier}:${table.name.toLowerCase()}`);
-                                });
-                            }
-                            return { suggestions };
-                        }
-
-                        const actualTableName = aliases[identifier] || identifier;
-
-                        const table = currentTables.find(t => t.name.toLowerCase() === actualTableName);
-                        let cachedCols = currentColumnCache.get(actualTableName) || currentColumnCache.get(table?.name || '');
-                        if (cachedCols) {
-                            cachedCols.forEach(col => {
-                                pushSuggestion({
-                                    label: col.name,
-                                    kind: monaco.languages.CompletionItemKind.Field,
-                                    insertText: col.name,
-                                    detail: `${actualTableName} Column (${col.type})`,
-                                    documentation: col.remarks,
-                                    range,
-                                }, '00', `column:${actualTableName}:${col.name.toLowerCase()}`);
-                            });
-                            return { suggestions };
-                        }
-
-                        const matchedTable = currentTables.find(t => t.name.toLowerCase() === actualTableName);
-                        const dsId = activeDsIdRef.current;
-                        const db = activeDbRef.current;
-                        if (matchedTable && dsId && db) {
-                            cachedCols = await loadColumnsRef.current(Number(dsId), db, matchedTable.name) || undefined;
-                        }
-
-                        if (cachedCols) {
-                            cachedCols.forEach(col => {
-                                pushSuggestion({
-                                    label: col.name,
-                                    kind: monaco.languages.CompletionItemKind.Field,
-                                    insertText: col.name,
-                                    detail: `${actualTableName} Column (${col.type})`,
-                                    documentation: col.remarks,
-                                    range,
-                                }, '00', `column:${actualTableName}:${col.name.toLowerCase()}`);
-                            });
-                        }
-                        return { suggestions };
                     }
-                }
-
-                // ================================================================
-                // 2. Column suggestions inside SELECT list
-                // ================================================================
-                if (isSelectListContext(currentStatement.text, textBeforeCursor) && statementSourceTables.length > 0) {
-                    await pushSourceColumnSuggestions('01');
-                }
-
-                // ================================================================
-                // 3. Column suggestions inside WHERE / ON / HAVING / GROUP BY / ORDER BY
-                // ================================================================
-                if (isExpressionClauseContext(textBeforeCursor) && statementSourceTables.length > 0) {
-                    statementSourceTables.forEach(sourceTable => {
-                        if (!sourceTable.alias) return;
-
-                        pushSuggestion({
-                            label: sourceTable.alias,
-                            kind: monaco.languages.CompletionItemKind.Variable,
-                            insertText: sourceTable.alias,
-                            detail: `${sourceTable.alias} alias of ${sourceTable.tableName}`,
-                            range,
-                        }, '02', `alias:${sourceTable.alias.toLowerCase()}`);
-                    });
-
-                    await pushSourceColumnSuggestions('01');
-                }
-
-                // ================================================================
-                // 4. Context-aware database/table suggestions after FROM/JOIN/INTO
-                // ================================================================
-                const relationContextMatch = /\b(FROM|JOIN|INTO|UPDATE|TABLE)\s+([a-zA-Z0-9_]*)$/i.exec(textBeforeCursor);
-                if (relationContextMatch) {
-                    currentDatabases.forEach(database => {
-                        pushSuggestion({
-                            label: database,
-                            kind: monaco.languages.CompletionItemKind.Module,
-                            insertText: database,
-                            detail: 'Database',
-                            range,
-                        }, '05', `database:${database.toLowerCase()}`);
-                    });
-                    currentTables.forEach(table => {
-                        pushSuggestion({
-                            label: table.name,
-                            kind: monaco.languages.CompletionItemKind.Struct,
-                            insertText: table.name,
-                            detail: `Table (${table.type})`,
-                            documentation: table.remarks,
-                            range,
-                        }, '08', `table:${table.name.toLowerCase()}`);
-                    });
-                    return { suggestions };
-                }
-
-                const useContextMatch = /\b(USE|DATABASE|SCHEMA)\s+([a-zA-Z0-9_]*)$/i.exec(textBeforeCursor);
-                if (useContextMatch) {
-                    currentDatabases.forEach(database => {
-                        pushSuggestion({
-                            label: database,
-                            kind: monaco.languages.CompletionItemKind.Module,
-                            insertText: database,
-                            detail: 'Database',
-                            range,
-                        }, '02', `database:${database.toLowerCase()}`);
-                    });
-                    return { suggestions };
-                }
-
-                // ================================================================
-                // 5. General SQL keywords and functions from dialect
-                // ================================================================
-                const keywordSuggestions = currentDialect?.keywords?.length
-                    ? currentDialect.keywords
-                    : FALLBACK_SQL_KEYWORDS;
-
-                keywordSuggestions.forEach(keyword => {
-                    pushSuggestion({
-                        label: keyword,
-                        kind: monaco.languages.CompletionItemKind.Keyword,
-                        insertText: keyword,
-                        range,
-                    }, '70', `keyword:${keyword.toLowerCase()}`);
-                });
-
-                if (currentDialect) {
-                    currentDialect.dataTypes.forEach(dt => {
-                        pushSuggestion({
-                            label: dt,
-                            kind: monaco.languages.CompletionItemKind.TypeParameter,
-                            insertText: dt,
-                            detail: 'Data Type',
-                            range,
-                        }, '60', `datatype:${dt.toLowerCase()}`);
-                    });
-
-                    currentDialect.functions.forEach(func => {
-                        pushSuggestion({
-                            label: func.name,
-                            kind: monaco.languages.CompletionItemKind.Function,
-                            insertText: func.signature || `${func.name}($0)`,
-                            insertTextRules: (func.signature || `${func.name}($0)`).includes('$')
-                                ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
-                                : undefined,
-                            detail: 'Function',
-                            documentation: func.description,
-                            range,
-                        }, '50', `function:${func.name.toLowerCase()}`);
-                    });
-                }
-
-                // 6. General database / table / column suggestions
-                currentDatabases.forEach(database => {
-                    pushSuggestion({
-                        label: database,
-                        kind: monaco.languages.CompletionItemKind.Module,
-                        insertText: database,
-                        detail: 'Database',
-                        range,
-                    }, '20', `database:${database.toLowerCase()}`);
-                });
-
-                currentTables.forEach(table => {
-                    pushSuggestion({
-                        label: table.name,
-                        kind: monaco.languages.CompletionItemKind.Struct,
-                        insertText: table.name,
-                        detail: `Table (${table.type})`,
-                        documentation: table.remarks,
-                        range,
-                    }, '30', `table:${table.name.toLowerCase()}`);
-                });
-
-                currentColumnCache.forEach((cols, tblName) => {
-                    cols.forEach(col => {
-                        pushSuggestion({
-                            label: col.name,
-                            kind: monaco.languages.CompletionItemKind.Field,
-                            insertText: col.name,
-                            detail: `Column of ${tblName} (${col.type})`,
-                            range,
-                        }, '40', `column:${tblName}:${col.name.toLowerCase()}`);
-                    });
-                });
-
-                return { suggestions };
-            },
+                    return scopeKey
+                        ? sharedSqlCompletionMetadataStore.getCachedColumns(scopeKey, databaseName, tableName)
+                        : undefined;
+                },
+            };
         });
     }, []);
 

@@ -19,6 +19,7 @@ import type { TransferConfig } from '../transfer/transferTypes';
 import { TransferNodeDialog, type TransferNodeDraftState } from '../transfer/TransferNodeDialog';
 import { DataSourceSelect } from '../../../components/DataSourceSelect';
 import { useNodeEditorDataSources } from './useNodeEditorDataSources';
+import { useNodeEditorSqlCompletion } from './useNodeEditorSqlCompletion';
 import { HiveConfigDrawer } from './HiveConfigDrawer';
 import { areHiveConfsEqual, cloneHiveConfRecord, normalizeHiveConfRecord } from './hiveConf';
 import {
@@ -84,6 +85,7 @@ export function NodeEditorDialog({
 }: NodeEditorDialogProps) {
     const latestContentRef = useRef(content);
     const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
+    const completionProviderRef = useRef<Monaco.IDisposable | null>(null);
     const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null);
     const [paramMenuOpen, setParamMenuOpen] = useState(false);
     const paramMenuRef = useRef<HTMLDivElement | null>(null);
@@ -129,6 +131,18 @@ export function NodeEditorDialog({
     }, [currentDS, dataSourceSelectOptions, dataSourceSelectValue]);
     const effectiveDataSourceType = selectedDataSourceOption?.type
         ?? (currentDataSourceId === activeNode?.dataSourceId ? activeNode?.dataSourceType : undefined);
+    const isSqlNode = activeNode ? isSqlEditorNodeKind(activeNode.kind) : false;
+
+    const { registerCompletionProvider: registerSqlCompletionProvider } = useNodeEditorSqlCompletion({
+        open,
+        readOnly,
+        groupId,
+        nodeKind: activeNode?.kind,
+        dataSourceId: currentDataSourceId,
+        dataSourceType: effectiveDataSourceType,
+        defaultDatabase: currentDS?.databaseName,
+        parameterDefinitions,
+    });
 
     useEffect(() => {
         latestContentRef.current = content;
@@ -179,15 +193,36 @@ export function NodeEditorDialog({
         return () => window.cancelAnimationFrame(frameId);
     }, [open, activeNode?.taskId]);
 
+    useEffect(() => {
+        if (!open || readOnly || !isSqlNode) {
+            completionProviderRef.current?.dispose();
+            completionProviderRef.current = null;
+        }
+    }, [isSqlNode, open, readOnly]);
+
+    useEffect(() => {
+        return () => {
+            completionProviderRef.current?.dispose();
+            completionProviderRef.current = null;
+        };
+    }, []);
+
     /**
      * onMount for shared SqlEditor (SQL-family nodes).
      * The shared core handles theme + format action automatically;
-     * we just need a reference for focus management.
+     * here we register scene-owned SQL completion and focus the editor.
      */
-    const handleSqlEditorMount = useCallback((editor: Monaco.editor.IStandaloneCodeEditor) => {
+    const handleSqlEditorMount = useCallback((
+        editor: Monaco.editor.IStandaloneCodeEditor,
+        monaco: typeof Monaco,
+    ) => {
         editorRef.current = editor;
+        completionProviderRef.current?.dispose();
+        completionProviderRef.current = !readOnly
+            ? registerSqlCompletionProvider(monaco, editor)
+            : null;
         editor.focus();
-    }, []);
+    }, [readOnly, registerSqlCompletionProvider]);
 
     /**
      * onMount for Shell nodes (raw Monaco Editor without shared SQL core).
@@ -241,7 +276,6 @@ export function NodeEditorDialog({
         }
     }, [content, onContentChange, readOnly]);
 
-    const isSqlNode = activeNode ? isSqlEditorNodeKind(activeNode.kind) : false;
     const sqlFormatOptions = activeNode ? SQL_FORMAT_OPTIONS_BY_KIND[activeNode.kind] : undefined;
 
     const handleFormatSql = useCallback(() => {

@@ -18,61 +18,10 @@ export const PINNED_RESULT_LIMIT = 5;
 
 // ==================== SQL 关键字 ====================
 
-export const FALLBACK_SQL_KEYWORDS = [
-    'SELECT',
-    'FROM',
-    'WHERE',
-    'JOIN',
-    'LEFT JOIN',
-    'RIGHT JOIN',
-    'INNER JOIN',
-    'GROUP BY',
-    'ORDER BY',
-    'HAVING',
-    'LIMIT',
-    'INSERT',
-    'UPDATE',
-    'DELETE',
-    'CREATE',
-    'ALTER',
-    'DROP',
-    'COUNT',
-    'SUM',
-    'AVG',
-    'MIN',
-    'MAX',
-    'DISTINCT',
-    'AS',
-    'AND',
-    'OR',
-    'NOT',
-    'IN',
-    'EXISTS',
-    'CASE',
-    'WHEN',
-    'THEN',
-    'ELSE',
-    'END',
-];
-
-export const SQL_ALIAS_RESERVED_WORDS = new Set([
-    'WHERE',
-    'ON',
-    'GROUP',
-    'ORDER',
-    'LEFT',
-    'RIGHT',
-    'INNER',
-    'OUTER',
-    'JOIN',
-    'SELECT',
-    'LIMIT',
-    'HAVING',
-    'AND',
-    'OR',
-    'UNION',
-    'BY',
-]);
+export {
+    FALLBACK_SQL_KEYWORDS,
+    SQL_ALIAS_RESERVED_WORDS,
+} from '../../components/sql-editor/completion/sqlCompletionConstants';
 
 // ==================== 平台检测 ====================
 
