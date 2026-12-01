@@ -1,7 +1,6 @@
 /**
- * 自助查询 SQL 智能补全 hook
- * 基于共享 SQL 补全内核（createSqlCompletionProvider + sharedSqlCompletionMetadataStore），
- * 支持跨库补全、与左侧边栏分页解耦的表检索，以及方言函数/关键字补全。
+ * 自助查询 SQL 智能补全 / Hover / 实时诊断 hook
+ * 基于共享 SQL 补全与 AST 分析内核，支持跨库补全、CTE/子查询作用域推导、JOIN ON 推荐、Hover 文档与语法检查。
  */
 
 import { useCallback, useEffect, useRef } from 'react';
@@ -15,7 +14,16 @@ import {
     type DialectMetadata,
     type TableSummary,
 } from '../../../api/query';
-import { registerSqlCompletionProvider } from '../../../components/sql-editor/completion/createSqlCompletionProvider';
+import {
+    attachSqlDiagnostics,
+    type SqlDiagnosticsHandle,
+} from '../../../components/sql-editor/analysis/sqlDiagnosticsController';
+import { resolveSqlAnalysisDialect } from '../../../components/sql-editor/analysis/sqlDialect';
+import {
+    registerSqlCompletionProvider,
+    type SqlCompletionContextSnapshot,
+} from '../../../components/sql-editor/completion/createSqlCompletionProvider';
+import { registerSqlHoverProvider } from '../../../components/sql-editor/completion/createSqlHoverProvider';
 import {
     sharedSqlCompletionMetadataStore,
     type SqlCompletionMetadataClient,
@@ -30,6 +38,8 @@ export interface SqlCompletionDeps {
     columnCache: Map<string, ColumnMetadata[]>;
     /** 数据源方言信息（关键字、函数、数据类型） */
     dialectMetadata: DialectMetadata | null;
+    /** 当前数据源类型（MYSQL / POSTGRESQL / HIVE / CLICKHOUSE） */
+    dataSourceType?: string;
     /** 当前活跃的数据源 ID */
     activeDsId: string;
     /** 当前活跃的数据库名 */
@@ -56,14 +66,22 @@ export function useSqlCompletion(deps: SqlCompletionDeps) {
     const databasesRef = useRef(deps.databases);
     const columnCacheRef = useRef(deps.columnCache);
     const dialectMetadataRef = useRef(deps.dialectMetadata);
+    const dialectRef = useRef(resolveSqlAnalysisDialect(deps.dataSourceType));
     const activeDsIdRef = useRef(deps.activeDsId);
     const activeDbRef = useRef(deps.activeDb);
     const loadColumnsRef = useRef(deps.loadColumns);
+    const diagnosticsHandleRef = useRef<SqlDiagnosticsHandle | null>(null);
+
+    const resolvedDialect = resolveSqlAnalysisDialect(deps.dataSourceType);
 
     useEffect(() => { tablesRef.current = deps.tables; }, [deps.tables]);
     useEffect(() => { databasesRef.current = deps.databases; }, [deps.databases]);
     useEffect(() => { columnCacheRef.current = deps.columnCache; }, [deps.columnCache]);
     useEffect(() => { dialectMetadataRef.current = deps.dialectMetadata; }, [deps.dialectMetadata]);
+    useEffect(() => {
+        dialectRef.current = resolvedDialect;
+        diagnosticsHandleRef.current?.revalidate();
+    }, [resolvedDialect]);
     useEffect(() => { activeDsIdRef.current = deps.activeDsId; }, [deps.activeDsId]);
     useEffect(() => { activeDbRef.current = deps.activeDb; }, [deps.activeDb]);
     useEffect(() => { loadColumnsRef.current = deps.loadColumns; }, [deps.loadColumns]);
@@ -88,8 +106,8 @@ export function useSqlCompletion(deps: SqlCompletionDeps) {
     const registerCompletionProvider = useCallback((
         monaco: typeof Monaco,
         editor?: Monaco.editor.IStandaloneCodeEditor,
-    ) => {
-        return registerSqlCompletionProvider(monaco, () => {
+    ): Monaco.IDisposable => {
+        const getSnapshot = (): SqlCompletionContextSnapshot => {
             const dsIdStr = activeDsIdRef.current;
             const numericDsId = Number(dsIdStr);
             const hasValidDs = Boolean(dsIdStr) && Number.isFinite(numericDsId) && numericDsId > 0;
@@ -107,6 +125,7 @@ export function useSqlCompletion(deps: SqlCompletionDeps) {
                 databases: databasesRef.current,
                 tables: cachedActiveTables ?? tablesRef.current,
                 dialectMetadata: dialectMetadataRef.current,
+                dialect: dialectRef.current,
                 getTargetModelUri: () => editor?.getModel?.()?.uri?.toString() ?? null,
                 loadTablesForDatabase: async (databaseName, keyword) => {
                     if (!client || !scopeKey || !databaseName) {
@@ -152,7 +171,27 @@ export function useSqlCompletion(deps: SqlCompletionDeps) {
                         : undefined;
                 },
             };
-        });
+        };
+
+        const completionDisposable = registerSqlCompletionProvider(monaco, getSnapshot);
+        const hoverDisposable = registerSqlHoverProvider(monaco, getSnapshot);
+        const diagnosticsHandle = editor
+            ? attachSqlDiagnostics(monaco, editor, {
+                getDialect: () => dialectRef.current,
+            })
+            : null;
+        diagnosticsHandleRef.current = diagnosticsHandle;
+
+        return {
+            dispose: () => {
+                completionDisposable.dispose();
+                hoverDisposable.dispose();
+                diagnosticsHandle?.dispose();
+                if (diagnosticsHandleRef.current === diagnosticsHandle) {
+                    diagnosticsHandleRef.current = null;
+                }
+            },
+        };
     }, []);
 
     return { registerCompletionProvider };

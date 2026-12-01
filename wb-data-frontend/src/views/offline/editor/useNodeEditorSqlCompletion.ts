@@ -1,9 +1,10 @@
 /**
- * 离线 SQL 节点智能补全 hook
- * 基于共享 SQL 补全内核，为 MYSQL / POSTGRESQL / CLICKHOUSE / HIVE_SQL / SQL 节点提供：
- * 1. 数据源库/表/字段补全（含跨库补全）
+ * 离线 SQL 节点智能补全 / Hover / 实时诊断 hook
+ * 为 MYSQL / POSTGRESQL / CLICKHOUSE / HIVE_SQL / SQL 节点提供：
+ * 1. 数据源库/表/字段补全（含跨库、CTE、子查询、JOIN ON 推荐）
  * 2. 方言关键字、函数（snippet）、数据类型补全（未选数据源时按节点类型兜底）
- * 3. 离线任务参数 `^[param]` 补全
+ * 3. 离线任务参数 `^[param]` 补全与 Hover 文档
+ * 4. 基于 Web Worker AST 解析的实时语法诊断（^[param] 等长脱敏）
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,9 +19,16 @@ import {
 } from '../../../api/offline';
 import type { DialectMetadata, TableSummary } from '../../../api/query';
 import {
+    attachSqlDiagnostics,
+    type SqlDiagnosticsHandle,
+} from '../../../components/sql-editor/analysis/sqlDiagnosticsController';
+import { resolveSqlAnalysisDialect } from '../../../components/sql-editor/analysis/sqlDialect';
+import {
     registerSqlCompletionProvider,
+    type SqlCompletionContextSnapshot,
     type SqlCompletionParameter,
 } from '../../../components/sql-editor/completion/createSqlCompletionProvider';
+import { registerSqlHoverProvider } from '../../../components/sql-editor/completion/createSqlHoverProvider';
 import {
     sharedSqlCompletionMetadataStore,
     type SqlCompletionMetadataClient,
@@ -93,6 +101,7 @@ export function useNodeEditorSqlCompletion({
     const isSqlNode = nodeKind ? isSqlEditorNodeKind(nodeKind) : false;
     const enabled = open && !readOnly && isSqlNode && Boolean(groupId);
     const fallbackType = resolveFallbackPluginType(nodeKind, dataSourceType);
+    const analysisDialect = resolveSqlAnalysisDialect(dataSourceType, nodeKind);
 
     const hasDataSource = Boolean(groupId && dataSourceId && dataSourceId > 0);
     const scopeKey = useMemo(() => {
@@ -122,8 +131,10 @@ export function useNodeEditorSqlCompletion({
     const databasesRef = useRef(databases);
     const tablesRef = useRef(tables);
     const dialectMetadataRef = useRef(dialectMetadata);
+    const dialectRef = useRef(analysisDialect);
     const parametersRef = useRef(parameters);
     const clientRef = useRef<SqlCompletionMetadataClient | null>(null);
+    const diagnosticsHandleRef = useRef<SqlDiagnosticsHandle | null>(null);
 
     scopeKeyRef.current = scopeKey;
     activeDbRef.current = activeDb;
@@ -134,6 +145,11 @@ export function useNodeEditorSqlCompletion({
     clientRef.current = hasDataSource && groupId && dataSourceId
         ? createOfflineMetadataClient(groupId, dataSourceId)
         : null;
+
+    useEffect(() => {
+        dialectRef.current = analysisDialect;
+        diagnosticsHandleRef.current?.revalidate();
+    }, [analysisDialect]);
 
     useEffect(() => {
         if (!enabled || !groupId || !scopeKey) {
@@ -254,8 +270,8 @@ export function useNodeEditorSqlCompletion({
     const registerCompletionProvider = useCallback((
         monaco: typeof Monaco,
         editor?: Monaco.editor.IStandaloneCodeEditor,
-    ) => {
-        return registerSqlCompletionProvider(monaco, () => {
+    ): Monaco.IDisposable => {
+        const getSnapshot = (): SqlCompletionContextSnapshot => {
             const currentScope = scopeKeyRef.current;
             const currentClient = clientRef.current;
             const currentDb = activeDbRef.current;
@@ -269,6 +285,7 @@ export function useNodeEditorSqlCompletion({
                 databases: databasesRef.current,
                 tables: cachedActiveTables ?? tablesRef.current,
                 dialectMetadata: dialectMetadataRef.current,
+                dialect: dialectRef.current,
                 parameters: parametersRef.current,
                 getTargetModelUri: () => editor?.getModel?.()?.uri?.toString() ?? null,
                 loadTablesForDatabase: async (databaseName, keyword) => {
@@ -303,7 +320,27 @@ export function useNodeEditorSqlCompletion({
                         : undefined;
                 },
             };
-        });
+        };
+
+        const completionDisposable = registerSqlCompletionProvider(monaco, getSnapshot);
+        const hoverDisposable = registerSqlHoverProvider(monaco, getSnapshot);
+        const diagnosticsHandle = editor
+            ? attachSqlDiagnostics(monaco, editor, {
+                getDialect: () => dialectRef.current,
+            })
+            : null;
+        diagnosticsHandleRef.current = diagnosticsHandle;
+
+        return {
+            dispose: () => {
+                completionDisposable.dispose();
+                hoverDisposable.dispose();
+                diagnosticsHandle?.dispose();
+                if (diagnosticsHandleRef.current === diagnosticsHandle) {
+                    diagnosticsHandleRef.current = null;
+                }
+            },
+        };
     }, []);
 
     return { registerCompletionProvider };

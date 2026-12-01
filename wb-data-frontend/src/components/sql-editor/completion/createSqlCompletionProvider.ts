@@ -1,9 +1,14 @@
 /**
  * 共享 SQL Monaco 智能补全 Provider（自助查询 & 离线 SQL 节点共用）
+ * 集成：AST 方言上下文引导（Web Worker）、CTE/派生表作用域解析、智能 JOIN ON 推荐、跨库与参数补全
  */
 
 import type * as Monaco from 'monaco-editor';
 import type { ColumnMetadata, DialectMetadata, TableSummary } from '../../../api/query';
+import { sqlAnalysisClient } from '../analysis/sqlAnalysisClient';
+import type { SqlAnalysisDialect } from '../analysis/sqlDialect';
+import type { SqlParserSuggestion } from '../analysis/sqlParserCore';
+import { analyzeSqlScopes } from '../analysis/sqlScopeAnalyzer';
 import { FALLBACK_SQL_KEYWORDS } from './sqlCompletionConstants';
 import {
     getCurrentStatement,
@@ -14,8 +19,15 @@ import {
     isSelectListContext,
     parseDotQualifier,
     parseParameterTrigger,
-    parseSqlSourceTables,
 } from './sqlContextParser';
+import {
+    buildJoinOnRecommendations,
+    findMatchingDatabase,
+    getSourceQualifier,
+    resolvePhysicalTableColumns,
+    resolveScopedSourceColumns,
+    type ColumnResolutionContext,
+} from './sqlSourceColumnResolver';
 
 export interface SqlCompletionParameter {
     key: string;
@@ -29,11 +41,18 @@ export interface SqlCompletionContextSnapshot {
     databases: string[];
     tables: TableSummary[];
     dialectMetadata: DialectMetadata | null;
+    dialect?: SqlAnalysisDialect;
     parameters?: SqlCompletionParameter[];
     getTargetModelUri?: () => string | null;
     loadTablesForDatabase: (databaseName: string, keyword?: string) => Promise<TableSummary[]>;
     loadColumnsForTable: (databaseName: string, tableName: string) => Promise<ColumnMetadata[] | null>;
     getCachedColumns: (databaseName: string, tableName: string) => ColumnMetadata[] | undefined;
+    analyzeCompletion?: (
+        sql: string,
+        lineNumber: number,
+        column: number,
+        dialect: SqlAnalysisDialect,
+    ) => Promise<SqlParserSuggestion>;
 }
 
 function buildPrefixRank(candidate: string, normalizedWord: string): string {
@@ -43,16 +62,6 @@ function buildPrefixRank(candidate: string, normalizedWord: string): string {
     if (normalizedCandidate.startsWith(normalizedWord)) return '1';
     if (normalizedCandidate.includes(normalizedWord)) return '2';
     return '3';
-}
-
-function findMatchingDatabase(databases: string[], candidate: string): string | undefined {
-    const target = candidate.toLowerCase();
-    return databases.find((db) => db.toLowerCase() === target);
-}
-
-function findMatchingTable(tables: TableSummary[], candidate: string): TableSummary | undefined {
-    const target = candidate.toLowerCase();
-    return tables.find((table) => table.name.toLowerCase() === target);
 }
 
 export function registerSqlCompletionProvider(
@@ -124,12 +133,23 @@ export function registerSqlCompletionProvider(
                 return { suggestions: [] };
             }
 
-            const statementSourceTables = parseSqlSourceTables(currentStatement.text);
+            const scopeAnalysis = analyzeSqlScopes(currentStatement.text, textBeforeCursor.length);
+            const statementSourceTables = scopeAnalysis.activeSources;
+            const visibleCtes = scopeAnalysis.ctes;
             const currentDatabases = snapshot.databases;
             const currentTables = snapshot.tables;
             const currentDialect = snapshot.dialectMetadata;
             const activeDb = snapshot.activeDb;
             const normalizedWord = (word.word || '').toLowerCase();
+
+            const resolutionContext: ColumnResolutionContext = {
+                activeDb,
+                databases: currentDatabases,
+                tables: currentTables,
+                loadTablesForDatabase: snapshot.loadTablesForDatabase,
+                loadColumnsForTable: snapshot.loadColumnsForTable,
+                getCachedColumns: snapshot.getCachedColumns,
+            };
 
             const suggestions: Monaco.languages.CompletionItem[] = [];
             const suggestionKeys = new Set<string>();
@@ -150,51 +170,19 @@ export function registerSqlCompletionProvider(
                 });
             };
 
-            const resolveSourceColumns = async (
-                source: { databaseName?: string; tableName: string; alias?: string },
-            ): Promise<{ columns: ColumnMetadata[] | null; resolvedTableName: string; targetDb: string }> => {
-                const targetDb = (source.databaseName
-                    ? findMatchingDatabase(currentDatabases, source.databaseName) ?? source.databaseName
-                    : activeDb);
-                if (!targetDb) {
-                    return { columns: null, resolvedTableName: source.tableName, targetDb: '' };
-                }
-
-                const knownTables = targetDb.toLowerCase() === activeDb.toLowerCase()
-                    ? currentTables
-                    : await snapshot.loadTablesForDatabase(targetDb);
-                const matchedTable = findMatchingTable(knownTables, source.tableName);
-                const resolvedTableName = matchedTable?.name || source.tableName;
-
-                let columns = snapshot.getCachedColumns(targetDb, resolvedTableName)
-                    ?? snapshot.getCachedColumns(targetDb, source.tableName);
-                if (!columns) {
-                    columns = (await snapshot.loadColumnsForTable(targetDb, resolvedTableName)) ?? undefined;
-                }
-
-                return {
-                    columns: columns ?? null,
-                    resolvedTableName,
-                    targetDb,
-                };
-            };
-
             const pushSourceColumnSuggestions = async (categoryRank: string) => {
                 const resolvedList = await Promise.all(
                     statementSourceTables.map(async (sourceTable) => ({
                         sourceTable,
-                        ...(await resolveSourceColumns(sourceTable)),
+                        columns: await resolveScopedSourceColumns(sourceTable, resolutionContext),
                     })),
                 );
 
-                resolvedList.forEach(({ sourceTable, columns, resolvedTableName }) => {
-                    if (!columns) return;
+                resolvedList.forEach(({ sourceTable, columns }) => {
+                    if (columns.length === 0) return;
 
                     const needsQualifiedInsert = Boolean(sourceTable.alias) || statementSourceTables.length > 1;
-                    const qualifier = sourceTable.alias || resolvedTableName;
-                    const sourceLabel = sourceTable.alias
-                        ? `${sourceTable.alias} (${resolvedTableName})`
-                        : resolvedTableName;
+                    const qualifier = getSourceQualifier(sourceTable);
 
                     columns.forEach((col) => {
                         const insertText = needsQualifiedInsert ? `${qualifier}.${col.name}` : col.name;
@@ -203,19 +191,19 @@ export function registerSqlCompletionProvider(
                                 label: col.name,
                                 kind: monaco.languages.CompletionItemKind.Field,
                                 insertText,
-                                filterText: `${col.name} ${insertText} ${resolvedTableName}`,
-                                detail: `${sourceLabel} Column (${col.type})`,
+                                filterText: `${col.name} ${insertText} ${sourceTable.tableName}`,
+                                detail: `${col.originLabel} Column (${col.type})`,
                                 documentation: col.remarks,
                                 range: baseRange,
                             },
                             categoryRank,
-                            `source-column:${sourceLabel.toLowerCase()}:${col.name.toLowerCase()}`,
+                            `source-column:${qualifier.toLowerCase()}:${col.name.toLowerCase()}`,
                         );
                     });
                 });
             };
 
-            // 2. 点号限定补全（db. / db.table. / alias. / table.）
+            // 2. 点号限定补全（db. / db.table. / alias. / cte. / subquery. / table.）
             const dotMatch = parseDotQualifier(textBeforeCursor);
             if (dotMatch) {
                 const dotParts = dotMatch.parts;
@@ -224,57 +212,89 @@ export function registerSqlCompletionProvider(
                     const rawDb = dotParts[0];
                     const resolvedDb = findMatchingDatabase(currentDatabases, rawDb) ?? rawDb;
                     const tableParts = dotParts.slice(1).join('.');
-                    const dbTables = await snapshot.loadTablesForDatabase(resolvedDb);
-                    const matchedTable = findMatchingTable(dbTables, tableParts);
-                    const resolvedTableName = matchedTable?.name || tableParts;
-                    const columns = snapshot.getCachedColumns(resolvedDb, resolvedTableName)
-                        ?? (await snapshot.loadColumnsForTable(resolvedDb, resolvedTableName));
+                    const { columns, resolvedTableName } = await resolvePhysicalTableColumns(
+                        resolvedDb,
+                        tableParts,
+                        resolutionContext,
+                    );
 
-                    if (columns) {
-                        columns.forEach((col) => {
-                            pushSuggestion(
-                                {
-                                    label: col.name,
-                                    kind: monaco.languages.CompletionItemKind.Field,
-                                    insertText: col.name,
-                                    detail: `${resolvedDb}.${resolvedTableName} Column (${col.type})`,
-                                    documentation: col.remarks,
-                                    range: baseRange,
-                                },
-                                '00',
-                                `column:${resolvedDb.toLowerCase()}.${resolvedTableName.toLowerCase()}:${col.name.toLowerCase()}`,
-                            );
-                        });
-                    }
+                    columns.forEach((col) => {
+                        pushSuggestion(
+                            {
+                                label: col.name,
+                                kind: monaco.languages.CompletionItemKind.Field,
+                                insertText: col.name,
+                                detail: `${resolvedDb}.${resolvedTableName} Column (${col.type})`,
+                                documentation: col.remarks,
+                                range: baseRange,
+                            },
+                            '00',
+                            `column:${resolvedDb.toLowerCase()}.${resolvedTableName.toLowerCase()}:${col.name.toLowerCase()}`,
+                        );
+                    });
                     return { suggestions };
                 }
 
-                // 单段限定符 `ident.`
+                // 单段限定符 `ident.`：优先匹配别名 / CTE / 子查询，再匹配数据库名，最后匹配当前表名
                 const identifier = dotParts[0];
-                const aliasSource = statementSourceTables.find(
-                    (source) => source.alias?.toLowerCase() === identifier.toLowerCase(),
+                const allScopeSources = [...statementSourceTables, ...scopeAnalysis.outerSources];
+                const scopedAliasOrDerived = allScopeSources.find(
+                    (src) => src.alias?.toLowerCase() === identifier.toLowerCase(),
+                ) ?? allScopeSources.find(
+                    (src) => (src.kind === 'cte' || src.kind === 'subquery') && src.tableName.toLowerCase() === identifier.toLowerCase(),
                 );
-                if (aliasSource) {
-                    const { columns, resolvedTableName } = await resolveSourceColumns(aliasSource);
-                    if (columns) {
-                        columns.forEach((col) => {
-                            pushSuggestion(
-                                {
-                                    label: col.name,
-                                    kind: monaco.languages.CompletionItemKind.Field,
-                                    insertText: col.name,
-                                    detail: `${resolvedTableName} Column (${col.type})`,
-                                    documentation: col.remarks,
-                                    range: baseRange,
-                                },
-                                '00',
-                                `column:${resolvedTableName.toLowerCase()}:${col.name.toLowerCase()}`,
-                            );
-                        });
-                    }
+
+                if (scopedAliasOrDerived) {
+                    const columns = await resolveScopedSourceColumns(scopedAliasOrDerived, resolutionContext);
+                    columns.forEach((col) => {
+                        pushSuggestion(
+                            {
+                                label: col.name,
+                                kind: monaco.languages.CompletionItemKind.Field,
+                                insertText: col.name,
+                                detail: `${col.originLabel} Column (${col.type})`,
+                                documentation: col.remarks,
+                                range: baseRange,
+                            },
+                            '00',
+                            `column:${scopedAliasOrDerived.tableName.toLowerCase()}:${col.name.toLowerCase()}`,
+                        );
+                    });
                     return { suggestions };
                 }
 
+                // 检查已定义的 CTE 名称（即便尚未写进当前 FROM）
+                const matchedCte = visibleCtes.find((cte) => cte.name.toLowerCase() === identifier.toLowerCase());
+                if (matchedCte) {
+                    const cteCols = await resolveScopedSourceColumns({
+                        kind: 'cte',
+                        tableName: matchedCte.name,
+                        explicitColumns: matchedCte.explicitColumns,
+                        projectedColumns: matchedCte.projectedColumns,
+                        hasWildcard: matchedCte.hasWildcard,
+                        wildcardAliases: matchedCte.wildcardAliases,
+                        innerSources: matchedCte.sources,
+                        scopeStart: 0,
+                        scopeEnd: 0,
+                    }, resolutionContext);
+                    cteCols.forEach((col) => {
+                        pushSuggestion(
+                            {
+                                label: col.name,
+                                kind: monaco.languages.CompletionItemKind.Field,
+                                insertText: col.name,
+                                detail: `${col.originLabel} Column (${col.type})`,
+                                documentation: col.remarks,
+                                range: baseRange,
+                            },
+                            '00',
+                            `cte-column:${matchedCte.name.toLowerCase()}:${col.name.toLowerCase()}`,
+                        );
+                    });
+                    return { suggestions };
+                }
+
+                // 匹配数据库名 `other_db.`
                 const matchedDb = findMatchingDatabase(currentDatabases, identifier);
                 if (matchedDb) {
                     const dbTables = await snapshot.loadTablesForDatabase(matchedDb, dotMatch.currentPrefix);
@@ -295,70 +315,84 @@ export function registerSqlCompletionProvider(
                     return { suggestions };
                 }
 
-                // 视为当前库（或语句中已引用的表）的表名
-                const matchingSource = statementSourceTables.find(
-                    (source) => source.tableName.toLowerCase() === identifier.toLowerCase(),
+                // 当作当前库的物理表名
+                const { columns, resolvedTableName } = await resolvePhysicalTableColumns(
+                    activeDb,
+                    identifier,
+                    resolutionContext,
                 );
-                const targetDb = matchingSource?.databaseName
-                    ? (findMatchingDatabase(currentDatabases, matchingSource.databaseName) ?? matchingSource.databaseName)
-                    : activeDb;
-
-                if (targetDb) {
-                    const dbTables = targetDb.toLowerCase() === activeDb.toLowerCase()
-                        ? currentTables
-                        : await snapshot.loadTablesForDatabase(targetDb);
-                    const matchedTable = findMatchingTable(dbTables, identifier);
-                    const resolvedTableName = matchedTable?.name || matchingSource?.tableName || identifier;
-                    const columns = snapshot.getCachedColumns(targetDb, resolvedTableName)
-                        ?? (await snapshot.loadColumnsForTable(targetDb, resolvedTableName));
-
-                    if (columns) {
-                        columns.forEach((col) => {
-                            pushSuggestion(
-                                {
-                                    label: col.name,
-                                    kind: monaco.languages.CompletionItemKind.Field,
-                                    insertText: col.name,
-                                    detail: `${resolvedTableName} Column (${col.type})`,
-                                    documentation: col.remarks,
-                                    range: baseRange,
-                                },
-                                '00',
-                                `column:${resolvedTableName.toLowerCase()}:${col.name.toLowerCase()}`,
-                            );
-                        });
-                    }
-                }
+                columns.forEach((col) => {
+                    pushSuggestion(
+                        {
+                            label: col.name,
+                            kind: monaco.languages.CompletionItemKind.Field,
+                            insertText: col.name,
+                            detail: `${resolvedTableName} Column (${col.type})`,
+                            documentation: col.remarks,
+                            range: baseRange,
+                        },
+                        '00',
+                        `column:${resolvedTableName.toLowerCase()}:${col.name.toLowerCase()}`,
+                    );
+                });
                 return { suggestions };
             }
 
-            // 3. SELECT 列表上下文
-            if (isSelectListContext(currentStatement.text, textBeforeCursor) && statementSourceTables.length > 0) {
-                await pushSourceColumnSuggestions('01');
-            }
+            // 3. 并行拉取 dt-sql-parser 的语法/实体上下文建议（Web Worker）
+            const analyzerFn = snapshot.analyzeCompletion ?? sqlAnalysisClient.suggest.bind(sqlAnalysisClient);
+            const parserSuggestion = await analyzerFn(
+                fullText,
+                position.lineNumber,
+                position.column,
+                snapshot.dialect ?? 'generic',
+            ).catch((): SqlParserSuggestion => ({ entityTypes: [], keywords: [] }));
 
-            // 4. WHERE / ON / HAVING / GROUP BY / ORDER BY 等表达式上下文
-            if (isExpressionClauseContext(textBeforeCursor) && statementSourceTables.length > 0) {
-                statementSourceTables.forEach((sourceTable) => {
-                    if (!sourceTable.alias) return;
+            const parserEntityTypes = new Set(parserSuggestion.entityTypes.map((e) => e.toLowerCase()));
+            const parserKeywords = new Set(parserSuggestion.keywords.map((k) => k.toUpperCase()));
+
+            // 4. 智能 JOIN ... ON 条件推荐
+            if (scopeAnalysis.activeJoinContext) {
+                const recommendations = await buildJoinOnRecommendations(
+                    scopeAnalysis.activeJoinContext.joinedSource,
+                    scopeAnalysis.activeJoinContext.existingSources,
+                    resolutionContext,
+                );
+                recommendations.forEach((rec, index) => {
                     pushSuggestion(
                         {
-                            label: sourceTable.alias,
-                            kind: monaco.languages.CompletionItemKind.Variable,
-                            insertText: sourceTable.alias,
-                            detail: `${sourceTable.alias} alias of ${sourceTable.tableName}`,
+                            label: rec.expression,
+                            kind: monaco.languages.CompletionItemKind.Snippet,
+                            insertText: rec.expression,
+                            filterText: `${rec.expression} ${rec.detail}`,
+                            detail: rec.detail,
                             range: baseRange,
                         },
-                        '02',
-                        `alias:${sourceTable.alias.toLowerCase()}`,
+                        `00${index}`,
+                        `join-on:${rec.expression.toLowerCase()}`,
+                    );
+                });
+            }
+
+            // 5. 表/视图/关系上下文（正则或 AST 判定）
+            const isRelationFromParser = (
+                (parserEntityTypes.has('table') || parserEntityTypes.has('view'))
+                && !parserEntityTypes.has('column')
+            );
+            if (isRelationContext(textBeforeCursor) || isRelationFromParser) {
+                visibleCtes.forEach((cte) => {
+                    pushSuggestion(
+                        {
+                            label: cte.name,
+                            kind: monaco.languages.CompletionItemKind.Interface,
+                            insertText: cte.name,
+                            detail: 'CTE (WITH 临时表)',
+                            range: baseRange,
+                        },
+                        '04',
+                        `cte:${cte.name.toLowerCase()}`,
                     );
                 });
 
-                await pushSourceColumnSuggestions('01');
-            }
-
-            // 5. FROM / JOIN / INTO / UPDATE / TABLE 表上下文
-            if (isRelationContext(textBeforeCursor)) {
                 currentDatabases.forEach((database) => {
                     pushSuggestion(
                         {
@@ -395,8 +429,8 @@ export function registerSqlCompletionProvider(
                 return { suggestions };
             }
 
-            // 6. USE / DATABASE / SCHEMA 数据库上下文
-            if (isDatabaseContext(textBeforeCursor)) {
+            // 6. 数据库上下文（USE / DATABASE / SCHEMA / AST database）
+            if (isDatabaseContext(textBeforeCursor) || (parserEntityTypes.has('database') && !parserEntityTypes.has('column'))) {
                 currentDatabases.forEach((database) => {
                     pushSuggestion(
                         {
@@ -413,12 +447,42 @@ export function registerSqlCompletionProvider(
                 return { suggestions };
             }
 
-            // 7. 通用兜底建议（关键字、类型、函数、库、表、已缓存字段、离线参数）
-            const keywordSuggestions = currentDialect?.keywords?.length
-                ? currentDialect.keywords
-                : FALLBACK_SQL_KEYWORDS;
+            // 7. SELECT 列表与表达式子句（或 AST 判定为 column 上下文）
+            const shouldSuggestSourceColumns = statementSourceTables.length > 0 && (
+                isSelectListContext(currentStatement.text, textBeforeCursor)
+                || isExpressionClauseContext(textBeforeCursor)
+                || parserEntityTypes.has('column')
+            );
 
-            keywordSuggestions.forEach((keyword) => {
+            if (shouldSuggestSourceColumns) {
+                if (!isSelectListContext(currentStatement.text, textBeforeCursor)) {
+                    statementSourceTables.forEach((sourceTable) => {
+                        if (!sourceTable.alias) return;
+                        pushSuggestion(
+                            {
+                                label: sourceTable.alias,
+                                kind: monaco.languages.CompletionItemKind.Variable,
+                                insertText: sourceTable.alias,
+                                detail: `${sourceTable.alias} alias of ${sourceTable.tableName}`,
+                                range: baseRange,
+                            },
+                            '02',
+                            `alias:${sourceTable.alias.toLowerCase()}`,
+                        );
+                    });
+                }
+
+                await pushSourceColumnSuggestions('01');
+            }
+
+            // 8. 通用兜底（关键字：优先排序 AST 合法关键字，其次其他方言关键字）
+            const keywordSet = new Set<string>(
+                currentDialect?.keywords?.length ? currentDialect.keywords : FALLBACK_SQL_KEYWORDS,
+            );
+            parserKeywords.forEach((kw) => keywordSet.add(kw));
+
+            keywordSet.forEach((keyword) => {
+                const isGrammarValid = parserKeywords.has(keyword.toUpperCase());
                 pushSuggestion(
                     {
                         label: keyword,
@@ -426,7 +490,7 @@ export function registerSqlCompletionProvider(
                         insertText: keyword,
                         range: baseRange,
                     },
-                    '70',
+                    isGrammarValid ? '45' : '70',
                     `keyword:${keyword.toLowerCase()}`,
                 );
             });
@@ -460,7 +524,7 @@ export function registerSqlCompletionProvider(
                             documentation: func.description,
                             range: baseRange,
                         },
-                        '50',
+                        parserEntityTypes.has('function') ? '35' : '50',
                         `function:${func.name.toLowerCase()}`,
                     );
                 });
@@ -484,6 +548,20 @@ export function registerSqlCompletionProvider(
                     );
                 });
             }
+
+            visibleCtes.forEach((cte) => {
+                pushSuggestion(
+                    {
+                        label: cte.name,
+                        kind: monaco.languages.CompletionItemKind.Interface,
+                        insertText: cte.name,
+                        detail: 'CTE (WITH 临时表)',
+                        range: baseRange,
+                    },
+                    '18',
+                    `cte:${cte.name.toLowerCase()}`,
+                );
+            });
 
             currentDatabases.forEach((database) => {
                 pushSuggestion(

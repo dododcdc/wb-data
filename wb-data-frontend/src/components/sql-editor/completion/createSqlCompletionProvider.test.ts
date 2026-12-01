@@ -102,6 +102,7 @@ function createBaseSnapshot(overrides?: Partial<SqlCompletionContextSnapshot>): 
             ],
             dataTypes: ['BIGINT', 'VARCHAR'],
         },
+        dialect: 'mysql',
         parameters: [
             { key: 'bizdate', detail: '系统时间 (yyyy-MM-dd)' },
             { key: 'region', detail: '固定值 (cn)' },
@@ -111,18 +112,30 @@ function createBaseSnapshot(overrides?: Partial<SqlCompletionContextSnapshot>): 
             if (db === 'ods') {
                 return [{ name: 'orders', type: 'TABLE', remarks: 'ODS Orders' }];
             }
-            return [{ name: 'users', type: 'TABLE', remarks: 'Users table' }];
+            return [
+                { name: 'users', type: 'TABLE', remarks: 'Users table' },
+                { name: 'orders', type: 'TABLE', remarks: 'App Orders' },
+            ];
         }),
         loadColumnsForTable: vi.fn(async (db: string, table: string) => {
-            if (db === 'ods' && table === 'orders') {
-                return [{ name: 'order_id', type: 'BIGINT', size: 20, nullable: false, remarks: 'Order ID', primaryKey: true }];
+            if (table === 'orders') {
+                return [
+                    { name: 'order_id', type: 'BIGINT', size: 20, nullable: false, remarks: 'Order ID', primaryKey: true },
+                    { name: 'user_id', type: 'BIGINT', size: 20, nullable: false, remarks: 'User FK', primaryKey: false },
+                    { name: 'amount', type: 'DECIMAL', size: 10, nullable: false, remarks: 'Amount', primaryKey: false },
+                ];
             }
             if (db === 'app' && table === 'users') {
-                return [{ name: 'user_id', type: 'BIGINT', size: 20, nullable: false, remarks: 'User ID', primaryKey: true }];
+                return [
+                    { name: 'id', type: 'BIGINT', size: 20, nullable: false, remarks: 'PK', primaryKey: true },
+                    { name: 'user_id', type: 'BIGINT', size: 20, nullable: false, remarks: 'User ID', primaryKey: true },
+                    { name: 'email', type: 'VARCHAR', size: 128, nullable: true, remarks: 'Email', primaryKey: false },
+                ];
             }
             return [];
         }),
         getCachedColumns: vi.fn(() => undefined),
+        analyzeCompletion: vi.fn(async () => ({ entityTypes: [], keywords: [] })),
         ...overrides,
     };
 }
@@ -148,7 +161,7 @@ describe('registerSqlCompletionProvider', () => {
         const provider = getProvider();
 
         const aliasDot = await provider.provide('SELECT o. FROM ods.orders o', 1, 10);
-        expect(aliasDot.map((item) => item.label)).toEqual(['order_id']);
+        expect(aliasDot.map((item) => item.label)).toEqual(['order_id', 'user_id', 'amount']);
 
         const selectCols = await provider.provide('SELECT  FROM ods.orders o', 1, 8);
         expect(selectCols.some((item) => item.insertText === 'o.order_id')).toBe(true);
@@ -190,5 +203,48 @@ describe('registerSqlCompletionProvider', () => {
         expect(dateFormat).toBeDefined();
         expect(dateFormat?.insertText).toBe("DATE_FORMAT(${1:date}, '${2:%Y-%m-%d}')");
         expect(dateFormat?.insertTextRules).toBe(4);
+    });
+
+    it('resolves CTE columns, derived subquery columns, and recommends JOIN ON conditions', async () => {
+        const { monaco, getProvider } = createFakeMonaco();
+        const snapshot = createBaseSnapshot();
+        registerSqlCompletionProvider(monaco, () => snapshot);
+        const provider = getProvider();
+
+        const cteSql = 'WITH order_totals AS (SELECT o.user_id, SUM(o.amount) AS total_amt FROM ods.orders o GROUP BY o.user_id) SELECT ot. FROM order_totals ot';
+        const cteDot = await provider.provide(cteSql, 1, cteSql.indexOf('ot.') + 4);
+        expect(cteDot.map((item) => item.label)).toEqual(['user_id', 'total_amt']);
+
+        const fromCteSql = 'WITH order_totals AS (SELECT 1 AS a) SELECT * FROM ';
+        const relationWithCte = await provider.provide(fromCteSql, 1, fromCteSql.length + 1);
+        expect(relationWithCte.map((item) => item.label)).toContain('order_totals');
+
+        const subSql = 'SELECT s. FROM (SELECT u.email AS user_email FROM users u) s';
+        const subDot = await provider.provide(subSql, 1, subSql.indexOf('s.') + 3);
+        expect(subDot.map((item) => item.label)).toEqual(['user_email']);
+
+        const joinSql = 'SELECT * FROM app.users u JOIN ods.orders o ON ';
+        const joinRecs = await provider.provide(joinSql, 1, joinSql.length + 1);
+        expect(joinRecs.map((item) => item.label)).toContain('o.user_id = u.user_id');
+        expect(joinRecs.map((item) => item.label)).toContain('o.user_id = u.id');
+    });
+
+    it('boosts grammatically valid keywords from AST parser analysis', async () => {
+        const { monaco, getProvider } = createFakeMonaco();
+        const snapshot = createBaseSnapshot({
+            analyzeCompletion: vi.fn(async () => ({
+                entityTypes: [],
+                keywords: ['HAVING', 'ORDER BY'],
+            })),
+        });
+        registerSqlCompletionProvider(monaco, () => snapshot);
+        const provider = getProvider();
+
+        const suggestions = await provider.provide('SELECT id FROM users ', 1, 22);
+        const having = suggestions.find((item) => item.label === 'HAVING');
+        const where = suggestions.find((item) => item.label === 'WHERE');
+
+        expect(having?.sortText?.startsWith('45')).toBe(true);
+        expect(where?.sortText?.startsWith('70')).toBe(true);
     });
 });

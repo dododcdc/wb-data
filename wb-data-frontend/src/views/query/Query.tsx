@@ -43,7 +43,7 @@ export default function Query() {
     // ---- Metadata (data sources, databases, tables, columns, dialect) ----
     const metadata = useMetadata(groupId);
     const {
-        selectedDsId, defaultDsId,
+        selectedDsId, selectedDs, defaultDsId,
         dsKeyword, loadingDs, loadingDsMore, dsHasMore,
         selectedDsOption, dataSourceOptions,
         setDsKeyword, setSelectedDb,
@@ -210,6 +210,7 @@ export default function Query() {
         databases,
         columnCache,
         dialectMetadata,
+        dataSourceType: selectedDs?.type,
         activeDsId: selectedDsId,
         activeDb: selectedDb,
         loadColumns,

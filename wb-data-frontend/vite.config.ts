@@ -11,6 +11,9 @@ const devAllowedHosts = process.env.VITE_DEV_ALLOWED_HOSTS
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  worker: {
+    format: 'es',
+  },
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test-setup.ts'],
