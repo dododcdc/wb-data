@@ -38,6 +38,18 @@ export const getOfflineSqlColumns = (
     );
 };
 
+export const getOfflineSqlTableDdl = (
+    groupId: number,
+    dataSourceId: number,
+    databaseName: string,
+    tableName: string,
+) => {
+    return request.get<unknown, string>(
+        offlinePath(groupId, `/sql/datasources/${dataSourceId}/ddl`),
+        { params: { databaseName, tableName } },
+    );
+};
+
 export const getOfflineSqlDialect = (groupId: number, dataSourceId: number) => {
     return request.get<unknown, DialectMetadata>(
         offlinePath(groupId, `/sql/datasources/${dataSourceId}/dialect`),

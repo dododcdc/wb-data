@@ -9,6 +9,7 @@ import {
     getDialectMetadata,
     getMetadataColumns,
     getMetadataDatabases,
+    getMetadataTableDdl,
     getMetadataTables,
     type ColumnMetadata,
     type DialectMetadata,
@@ -28,6 +29,7 @@ import {
     sharedSqlCompletionMetadataStore,
     type SqlCompletionMetadataClient,
 } from '../../../components/sql-editor/completion/sqlCompletionMetadataStore';
+import { useSqlTableHoverCard } from '../../../components/sql-editor/hover/useSqlTableHoverCard';
 
 export interface SqlCompletionDeps {
     /** 当前可用的表列表（侧边栏兜底） */
@@ -71,6 +73,7 @@ export function useSqlCompletion(deps: SqlCompletionDeps) {
     const activeDbRef = useRef(deps.activeDb);
     const loadColumnsRef = useRef(deps.loadColumns);
     const diagnosticsHandleRef = useRef<SqlDiagnosticsHandle | null>(null);
+    const { tableHoverCardProps, attachEditor: attachTableHoverCard } = useSqlTableHoverCard();
 
     const resolvedDialect = resolveSqlAnalysisDialect(deps.dataSourceType);
 
@@ -170,11 +173,22 @@ export function useSqlCompletion(deps: SqlCompletionDeps) {
                         ? sharedSqlCompletionMetadataStore.getCachedColumns(scopeKey, databaseName, tableName)
                         : undefined;
                 },
+                loadTableDdl: async (databaseName, tableName) => {
+                    if (!hasValidDs || !databaseName || !tableName) {
+                        return null;
+                    }
+                    try {
+                        return await getMetadataTableDdl(numericDsId, databaseName, tableName);
+                    } catch {
+                        return null;
+                    }
+                },
             };
         };
 
         const completionDisposable = registerSqlCompletionProvider(monaco, getSnapshot);
-        const hoverDisposable = registerSqlHoverProvider(monaco, getSnapshot);
+        const hoverDisposable = registerSqlHoverProvider(monaco, getSnapshot, { skipTableAndCteHover: true });
+        const tableHoverCardDisposable = editor ? attachTableHoverCard(editor, getSnapshot) : null;
         const diagnosticsHandle = editor
             ? attachSqlDiagnostics(monaco, editor, {
                 getDialect: () => dialectRef.current,
@@ -186,13 +200,14 @@ export function useSqlCompletion(deps: SqlCompletionDeps) {
             dispose: () => {
                 completionDisposable.dispose();
                 hoverDisposable.dispose();
+                tableHoverCardDisposable?.dispose();
                 diagnosticsHandle?.dispose();
                 if (diagnosticsHandleRef.current === diagnosticsHandle) {
                     diagnosticsHandleRef.current = null;
                 }
             },
         };
-    }, []);
+    }, [attachTableHoverCard]);
 
-    return { registerCompletionProvider };
+    return { registerCompletionProvider, tableHoverCardProps };
 }

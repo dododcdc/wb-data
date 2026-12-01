@@ -1,0 +1,403 @@
+.sql-table-hover-card {
+    position: fixed;
+    z-index: 2300;
+    width: 368px;
+    max-height: 368px;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-bg-primary, #faf8f5);
+    border: 1px solid var(--color-border-strong, #d9d1c5);
+    border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(28, 25, 23, 0.14), 0 2px 8px rgba(28, 25, 23, 0.08);
+    color: var(--color-text-primary, #1f1b16);
+    overflow: hidden;
+    font-family: var(--font-sans, system-ui, sans-serif);
+}
+
+.sql-table-hover-header {
+    padding: 10px 12px 8px;
+    border-bottom: 1px solid var(--color-border, #e6dfd5);
+    background: var(--color-bg-secondary, #f4efe8);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.sql-table-hover-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.sql-table-hover-title-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+}
+
+.sql-table-hover-icon {
+    color: var(--color-accent, #c25e28);
+    flex-shrink: 0;
+}
+
+.sql-table-hover-name {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--color-text-primary, #1f1b16);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sql-table-hover-badge {
+    flex-shrink: 0;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(194, 94, 40, 0.1);
+    color: var(--color-accent, #c25e28);
+}
+
+.sql-table-hover-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--color-text-muted, #78716c);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.sql-table-hover-close:hover {
+    background: rgba(0, 0, 0, 0.06);
+    color: var(--color-text-primary, #1f1b16);
+}
+
+.sql-table-hover-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.sql-table-hover-ddl-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid var(--color-border-strong, #d9d1c5);
+    background: var(--color-bg-primary, #ffffff);
+    color: var(--color-text-secondary, #57534e);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.sql-table-hover-ddl-btn:hover:not(:disabled) {
+    border-color: var(--color-accent, #c25e28);
+    color: var(--color-accent, #c25e28);
+}
+
+.sql-table-hover-ddl-btn:disabled {
+    opacity: 0.7;
+    cursor: wait;
+}
+
+.sql-table-hover-ddl-btn.is-copied {
+    border-color: rgba(21, 128, 61, 0.35);
+    background: rgba(21, 128, 61, 0.08);
+    color: #15803d;
+}
+
+.sql-table-hover-ddl-btn.is-error {
+    border-color: rgba(185, 28, 28, 0.35);
+    background: rgba(185, 28, 28, 0.08);
+    color: #b91c1c;
+}
+
+.sql-table-hover-remarks {
+    font-size: 11.5px;
+    color: var(--color-text-secondary, #57534e);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sql-table-hover-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border, #e6dfd5);
+    background: var(--color-bg-primary, #ffffff);
+}
+
+.sql-table-hover-search:focus-within {
+    border-color: var(--color-accent, #c25e28);
+}
+
+.sql-table-hover-search-icon {
+    color: var(--color-text-muted, #78716c);
+    flex-shrink: 0;
+}
+
+.sql-table-hover-search input {
+    width: 100%;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-size: 12px;
+    color: var(--color-text-primary, #1f1b16);
+}
+
+.sql-table-hover-search-clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    background: transparent;
+    color: var(--color-text-muted, #78716c);
+    cursor: pointer;
+    padding: 2px;
+}
+
+.sql-table-hover-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 4px 0;
+}
+
+.sql-table-hover-status {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 24px 16px;
+    font-size: 12.5px;
+    color: var(--color-text-secondary, #57534e);
+}
+
+.sql-table-hover-status.is-error {
+    color: #b91c1c;
+}
+
+.sql-table-hover-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.sql-table-hover-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 5px 12px;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 100ms ease;
+}
+
+.sql-table-hover-row:hover {
+    background: var(--color-bg-secondary, #f4efe8);
+}
+
+.sql-table-hover-row.is-selected {
+    background: rgba(194, 94, 40, 0.08);
+}
+
+.sql-table-hover-checkbox {
+    margin-top: 3px;
+    accent-color: var(--color-accent, #c25e28);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.sql-table-hover-col-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.sql-table-hover-col-top {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+}
+
+.sql-table-hover-col-name {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-text-primary, #1f1b16);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sql-table-hover-pk {
+    flex-shrink: 0;
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(217, 119, 6, 0.14);
+    color: #b45309;
+    line-height: 15px;
+}
+
+.sql-table-hover-col-type {
+    margin-left: auto;
+    flex-shrink: 0;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10.5px;
+    color: var(--color-text-muted, #78716c);
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sql-table-hover-col-remarks {
+    font-size: 11px;
+    color: var(--color-text-secondary, #78716c);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sql-table-hover-row-copy {
+    opacity: 0;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 20px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--color-text-muted, #78716c);
+    cursor: pointer;
+    transition: opacity 100ms ease, background-color 100ms ease;
+}
+
+.sql-table-hover-row:hover .sql-table-hover-row-copy,
+.sql-table-hover-row-copy:focus-visible,
+.sql-table-hover-row-copy.is-copied {
+    opacity: 1;
+}
+
+.sql-table-hover-row-copy:hover {
+    background: rgba(0, 0, 0, 0.07);
+    color: var(--color-text-primary, #1f1b16);
+}
+
+.sql-table-hover-row-copy.is-copied {
+    color: #15803d;
+}
+
+.sql-table-hover-footer {
+    padding: 8px 12px;
+    border-top: 1px solid var(--color-border, #e6dfd5);
+    background: var(--color-bg-secondary, #f4efe8);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.sql-table-hover-footer-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.sql-table-hover-text-btn {
+    border: none;
+    background: transparent;
+    padding: 2px 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--color-text-secondary, #57534e);
+    cursor: pointer;
+    border-radius: 4px;
+}
+
+.sql-table-hover-text-btn:hover {
+    background: rgba(0, 0, 0, 0.06);
+    color: var(--color-text-primary, #1f1b16);
+}
+
+.sql-table-hover-selected-count {
+    font-size: 11px;
+    color: var(--color-text-muted, #78716c);
+    font-variant-numeric: tabular-nums;
+}
+
+.sql-table-hover-alias-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--color-text-secondary, #57534e);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.sql-table-hover-alias-toggle input {
+    accent-color: var(--color-accent, #c25e28);
+    cursor: pointer;
+}
+
+.sql-table-hover-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.sql-table-hover-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: background-color 120ms ease, border-color 120ms ease;
+    white-space: nowrap;
+}
+
+.sql-table-hover-btn-primary {
+    background: var(--color-accent, #c25e28);
+    color: #ffffff;
+}
+
+.sql-table-hover-btn-primary:hover {
+    filter: brightness(0.95);
+}

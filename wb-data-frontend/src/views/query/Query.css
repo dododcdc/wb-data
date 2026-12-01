@@ -370,12 +370,6 @@
     flex-shrink: 1;
 }
 
-.toolbar-left .ds-select-root {
-    max-width: 280px;
-    min-width: 160px;
-    height: 36px !important;
-}
-
 .default-ds-button {
     width: 32px;
     height: 32px;
@@ -415,7 +409,7 @@
     color: var(--color-text-muted);
     font-size: 0.75rem;
     font-weight: 500;
-    padding: 0 8px;
+    padding: 0 4px;
     user-select: none;
     display: flex;
     align-items: center;
@@ -445,10 +439,10 @@
         flex: 1 1 220px;
     }
 
-    .toolbar-left .ds-select-root {
-        max-width: none;
-        min-width: 180px;
-        flex: 1 1 220px;
+    .toolbar-left .query-toolbar-select {
+        width: auto;
+        min-width: 160px;
+        flex: 1 1 200px;
     }
 
     .toolbar-right {

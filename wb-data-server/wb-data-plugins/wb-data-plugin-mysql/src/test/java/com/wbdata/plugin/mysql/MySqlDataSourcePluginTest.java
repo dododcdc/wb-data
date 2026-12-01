@@ -1,17 +1,30 @@
 package com.wbdata.plugin.mysql;
 
+import com.wbdata.plugin.api.AbstractJdbcDataSourcePlugin;
 import com.wbdata.plugin.api.DataSourceConnectionInfo;
 import com.wbdata.plugin.api.DataSourceException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MySqlDataSourcePluginTest {
+
+    @AfterEach
+    void resetSupplier() {
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier(null);
+    }
 
     @Test
     void buildJdbcUrlAllowsPublicKeyRetrievalByDefault() {
@@ -98,5 +111,41 @@ class MySqlDataSourcePluginTest {
                     assertThat(fn.description()).isNotBlank();
                 })
                 .anySatisfy(fn -> assertThat(fn.name()).isEqualTo("DATE_FORMAT"));
+    }
+
+    @Test
+    void getTableDdlQueriesShowCreateTableAndRejectsUnsafeIdentifiers() {
+        MySqlDataSourcePlugin plugin = new MySqlDataSourcePlugin();
+        List<String> executedSql = new ArrayList<>();
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier((info, jdbcUrl, driver, loader) ->
+                (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class}, (p, m, a) -> switch (m.getName()) {
+                    case "createStatement" -> (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[]{Statement.class}, (sp, sm, sa) -> switch (sm.getName()) {
+                        case "executeQuery" -> {
+                            executedSql.add((String) sa[0]);
+                            final boolean[] nextCalled = {false};
+                            yield (ResultSet) Proxy.newProxyInstance(ResultSet.class.getClassLoader(), new Class<?>[]{ResultSet.class}, (rp, rm, ra) -> switch (rm.getName()) {
+                                case "next" -> {
+                                    boolean has = !nextCalled[0];
+                                    nextCalled[0] = true;
+                                    yield has;
+                                }
+                                case "getString" -> (Integer) ra[0] == 2 ? "CREATE TABLE `orders` (`id` bigint)" : "orders";
+                                default -> null;
+                            });
+                        }
+                        default -> null;
+                    });
+                    default -> null;
+                }));
+
+        String ddl = plugin.getTableDdl(new DataSourceConnectionInfo(
+                1L, "MYSQL", "localhost", 3306, "crm_demo", "root", "root", Map.of()), "crm_demo", "orders");
+
+        assertThat(executedSql).containsExactly("SHOW CREATE TABLE `crm_demo`.`orders`");
+        assertThat(ddl).isEqualTo("CREATE TABLE `orders` (`id` bigint)");
+
+        assertThatThrownBy(() -> plugin.getTableDdl(new DataSourceConnectionInfo(
+                1L, "MYSQL", "localhost", 3306, "crm_demo", "root", "root", Map.of()), "crm_demo", "orders; DROP TABLE x"))
+                .isInstanceOf(DataSourceException.class);
     }
 }

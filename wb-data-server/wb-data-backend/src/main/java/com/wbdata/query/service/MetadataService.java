@@ -12,6 +12,10 @@ public interface MetadataService {
 
     List<ColumnMetadata> getColumns(Long dataSourceId, String databaseName, String tableName);
 
+    default String getTableDdl(Long dataSourceId, String databaseName, String tableName) {
+        return "";
+    }
+
     com.wbdata.plugin.api.DialectMetadata getDialectMetadata(Long dataSourceId);
 
     com.wbdata.plugin.api.DialectMetadata getDialectMetadataByType(String dataSourceType);

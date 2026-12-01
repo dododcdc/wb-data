@@ -83,6 +83,8 @@ class MetadataServiceImplTest {
                 .thenReturn(new PageResult<>(List.of(new TableSummary("orders", "TABLE", "")), 1, 1, 200));
         when(plugin.getColumns(Mockito.any(), Mockito.eq("db1"), Mockito.eq("orders")))
                 .thenReturn(List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true)));
+        when(plugin.getTableDdl(Mockito.any(), Mockito.eq("db1"), Mockito.eq("orders")))
+                .thenReturn("CREATE TABLE db1.orders (id BIGINT)");
 
         assertThat(service.getDatabases(1L)).containsExactly("db1");
         assertThat(service.getDatabases(1L)).containsExactly("db1");
@@ -90,20 +92,25 @@ class MetadataServiceImplTest {
         assertThat(service.getTables(1L, " DB1 ", " ", 1, 200).data()).hasSize(1);
         assertThat(service.getColumns(1L, "db1", "orders")).hasSize(1);
         assertThat(service.getColumns(1L, "DB1", "ORDERS")).hasSize(1);
+        assertThat(service.getTableDdl(1L, "db1", "orders")).isEqualTo("CREATE TABLE db1.orders (id BIGINT)");
+        assertThat(service.getTableDdl(1L, "DB1", "ORDERS")).isEqualTo("CREATE TABLE db1.orders (id BIGINT)");
 
         verify(plugin, times(1)).getDatabases(Mockito.any());
         verify(plugin, times(1)).getTables(Mockito.any(), Mockito.anyString(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
         verify(plugin, times(1)).getColumns(Mockito.any(), Mockito.anyString(), Mockito.anyString());
+        verify(plugin, times(1)).getTableDdl(Mockito.any(), Mockito.anyString(), Mockito.anyString());
 
         service.invalidate(1L);
 
         assertThat(service.getDatabases(1L)).containsExactly("db1");
         assertThat(service.getTables(1L, "db1", null, 1, 200).data()).hasSize(1);
         assertThat(service.getColumns(1L, "db1", "orders")).hasSize(1);
+        assertThat(service.getTableDdl(1L, "db1", "orders")).isEqualTo("CREATE TABLE db1.orders (id BIGINT)");
 
         verify(plugin, times(2)).getDatabases(Mockito.any());
         verify(plugin, times(2)).getTables(Mockito.any(), Mockito.anyString(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
         verify(plugin, times(2)).getColumns(Mockito.any(), Mockito.anyString(), Mockito.anyString());
+        verify(plugin, times(2)).getTableDdl(Mockito.any(), Mockito.anyString(), Mockito.anyString());
     }
 
     private static DataSource dataSource() {

@@ -125,6 +125,10 @@ export function QueryToolbar({
                             onLoadMore={loadMoreDataSources}
                             placeholder="搜索并选择数据源..."
                             theme="light"
+                            size="compact"
+                            className="query-toolbar-select query-toolbar-ds-select h-8 w-[184px]"
+                            triggerClassName="text-sm font-medium text-foreground"
+                            contentClassName="min-w-[240px]"
                             disableClientFilter
                             virtualize
                             virtualItemSize={32}
@@ -145,6 +149,10 @@ export function QueryToolbar({
                                 loading={loadingDatabases}
                                 placeholder="选择数据库"
                                 theme="light"
+                                size="compact"
+                                className="query-toolbar-select query-toolbar-db-select h-8 w-[168px]"
+                                triggerClassName="text-sm font-medium text-foreground"
+                                contentClassName="min-w-[200px]"
                                 disableClientFilter
                                 ariaLabel="数据库选择"
                                 emptyText={dbKeyword ? '未找到匹配数据库' : '暂无数据库'}

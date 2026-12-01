@@ -69,6 +69,18 @@ public class OfflineSqlMetadataController {
         return Result.success(metadataService.getColumns(dataSourceId, databaseName, tableName));
     }
 
+    @Operation(summary = "获取离线 SQL 数据源建表语句")
+    @GetMapping("/datasources/{dataSourceId}/ddl")
+    public Result<String> getTableDdl(
+            @RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context,
+            @PathVariable Long groupId,
+            @PathVariable Long dataSourceId,
+            @RequestParam String databaseName,
+            @RequestParam String tableName) {
+        requireEnabledDataSourceInGroup(dataSourceId, groupId);
+        return Result.success(metadataService.getTableDdl(dataSourceId, databaseName, tableName));
+    }
+
     @Operation(summary = "获取离线 SQL 数据源方言特性")
     @GetMapping("/datasources/{dataSourceId}/dialect")
     public Result<DialectMetadata> getDialectMetadata(

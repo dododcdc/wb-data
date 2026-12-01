@@ -47,6 +47,7 @@ export interface SqlCompletionContextSnapshot {
     loadTablesForDatabase: (databaseName: string, keyword?: string) => Promise<TableSummary[]>;
     loadColumnsForTable: (databaseName: string, tableName: string) => Promise<ColumnMetadata[] | null>;
     getCachedColumns: (databaseName: string, tableName: string) => ColumnMetadata[] | undefined;
+    loadTableDdl?: (databaseName: string, tableName: string) => Promise<string | null>;
     analyzeCompletion?: (
         sql: string,
         lineNumber: number,

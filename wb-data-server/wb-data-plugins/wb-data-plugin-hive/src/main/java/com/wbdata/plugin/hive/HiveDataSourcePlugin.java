@@ -256,6 +256,29 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
         return parseTableDetail(rows);
     }
 
+    @Override
+    public String getTableDdl(DataSourceConnectionInfo connectionInfo, String databaseName, String tableName) {
+        String resolvedDatabase = resolveDatabaseName(connectionInfo, databaseName);
+        String sql = "SHOW CREATE TABLE " + quoteBacktick(resolvedDatabase) + "." + quoteBacktick(tableName);
+        List<String> lines = new ArrayList<>();
+
+        try (Connection connection = getConnection(connectionInfo);
+             Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery(sql)) {
+            while (resultSet.next()) {
+                String line = resultSet.getString(1);
+                if (line != null) {
+                    lines.add(line);
+                }
+            }
+            return String.join("\n", lines);
+        } catch (DataSourceException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new DataSourceException("获取 Hive 建表语句失败: " + resolvedDatabase + "." + tableName, e);
+        }
+    }
+
     static TableDetail parseTableDetail(List<List<String>> rows) {
         List<ColumnMetadata> columns = new ArrayList<>();
         List<PartitionColumnMetadata> partitionColumns = new ArrayList<>();

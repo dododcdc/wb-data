@@ -43,8 +43,9 @@ class QueryControllerPermissionTest {
         controller.getTables(2L, "db", null, 1, 200);
         controller.getColumns(3L, "db", "table");
         controller.getDialectMetadata(4L);
+        controller.getTableDdl(5L, "db", "table");
 
-        for (long dataSourceId = 1; dataSourceId <= 4; dataSourceId++) {
+        for (long dataSourceId = 1; dataSourceId <= 5; dataSourceId++) {
             verify(authorizedDataSourceService).requireEnabledDataSource(dataSourceId, Permission.QUERY_USE);
         }
     }

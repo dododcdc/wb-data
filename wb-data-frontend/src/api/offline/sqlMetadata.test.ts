@@ -13,6 +13,7 @@ import {
     getOfflineSqlDatabases,
     getOfflineSqlDialect,
     getOfflineSqlDialectByType,
+    getOfflineSqlTableDdl,
     getOfflineSqlTables,
 } from './sqlMetadata';
 
@@ -25,6 +26,7 @@ describe('offline sql metadata API', () => {
         await getOfflineSqlDatabases(4, 10);
         await getOfflineSqlTables(4, 10, { databaseName: 'ods', keyword: 'order', page: 1, size: 500 });
         await getOfflineSqlColumns(4, 10, 'analytics', 'dwd.orders');
+        await getOfflineSqlTableDdl(4, 10, 'analytics', 'dwd.orders');
         await getOfflineSqlDialect(4, 10);
         await getOfflineSqlDialectByType(4, 'HIVE_SQL');
 
@@ -44,10 +46,15 @@ describe('offline sql metadata API', () => {
         );
         expect(requestMock.get).toHaveBeenNthCalledWith(
             4,
-            '/api/v1/groups/4/offline/sql/datasources/10/dialect',
+            '/api/v1/groups/4/offline/sql/datasources/10/ddl',
+            { params: { databaseName: 'analytics', tableName: 'dwd.orders' } },
         );
         expect(requestMock.get).toHaveBeenNthCalledWith(
             5,
+            '/api/v1/groups/4/offline/sql/datasources/10/dialect',
+        );
+        expect(requestMock.get).toHaveBeenNthCalledWith(
+            6,
             '/api/v1/groups/4/offline/sql/dialects/HIVE_SQL',
         );
     });

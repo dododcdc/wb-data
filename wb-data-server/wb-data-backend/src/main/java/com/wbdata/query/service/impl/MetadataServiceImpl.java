@@ -31,6 +31,7 @@ public class MetadataServiceImpl implements MetadataService {
     private static final int DATABASES_CACHE_MAX_SIZE = 200;
     private static final int TABLES_CACHE_MAX_SIZE = 1000;
     private static final int COLUMNS_CACHE_MAX_SIZE = 5000;
+    private static final int DDL_CACHE_MAX_SIZE = 2000;
     private static final long DATABASES_AND_TABLES_TTL_MINUTES = 2;
     private static final long COLUMNS_TTL_MINUTES = 5;
 
@@ -50,6 +51,11 @@ public class MetadataServiceImpl implements MetadataService {
 
     private final Cache<ColumnsCacheKey, List<ColumnMetadata>> columnsCache = Caffeine.newBuilder()
             .maximumSize(COLUMNS_CACHE_MAX_SIZE)
+            .expireAfterWrite(COLUMNS_TTL_MINUTES, TimeUnit.MINUTES)
+            .build();
+
+    private final Cache<ColumnsCacheKey, String> ddlCache = Caffeine.newBuilder()
+            .maximumSize(DDL_CACHE_MAX_SIZE)
             .expireAfterWrite(COLUMNS_TTL_MINUTES, TimeUnit.MINUTES)
             .build();
 
@@ -150,6 +156,38 @@ public class MetadataServiceImpl implements MetadataService {
     }
 
     @Override
+    public String getTableDdl(Long dataSourceId, String databaseName, String tableName) {
+        if (dataSourceId == null) {
+            return "";
+        }
+        ColumnsCacheKey key = new ColumnsCacheKey(
+                dataSourceId,
+                normalizeCacheKey(databaseName),
+                normalizeCacheKey(tableName)
+        );
+        String cached = ddlCache.getIfPresent(key);
+        if (cached != null) {
+            return cached;
+        }
+
+        DataSource ds = dataSourceService.getById(dataSourceId);
+        if (ds == null) {
+            return "";
+        }
+        Optional<DataSourcePlugin> plugin = pluginRegistry.getPlugin(ds.getType());
+        if (plugin.isEmpty()) {
+            return "";
+        }
+
+        String ddl = plugin.get().getTableDdl(connectionInfoFactory.pooled(ds), databaseName, tableName);
+        if (ddl != null && !ddl.isBlank()) {
+            ddlCache.put(key, ddl);
+            return ddl;
+        }
+        return "";
+    }
+
+    @Override
     public DialectMetadata getDialectMetadata(Long dataSourceId) {
         DataSource ds = dataSourceService.getById(dataSourceId);
         if (ds == null) {
@@ -192,6 +230,10 @@ public class MetadataServiceImpl implements MetadataService {
                 .filter(k -> Objects.equals(k.dataSourceId(), dataSourceId))
                 .toList();
         columnsCache.invalidateAll(columnKeys);
+        List<ColumnsCacheKey> ddlKeys = ddlCache.asMap().keySet().stream()
+                .filter(k -> Objects.equals(k.dataSourceId(), dataSourceId))
+                .toList();
+        ddlCache.invalidateAll(ddlKeys);
     }
 
     private static String normalizeCacheKey(String value) {

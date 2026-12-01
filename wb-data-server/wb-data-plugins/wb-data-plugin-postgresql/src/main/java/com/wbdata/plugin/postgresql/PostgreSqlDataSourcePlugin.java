@@ -13,6 +13,7 @@ import com.wbdata.plugin.api.TableSummary;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -250,6 +251,150 @@ public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlug
         } catch (Exception e) {
             throw new DataSourceException("获取字段列表失败: " + targetDb + "." + tableName, e);
         }
+    }
+
+    @Override
+    public String getTableDdl(DataSourceConnectionInfo connectionInfo, String databaseName, String tableName) {
+        DataSourceConnectionInfo scopedInfo = withDatabase(connectionInfo, databaseName);
+        String targetDb = defaultDatabase(scopedInfo.databaseName(), DEFAULT_DATABASE);
+        String defaultSchema = resolveDefaultSchema(scopedInfo);
+
+        int dotIndex = tableName == null ? -1 : tableName.indexOf('.');
+        boolean explicitSchema = dotIndex > 0 && dotIndex < tableName.length() - 1;
+        String schemaName = explicitSchema ? tableName.substring(0, dotIndex).trim() : defaultSchema;
+        String bareTableName = explicitSchema ? tableName.substring(dotIndex + 1).trim() : (tableName == null ? "" : tableName.trim());
+        validateIdentifier(schemaName);
+        validateIdentifier(bareTableName);
+        if (bareTableName.isEmpty()) {
+            throw new DataSourceException("表名不能为空");
+        }
+
+        String relSql = """
+                SELECT c.oid, c.relkind, pg_catalog.obj_description(c.oid, 'pg_class') AS table_comment
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = ? AND c.relname = ? AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                LIMIT 1
+                """;
+        String colsSql = """
+                SELECT a.attname,
+                       pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
+                       a.attnotnull,
+                       pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_expr,
+                       pg_catalog.col_description(a.attrelid, a.attnum) AS col_comment
+                FROM pg_catalog.pg_attribute a
+                LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                WHERE a.attrelid = ? AND a.attnum > 0 AND NOT a.attisdropped
+                ORDER BY a.attnum
+                """;
+        String pkSql = """
+                SELECT a.attname
+                FROM pg_catalog.pg_constraint con
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = ANY(con.conkey)
+                WHERE con.conrelid = ? AND con.contype = 'p'
+                ORDER BY array_position(con.conkey, a.attnum)
+                """;
+
+        try (Connection connection = getConnection(scopedInfo);
+             PreparedStatement relStmt = connection.prepareStatement(relSql)) {
+            relStmt.setString(1, schemaName);
+            relStmt.setString(2, bareTableName);
+            try (ResultSet relRs = relStmt.executeQuery()) {
+                if (!relRs.next()) {
+                    return super.getTableDdl(connectionInfo, databaseName, tableName);
+                }
+                long oid = relRs.getLong("oid");
+                String relKind = relRs.getString("relkind");
+                String tableComment = relRs.getString("table_comment");
+                String qualified = quoteDouble(schemaName) + "." + quoteDouble(bareTableName);
+
+                if ("v".equals(relKind) || "m".equals(relKind)) {
+                    try (PreparedStatement viewStmt = connection.prepareStatement("SELECT pg_catalog.pg_get_viewdef(?, true)")) {
+                        viewStmt.setLong(1, oid);
+                        try (ResultSet viewRs = viewStmt.executeQuery()) {
+                            if (viewRs.next()) {
+                                String viewDef = emptyIfNull(viewRs.getString(1)).trim();
+                                String prefix = "m".equals(relKind) ? "CREATE MATERIALIZED VIEW " : "CREATE VIEW ";
+                                return prefix + qualified + " AS\n" + (viewDef.endsWith(";") ? viewDef : viewDef + ";");
+                            }
+                        }
+                    }
+                    return super.getTableDdl(connectionInfo, databaseName, tableName);
+                }
+
+                List<String> columnDefs = new ArrayList<>();
+                List<String> commentStatements = new ArrayList<>();
+                if (tableComment != null && !tableComment.isBlank()) {
+                    commentStatements.add("COMMENT ON TABLE " + qualified + " IS " + quoteSingleLiteral(tableComment) + ";");
+                }
+                try (PreparedStatement colStmt = connection.prepareStatement(colsSql)) {
+                    colStmt.setLong(1, oid);
+                    try (ResultSet colRs = colStmt.executeQuery()) {
+                        while (colRs.next()) {
+                            String colName = colRs.getString("attname");
+                            String dataType = colRs.getString("data_type");
+                            boolean notNull = colRs.getBoolean("attnotnull");
+                            String defaultExpr = colRs.getString("default_expr");
+                            String colComment = colRs.getString("col_comment");
+
+                            StringBuilder colDef = new StringBuilder("  ")
+                                    .append(quoteDouble(colName))
+                                    .append(' ')
+                                    .append(dataType);
+                            if (defaultExpr != null && !defaultExpr.isBlank()) {
+                                colDef.append(" DEFAULT ").append(defaultExpr);
+                            }
+                            if (notNull) {
+                                colDef.append(" NOT NULL");
+                            }
+                            columnDefs.add(colDef.toString());
+                            if (colComment != null && !colComment.isBlank()) {
+                                commentStatements.add("COMMENT ON COLUMN " + qualified + "." + quoteDouble(colName)
+                                        + " IS " + quoteSingleLiteral(colComment) + ";");
+                            }
+                        }
+                    }
+                }
+
+                if (columnDefs.isEmpty()) {
+                    return super.getTableDdl(connectionInfo, databaseName, tableName);
+                }
+
+                List<String> pkCols = new ArrayList<>();
+                try (PreparedStatement pkStmt = connection.prepareStatement(pkSql)) {
+                    pkStmt.setLong(1, oid);
+                    try (ResultSet pkRs = pkStmt.executeQuery()) {
+                        while (pkRs.next()) {
+                            pkCols.add(quoteDouble(pkRs.getString("attname")));
+                        }
+                    }
+                }
+                if (!pkCols.isEmpty()) {
+                    columnDefs.add("  PRIMARY KEY (" + String.join(", ", pkCols) + ")");
+                }
+
+                StringBuilder ddl = new StringBuilder()
+                        .append("CREATE TABLE ").append(qualified).append(" (\n")
+                        .append(String.join(",\n", columnDefs))
+                        .append("\n);");
+                if (!commentStatements.isEmpty()) {
+                    ddl.append('\n').append(String.join("\n", commentStatements));
+                }
+                return ddl.toString();
+            }
+        } catch (DataSourceException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new DataSourceException("获取 PostgreSQL 建表语句失败: " + targetDb + "." + tableName, e);
+        }
+    }
+
+    private static String quoteDouble(String identifier) {
+        return "\"" + identifier.replace("\"", "\"\"") + "\"";
+    }
+
+    private static String quoteSingleLiteral(String value) {
+        return "'" + value.replace("'", "''") + "'";
     }
 
     private List<ColumnMetadata> readColumns(DatabaseMetaData metaData,

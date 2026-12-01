@@ -72,6 +72,15 @@ public class QueryController {
         return Result.success(metadataService.getColumns(dataSourceId, databaseName, tableName));
     }
 
+    @Operation(summary = "获取指定表的建表语句")
+    @GetMapping("/metadata/{dataSourceId}/{databaseName}/tables/{tableName}/ddl")
+    public Result<String> getTableDdl(@PathVariable Long dataSourceId,
+                                      @PathVariable String databaseName,
+                                      @PathVariable String tableName) {
+        authorizedDataSourceService.requireEnabledDataSource(dataSourceId, Permission.QUERY_USE);
+        return Result.success(metadataService.getTableDdl(dataSourceId, databaseName, tableName));
+    }
+
     /**
      * 执行 SQL 查询
      */

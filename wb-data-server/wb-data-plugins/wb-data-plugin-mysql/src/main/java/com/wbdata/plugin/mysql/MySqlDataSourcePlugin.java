@@ -2,11 +2,15 @@ package com.wbdata.plugin.mysql;
 
 import com.wbdata.plugin.api.AbstractJdbcDataSourcePlugin;
 import com.wbdata.plugin.api.DataSourceConnectionInfo;
+import com.wbdata.plugin.api.DataSourceException;
 import com.wbdata.plugin.api.DataSourcePluginDescriptor;
 import com.wbdata.plugin.api.DialectMetadata;
 import com.wbdata.plugin.api.FunctionMetadata;
 import com.wbdata.plugin.api.PluginFieldDescriptor;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Set;
 
@@ -159,5 +163,26 @@ public final class MySqlDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
                 validateDatabaseName(connectionInfo.databaseName(), "mysql"),
                 suffix
         );
+    }
+
+    @Override
+    public String getTableDdl(DataSourceConnectionInfo connectionInfo, String databaseName, String tableName) {
+        String resolvedDb = defaultDatabase(
+                databaseName == null || databaseName.isBlank() ? connectionInfo.databaseName() : databaseName,
+                "mysql"
+        );
+        String sql = "SHOW CREATE TABLE " + quoteBacktick(resolvedDb) + "." + quoteBacktick(tableName);
+        try (Connection connection = getConnection(connectionInfo);
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(sql)) {
+            if (rs.next()) {
+                return emptyIfNull(rs.getString(2));
+            }
+            return "";
+        } catch (DataSourceException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new DataSourceException("获取 MySQL 建表语句失败: " + resolvedDb + "." + tableName, e);
+        }
     }
 }

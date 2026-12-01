@@ -86,6 +86,12 @@ export const getMetadataColumns = (dataSourceId: number, databaseName: string, t
     );
 };
 
+export const getMetadataTableDdl = (dataSourceId: number, databaseName: string, tableName: string) => {
+    return request.get<unknown, string>(
+        `/api/v1/query/metadata/${dataSourceId}/${encodeURIComponent(databaseName)}/tables/${encodeURIComponent(tableName)}/ddl`,
+    );
+};
+
 export const executeQuery = (dataSourceId: number, sql: string, database?: string) => {
     return request.post<unknown, QueryResult>(`/api/v1/query/execute/${dataSourceId}`, {
         sql,

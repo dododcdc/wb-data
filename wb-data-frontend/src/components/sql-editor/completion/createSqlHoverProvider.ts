@@ -92,10 +92,17 @@ function formatColumnHover(
     return lines.join('\n\n');
 }
 
+export interface SqlHoverProviderOptions {
+    /** 由交互式表字段悬浮卡片接管表/CTE 提示时，避免原生 Hover 重复弹窗 */
+    skipTableAndCteHover?: boolean;
+}
+
 export function registerSqlHoverProvider(
     monaco: typeof Monaco,
     getSnapshot: () => SqlCompletionContextSnapshot,
+    options?: SqlHoverProviderOptions,
 ): Monaco.IDisposable {
+    const skipTableAndCteHover = Boolean(options?.skipTableAndCteHover);
     return monaco.languages.registerHoverProvider('sql', {
         provideHover: async (model, position) => {
             const snapshot = getSnapshot();
@@ -183,6 +190,9 @@ export function registerSqlHoverProvider(
                 }
 
                 if (maybeDb && chain.length === 2) {
+                    if (skipTableAndCteHover) {
+                        return null;
+                    }
                     const tableName = chain[1];
                     const dbTables = await snapshot.loadTablesForDatabase(maybeDb, tableName);
                     const matched = findMatchingTable(dbTables, tableName);
@@ -239,6 +249,9 @@ export function registerSqlHoverProvider(
             // 3a. CTE
             const matchedCte = scopeAnalysis.ctes.find((cte) => cte.name.toLowerCase() === lowerIdent);
             if (matchedCte) {
+                if (skipTableAndCteHover) {
+                    return null;
+                }
                 const cteCols = await resolveScopedSourceColumns({
                     kind: 'cte',
                     tableName: matchedCte.name,
@@ -261,6 +274,9 @@ export function registerSqlHoverProvider(
             // 3b. 当前库或语句中的表
             const matchedTable = findMatchingTable(snapshot.tables, ident);
             if (matchedTable && snapshot.activeDb) {
+                if (skipTableAndCteHover) {
+                    return null;
+                }
                 const { columns } = await resolvePhysicalTableColumns(snapshot.activeDb, matchedTable.name, resolutionContext);
                 const colPreview = columns.slice(0, 8).map((c) => `\`${c.name}\` (${c.type})`).join('、');
                 const lines = [

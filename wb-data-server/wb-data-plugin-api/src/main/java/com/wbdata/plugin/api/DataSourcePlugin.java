@@ -27,6 +27,10 @@ public interface DataSourcePlugin {
         return new TableDetail(getColumns(connectionInfo, databaseName, tableName), java.util.List.of(), false);
     }
 
+    default String getTableDdl(DataSourceConnectionInfo connectionInfo, String databaseName, String tableName) {
+        return "";
+    }
+
     QueryResult executeQuery(QueryRequest request);
 
     default QueryStreamSummary streamQuery(QueryRequest request, QueryRowHandler rowHandler) {

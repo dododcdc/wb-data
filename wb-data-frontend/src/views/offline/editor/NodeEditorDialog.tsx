@@ -18,6 +18,7 @@ import type { FlowParameterDefinitionSnapshot, OfflineFlowNode, OfflineFlowNodeK
 import type { TransferConfig } from '../transfer/transferTypes';
 import { TransferNodeDialog, type TransferNodeDraftState } from '../transfer/TransferNodeDialog';
 import { DataSourceSelect } from '../../../components/DataSourceSelect';
+import { SqlTableHoverCard } from '../../../components/sql-editor/hover/SqlTableHoverCard';
 import { useNodeEditorDataSources } from './useNodeEditorDataSources';
 import { useNodeEditorSqlCompletion } from './useNodeEditorSqlCompletion';
 import { HiveConfigDrawer } from './HiveConfigDrawer';
@@ -133,7 +134,10 @@ export function NodeEditorDialog({
         ?? (currentDataSourceId === activeNode?.dataSourceId ? activeNode?.dataSourceType : undefined);
     const isSqlNode = activeNode ? isSqlEditorNodeKind(activeNode.kind) : false;
 
-    const { registerCompletionProvider: registerSqlCompletionProvider } = useNodeEditorSqlCompletion({
+    const {
+        registerCompletionProvider: registerSqlCompletionProvider,
+        tableHoverCardProps,
+    } = useNodeEditorSqlCompletion({
         open,
         readOnly,
         groupId,
@@ -563,6 +567,9 @@ export function NodeEditorDialog({
                         />
                     ) : null}
                 </div>
+                {!readOnly && isSqlNode && tableHoverCardProps ? (
+                    <SqlTableHoverCard {...tableHoverCardProps} portalContainer={dialogEl} />
+                ) : null}
             </DialogContent>
         </Dialog>
     );

@@ -95,4 +95,37 @@ describe('registerSqlHoverProvider', () => {
             value: expect.stringContaining('用户主键'),
         });
     });
+
+    it('skips table and CTE hover when skipTableAndCteHover is enabled while keeping column, param, and function hover', async () => {
+        const { monaco, hover } = createHoverHarness();
+        const snapshot: SqlCompletionContextSnapshot = {
+            scopeKey: 'test:1',
+            activeDb: 'app',
+            databases: ['app'],
+            tables: [{ name: 'users', type: 'TABLE', remarks: '用户信息表' }],
+            dialectMetadata: {
+                keywords: ['SELECT'],
+                functions: [
+                    { name: 'COUNT', description: '统计行数', signature: 'COUNT(${1:*})' },
+                ],
+                dataTypes: ['BIGINT'],
+            },
+            parameters: [{ key: 'bizdate', detail: '系统时间' }],
+            getTargetModelUri: () => 'inmemory://model/1',
+            loadTablesForDatabase: vi.fn(async () => [{ name: 'users', type: 'TABLE', remarks: '用户信息表' }]),
+            loadColumnsForTable: vi.fn(async () => [
+                { name: 'id', type: 'BIGINT', size: 20, nullable: false, remarks: '用户主键', primaryKey: true },
+            ]),
+            getCachedColumns: vi.fn(() => undefined),
+        };
+
+        registerSqlHoverProvider(monaco, () => snapshot, { skipTableAndCteHover: true });
+
+        const sql = "WITH u_cte AS (SELECT id FROM app.users) SELECT COUNT(u.id) FROM u_cte u WHERE dt = '^[bizdate]'";
+
+        expect(await hover(sql, 1, sql.indexOf('app.users') + 5)).toBeNull();
+        expect(await hover(sql, 1, sql.lastIndexOf('u_cte') + 2)).toBeNull();
+        expect(await hover(sql, 1, sql.indexOf('COUNT') + 2)).not.toBeNull();
+        expect(await hover(sql, 1, sql.indexOf('bizdate') + 2)).not.toBeNull();
+    });
 });

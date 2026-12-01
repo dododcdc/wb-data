@@ -1,10 +1,17 @@
 package com.wbdata.plugin.hive;
 
+import com.wbdata.plugin.api.AbstractJdbcDataSourcePlugin;
 import com.wbdata.plugin.api.DataSourceConnectionInfo;
 import com.wbdata.plugin.api.DataSourceException;
 import com.wbdata.plugin.api.TableDetail;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -12,6 +19,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class HiveDataSourcePluginTest {
+
+    @AfterEach
+    void resetSupplier() {
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier(null);
+    }
 
     @Test
     void buildJdbcUrlValidatesHostAndDatabaseName() {
@@ -88,5 +100,34 @@ class HiveDataSourcePluginTest {
                     assertThat(fn.description()).isNotBlank();
                 })
                 .anySatisfy(fn -> assertThat(fn.name()).isEqualTo("GET_JSON_OBJECT"));
+    }
+
+    @Test
+    void getTableDdlJoinsShowCreateTableLines() {
+        HiveDataSourcePlugin plugin = new HiveDataSourcePlugin();
+        List<String> executedSql = new ArrayList<>();
+        List<String> ddlLines = List.of("CREATE TABLE `ods.orders`(", "  `id` bigint)");
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier((info, jdbcUrl, driver, loader) ->
+                (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class}, (p, m, a) -> switch (m.getName()) {
+                    case "createStatement" -> (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[]{Statement.class}, (sp, sm, sa) -> switch (sm.getName()) {
+                        case "executeQuery" -> {
+                            executedSql.add((String) sa[0]);
+                            final int[] idx = {-1};
+                            yield (ResultSet) Proxy.newProxyInstance(ResultSet.class.getClassLoader(), new Class<?>[]{ResultSet.class}, (rp, rm, ra) -> switch (rm.getName()) {
+                                case "next" -> ++idx[0] < ddlLines.size();
+                                case "getString" -> ddlLines.get(idx[0]);
+                                default -> null;
+                            });
+                        }
+                        default -> null;
+                    });
+                    default -> null;
+                }));
+
+        String ddl = plugin.getTableDdl(new DataSourceConnectionInfo(
+                1L, "HIVE", "hive.internal", 10000, "default", "hive", "", Map.of()), "ods", "orders");
+
+        assertThat(executedSql).containsExactly("SHOW CREATE TABLE `ods`.`orders`");
+        assertThat(ddl).isEqualTo("CREATE TABLE `ods.orders`(\n  `id` bigint)");
     }
 }

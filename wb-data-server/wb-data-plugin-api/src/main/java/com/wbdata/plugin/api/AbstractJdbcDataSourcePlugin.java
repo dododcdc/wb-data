@@ -220,6 +220,39 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     }
 
     @Override
+    public String getTableDdl(DataSourceConnectionInfo connectionInfo, String databaseName, String tableName) {
+        List<ColumnMetadata> columns = getColumns(connectionInfo, databaseName, tableName);
+        if (columns.isEmpty()) {
+            return "";
+        }
+        String qualifiedName = (databaseName != null && !databaseName.isBlank())
+                ? databaseName.trim() + "." + tableName.trim()
+                : tableName.trim();
+        StringBuilder sb = new StringBuilder();
+        sb.append("CREATE TABLE ").append(qualifiedName).append(" (\n");
+        List<String> pkColumns = new ArrayList<>();
+        for (int i = 0; i < columns.size(); i++) {
+            ColumnMetadata col = columns.get(i);
+            sb.append("  ").append(col.name()).append(' ').append(col.type());
+            if (!col.nullable()) {
+                sb.append(" NOT NULL");
+            }
+            if (col.primaryKey()) {
+                pkColumns.add(col.name());
+            }
+            if (i < columns.size() - 1 || !pkColumns.isEmpty()) {
+                sb.append(',');
+            }
+            sb.append('\n');
+        }
+        if (!pkColumns.isEmpty()) {
+            sb.append("  PRIMARY KEY (").append(String.join(", ", pkColumns)).append(")\n");
+        }
+        sb.append(");");
+        return sb.toString();
+    }
+
+    @Override
     public QueryResult executeQuery(QueryRequest request) {
         long startTime = System.currentTimeMillis();
         int rowLimit = resolveRowLimit(request.rowLimit());
@@ -610,6 +643,15 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
         if (identifier != null && !identifier.matches("[a-zA-Z0-9_]+")) {
             throw new DataSourceException("数据库标识符包含非法字符: " + identifier);
         }
+    }
+
+    protected static String quoteBacktick(String identifier) {
+        if (identifier == null || identifier.isBlank()) {
+            throw new DataSourceException("数据库标识符不能为空");
+        }
+        String trimmed = identifier.trim();
+        validateIdentifier(trimmed);
+        return "`" + trimmed + "`";
     }
 
     protected static String validateHost(String host) {

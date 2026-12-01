@@ -1,15 +1,28 @@
 package com.wbdata.plugin.clickhouse;
 
+import com.wbdata.plugin.api.AbstractJdbcDataSourcePlugin;
 import com.wbdata.plugin.api.DataSourceConnectionInfo;
 import com.wbdata.plugin.api.DataSourceException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ClickHouseDataSourcePluginTest {
+
+    @AfterEach
+    void resetSupplier() {
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier(null);
+    }
 
     @Test
     void buildJdbcUrlUsesHttpInterfaceAndDefaultDatabase() {
@@ -76,5 +89,37 @@ class ClickHouseDataSourcePluginTest {
                     assertThat(fn.description()).isNotBlank();
                 })
                 .anySatisfy(fn -> assertThat(fn.name()).isEqualTo("uniqExact"));
+    }
+
+    @Test
+    void getTableDdlQueriesShowCreateTable() {
+        ClickHouseDataSourcePlugin plugin = new ClickHouseDataSourcePlugin();
+        List<String> executedSql = new ArrayList<>();
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier((info, jdbcUrl, driver, loader) ->
+                (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class}, (p, m, a) -> switch (m.getName()) {
+                    case "createStatement" -> (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[]{Statement.class}, (sp, sm, sa) -> switch (sm.getName()) {
+                        case "executeQuery" -> {
+                            executedSql.add((String) sa[0]);
+                            final boolean[] nextCalled = {false};
+                            yield (ResultSet) Proxy.newProxyInstance(ResultSet.class.getClassLoader(), new Class<?>[]{ResultSet.class}, (rp, rm, ra) -> switch (rm.getName()) {
+                                case "next" -> {
+                                    boolean has = !nextCalled[0];
+                                    nextCalled[0] = true;
+                                    yield has;
+                                }
+                                case "getString" -> "CREATE TABLE default.events (`id` UInt64) ENGINE = MergeTree ORDER BY id";
+                                default -> null;
+                            });
+                        }
+                        default -> null;
+                    });
+                    default -> null;
+                }));
+
+        String ddl = plugin.getTableDdl(new DataSourceConnectionInfo(
+                1L, "CLICKHOUSE", "localhost", 8123, "default", "wbdata", "wbdata123", Map.of()), "default", "events");
+
+        assertThat(executedSql).containsExactly("SHOW CREATE TABLE `default`.`events`");
+        assertThat(ddl).contains("ENGINE = MergeTree");
     }
 }

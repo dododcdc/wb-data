@@ -15,6 +15,7 @@ import {
     getOfflineSqlDatabases,
     getOfflineSqlDialect,
     getOfflineSqlDialectByType,
+    getOfflineSqlTableDdl,
     getOfflineSqlTables,
 } from '../../../api/offline';
 import type { DialectMetadata, TableSummary } from '../../../api/query';
@@ -33,6 +34,7 @@ import {
     sharedSqlCompletionMetadataStore,
     type SqlCompletionMetadataClient,
 } from '../../../components/sql-editor/completion/sqlCompletionMetadataStore';
+import { useSqlTableHoverCard } from '../../../components/sql-editor/hover/useSqlTableHoverCard';
 import { isSqlEditorNodeKind } from '../canvas/offlineNodeKinds';
 
 export interface UseNodeEditorSqlCompletionParams {
@@ -127,6 +129,8 @@ export function useNodeEditorSqlCompletion({
     );
 
     const scopeKeyRef = useRef(scopeKey);
+    const groupIdRef = useRef(groupId);
+    const dataSourceIdRef = useRef(dataSourceId);
     const activeDbRef = useRef(activeDb);
     const databasesRef = useRef(databases);
     const tablesRef = useRef(tables);
@@ -135,8 +139,11 @@ export function useNodeEditorSqlCompletion({
     const parametersRef = useRef(parameters);
     const clientRef = useRef<SqlCompletionMetadataClient | null>(null);
     const diagnosticsHandleRef = useRef<SqlDiagnosticsHandle | null>(null);
+    const { tableHoverCardProps, attachEditor: attachTableHoverCard } = useSqlTableHoverCard();
 
     scopeKeyRef.current = scopeKey;
+    groupIdRef.current = groupId;
+    dataSourceIdRef.current = dataSourceId;
     activeDbRef.current = activeDb;
     databasesRef.current = databases;
     tablesRef.current = tables;
@@ -319,11 +326,24 @@ export function useNodeEditorSqlCompletion({
                         ? sharedSqlCompletionMetadataStore.getCachedColumns(currentScope, databaseName, tableName)
                         : undefined;
                 },
+                loadTableDdl: async (databaseName, tableName) => {
+                    const currentGroupId = groupIdRef.current;
+                    const currentDataSourceId = dataSourceIdRef.current;
+                    if (!currentGroupId || !currentDataSourceId || !databaseName || !tableName) {
+                        return null;
+                    }
+                    try {
+                        return await getOfflineSqlTableDdl(currentGroupId, currentDataSourceId, databaseName, tableName);
+                    } catch {
+                        return null;
+                    }
+                },
             };
         };
 
         const completionDisposable = registerSqlCompletionProvider(monaco, getSnapshot);
-        const hoverDisposable = registerSqlHoverProvider(monaco, getSnapshot);
+        const hoverDisposable = registerSqlHoverProvider(monaco, getSnapshot, { skipTableAndCteHover: true });
+        const tableHoverCardDisposable = editor ? attachTableHoverCard(editor, getSnapshot) : null;
         const diagnosticsHandle = editor
             ? attachSqlDiagnostics(monaco, editor, {
                 getDialect: () => dialectRef.current,
@@ -335,13 +355,14 @@ export function useNodeEditorSqlCompletion({
             dispose: () => {
                 completionDisposable.dispose();
                 hoverDisposable.dispose();
+                tableHoverCardDisposable?.dispose();
                 diagnosticsHandle?.dispose();
                 if (diagnosticsHandleRef.current === diagnosticsHandle) {
                     diagnosticsHandleRef.current = null;
                 }
             },
         };
-    }, []);
+    }, [attachTableHoverCard]);
 
-    return { registerCompletionProvider };
+    return { registerCompletionProvider, tableHoverCardProps };
 }

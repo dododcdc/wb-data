@@ -31,6 +31,8 @@ class OfflineSqlMetadataControllerPermissionTest {
                 "getTables", GroupAuthContext.class, Long.class, Long.class, String.class, String.class, int.class, int.class);
         Method columns = OfflineSqlMetadataController.class.getMethod(
                 "getColumns", GroupAuthContext.class, Long.class, Long.class, String.class, String.class);
+        Method ddl = OfflineSqlMetadataController.class.getMethod(
+                "getTableDdl", GroupAuthContext.class, Long.class, Long.class, String.class, String.class);
         Method dialect = OfflineSqlMetadataController.class.getMethod(
                 "getDialectMetadata", GroupAuthContext.class, Long.class, Long.class);
         Method dialectByType = OfflineSqlMetadataController.class.getMethod(
@@ -39,6 +41,7 @@ class OfflineSqlMetadataControllerPermissionTest {
         assertThat(auth(databases).value()).isEqualTo(Permission.OFFLINE_READ);
         assertThat(auth(tables).value()).isEqualTo(Permission.OFFLINE_READ);
         assertThat(auth(columns).value()).isEqualTo(Permission.OFFLINE_READ);
+        assertThat(auth(ddl).value()).isEqualTo(Permission.OFFLINE_READ);
         assertThat(auth(dialect).value()).isEqualTo(Permission.OFFLINE_READ);
         assertThat(auth(dialectByType).value()).isEqualTo(Permission.OFFLINE_READ);
     }
@@ -53,6 +56,7 @@ class OfflineSqlMetadataControllerPermissionTest {
         when(metadataService.getDatabases(10L)).thenReturn(List.of("ods"));
         when(metadataService.getTables(10L, "ods", null, 1, 200)).thenReturn(new PageResult<>(List.of(), 0, 1, 200));
         when(metadataService.getColumns(10L, "ods", "orders")).thenReturn(List.of());
+        when(metadataService.getTableDdl(10L, "ods", "orders")).thenReturn("CREATE TABLE orders (id BIGINT)");
         when(metadataService.getDialectMetadata(10L)).thenReturn(new DialectMetadata(List.of("SELECT"), List.of(), List.of()));
 
         OfflineSqlMetadataController controller = new OfflineSqlMetadataController(metadataService, authorizedDataSourceService);
@@ -60,11 +64,13 @@ class OfflineSqlMetadataControllerPermissionTest {
         assertThat(controller.getDatabases(null, 4L, 10L).getData()).containsExactly("ods");
         controller.getTables(null, 4L, 10L, "ods", null, 1, 200);
         controller.getColumns(null, 4L, 10L, "ods", "orders");
+        assertThat(controller.getTableDdl(null, 4L, 10L, "ods", "orders").getData()).contains("CREATE TABLE");
         assertThat(controller.getDialectMetadata(null, 4L, 10L).getData().keywords()).containsExactly("SELECT");
 
         verify(metadataService).getDatabases(10L);
         verify(metadataService).getTables(10L, "ods", null, 1, 200);
         verify(metadataService).getColumns(10L, "ods", "orders");
+        verify(metadataService).getTableDdl(10L, "ods", "orders");
         verify(metadataService).getDialectMetadata(10L);
     }
 

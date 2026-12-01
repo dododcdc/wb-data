@@ -20,6 +20,7 @@ import {
     useLayoutPersistence,
 } from './hooks/useLayoutPersistence';
 import { useSqlCompletion } from './hooks/useSqlCompletion';
+import { SqlTableHoverCard } from '../../components/sql-editor/hover/SqlTableHoverCard';
 import { useMetadata } from './hooks/useMetadata';
 import { useKeyboardFocusMode } from '../../hooks/useKeyboardFocusMode';
 import { useDelayedBusy } from '../../hooks/useDelayedBusy';
@@ -205,7 +206,7 @@ export default function Query() {
     }, [getStatementAtCursor]);
 
 
-    const { registerCompletionProvider } = useSqlCompletion({
+    const { registerCompletionProvider, tableHoverCardProps } = useSqlCompletion({
         tables,
         databases,
         columnCache,
@@ -382,6 +383,7 @@ export default function Query() {
                     </div>
                 </ResizablePanel>
             </ResizablePanelGroup>
+            {tableHoverCardProps ? <SqlTableHoverCard {...tableHoverCardProps} /> : null}
         </div>
     );
 }

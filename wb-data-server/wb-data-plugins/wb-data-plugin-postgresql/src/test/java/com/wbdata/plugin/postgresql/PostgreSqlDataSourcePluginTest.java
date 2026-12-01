@@ -15,6 +15,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -226,6 +227,46 @@ class PostgreSqlDataSourcePluginTest {
                 .anySatisfy(fn -> assertThat(fn.name()).isEqualTo("DATE_TRUNC"));
     }
 
+    @Test
+    void getTableDdlSynthesizesCreateTableWithConstraintsAndComments() {
+        PostgreSqlDataSourcePlugin plugin = new PostgreSqlDataSourcePlugin();
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier((info, jdbcUrl, driver, loader) ->
+                proxy(Connection.class, (p, m, a) -> switch (m.getName()) {
+                    case "prepareStatement" -> {
+                        String sql = (String) a[0];
+                        yield proxy(PreparedStatement.class, (pp, pm, pa) -> switch (pm.getName()) {
+                            case "executeQuery" -> {
+                                if (sql.contains("FROM pg_catalog.pg_class")) {
+                                    yield resultSet(List.of(Map.of("oid", 101L, "relkind", "r", "table_comment", "Orders table")));
+                                }
+                                if (sql.contains("FROM pg_catalog.pg_attribute")) {
+                                    yield resultSet(List.of(
+                                            Map.of("attname", "id", "data_type", "bigint", "attnotnull", true, "default_expr", "", "col_comment", "PK"),
+                                            Map.of("attname", "amount", "data_type", "numeric(10,2)", "attnotnull", false, "default_expr", "0", "col_comment", "")
+                                    ));
+                                }
+                                if (sql.contains("FROM pg_catalog.pg_constraint")) {
+                                    yield resultSet(List.of(Map.of("attname", "id")));
+                                }
+                                yield resultSet(List.of());
+                            }
+                            default -> null;
+                        });
+                    }
+                    default -> null;
+                }));
+
+        String ddl = plugin.getTableDdl(new DataSourceConnectionInfo(
+                1L, "POSTGRESQL", "pg.internal", 5432, "analytics", "postgres", "pw", Map.of()), "analytics", "dwd.orders");
+
+        assertThat(ddl).contains("CREATE TABLE \"dwd\".\"orders\" (");
+        assertThat(ddl).contains("\"id\" bigint NOT NULL");
+        assertThat(ddl).contains("\"amount\" numeric(10,2) DEFAULT 0");
+        assertThat(ddl).contains("PRIMARY KEY (\"id\")");
+        assertThat(ddl).contains("COMMENT ON TABLE \"dwd\".\"orders\" IS 'Orders table';");
+        assertThat(ddl).contains("COMMENT ON COLUMN \"dwd\".\"orders\".\"id\" IS 'PK';");
+    }
+
     private static ResultSet resultSet(List<Map<String, Object>> rows) {
         final int[] cursor = {-1};
         return proxy(ResultSet.class, (proxy, method, args) -> switch (method.getName()) {
@@ -243,6 +284,14 @@ class PostgreSqlDataSourcePluginTest {
             case "getInt" -> {
                 Object val = rows.get(cursor[0]).get(args[0]);
                 yield val instanceof Number num ? num.intValue() : 0;
+            }
+            case "getLong" -> {
+                Object val = rows.get(cursor[0]).get(args[0]);
+                yield val instanceof Number num ? num.longValue() : 0L;
+            }
+            case "getBoolean" -> {
+                Object val = rows.get(cursor[0]).get(args[0]);
+                yield val instanceof Boolean b ? b : Boolean.parseBoolean(String.valueOf(val));
             }
             case "close" -> null;
             default -> null;
