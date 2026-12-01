@@ -11,6 +11,7 @@ import com.wbdata.datasource.dto.DataSourceSearchQuery;
 import com.wbdata.datasource.dto.DataSourceStatusRequest;
 import com.wbdata.datasource.dto.TestConnectionRequest;
 import com.wbdata.datasource.entity.DataSource;
+import com.wbdata.datasource.event.DataSourceInvalidatedEvent;
 import com.wbdata.datasource.plugin.DataSourceConnectionPoolManager;
 import com.wbdata.datasource.plugin.DataSourcePluginRegistry;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
@@ -26,6 +27,10 @@ import com.wbdata.plugin.api.DataSourceException;
 import com.wbdata.plugin.api.DataSourcePlugin;
 import com.wbdata.plugin.api.DataSourcePluginDescriptor;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.HttpStatus;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -48,6 +53,7 @@ public class DataSourceController {
     private final DataSourceConnectionPoolManager poolManager;
     private final AuthorizedDataSourceService authorizedDataSourceService;
     private final GroupOwnerService groupOwnerService;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Operation(summary = "数据源插件列表")
     @GetMapping("/plugins")
@@ -176,6 +182,7 @@ public class DataSourceController {
         validateConnectionConfig(plugin, dataSource);
         boolean updated = dataSourceService.updateById(dataSource);
         poolManager.invalidate(id);   // evict stale pool for this data source
+        eventPublisher.publishEvent(new DataSourceInvalidatedEvent(id));
         return Result.success(updated);
     }
 
@@ -186,6 +193,7 @@ public class DataSourceController {
         requireDataSourceInCurrentGroup(context, id, Permission.DATASOURCE_WRITE);
         boolean removed = dataSourceService.removeById(id);
         poolManager.invalidate(id);   // close and evict the pool for the deleted data source
+        eventPublisher.publishEvent(new DataSourceInvalidatedEvent(id));
         return Result.success(removed);
     }
 
@@ -196,6 +204,7 @@ public class DataSourceController {
                                      @Validated @RequestBody DataSourceStatusRequest request) {
         requireDataSourceInCurrentGroup(context, id, Permission.DATASOURCE_WRITE);
         dataSourceService.updateStatus(id, request.status());
+        eventPublisher.publishEvent(new DataSourceInvalidatedEvent(id));
         return Result.success(null);
     }
 

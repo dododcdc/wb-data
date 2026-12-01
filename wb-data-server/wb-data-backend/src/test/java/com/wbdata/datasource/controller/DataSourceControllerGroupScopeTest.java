@@ -17,6 +17,7 @@ import com.wbdata.group.service.GroupOwnerService;
 import com.wbdata.plugin.api.DataSourceException;
 import com.wbdata.plugin.api.DataSourcePlugin;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -44,7 +45,8 @@ class DataSourceControllerGroupScopeTest {
                 mock(DataSourcePluginRegistry.class),
                 mock(DataSourceConnectionPoolManager.class),
                 authorizedDataSourceService,
-                mock(GroupOwnerService.class)
+                mock(GroupOwnerService.class),
+                mock(ApplicationEventPublisher.class)
         );
         DataSource dataSource = new DataSource();
         dataSource.setId(11676L);
@@ -64,7 +66,8 @@ class DataSourceControllerGroupScopeTest {
                 mock(DataSourcePluginRegistry.class),
                 mock(DataSourceConnectionPoolManager.class),
                 authorizedDataSourceService,
-                mock(GroupOwnerService.class)
+                mock(GroupOwnerService.class),
+                mock(ApplicationEventPublisher.class)
         );
         DataSource dataSource = new DataSource();
         dataSource.setId(11676L);
@@ -97,7 +100,8 @@ class DataSourceControllerGroupScopeTest {
                 pluginRegistry,
                 mock(DataSourceConnectionPoolManager.class),
                 mock(AuthorizedDataSourceService.class),
-                groupOwnerService
+                groupOwnerService,
+                mock(ApplicationEventPublisher.class)
         );
         DataSourceSaveDTO dto = new DataSourceSaveDTO();
         dto.setName("bad-ds");
@@ -132,7 +136,8 @@ class DataSourceControllerGroupScopeTest {
                 pluginRegistry,
                 mock(DataSourceConnectionPoolManager.class),
                 mock(AuthorizedDataSourceService.class),
-                groupOwnerService
+                groupOwnerService,
+                mock(ApplicationEventPublisher.class)
         );
         DataSourceSaveDTO dto = new DataSourceSaveDTO();
         dto.setName("prod-ds");

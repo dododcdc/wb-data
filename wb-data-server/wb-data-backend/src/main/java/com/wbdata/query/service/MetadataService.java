@@ -15,4 +15,7 @@ public interface MetadataService {
     com.wbdata.plugin.api.DialectMetadata getDialectMetadata(Long dataSourceId);
 
     com.wbdata.plugin.api.DialectMetadata getDialectMetadataByType(String dataSourceType);
+
+    default void invalidate(Long dataSourceId) {
+    }
 }
