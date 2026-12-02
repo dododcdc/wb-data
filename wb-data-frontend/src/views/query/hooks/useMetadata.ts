@@ -76,6 +76,8 @@ export function useMetadata(groupId: number | undefined) {
         selectedDb: databaseAndDialectState.selectedDb,
         dbKeyword: databaseAndDialectState.dbKeyword,
         loadingDatabases: databaseAndDialectState.loadingDatabases,
+        databasesError: databaseAndDialectState.databasesError,
+        refetchDatabases: databaseAndDialectState.refetchDatabases,
         filteredDatabases: databaseAndDialectState.filteredDatabases,
         databaseOptions: databaseAndDialectState.databaseOptions,
         selectedDbOption: databaseAndDialectState.selectedDbOption,
@@ -89,6 +91,8 @@ export function useMetadata(groupId: number | undefined) {
         loadingTables: tableAndColumnState.loadingTables,
         loadingMoreTables: tableAndColumnState.loadingMoreTables,
         tableHasMore: tableAndColumnState.tableHasMore,
+        tablesError: tableAndColumnState.tablesError,
+        refetchTables: tableAndColumnState.refetchTables,
         expandedTables: tableAndColumnState.expandedTables,
         setTableKeyword: tableAndColumnState.setTableKeyword,
         setTableKeywordCommitted: tableAndColumnState.setTableKeywordCommitted,
@@ -99,8 +103,10 @@ export function useMetadata(groupId: number | undefined) {
 
         // Column
         columnCache: tableAndColumnState.columnCache,
+        columnErrors: tableAndColumnState.columnErrors,
         loadingColumns: tableAndColumnState.loadingColumns,
         loadColumns: tableAndColumnState.loadColumns,
+        retryLoadColumns: tableAndColumnState.retryLoadColumns,
 
         // Dialect
         dialectMetadata: databaseAndDialectState.dialectMetadata,

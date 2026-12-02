@@ -1,5 +1,5 @@
 
-import { Play, Loader2, PanelLeftClose, PanelLeft, Star, Wand2 } from 'lucide-react';
+import { Play, Loader2, PanelLeftClose, PanelLeft, Star, Wand2, RefreshCw } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../../components/ui/tooltip';
 import { DataSourceSelect, type DataSourceOption } from '../../../components/DataSourceSelect';
 import type { DataSource } from '../../../api/datasource';
@@ -32,6 +32,8 @@ export interface QueryToolbarProps {
     setSelectedDb: (val: string) => void;
     setDbKeyword: (val: string) => void;
     loadingDatabases: boolean;
+    databasesError?: boolean;
+    refetchDatabases?: () => void;
     dbKeyword: string;
 
     // Toolbar - Actions
@@ -64,6 +66,8 @@ export function QueryToolbar({
     setSelectedDb,
     setDbKeyword,
     loadingDatabases,
+    databasesError = false,
+    refetchDatabases,
     dbKeyword,
     handleFormat,
     handleRunQuery,
@@ -155,8 +159,25 @@ export function QueryToolbar({
                                 contentClassName="min-w-[200px]"
                                 disableClientFilter
                                 ariaLabel="数据库选择"
-                                emptyText={dbKeyword ? '未找到匹配数据库' : '暂无数据库'}
+                                emptyText={databasesError ? '加载数据库失败' : (dbKeyword ? '未找到匹配数据库' : '暂无数据库')}
                             />
+                            {databasesError && refetchDatabases ? (
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <button
+                                            type="button"
+                                            className="toolbar-retry-button"
+                                            onClick={refetchDatabases}
+                                            aria-label="重新加载数据库"
+                                        >
+                                            <RefreshCw size={13} />
+                                        </button>
+                                    </TooltipTrigger>
+                                    <TooltipContent className="tooltip-content" side="bottom">
+                                        数据库加载失败，点击重试
+                                    </TooltipContent>
+                                </Tooltip>
+                            ) : null}
                         </>
                     )}
                 </div>

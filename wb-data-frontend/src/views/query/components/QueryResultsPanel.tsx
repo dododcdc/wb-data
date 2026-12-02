@@ -1,10 +1,31 @@
-import { useMemo } from 'react';
-import { Loader2, Code2, Download, FileText, Sheet, AlertTriangle, CheckCircle2, Clock3, Info, Pin, X, ChevronDown, ChevronUp } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+    Loader2,
+    Code2,
+    Download,
+    FileText,
+    Sheet,
+    AlertTriangle,
+    CheckCircle2,
+    Clock3,
+    Info,
+    Pin,
+    X,
+    ChevronDown,
+    ChevronUp,
+    ChevronLeft,
+    ChevronRight,
+    ChevronsLeft,
+    ChevronsRight,
+    Search,
+} from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../../components/ui/tooltip';
+import { SimpleSelect } from '../../../components/SimpleSelect';
 import {
     isMac,
     PINNED_RESULT_LIMIT,
     EXPORT_MAX_ROWS,
+    RESULT_PAGE_SIZE_OPTIONS,
 } from '../queryConstants';
 import { formatResultTabLabel, formatTaskTimestamp, getExportTaskStatusMeta } from '../exportUtils';
 import { buildQueryFeedback } from '../feedbackUtils';
@@ -36,6 +57,13 @@ export interface QueryResultsPanelProps {
     loadingExportTasks: boolean;
     activeExportTaskCount: number;
     shouldShowExportTasksButton: boolean;
+    cancellingExportTaskIds?: Set<string>;
+
+    loadingResultPage?: boolean;
+    resultPageSize?: number;
+    onPageChange?: (page: number) => void | Promise<void>;
+    onPageSizeChange?: (pageSize: number) => void | Promise<void>;
+    onCopyFeedback?: (label: string) => void;
 
     showExportMenu: boolean;
     setShowExportMenu: React.Dispatch<React.SetStateAction<boolean>>;
@@ -50,6 +78,7 @@ export interface QueryResultsPanelProps {
     handleFillSavedSql: () => void;
     createAsyncExportTask: (format: 'csv' | 'xlsx') => Promise<void>;
     downloadExportTask: (taskId: string, preferredFileName?: string | null) => void;
+    cancelExportTask?: (taskId: string) => void | Promise<void>;
     loadExportTasks: () => Promise<void>;
 }
 
@@ -58,10 +87,16 @@ export function QueryResultsPanel({
     activeResultTab, setActiveResultTab, savedResults, currentResultTabNumber, activeSavedResult, hasCurrentResultTab,
     displayedResult, displayedQueryError, currentTabToneClass, currentResultCanPin, loadingQuery, queryResultLoadingVisible,
     canExport, exportState, exportTasks, loadingExportTasks, activeExportTaskCount, shouldShowExportTasksButton,
+    cancellingExportTaskIds, loadingResultPage = false, resultPageSize = 100, onPageChange, onPageSizeChange, onCopyFeedback,
     showExportMenu, setShowExportMenu, showExportTasksMenu, setShowExportTasksMenu, exportMenuRef, exportTasksMenuRef,
     handlePinCurrentResult, handleCloseSavedResult, handleToggleSavedResultPin, handleFillSavedSql,
-    createAsyncExportTask, downloadExportTask, loadExportTasks,
+    createAsyncExportTask, downloadExportTask, cancelExportTask, loadExportTasks,
 }: QueryResultsPanelProps) {
+
+    const resultsContainerRef = useRef<HTMLDivElement>(null);
+    const [pageInput, setPageInput] = useState('1');
+    const [resultFilterKeyword, setResultFilterKeyword] = useState('');
+    const [filteredRowCount, setFilteredRowCount] = useState(0);
 
     const hasHiddenResultHint =
         resultCollapsed &&
@@ -78,10 +113,47 @@ export function QueryResultsPanel({
 
     const displayedResultHasTable = Boolean(displayedResult && displayedResult.columns.length > 0);
     const displayedResultHasRows = Boolean(displayedResult && displayedResult.columns.length > 0 && displayedResult.rows.length > 0);
+    const currentPage = Math.max(1, displayedResult?.page ?? 1);
+    const currentPageSize = displayedResult?.pageSize ?? resultPageSize;
+    const totalRows = displayedResult?.totalRows ?? displayedResult?.rows.length ?? 0;
+    const totalPages = Math.max(1, displayedResult?.totalPages ?? 1);
+    const hasPagedSession = Boolean(displayedResult?.resultId);
+    const startRow = displayedResultHasRows ? (hasPagedSession ? (currentPage - 1) * currentPageSize + 1 : 1) : 0;
+    const endRow = displayedResultHasRows ? startRow + displayedResult!.rows.length - 1 : 0;
+
+    useEffect(() => {
+        setPageInput(String(currentPage));
+    }, [currentPage]);
+
+    useEffect(() => {
+        if (resultsContainerRef.current) {
+            resultsContainerRef.current.scrollTop = 0;
+        }
+    }, [displayedResult?.page, displayedResult?.pageSize, displayedResult?.resultId]);
+
+    useEffect(() => {
+        setResultFilterKeyword('');
+    }, [activeResultTab, displayedResult?.resultId, displayedResult?.page]);
+
+    const commitPageInput = () => {
+        const parsed = Number.parseInt(pageInput.trim(), 10);
+        if (!Number.isFinite(parsed) || parsed < 1) {
+            setPageInput(String(currentPage));
+            return;
+        }
+        const clamped = Math.min(Math.max(1, parsed), totalPages);
+        setPageInput(String(clamped));
+        if (clamped !== currentPage) {
+            void onPageChange?.(clamped);
+        }
+    };
 
     return (
         <section className={`results-section ${resultCollapsed ? 'collapsed' : ''}`.trim()}>
-            <div className="section-header">
+            <div
+                className="section-header"
+                onClick={resultCollapsed ? toggleResultPanel : undefined}
+            >
                 <div className="section-header-left">
                     {savedResults.length > 0 || hasCurrentResultTab ? (
                         <div className="result-tabs" role="tablist" aria-label="查询结果视图">
@@ -92,11 +164,21 @@ export function QueryResultsPanel({
                                     tabIndex={0}
                                     aria-selected={activeResultTab === item.id}
                                     className={`result-tab result-tab-pinned is-ready ${activeResultTab === item.id ? 'is-active' : ''}`.trim()}
-                                    onClick={() => setActiveResultTab(item.id)}
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        setActiveResultTab(item.id);
+                                        if (resultCollapsed) {
+                                            toggleResultPanel();
+                                        }
+                                    }}
                                     onKeyDown={(event) => {
                                         if (event.key === 'Enter' || event.key === ' ') {
                                             event.preventDefault();
+                                            event.stopPropagation();
                                             setActiveResultTab(item.id);
+                                            if (resultCollapsed) {
+                                                toggleResultPanel();
+                                            }
                                         }
                                     }}
                                 >
@@ -139,11 +221,21 @@ export function QueryResultsPanel({
                                     tabIndex={0}
                                     aria-selected={activeResultTab === 'current'}
                                     className={`result-tab ${activeResultTab === 'current' ? 'is-active' : ''} ${currentTabToneClass ?? queryFeedback.toneClass}`.trim()}
-                                    onClick={() => setActiveResultTab('current')}
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        setActiveResultTab('current');
+                                        if (resultCollapsed) {
+                                            toggleResultPanel();
+                                        }
+                                    }}
                                     onKeyDown={(event) => {
                                         if (event.key === 'Enter' || event.key === ' ') {
                                             event.preventDefault();
+                                            event.stopPropagation();
                                             setActiveResultTab('current');
+                                            if (resultCollapsed) {
+                                                toggleResultPanel();
+                                            }
                                         }
                                     }}
                                 >
@@ -168,7 +260,7 @@ export function QueryResultsPanel({
                                                         currentResultCanPin
                                                             ? '钉住当前结果'
                                                             : savedResults.length >= PINNED_RESULT_LIMIT
-                                                                ? `最多保留 ${PINNED_RESULT_LIMIT} 个结果`
+                                                                ? `最多保留 ${PINNED_RESULT_LIMIT} 个已钉住结果`
                                                                 : '当前结果暂不可钉住'
                                                     }
                                                 >
@@ -179,7 +271,7 @@ export function QueryResultsPanel({
                                                 {currentResultCanPin
                                                     ? '钉住当前结果'
                                                     : savedResults.length >= PINNED_RESULT_LIMIT
-                                                        ? `最多保留 ${PINNED_RESULT_LIMIT} 个结果`
+                                                        ? `最多保留 ${PINNED_RESULT_LIMIT} 个已钉住结果（取消钉住任意标签可替换）`
                                                         : '当前结果暂不可钉住'}
                                             </TooltipContent>
                                         </Tooltip>
@@ -293,6 +385,15 @@ export function QueryResultsPanel({
                                                         >
                                                             下载
                                                         </button>
+                                                    ) : (task.status === 'PENDING' || task.status === 'RUNNING') && cancelExportTask ? (
+                                                        <button
+                                                            type="button"
+                                                            className="export-task-cancel"
+                                                            disabled={cancellingExportTaskIds?.has(task.taskId)}
+                                                            onClick={() => void cancelExportTask(task.taskId)}
+                                                        >
+                                                            {cancellingExportTaskIds?.has(task.taskId) ? '取消中...' : '取消'}
+                                                        </button>
                                                     ) : null}
                                                 </div>
                                             );
@@ -304,7 +405,7 @@ export function QueryResultsPanel({
                     ) : null}
                     {!resultCollapsed && displayedResultHasTable && canExport && (
                         <div className="export-wrapper" ref={exportMenuRef}>
-                            <Tooltip>
+                            <Tooltip open={showExportMenu ? false : undefined}>
                                 <TooltipTrigger asChild>
                                     <button
                                         className="export-button"
@@ -320,7 +421,11 @@ export function QueryResultsPanel({
                                         <span>{exportState.status === 'exporting' ? '导出中' : '导出'}</span>
                                     </button>
                                 </TooltipTrigger>
-                                <TooltipContent>导出结果</TooltipContent>
+                                <TooltipContent>
+                                    {displayedResult?.truncated
+                                        ? `按对应 SQL 导出完整结果（最多 ${EXPORT_MAX_ROWS.toLocaleString('zh-CN')} 条）`
+                                        : `导出结果（最多 ${EXPORT_MAX_ROWS.toLocaleString('zh-CN')} 条）`}
+                                </TooltipContent>
                             </Tooltip>
                             {showExportMenu && (
                                 <div className="export-menu" role="menu">
@@ -342,11 +447,6 @@ export function QueryResultsPanel({
                                         <Sheet size={14} />
                                         <span>导出 Excel</span>
                                     </button>
-                                    {displayedResult?.truncated ? (
-                                        <div className="export-menu-note">
-                                            当前页面仅展示前 {displayedResult.rowLimit} 条。导出会按该结果对应 SQL 最多导出 {EXPORT_MAX_ROWS.toLocaleString('zh-CN')} 条。
-                                        </div>
-                                    ) : null}
                                     {exportState.status !== 'idle' && exportState.message ? (
                                         <div className={`export-menu-feedback ${exportState.status === 'error' ? 'is-error' : ''}`.trim()}>
                                             {exportState.message}
@@ -361,7 +461,10 @@ export function QueryResultsPanel({
                             <button
                                 type="button"
                                 className={`section-toggle-button ${hasHiddenResultHint ? 'has-notice' : ''}`.trim()}
-                                onClick={toggleResultPanel}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    toggleResultPanel();
+                                }}
                                 aria-label={resultCollapsed ? '展开查询结果' : '收起查询结果'}
                             >
                                 {resultCollapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
@@ -375,56 +478,196 @@ export function QueryResultsPanel({
                 </div>
             </div>
             {!resultCollapsed && (
-                <div className="results-container">
-                    {activeResultTab === 'current' && queryResultLoadingVisible && !displayedResultHasRows ? (
-                        <div className="result-loading-placeholder" aria-live="polite" aria-busy="true">
-                            <div className="result-loading-placeholder-line short" />
-                            <div className="result-loading-placeholder-line medium" />
-                            <div className="result-loading-placeholder-line long" />
-                        </div>
-                    ) : null}
-                    {displayedResultHasRows ? (
-                        <>
-                            {displayedResult?.truncated ? (
-                                <div className="result-limit-notice" role="status" aria-live="polite">
-                                    <AlertTriangle size={14} />
-                                    <span>当前仅展示前 {displayedResult.rowLimit} 行结果。大表查询建议显式添加 <code>LIMIT</code>。</span>
-                                </div>
-                            ) : null}
-                            <QueryResultGrid result={displayedResult!} />
-                        </>
-                    ) : !(activeResultTab === 'current' && queryResultLoadingVisible) ? (
-                        <div className={`result-feedback-card is-${queryFeedback.state}`.trim()}>
-                            <div className="result-feedback-icon" aria-hidden="true">
-                                {queryFeedback.state === 'timeout' ? <Clock3 size={22} /> : null}
-                                {queryFeedback.state === 'error' ? <AlertTriangle size={22} /> : null}
-                                {queryFeedback.state === 'message' ? <Info size={22} /> : null}
-                                {queryFeedback.state === 'success' || queryFeedback.state === 'empty' ? <CheckCircle2 size={22} /> : null}
-                                {queryFeedback.state === 'idle' ? <Code2 size={22} /> : null}
+                <>
+                    <div className="results-container" ref={resultsContainerRef}>
+                        {activeResultTab === 'current' && queryResultLoadingVisible && !displayedResultHasRows ? (
+                            <div className="result-loading-placeholder" aria-live="polite" aria-busy="true">
+                                <div className="result-loading-placeholder-line short" />
+                                <div className="result-loading-placeholder-line medium" />
+                                <div className="result-loading-placeholder-line long" />
                             </div>
-                            <div className="result-feedback-copy">
-                                <span className="result-feedback-kicker">{queryFeedback.label}</span>
-                                <h3>{queryFeedback.title}</h3>
-                                {queryFeedback.description && ((queryFeedback.state !== 'error' && queryFeedback.state !== 'timeout') || queryFeedback.description !== displayedQueryError) ? (
-                                    <p>{queryFeedback.description}</p>
+                        ) : null}
+                        {displayedResultHasRows ? (
+                            <QueryResultGrid
+                                result={displayedResult!}
+                                filterKeyword={resultFilterKeyword}
+                                onClearFilter={() => setResultFilterKeyword('')}
+                                onFilteredCountChange={setFilteredRowCount}
+                                onCopyFeedback={onCopyFeedback}
+                            />
+                        ) : !(activeResultTab === 'current' && queryResultLoadingVisible) ? (
+                            <div className={`result-feedback-card is-${queryFeedback.state}`.trim()}>
+                                <div className="result-feedback-icon" aria-hidden="true">
+                                    {queryFeedback.state === 'timeout' ? <Clock3 size={22} /> : null}
+                                    {queryFeedback.state === 'error' ? <AlertTriangle size={22} /> : null}
+                                    {queryFeedback.state === 'message' ? <Info size={22} /> : null}
+                                    {queryFeedback.state === 'success' || queryFeedback.state === 'empty' ? <CheckCircle2 size={22} /> : null}
+                                    {queryFeedback.state === 'idle' ? <Code2 size={22} /> : null}
+                                </div>
+                                <div className="result-feedback-copy">
+                                    <span className="result-feedback-kicker">{queryFeedback.label}</span>
+                                    <h3>{queryFeedback.title}</h3>
+                                    {queryFeedback.description && ((queryFeedback.state !== 'error' && queryFeedback.state !== 'timeout') || queryFeedback.description !== displayedQueryError) ? (
+                                        <p>{queryFeedback.description}</p>
+                                    ) : null}
+                                    {activeSavedResult ? (
+                                        <div className="result-feedback-meta">
+                                            <span>{activeSavedResult.dataSourceName || '未知数据源'}</span>
+                                            {activeSavedResult.databaseName ? <span>{activeSavedResult.databaseName}</span> : null}
+                                            <span>{formatTaskTimestamp(activeSavedResult.executedAt)}</span>
+                                        </div>
+                                    ) : null}
+                                    {queryFeedback.state === 'message' && displayedResult?.message ? (
+                                        <pre className="result-feedback-detail">{displayedResult.message}</pre>
+                                    ) : null}
+                                    {(queryFeedback.state === 'error' || queryFeedback.state === 'timeout') && displayedQueryError ? (
+                                        <pre className="result-feedback-detail">{displayedQueryError}</pre>
+                                    ) : null}
+                                </div>
+                            </div>
+                        ) : null}
+                    </div>
+                    {displayedResultHasRows ? (
+                        <div className="result-pagination-bar" role="navigation" aria-label="查询结果分页">
+                            <div className="result-pagination-info">
+                                <span>
+                                    第 {startRow.toLocaleString('zh-CN')}–{endRow.toLocaleString('zh-CN')} 条 / 共 {totalRows.toLocaleString('zh-CN')}
+                                    {displayedResult?.truncated ? '+' : ''} 条
+                                </span>
+                                {displayedResult?.truncated ? (
+                                    <Tooltip>
+                                        <TooltipTrigger asChild>
+                                            <span className="result-pagination-cap-tag">
+                                                仅缓存前 {displayedResult.rowLimit.toLocaleString('zh-CN')} 条
+                                            </span>
+                                        </TooltipTrigger>
+                                        <TooltipContent className="tooltip-content" side="top">
+                                            交互查询最多缓存前 {displayedResult.rowLimit.toLocaleString('zh-CN')} 条，完整数据请使用右上角「导出」或添加 LIMIT。
+                                        </TooltipContent>
+                                    </Tooltip>
                                 ) : null}
-                                {activeSavedResult ? (
-                                    <div className="result-feedback-meta">
-                                        <span>{activeSavedResult.dataSourceName || '未知数据源'}</span>
-                                        {activeSavedResult.databaseName ? <span>{activeSavedResult.databaseName}</span> : null}
-                                        <span>{formatTaskTimestamp(activeSavedResult.executedAt)}</span>
+                                {resultFilterKeyword.trim() ? (
+                                    <span className="result-pagination-filter-tag">
+                                        当前页匹配 {filteredRowCount} / {displayedResult!.rows.length} 条
+                                    </span>
+                                ) : null}
+                            </div>
+                            <div className="result-pagination-controls">
+                                <div className="result-pagination-filter">
+                                    <Search size={12} className="result-pagination-filter-icon" aria-hidden="true" />
+                                    <input
+                                        type="text"
+                                        aria-label="筛选当前页"
+                                        className="result-pagination-filter-input"
+                                        placeholder="筛选当前页..."
+                                        value={resultFilterKeyword}
+                                        onChange={(event) => setResultFilterKeyword(event.target.value)}
+                                        onKeyDown={(event) => {
+                                            if (event.key === 'Escape' && resultFilterKeyword) {
+                                                event.stopPropagation();
+                                                setResultFilterKeyword('');
+                                            }
+                                        }}
+                                    />
+                                    {resultFilterKeyword ? (
+                                        <button
+                                            type="button"
+                                            className="result-pagination-filter-clear"
+                                            aria-label="清空当前页筛选"
+                                            onClick={() => setResultFilterKeyword('')}
+                                        >
+                                            <X size={11} />
+                                        </button>
+                                    ) : null}
+                                </div>
+                                <div className="result-pagination-size">
+                                    <SimpleSelect
+                                        ariaLabel="每页条数"
+                                        value={String(currentPageSize)}
+                                        options={RESULT_PAGE_SIZE_OPTIONS.map((size) => ({
+                                            label: `${size} 条/页`,
+                                            value: String(size),
+                                        }))}
+                                        disabled={loadingResultPage || (!hasPagedSession && !onPageSizeChange)}
+                                        menuPlacement="up"
+                                        className="result-pagination-select"
+                                        onChange={(value) => {
+                                            const parsed = Number(value);
+                                            if (Number.isFinite(parsed) && parsed !== currentPageSize) {
+                                                void onPageSizeChange?.(parsed);
+                                            }
+                                        }}
+                                    />
+                                </div>
+                                {hasPagedSession ? (
+                                    <div className="result-pagination-nav">
+                                        {loadingResultPage ? (
+                                            <Loader2 size={12} className="animate-spin result-pagination-spinner" aria-label="加载分页中" />
+                                        ) : null}
+                                        <button
+                                            type="button"
+                                            className="result-pagination-btn"
+                                            aria-label="第一页"
+                                            disabled={loadingResultPage || currentPage <= 1}
+                                            onClick={() => void onPageChange?.(1)}
+                                        >
+                                            <ChevronsLeft size={14} />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="result-pagination-btn"
+                                            aria-label="上一页"
+                                            disabled={loadingResultPage || !(displayedResult?.hasPreviousPage ?? currentPage > 1)}
+                                            onClick={() => void onPageChange?.(currentPage - 1)}
+                                        >
+                                            <ChevronLeft size={14} />
+                                        </button>
+                                        <span className="result-pagination-jump">
+                                            第
+                                            <input
+                                                type="text"
+                                                inputMode="numeric"
+                                                aria-label="当前页码"
+                                                className="result-pagination-input"
+                                                value={pageInput}
+                                                disabled={loadingResultPage}
+                                                onChange={(event) => setPageInput(event.target.value)}
+                                                onBlur={commitPageInput}
+                                                onKeyDown={(event) => {
+                                                    if (event.key === 'Enter') {
+                                                        event.preventDefault();
+                                                        commitPageInput();
+                                                    } else if (event.key === 'Escape') {
+                                                        setPageInput(String(currentPage));
+                                                    }
+                                                }}
+                                            />
+                                            / {totalPages.toLocaleString('zh-CN')} 页
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="result-pagination-btn"
+                                            aria-label="下一页"
+                                            disabled={loadingResultPage || !(displayedResult?.hasNextPage ?? currentPage < totalPages)}
+                                            onClick={() => void onPageChange?.(currentPage + 1)}
+                                        >
+                                            <ChevronRight size={14} />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="result-pagination-btn"
+                                            aria-label="最后一页"
+                                            disabled={loadingResultPage || currentPage >= totalPages}
+                                            onClick={() => void onPageChange?.(totalPages)}
+                                        >
+                                            <ChevronsRight size={14} />
+                                        </button>
                                     </div>
                                 ) : null}
-                                {queryFeedback.state === 'message' && displayedResult?.message ? (
-                                    <pre className="result-feedback-detail">{displayedResult.message}</pre>
-                                ) : null}
-                                {(queryFeedback.state === 'error' || queryFeedback.state === 'timeout') && displayedQueryError ? (
-                                    <pre className="result-feedback-detail">{displayedQueryError}</pre>
-                                ) : null}
                             </div>
                         </div>
                     ) : null}
-                </div>
+                </>
             )}
         </section>
     );

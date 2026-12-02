@@ -86,3 +86,51 @@ export function resolveDatabaseAfterLoad(
     }
     return pickSelectedDatabase(databases, options.rememberedDatabase, options.connectionDefault);
 }
+
+// ==================== SQL Draft Persistence ====================
+
+export const QUERY_DRAFT_SQL_MAX_CHARS = 200_000;
+
+export function getQueryDraftSqlStorageKey(
+    userId?: number | string | null,
+    groupId?: number | string | null,
+): string {
+    const userSegment = userId !== undefined && userId !== null && String(userId).trim() !== ''
+        ? String(userId)
+        : 'anon';
+    const groupSegment = groupId !== undefined && groupId !== null && String(groupId).trim() !== ''
+        ? String(groupId)
+        : 'default';
+    return `wb-query-draft-sql:u${userSegment}:g${groupSegment}`;
+}
+
+export function getStoredQueryDraftSql(
+    userId?: number | string | null,
+    groupId?: number | string | null,
+): string {
+    try {
+        return localStorage.getItem(getQueryDraftSqlStorageKey(userId, groupId)) ?? '';
+    } catch {
+        return '';
+    }
+}
+
+export function saveStoredQueryDraftSql(
+    sql: string,
+    userId?: number | string | null,
+    groupId?: number | string | null,
+): void {
+    try {
+        const key = getQueryDraftSqlStorageKey(userId, groupId);
+        if (!sql) {
+            localStorage.removeItem(key);
+            return;
+        }
+        if (sql.length > QUERY_DRAFT_SQL_MAX_CHARS) {
+            return;
+        }
+        localStorage.setItem(key, sql);
+    } catch {
+        /* ignore */
+    }
+}

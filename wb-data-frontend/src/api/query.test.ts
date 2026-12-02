@@ -13,7 +13,7 @@ vi.mock('../utils/request', () => ({
     },
 }));
 
-import { executeQuery, getMetadataColumns, getMetadataTables } from './query';
+import { cancelQueryExportTask, executeQuery, getMetadataColumns, getMetadataTables, getQueryResultPage } from './query';
 
 describe('query api', () => {
     beforeEach(() => {
@@ -50,5 +50,31 @@ describe('query api', () => {
                 },
             },
         );
+    });
+
+    it('sends pagination options in executeQuery and supports getQueryResultPage and cancelQueryExportTask', async () => {
+        postMock.mockResolvedValue({ resultId: 'r-1', page: 1, pageSize: 200 });
+        getMock.mockResolvedValue({ resultId: 'r-1', page: 3, pageSize: 200 });
+
+        await executeQuery(7, 'SELECT * FROM orders', 'analytics', { page: 1, pageSize: 200 });
+        expect(postMock).toHaveBeenCalledWith(
+            '/api/v1/query/execute/7',
+            { sql: 'SELECT * FROM orders', database: 'analytics', page: 1, pageSize: 200 },
+            {
+                timeout: 65_000,
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+            },
+        );
+
+        await getQueryResultPage('r/1#a', 3, 200);
+        expect(getMock).toHaveBeenCalledWith(
+            '/api/v1/query/results/r%2F1%23a?page=3&pageSize=200',
+            undefined,
+        );
+
+        await cancelQueryExportTask('task/1#a');
+        expect(postMock).toHaveBeenCalledWith('/api/v1/query/export/tasks/task%2F1%23a/cancel');
     });
 });

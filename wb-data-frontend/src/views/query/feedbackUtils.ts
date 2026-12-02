@@ -83,15 +83,18 @@ export function buildQueryFeedback({
     }
 
     if (result.columns.length > 0) {
-        const truncatedSuffix = result.truncated ? '（已截断）' : '';
+        const totalCount = result.totalRows ?? result.rows.length;
+        const formattedTotal = totalCount >= 1000 ? totalCount.toLocaleString('zh-CN') : String(totalCount);
+        const formattedLimit = result.rowLimit.toLocaleString('zh-CN');
+        const truncatedSuffix = result.truncated ? '+（已截断）' : '';
         const truncatedDescription = result.truncated
-            ? `当前仅展示前 ${result.rowLimit} 行结果。若需缩小范围，请在 SQL 中显式添加 LIMIT。`
+            ? `当前仅缓存前 ${formattedLimit} 行结果，可通过分页浏览；完整结果请导出或添加 LIMIT。`
             : null;
         return {
             state: 'success',
             toneClass: 'is-ready',
             label: '结果集',
-            summary: `${result.rows.length} 条记录${truncatedSuffix}${executionTimeSuffix}`,
+            summary: `${formattedTotal} 条记录${truncatedSuffix}${executionTimeSuffix}`,
             title: '查询执行成功',
             description: truncatedDescription
                 ?? (result.message && result.message !== 'Success' ? result.message : '结果集已返回，可继续查看、筛选或导出。'),

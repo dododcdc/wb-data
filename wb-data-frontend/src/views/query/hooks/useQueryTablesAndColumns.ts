@@ -26,6 +26,7 @@ export function useQueryTablesAndColumns({
     const [tableKeywordCommitted, setTableKeywordCommitted] = useState('');
     const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
     const [columnCache, setColumnCache] = useState<Map<string, ColumnMetadata[]>>(new Map());
+    const [columnErrors, setColumnErrors] = useState<Map<string, string>>(new Map());
     const [loadingColumns, setLoadingColumns] = useState<Set<string>>(new Set());
     const [tableScrollElement, setTableScrollElement] = useState<HTMLDivElement | null>(null);
 
@@ -48,6 +49,7 @@ export function useQueryTablesAndColumns({
         setTableKeyword('');
         setTableKeywordCommitted('');
         setColumnCache(new Map());
+        setColumnErrors(new Map());
         setExpandedTables(new Set());
         setLoadingColumns(new Set());
     }, [selectedDsId, selectedDb]);
@@ -122,6 +124,14 @@ export function useQueryTablesAndColumns({
         if (existingPromise) return existingPromise;
 
         setLoadingColumns((prev) => new Set(prev).add(tableName));
+        if (activeDsIdRef.current === String(dsId) && activeDbRef.current === dbName) {
+            setColumnErrors((prev) => {
+                if (!prev.has(tableName)) return prev;
+                const next = new Map(prev);
+                next.delete(tableName);
+                return next;
+            });
+        }
 
         const requestPromise = (async () => {
             try {
@@ -136,6 +146,12 @@ export function useQueryTablesAndColumns({
                 return cols;
             } catch (error) {
                 console.error('Failed to load columns for', tableName, error);
+                if (activeDsIdRef.current === String(dsId) && activeDbRef.current === dbName) {
+                    const msg = (error as { response?: { data?: { message?: string } }; message?: string })?.response?.data?.message
+                        || (error instanceof Error ? error.message : '')
+                        || '字段加载失败';
+                    setColumnErrors((prev) => new Map(prev).set(tableName, msg));
+                }
                 return null;
             } finally {
                 columnLoadPromisesRef.current.delete(requestKey);
@@ -167,6 +183,29 @@ export function useQueryTablesAndColumns({
         }
     }, [loadColumns, selectedDb, selectedDsId]);
 
+    const retryLoadColumns = useCallback((tableName: string) => {
+        if (!selectedDsId || !selectedDb) return;
+        const dsId = Number(selectedDsId);
+        if (!Number.isFinite(dsId) || dsId <= 0) return;
+        setColumnErrors((prev) => {
+            if (!prev.has(tableName)) return prev;
+            const next = new Map(prev);
+            next.delete(tableName);
+            return next;
+        });
+        queryClient.removeQueries({
+            queryKey: ['query', 'columns', groupId, dsId, selectedDb, tableName],
+            exact: true,
+        });
+        void loadColumns(dsId, selectedDb, tableName);
+    }, [groupId, loadColumns, queryClient, selectedDb, selectedDsId]);
+
+    const tablesError = tablesEnabled && tablesQuery.isError;
+    const refetchTables = useCallback(() => {
+        if (!tablesEnabled) return;
+        void tablesQuery.refetch();
+    }, [tablesEnabled, tablesQuery]);
+
     return {
         tables,
         tableKeyword,
@@ -175,6 +214,8 @@ export function useQueryTablesAndColumns({
         loadingTables,
         loadingMoreTables,
         tableHasMore,
+        tablesError,
+        refetchTables,
         expandedTables,
         setTableKeyword,
         setTableKeywordCommitted,
@@ -183,7 +224,9 @@ export function useQueryTablesAndColumns({
         toggleTableExpand,
         tableScrollElement,
         columnCache,
+        columnErrors,
         loadingColumns,
         loadColumns,
+        retryLoadColumns,
     };
 }

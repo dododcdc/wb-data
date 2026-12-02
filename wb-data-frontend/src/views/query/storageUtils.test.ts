@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+    QUERY_DRAFT_SQL_MAX_CHARS,
+    getQueryDraftSqlStorageKey,
+    getStoredQueryDraftSql,
     mergeDatabaseOptions,
     pickSelectedDatabase,
     resolveDatabaseAfterLoad,
+    saveStoredQueryDraftSql,
     shouldPreferDefaultDataSourceOnMount,
 } from './storageUtils';
 
@@ -111,5 +115,28 @@ describe('resolveDatabaseAfterLoad', () => {
 describe('shouldPreferDefaultDataSourceOnMount', () => {
     it('returns false safely when legacy performance.navigation is absent', () => {
         expect(shouldPreferDefaultDataSourceOnMount()).toBe(false);
+    });
+});
+
+describe('query draft sql storage', () => {
+    it('saves, loads, isolates by user and group, clears on empty, and skips oversized drafts', () => {
+        localStorage.clear();
+
+        expect(getQueryDraftSqlStorageKey(1, 10)).toBe('wb-query-draft-sql:u1:g10');
+        expect(getQueryDraftSqlStorageKey(undefined, undefined)).toBe('wb-query-draft-sql:uanon:gdefault');
+
+        saveStoredQueryDraftSql('SELECT 1;', 1, 10);
+        saveStoredQueryDraftSql('SELECT 2;', 1, 20);
+        saveStoredQueryDraftSql('SELECT 3;', 2, 10);
+
+        expect(getStoredQueryDraftSql(1, 10)).toBe('SELECT 1;');
+        expect(getStoredQueryDraftSql(1, 20)).toBe('SELECT 2;');
+        expect(getStoredQueryDraftSql(2, 10)).toBe('SELECT 3;');
+
+        saveStoredQueryDraftSql('', 1, 10);
+        expect(getStoredQueryDraftSql(1, 10)).toBe('');
+
+        saveStoredQueryDraftSql('x'.repeat(QUERY_DRAFT_SQL_MAX_CHARS + 1), 1, 10);
+        expect(getStoredQueryDraftSql(1, 10)).toBe('');
     });
 });

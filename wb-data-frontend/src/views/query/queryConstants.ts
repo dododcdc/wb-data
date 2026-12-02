@@ -8,6 +8,9 @@ import { DATASOURCE_SELECTOR_PAGE_SIZE } from '@/constants/datasource';
 
 export const DS_PAGE_SIZE = DATASOURCE_SELECTOR_PAGE_SIZE;
 export const TABLE_PAGE_SIZE = 200;
+export const RESULT_PAGE_SIZE_OPTIONS = [50, 100, 200, 500] as const;
+export const DEFAULT_RESULT_PAGE_SIZE = 100;
+export const RESULT_PAGE_SIZE_STORAGE_KEY = 'wb_query_result_page_size';
 
 // ==================== 执行配置 ====================
 

@@ -473,4 +473,78 @@ describe('useMetadata', () => {
         // Group 10 scoped default must remain untouched after switching to Group 20
         expect(localStorage.getItem('query-default-datasource-id:g10')).toBe('101');
     });
+
+    it('surfaces database, table, and column errors separately from empty states and supports retrying', async () => {
+        const ds1 = makeDataSource({ id: 1, name: 'err_ds', databaseName: 'analytics' });
+        vi.mocked(getDataSourcePage).mockResolvedValue({
+            records: [ds1],
+            total: 1,
+            size: 50,
+            current: 1,
+            pages: 1,
+        });
+        vi.mocked(getMetadataDatabases)
+            .mockRejectedValueOnce(new Error('conn refused'))
+            .mockResolvedValueOnce(['analytics']);
+
+        const { wrapper } = createWrapper();
+        const { result } = renderHook(() => useMetadata(10), { wrapper });
+
+        await waitFor(() => {
+            expect(result.current.databasesError).toBe(true);
+        });
+
+        vi.mocked(getMetadataTables)
+            .mockRejectedValueOnce(new Error('tables timeout'))
+            .mockResolvedValueOnce({
+                data: [{ name: 'orders', type: 'TABLE', remarks: '' }],
+                total: 1,
+                page: 1,
+                size: 200,
+            });
+
+        act(() => {
+            result.current.refetchDatabases();
+        });
+
+        await waitFor(() => {
+            expect(result.current.databasesError).toBe(false);
+            expect(result.current.databases).toEqual(['analytics']);
+            expect(result.current.selectedDb).toBe('analytics');
+            expect(result.current.tablesError).toBe(true);
+        });
+
+        act(() => {
+            result.current.refetchTables();
+        });
+
+        await waitFor(() => {
+            expect(result.current.tablesError).toBe(false);
+            expect(result.current.tables.map((t) => t.name)).toEqual(['orders']);
+        });
+
+        // Column failure + retry
+        vi.mocked(getMetadataColumns)
+            .mockRejectedValueOnce(new Error('column denied'))
+            .mockResolvedValueOnce([
+                { name: 'id', type: 'BIGINT', size: 20, nullable: false, remarks: '', primaryKey: true },
+            ]);
+
+        act(() => {
+            result.current.toggleTableExpand('orders');
+        });
+
+        await waitFor(() => {
+            expect(result.current.columnErrors.get('orders')).toBe('column denied');
+        });
+
+        act(() => {
+            result.current.retryLoadColumns('orders');
+        });
+
+        await waitFor(() => {
+            expect(result.current.columnErrors.has('orders')).toBe(false);
+            expect(result.current.columnCache.get('orders')?.map((c) => c.name)).toEqual(['id']);
+        });
+    });
 });

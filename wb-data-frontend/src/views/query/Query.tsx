@@ -17,6 +17,7 @@ import { QueryEditor } from './components/QueryEditor';
 import { MonacoEditorInstance } from './types';
 import { QueryResultsPanel } from './components/QueryResultsPanel';
 import {
+    RESULT_PANEL_COLLAPSED_HEIGHT_PX,
     useLayoutPersistence,
 } from './hooks/useLayoutPersistence';
 import { useSqlCompletion } from './hooks/useSqlCompletion';
@@ -39,6 +40,7 @@ export default function Query() {
     const { showFeedback } = useOperationFeedback();
 
     const currentGroup = useAuthStore((s) => s.currentGroup);
+    const userId = useAuthStore((s) => s.userInfo?.id);
     const permissions = useAuthStore((s) => s.permissions);
     const systemAdmin = useAuthStore((s) => s.systemAdmin);
     const canExport = systemAdmin || permissions.includes('query.export');
@@ -53,12 +55,13 @@ export default function Query() {
         setDsKeyword, setSelectedDb,
         applySelectedDataSource, loadMoreDataSources, toggleDefaultDataSource, getActiveDataSource,
         databases, selectedDb, dbKeyword, loadingDatabases,
+        databasesError, refetchDatabases,
         databaseOptions, selectedDbOption, setDbKeyword,
         tables, tableKeyword, tableTotal,
-        loadingTables, loadingMoreTables, expandedTables,
+        loadingTables, loadingMoreTables, tablesError, refetchTables, expandedTables,
         setTableKeyword, setTableKeywordCommitted,
         handleTableScroll, handleTableScrollRef, toggleTableExpand, tableScrollElement,
-        columnCache, loadingColumns, loadColumns,
+        columnCache, columnErrors, loadingColumns, loadColumns, retryLoadColumns,
         dialectMetadata,
         invalidateSchemaMetadata,
     } = metadata;
@@ -128,7 +131,7 @@ export default function Query() {
     const {
         sql, result, queryError, loadingQuery,
         setSql, setResult, setQueryError, setLoadingQuery,
-    } = useQueryEditor();
+    } = useQueryEditor({ userId, groupId });
 
     const editorRef = useRef<MonacoEditorInstance | null>(null);
     const monacoRef = useRef<typeof Monaco | null>(null);
@@ -152,14 +155,17 @@ export default function Query() {
         showExportTasksMenu, setShowExportTasksMenu,
         exportMenuRef, exportTasksMenuRef,
         exportState, exportTasks, loadingExportTasks,
-        activeExportTaskCount, shouldShowExportTasksButton,
+        activeExportTaskCount, shouldShowExportTasksButton, cancellingExportTaskIds,
+        resultPageSize, loadingResultPage,
         savedResults, activeResultTab, setActiveResultTab, currentResultTabNumber,
         activeSavedResult, hasCurrentResultTab,
         displayedResult, displayedQueryError, currentResultCanPin,
         pendingDangerousExecution, confirmDangerousExecution, cancelDangerousExecution,
-        handleRunQuery, handleFormat, handlePinCurrentResult,
+        handleRunQuery, handleFormat,
+        handleResultPageChange, handleResultPageSizeChange,
+        handlePinCurrentResult,
         handleCloseSavedResult, handleToggleSavedResultPin, handleFillSavedSql,
-        createAsyncExportTask, downloadExportTask, loadExportTasks,
+        createAsyncExportTask, downloadExportTask, cancelExportTask, loadExportTasks,
     } = execution;
 
     const completionProviderRef = useRef<{ dispose: () => void } | null>(null);
@@ -279,10 +285,14 @@ export default function Query() {
                         loadingTables={loadingTables}
                         tables={tables}
                         loadingMoreTables={loadingMoreTables}
+                        tablesError={tablesError}
+                        refetchTables={refetchTables}
                         expandedTables={expandedTables}
                         columnCache={columnCache}
+                        columnErrors={columnErrors}
                         loadingColumns={loadingColumns}
                         toggleTableExpand={toggleTableExpand}
+                        retryLoadColumns={retryLoadColumns}
                         handleTableScrollRef={handleTableScrollRef}
                         tableScrollElement={tableScrollElement}
                         handleTableScroll={handleTableScroll}
@@ -316,6 +326,8 @@ export default function Query() {
                         setSelectedDb={setSelectedDb}
                         setDbKeyword={setDbKeyword}
                         loadingDatabases={loadingDatabases}
+                        databasesError={databasesError}
+                        refetchDatabases={refetchDatabases}
                         dbKeyword={dbKeyword}
                         handleFormat={handleFormat}
                         handleRunQuery={handleRunQuery}
@@ -339,8 +351,8 @@ export default function Query() {
                                 order={2}
                                 defaultSize={40}
                                 collapsible
-                                collapsedSize={0}
-                                minSize={0}
+                                collapsedSize={`${RESULT_PANEL_COLLAPSED_HEIGHT_PX}px`}
+                                minSize="160px"
                                 panelRef={resultPanelRef}
                                 onResize={handleResultResize}
                                 className={`query-result-wrapper ${resultCollapsed ? 'is-collapsed' : ''}`}
@@ -366,6 +378,12 @@ export default function Query() {
                                     loadingExportTasks={loadingExportTasks}
                                     activeExportTaskCount={activeExportTaskCount}
                                     shouldShowExportTasksButton={shouldShowExportTasksButton}
+                                    cancellingExportTaskIds={cancellingExportTaskIds}
+                                    loadingResultPage={loadingResultPage}
+                                    resultPageSize={resultPageSize}
+                                    onPageChange={handleResultPageChange}
+                                    onPageSizeChange={handleResultPageSizeChange}
+                                    onCopyFeedback={(detail) => showFeedback({ tone: 'success', title: '已复制', detail }, 1800)}
                                     showExportMenu={showExportMenu}
                                     setShowExportMenu={setShowExportMenu}
                                     showExportTasksMenu={showExportTasksMenu}
@@ -378,6 +396,7 @@ export default function Query() {
                                     handleFillSavedSql={handleFillSavedSql}
                                     createAsyncExportTask={createAsyncExportTask}
                                     downloadExportTask={downloadExportTask}
+                                    cancelExportTask={cancelExportTask}
                                     loadExportTasks={loadExportTasks}
                                 />
                             </ResizablePanel>

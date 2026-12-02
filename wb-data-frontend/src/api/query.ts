@@ -30,12 +30,19 @@ export interface PageResult<T> {
 }
 
 export interface QueryResult {
+    resultId?: string | null;
     columns: ColumnMetadata[];
     rows: Record<string, unknown>[];
     executionTimeMs: number;
     message: string;
     truncated: boolean;
     rowLimit: number;
+    page?: number;
+    pageSize?: number;
+    totalRows?: number;
+    totalPages?: number;
+    hasNextPage?: boolean;
+    hasPreviousPage?: boolean;
 }
 
 export type QueryExportTaskStatus = 'PENDING' | 'RUNNING' | 'SUCCESS' | 'FAILED';
@@ -92,17 +99,50 @@ export const getMetadataTableDdl = (dataSourceId: number, databaseName: string, 
     );
 };
 
-export const executeQuery = (dataSourceId: number, sql: string, database?: string, signal?: AbortSignal) => {
+export interface ExecuteQueryOptions {
+    page?: number;
+    pageSize?: number;
+    signal?: AbortSignal;
+}
+
+export const executeQuery = (
+    dataSourceId: number,
+    sql: string,
+    database?: string,
+    signalOrOptions?: AbortSignal | ExecuteQueryOptions,
+) => {
+    const isSignal = Boolean(signalOrOptions && 'aborted' in signalOrOptions);
+    const options: ExecuteQueryOptions = isSignal
+        ? { signal: signalOrOptions as AbortSignal }
+        : ((signalOrOptions as ExecuteQueryOptions | undefined) ?? {});
     return request.post<unknown, QueryResult>(`/api/v1/query/execute/${dataSourceId}`, {
         sql,
-        database
+        database,
+        ...(options.page !== undefined ? { page: options.page } : {}),
+        ...(options.pageSize !== undefined ? { pageSize: options.pageSize } : {}),
     }, {
         timeout: 65_000,
-        ...(signal ? { signal } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
         headers: {
             'Content-Type': 'application/json',
         },
     });
+};
+
+export const getQueryResultPage = (
+    resultId: string,
+    page: number,
+    pageSize: number,
+    signal?: AbortSignal,
+) => {
+    const params = new URLSearchParams({
+        page: String(page),
+        pageSize: String(pageSize),
+    });
+    return request.get<unknown, QueryResult>(
+        `/api/v1/query/results/${encodeURIComponent(resultId)}?${params.toString()}`,
+        signal ? { signal } : undefined,
+    );
 };
 
 export const getDialectMetadata = (dataSourceId: number) => {
@@ -123,6 +163,12 @@ export const createQueryExportTask = (dataSourceId: number, sql: string, databas
 
 export const listQueryExportTasks = () => {
     return request.get<unknown, QueryExportTask[]>(`/api/v1/query/export/tasks`);
+};
+
+export const cancelQueryExportTask = (taskId: string) => {
+    return request.post<unknown, QueryExportTask>(
+        `/api/v1/query/export/tasks/${encodeURIComponent(taskId)}/cancel`,
+    );
 };
 
 export const getQueryExportTaskDownloadUrl = (taskId: string) => {

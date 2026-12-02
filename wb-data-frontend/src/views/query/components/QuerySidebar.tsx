@@ -1,5 +1,5 @@
 import { useRef, useCallback } from 'react';
-import { Search, Loader2, Database, Table, ChevronDown, ChevronRight } from 'lucide-react';
+import { Search, Loader2, Database, Table, ChevronDown, ChevronRight, AlertTriangle, RefreshCw } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { TableSummary, ColumnMetadata } from '../../../api/query';
 
@@ -18,12 +18,16 @@ export interface QuerySidebarProps {
     loadingTables: boolean;
     tables: TableSummary[];
     loadingMoreTables: boolean;
+    tablesError?: boolean;
+    refetchTables?: () => void;
     
     // Table interaction
     expandedTables: Set<string>;
     columnCache: Map<string, ColumnMetadata[]>;
+    columnErrors?: Map<string, string>;
     loadingColumns: Set<string>;
     toggleTableExpand: (tableName: string) => void;
+    retryLoadColumns?: (tableName: string) => void;
     
     // Scroll handling for infinite loading
     handleTableScrollRef: (node: HTMLDivElement | null) => void;
@@ -42,10 +46,14 @@ export function QuerySidebar({
     loadingTables,
     tables,
     loadingMoreTables,
+    tablesError = false,
+    refetchTables,
     expandedTables,
     columnCache,
+    columnErrors,
     loadingColumns,
     toggleTableExpand,
+    retryLoadColumns,
     handleTableScrollRef,
     tableScrollElement,
     handleTableScroll,
@@ -59,12 +67,13 @@ export function QuerySidebar({
             const table = tables[index];
             if (!table) return 32;
             if (expandedTables.has(table.name)) {
-                const cols = columnCache.get(table.name);
                 if (loadingColumns.has(table.name)) return 32 + 24;
+                if (columnErrors?.has(table.name)) return 32 + 30;
+                const cols = columnCache.get(table.name);
                 if (cols) return 32 + Math.min(cols.length, 50) * 24 + (cols.length > 50 ? 24 : 0);
             }
             return 32;
-        }, [tables, expandedTables, columnCache, loadingColumns]),
+        }, [tables, expandedTables, columnCache, columnErrors, loadingColumns]),
         overscan: 5,
     });
 
@@ -110,6 +119,21 @@ export function QuerySidebar({
                     <div className="metadata-empty" role="status">
                         <Loader2 size={24} className="animate-spin" aria-hidden="true" />
                         <span className="sr-only">正在加载表列表</span>
+                    </div>
+                ) : tablesError && tables.length === 0 ? (
+                    <div className="metadata-empty metadata-error-state" role="alert">
+                        <AlertTriangle size={28} className="metadata-error-icon" />
+                        <span>表列表加载失败</span>
+                        {refetchTables ? (
+                            <button
+                                type="button"
+                                className="metadata-retry-button"
+                                onClick={refetchTables}
+                            >
+                                <RefreshCw size={12} />
+                                <span>重试</span>
+                            </button>
+                        ) : null}
                     </div>
                 ) : tables.length === 0 ? (
                     <div className="metadata-empty">
@@ -165,6 +189,20 @@ export function QuerySidebar({
                                                     <li className="metadata-column-loading">
                                                         <Loader2 size={12} className="animate-spin" />
                                                         <span>加载字段...</span>
+                                                    </li>
+                                                ) : columnErrors?.has(table.name) ? (
+                                                    <li className="metadata-column-error">
+                                                        <span>字段加载失败</span>
+                                                        {retryLoadColumns ? (
+                                                            <button
+                                                                type="button"
+                                                                className="metadata-retry-button is-inline"
+                                                                onClick={() => retryLoadColumns(table.name)}
+                                                            >
+                                                                <RefreshCw size={11} />
+                                                                <span>重试</span>
+                                                            </button>
+                                                        ) : null}
                                                     </li>
                                                 ) : cols ? (
                                                     <>

@@ -163,6 +163,11 @@ export function useQueryDatabasesAndDialect({
     );
 
     const loadingDatabases = hasSelectedDs && databasesQuery.isFetching;
+    const databasesError = hasSelectedDs && databasesQuery.isError;
+    const refetchDatabases = useCallback(() => {
+        if (!hasSelectedDs) return;
+        void databasesQuery.refetch();
+    }, [databasesQuery, hasSelectedDs]);
 
     const filteredDatabases = useMemo(() => {
         if (!dbKeyword) return databases;
@@ -190,6 +195,8 @@ export function useQueryDatabasesAndDialect({
         selectedDb,
         dbKeyword,
         loadingDatabases,
+        databasesError,
+        refetchDatabases,
         filteredDatabases,
         databaseOptions,
         selectedDbOption,

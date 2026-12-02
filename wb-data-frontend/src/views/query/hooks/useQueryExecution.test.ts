@@ -6,22 +6,28 @@ import { useQueryExecution } from './useQueryExecution';
 
 const {
     executeQueryMock,
+    getQueryResultPageMock,
     createQueryExportTaskMock,
     listQueryExportTasksMock,
+    cancelQueryExportTaskMock,
     getQueryExportTaskDownloadUrlMock,
     requestMock,
 } = vi.hoisted(() => ({
     executeQueryMock: vi.fn(),
+    getQueryResultPageMock: vi.fn(),
     createQueryExportTaskMock: vi.fn(),
     listQueryExportTasksMock: vi.fn(),
+    cancelQueryExportTaskMock: vi.fn(),
     getQueryExportTaskDownloadUrlMock: vi.fn((taskId: string) => `/download/${taskId}`),
     requestMock: { get: vi.fn() },
 }));
 
 vi.mock('../../../api/query', () => ({
     executeQuery: executeQueryMock,
+    getQueryResultPage: getQueryResultPageMock,
     createQueryExportTask: createQueryExportTaskMock,
     listQueryExportTasks: listQueryExportTasksMock,
+    cancelQueryExportTask: cancelQueryExportTaskMock,
     getQueryExportTaskDownloadUrl: getQueryExportTaskDownloadUrlMock,
 }));
 
@@ -169,7 +175,16 @@ describe('useQueryExecution download feedback', () => {
             await result.current.confirmDangerousExecution();
         });
 
-        expect(executeQueryMock).toHaveBeenCalledWith(1, 'DROP TABLE orders', 'crm_demo', expect.any(AbortSignal));
+        expect(executeQueryMock).toHaveBeenCalledWith(
+            1,
+            'DROP TABLE orders',
+            'crm_demo',
+            expect.objectContaining({
+                page: 1,
+                pageSize: 100,
+                signal: expect.any(AbortSignal),
+            }),
+        );
         expect(onSchemaChanged).toHaveBeenCalledWith('1');
         expect(result.current.pendingDangerousExecution).toBeNull();
     });
@@ -255,5 +270,184 @@ describe('useQueryExecution download feedback', () => {
 
         window.URL.createObjectURL = originalCreateObjectURL;
         window.URL.revokeObjectURL = originalRevokeObjectURL;
+    });
+
+    it('fetches pages for current and pinned tabs and warns without clearing rows on 404 expired cache', async () => {
+        listQueryExportTasksMock.mockResolvedValue([]);
+        const initialPage: QueryResult = {
+            resultId: 'session-1',
+            columns: [{ name: 'id', type: 'BIGINT', size: 20, nullable: false, remarks: '', primaryKey: true }],
+            rows: [{ id: 1 }],
+            executionTimeMs: 12,
+            message: 'Success',
+            truncated: false,
+            rowLimit: 5000,
+            page: 1,
+            pageSize: 100,
+            totalRows: 250,
+            totalPages: 3,
+            hasNextPage: true,
+            hasPreviousPage: false,
+        };
+        const page2: QueryResult = {
+            ...initialPage,
+            rows: [{ id: 101 }],
+            page: 2,
+            hasPreviousPage: true,
+        };
+        const pageSize50: QueryResult = {
+            ...initialPage,
+            page: 1,
+            pageSize: 50,
+            totalPages: 5,
+            rows: [{ id: 1 }],
+        };
+        getQueryResultPageMock
+            .mockResolvedValueOnce(page2)
+            .mockResolvedValueOnce(pageSize50)
+            .mockRejectedValueOnce({ response: { status: 404, data: { message: 'expired' } } });
+
+        const setResult = vi.fn();
+        const showFeedback = vi.fn();
+        const { result, rerender } = renderHook(
+            (props: { res: QueryResult | null }) => useQueryExecution(createHookParams({
+                result: props.res,
+                setResult,
+                showFeedback,
+            })),
+            { initialProps: { res: null as QueryResult | null } },
+        );
+
+        executeQueryMock.mockResolvedValueOnce(initialPage);
+        await act(async () => {
+            await result.current.handleRunQuery('SELECT id FROM orders');
+        });
+        rerender({ res: initialPage });
+
+        await act(async () => {
+            await result.current.handleResultPageChange(2);
+        });
+        expect(getQueryResultPageMock).toHaveBeenCalledWith('session-1', 2, 100, expect.any(AbortSignal));
+        expect(setResult).toHaveBeenLastCalledWith(page2);
+
+        // Pin current result, then change pageSize on the pinned tab
+        act(() => {
+            result.current.handlePinCurrentResult();
+        });
+        await act(async () => {
+            await result.current.handleResultPageSizeChange(50);
+        });
+        expect(getQueryResultPageMock).toHaveBeenLastCalledWith('session-1', 1, 50, expect.any(AbortSignal));
+        expect(result.current.activeSavedResult?.result.pageSize).toBe(50);
+
+        // 404 keeps existing saved result untouched and warns user
+        await act(async () => {
+            await result.current.handleResultPageChange(3);
+        });
+        expect(result.current.activeSavedResult?.result.pageSize).toBe(50);
+        expect(showFeedback).toHaveBeenCalledWith(expect.objectContaining({
+            tone: 'info',
+            title: '分页缓存已过期',
+        }));
+    });
+
+    it('replaces oldest unpinned tab when pin limit is reached, and cancels active export tasks', async () => {
+        listQueryExportTasksMock.mockResolvedValue([
+            {
+                taskId: 'exp-1',
+                format: 'csv',
+                status: 'RUNNING',
+                fileName: null,
+                exportedRows: null,
+                rowLimit: 100000,
+                truncated: false,
+                errorMessage: null,
+                createdAt: '2026-12-01T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
+            },
+        ]);
+        cancelQueryExportTaskMock.mockResolvedValue({
+            taskId: 'exp-1',
+            format: 'csv',
+            status: 'FAILED',
+            fileName: null,
+            exportedRows: null,
+            rowLimit: 100000,
+            truncated: false,
+            errorMessage: '导出任务已取消',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T00:00:01Z',
+        });
+
+        const makeRes = (n: number): QueryResult => ({
+            resultId: `r-${n}`,
+            columns: [{ name: 'c', type: 'INT', size: 11, nullable: false, remarks: '', primaryKey: false }],
+            rows: [{ c: n }],
+            executionTimeMs: 4,
+            message: 'Success',
+            truncated: false,
+            rowLimit: 5000,
+            page: 1,
+            pageSize: 100,
+            totalRows: 1,
+            totalPages: 1,
+            hasNextPage: false,
+            hasPreviousPage: false,
+        });
+
+        let currentRes: QueryResult | null = null;
+        const setResult = vi.fn((next: QueryResult | null) => {
+            currentRes = next;
+        });
+
+        const { result, rerender } = renderHook(() => useQueryExecution(createHookParams({
+            result: currentRes,
+            setResult,
+        })));
+
+        for (let i = 1; i <= 5; i++) {
+            executeQueryMock.mockResolvedValueOnce(makeRes(i));
+            await act(async () => {
+                await result.current.handleRunQuery(`SELECT ${i}`);
+            });
+            rerender();
+            act(() => {
+                result.current.handlePinCurrentResult();
+            });
+            rerender();
+        }
+        expect(result.current.savedResults).toHaveLength(5);
+
+        // Execute 6th query: all 5 are pinned, so cannot pin yet
+        executeQueryMock.mockResolvedValueOnce(makeRes(6));
+        await act(async () => {
+            await result.current.handleRunQuery('SELECT 6');
+        });
+        rerender();
+        expect(result.current.currentResultCanPin).toBe(false);
+
+        // Unpin the 2nd saved tab -> slot becomes replaceable
+        const secondTabId = result.current.savedResults[1].id;
+        act(() => {
+            result.current.handleToggleSavedResultPin(secondTabId);
+        });
+        rerender();
+        expect(result.current.currentResultCanPin).toBe(true);
+
+        act(() => {
+            result.current.handlePinCurrentResult();
+        });
+        rerender();
+        expect(result.current.savedResults).toHaveLength(5);
+        expect(result.current.savedResults.some((item) => item.id === secondTabId)).toBe(false);
+        expect(result.current.savedResults[4].sql).toBe('SELECT 6');
+
+        // Export task cancel updates status cleanly
+        await act(async () => {
+            await result.current.cancelExportTask('exp-1');
+        });
+        expect(cancelQueryExportTaskMock).toHaveBeenCalledWith('exp-1');
+        expect(result.current.exportTasks[0].status).toBe('FAILED');
+        expect(result.current.exportTasks[0].errorMessage).toBe('导出任务已取消');
     });
 });
