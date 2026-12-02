@@ -537,6 +537,80 @@ class QueryExportServiceImplTest {
         assertThat(QueryExportServiceImpl.isExpired(task(QueryExportServiceImpl.ExportTaskStatus.SUCCESS, now), now)).isFalse();
     }
 
+    @Test
+    void cancelTaskInterruptsRunningExportCleansTempFileAndReleasesPermit() throws Exception {
+        QueryExportServiceImpl boundedService = new QueryExportServiceImpl(
+                queryService, authorizedDataSourceService, 1, 2);
+        try {
+            CountDownLatch streamingStarted = new CountDownLatch(1);
+            CountDownLatch releaseStream = new CountDownLatch(1);
+            AtomicInteger rowsStreamed = new AtomicInteger();
+
+            when(queryService.streamQuery(anyLong(), anyString(), anyString(), anyInt(), any())).thenAnswer(invocation -> {
+                String sql = invocation.getArgument(1);
+                QueryRowHandler handler = invocation.getArgument(4);
+                handler.onColumns(List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true)));
+                if ("select slow".equals(sql)) {
+                    streamingStarted.countDown();
+                    releaseStream.await(5, TimeUnit.SECONDS);
+                    rowsStreamed.incrementAndGet();
+                    handler.onRow(List.of(1L));
+                } else {
+                    handler.onRow(List.of(2L));
+                }
+                return new QueryStreamSummary(1, false, 1L);
+            });
+
+            String runningId = boundedService.createExportTask(1L, "select slow", "db", "csv").taskId();
+            assertThat(streamingStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            String queuedId = boundedService.createExportTask(1L, "select queued", "db", "csv").taskId();
+            Thread.sleep(40);
+            assertThat(boundedService.getTask(queuedId).status()).isEqualTo("PENDING");
+
+            QueryExportTaskResponse cancelledQueued = boundedService.cancelTask(queuedId);
+            assertThat(cancelledQueued.status()).isEqualTo("FAILED");
+            assertThat(cancelledQueued.errorMessage()).isEqualTo("导出任务已取消");
+
+            QueryExportTaskResponse cancelledRunning = boundedService.cancelTask(runningId);
+            assertThat(cancelledRunning.status()).isEqualTo("FAILED");
+            assertThat(cancelledRunning.errorMessage()).isEqualTo("导出任务已取消");
+
+            releaseStream.countDown();
+            QueryExportTaskResponse terminalRunning = awaitTerminal(boundedService, runningId);
+            assertThat(terminalRunning.status()).isEqualTo("FAILED");
+            assertThat(terminalRunning.errorMessage()).isEqualTo("导出任务已取消");
+
+            // Permit & in-flight capacity should be cleanly freed for subsequent exports
+            String nextId = boundedService.createExportTask(1L, "select ok", "db", "csv").taskId();
+            assertThat(awaitTerminal(boundedService, nextId).status()).isEqualTo("SUCCESS");
+            assertThat(rowsStreamed.get()).isZero();
+        } finally {
+            boundedService.shutdown();
+        }
+    }
+
+    @Test
+    void outsiderCannotCancelOwnersExportTask() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch started = new CountDownLatch(1);
+        when(queryService.streamQuery(anyLong(), anyString(), anyString(), anyInt(), any())).thenAnswer(invocation -> {
+            started.countDown();
+            release.await(5, TimeUnit.SECONDS);
+            return new QueryStreamSummary(0, false, 1L);
+        });
+
+        String taskId = service.createExportTask(1L, "select 1", "db", "csv").taskId();
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        login(2L, "SYSTEM_ADMIN");
+        assertNotFound(() -> service.cancelTask(taskId));
+
+        login(1L, "USER");
+        release.countDown();
+        awaitTerminal(taskId);
+    }
+
     private QueryExportTaskResponse awaitTerminal(String taskId) {
         return awaitTerminal(service, taskId);
     }

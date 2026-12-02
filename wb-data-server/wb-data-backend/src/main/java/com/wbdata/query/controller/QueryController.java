@@ -5,14 +5,14 @@ import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.common.Result;
 import com.wbdata.plugin.api.ColumnMetadata;
 import com.wbdata.plugin.api.PageResult;
-import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.plugin.api.TableSummary;
 import com.wbdata.query.dto.QueryExportCreateRequest;
 import com.wbdata.query.dto.QueryExportTaskResponse;
+import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.enums.ExportFormat;
 import com.wbdata.query.service.MetadataService;
 import com.wbdata.query.service.QueryExportService;
-import com.wbdata.query.service.QueryService;
+import com.wbdata.query.service.QueryResultPageService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -38,7 +38,7 @@ import java.util.List;
 public class QueryController {
 
     private final MetadataService metadataService;
-    private final QueryService queryService;
+    private final QueryResultPageService queryResultPageService;
     private final QueryExportService queryExportService;
     private final AuthorizedDataSourceService authorizedDataSourceService;
 
@@ -84,14 +84,26 @@ public class QueryController {
     }
 
     /**
-     * 执行 SQL 查询
+     * 执行 SQL 查询并返回分页结果
      */
     @Operation(summary = "执行SQL查询")
     @PostMapping("/execute/{dataSourceId}")
-    public Result<QueryResult> execute(@PathVariable Long dataSourceId,
-                                       @Valid @RequestBody QueryRequest request) {
+    public Result<QueryPageResponse> execute(@PathVariable Long dataSourceId,
+                                             @Valid @RequestBody QueryRequest request) {
         authorizedDataSourceService.requireEnabledDataSource(dataSourceId, Permission.QUERY_USE);
-        return Result.success(queryService.executeQuery(dataSourceId, request.sql(), request.database()));
+        return Result.success(queryResultPageService.executePagedQuery(
+                dataSourceId, request.sql(), request.database(), request.page(), request.pageSize()));
+    }
+
+    /**
+     * 从服务端会话缓存分页获取查询结果
+     */
+    @Operation(summary = "分页获取查询结果")
+    @GetMapping("/results/{resultId}")
+    public Result<QueryPageResponse> getResultPage(@PathVariable String resultId,
+                                                   @RequestParam(defaultValue = "1") int page,
+                                                   @RequestParam(defaultValue = "100") int pageSize) {
+        return Result.success(queryResultPageService.getPage(resultId, page, pageSize));
     }
 
     @Operation(summary = "创建异步导出任务")
@@ -112,6 +124,12 @@ public class QueryController {
     @GetMapping("/export/tasks/{taskId}")
     public Result<QueryExportTaskResponse> getExportTask(@PathVariable String taskId) {
         return Result.success(queryExportService.getTask(taskId));
+    }
+
+    @Operation(summary = "取消导出任务")
+    @PostMapping("/export/tasks/{taskId}/cancel")
+    public Result<QueryExportTaskResponse> cancelExportTask(@PathVariable String taskId) {
+        return Result.success(queryExportService.cancelTask(taskId));
     }
 
     @Operation(summary = "下载导出文件")

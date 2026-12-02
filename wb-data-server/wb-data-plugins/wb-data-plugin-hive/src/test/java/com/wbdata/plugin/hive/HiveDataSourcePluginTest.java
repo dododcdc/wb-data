@@ -129,5 +129,17 @@ class HiveDataSourcePluginTest {
 
         assertThat(executedSql).containsExactly("SHOW CREATE TABLE `ods`.`orders`");
         assertThat(ddl).isEqualTo("CREATE TABLE `ods.orders`(\n  `id` bigint)");
+
+        String hyphenatedDdl = plugin.getTableDdl(new DataSourceConnectionInfo(
+                1L, "HIVE", "hive.internal", 10000, "default", "hive", "", Map.of()), "ods-prod", "order-items");
+
+        assertThat(executedSql).containsExactly(
+                "SHOW CREATE TABLE `ods`.`orders`",
+                "SHOW CREATE TABLE `ods-prod`.`order-items`");
+        assertThat(hyphenatedDdl).isEqualTo("CREATE TABLE `ods.orders`(\n  `id` bigint)");
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> plugin.getTableDdl(new DataSourceConnectionInfo(
+                1L, "HIVE", "hive.internal", 10000, "default", "hive", "", Map.of()), "ods", "orders; DROP TABLE x"))
+                .isInstanceOf(com.wbdata.plugin.api.DataSourceException.class);
     }
 }

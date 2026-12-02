@@ -15,6 +15,8 @@ public interface QueryExportService {
 
     QueryExportTaskResponse getTask(String taskId);
 
+    QueryExportTaskResponse cancelTask(String taskId);
+
     default ExportDownload getDownload(String taskId) {
         return new ExportDownload(getDownloadFileName(taskId), getDownloadResource(taskId));
     }

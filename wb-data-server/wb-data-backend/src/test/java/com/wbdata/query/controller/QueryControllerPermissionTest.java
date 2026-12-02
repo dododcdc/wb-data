@@ -2,12 +2,12 @@ package com.wbdata.query.controller;
 
 import com.wbdata.auth.enums.Permission;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
-import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.query.dto.QueryExportCreateRequest;
+import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.enums.ExportFormat;
 import com.wbdata.query.service.MetadataService;
 import com.wbdata.query.service.QueryExportService;
-import com.wbdata.query.service.QueryService;
+import com.wbdata.query.service.QueryResultPageService;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.core.io.ByteArrayResource;
@@ -22,19 +22,31 @@ import static org.mockito.Mockito.when;
 class QueryControllerPermissionTest {
 
     private final MetadataService metadataService = Mockito.mock(MetadataService.class);
-    private final QueryService queryService = Mockito.mock(QueryService.class);
+    private final QueryResultPageService queryResultPageService = Mockito.mock(QueryResultPageService.class);
     private final QueryExportService queryExportService = Mockito.mock(QueryExportService.class);
     private final AuthorizedDataSourceService authorizedDataSourceService = Mockito.mock(AuthorizedDataSourceService.class);
     private final QueryController controller = new QueryController(
-            metadataService, queryService, queryExportService, authorizedDataSourceService);
+            metadataService, queryResultPageService, queryExportService, authorizedDataSourceService);
 
     @Test
     void executeRequiresQueryUsePermission() {
-        QueryResult result = new QueryResult(List.of(), List.of(), 1L, "OK", false, 0);
-        when(queryService.executeQuery(1L, "select 1", "db")).thenReturn(result);
+        QueryPageResponse result = new QueryPageResponse(
+                "r1", List.of(), List.of(), 1L, "OK", false, 5000, 1, 100, 0, 0, false, false);
+        when(queryResultPageService.executePagedQuery(1L, "select 1", "db", null, 100)).thenReturn(result);
 
-        assertThat(controller.execute(1L, new QueryRequest("select 1", "db")).getData()).isSameAs(result);
+        assertThat(controller.execute(1L, new QueryRequest("select 1", "db", null, 100)).getData()).isSameAs(result);
         verify(authorizedDataSourceService).requireEnabledDataSource(1L, Permission.QUERY_USE);
+    }
+
+    @Test
+    void resultPageDelegatesToPageService() {
+        QueryPageResponse result = new QueryPageResponse(
+                "r1", List.of(), List.of(), 1L, "OK", false, 5000, 2, 100, 150, 2, false, true);
+        when(queryResultPageService.getPage("r1", 2, 100)).thenReturn(result);
+
+        assertThat(controller.getResultPage("r1", 2, 100).getData()).isSameAs(result);
+        verify(queryResultPageService).getPage("r1", 2, 100);
+        verifyNoInteractions(authorizedDataSourceService);
     }
 
     @Test
@@ -65,17 +77,19 @@ class QueryControllerPermissionTest {
     }
 
     @Test
-    void taskListingDetailsAndDownloadDelegateAuthorizationToService() {
+    void taskListingDetailsDownloadAndCancelDelegateAuthorizationToService() {
         ByteArrayResource resource = new ByteArrayResource(new byte[0]);
         when(queryExportService.getDownload("t1"))
                 .thenReturn(new QueryExportService.ExportDownload("export.csv", resource));
 
         controller.listExportTasks();
         controller.getExportTask("t1");
+        controller.cancelExportTask("t1");
         assertThat(controller.downloadExportTask("t1").getBody()).isSameAs(resource);
 
         verify(queryExportService).listTasks();
         verify(queryExportService).getTask("t1");
+        verify(queryExportService).cancelTask("t1");
         verify(queryExportService).getDownload("t1");
         verifyNoInteractions(authorizedDataSourceService);
     }

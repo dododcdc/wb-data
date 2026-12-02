@@ -1,0 +1,16 @@
+package com.wbdata.query.service;
+
+import com.wbdata.query.dto.QueryPageResponse;
+
+public interface QueryResultPageService {
+
+    /**
+     * 执行查询并返回指定分页，同时在需要时缓存结果会话以供后续翻页。
+     */
+    QueryPageResponse executePagedQuery(Long dataSourceId, String sql, String database, Integer page, Integer pageSize);
+
+    /**
+     * 根据服务端缓存的结果会话 ID 获取指定页数据。
+     */
+    QueryPageResponse getPage(String resultId, Integer page, Integer pageSize);
+}

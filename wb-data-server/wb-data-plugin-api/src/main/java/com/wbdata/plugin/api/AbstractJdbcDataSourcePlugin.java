@@ -799,13 +799,13 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     }
 
     /**
-     * 校验数据库标识符是否只包含安全字符（字母、数字、下划线）。
-     * 用于防止通过数据库名构造拼接 SQL 语句时引入注入风险。
+     * 校验数据库标识符是否只包含安全字符（字母、数字、下划线、连字符、美元符）。
+     * 用于防止通过数据库名或表名构造拼接 SQL 语句时引入注入风险。
      *
      * @throws DataSourceException 如果标识符包含非法字符
      */
     protected static void validateIdentifier(String identifier) {
-        if (identifier != null && !identifier.matches("[a-zA-Z0-9_]+")) {
+        if (identifier != null && !identifier.matches("[a-zA-Z0-9_$-]+")) {
             throw new DataSourceException("数据库标识符包含非法字符: " + identifier);
         }
     }

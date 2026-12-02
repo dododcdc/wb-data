@@ -1,0 +1,200 @@
+package com.wbdata.query.service.impl;
+
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.wbdata.auth.context.AuthContext;
+import com.wbdata.auth.enums.Permission;
+import com.wbdata.datasource.entity.DataSource;
+import com.wbdata.datasource.event.DataSourceInvalidatedEvent;
+import com.wbdata.datasource.service.AuthorizedDataSourceService;
+import com.wbdata.plugin.api.ColumnMetadata;
+import com.wbdata.plugin.api.QueryResult;
+import com.wbdata.query.dto.QueryPageResponse;
+import com.wbdata.query.service.QueryResultPageService;
+import com.wbdata.query.service.QueryService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+@Service
+public class QueryResultPageServiceImpl implements QueryResultPageService {
+
+    public static final int INTERACTIVE_FETCH_LIMIT = 5_000;
+    public static final int DEFAULT_PAGE_SIZE = 100;
+    public static final int MIN_PAGE_SIZE = 10;
+    public static final int MAX_PAGE_SIZE = 500;
+    private static final long CACHE_MAX_TOTAL_ROWS = 50_000L;
+    private static final long CACHE_IDLE_TTL_MINUTES = 10L;
+
+    private final QueryService queryService;
+    private final AuthorizedDataSourceService authorizedDataSourceService;
+    private final int interactiveFetchLimit;
+    private final Cache<String, CachedQuerySession> sessionCache;
+
+    @Autowired
+    public QueryResultPageServiceImpl(QueryService queryService,
+                                      AuthorizedDataSourceService authorizedDataSourceService) {
+        this.queryService = queryService;
+        this.authorizedDataSourceService = authorizedDataSourceService;
+        this.interactiveFetchLimit = INTERACTIVE_FETCH_LIMIT;
+        this.sessionCache = Caffeine.newBuilder()
+                .maximumWeight(CACHE_MAX_TOTAL_ROWS)
+                .<String, CachedQuerySession>weigher((_id, session) -> Math.max(1, session.rows().size()))
+                .expireAfterAccess(CACHE_IDLE_TTL_MINUTES, TimeUnit.MINUTES)
+                .build();
+    }
+
+    QueryResultPageServiceImpl(QueryService queryService,
+                               AuthorizedDataSourceService authorizedDataSourceService,
+                               long maxTotalRows,
+                               int interactiveFetchLimit) {
+        this.queryService = queryService;
+        this.authorizedDataSourceService = authorizedDataSourceService;
+        this.interactiveFetchLimit = interactiveFetchLimit;
+        this.sessionCache = Caffeine.newBuilder()
+                .executor(Runnable::run)
+                .maximumWeight(Math.max(1L, maxTotalRows))
+                .<String, CachedQuerySession>weigher((_id, session) -> Math.max(1, session.rows().size()))
+                .expireAfterAccess(CACHE_IDLE_TTL_MINUTES, TimeUnit.MINUTES)
+                .build();
+    }
+
+    void cleanUpCacheForTest() {
+        sessionCache.cleanUp();
+    }
+
+    int cachedSessionCountForTest() {
+        sessionCache.cleanUp();
+        return sessionCache.asMap().size();
+    }
+
+    @Override
+    public QueryPageResponse executePagedQuery(Long dataSourceId,
+                                             String sql,
+                                             String database,
+                                             Integer requestedPage,
+                                             Integer requestedPageSize) {
+        Long ownerId = AuthContext.require().id();
+        DataSource dataSource = authorizedDataSourceService.requireEnabledDataSource(dataSourceId, Permission.QUERY_USE);
+        int pageSize = normalizePageSize(requestedPageSize);
+        int page = requestedPage == null || requestedPage < 1 ? 1 : requestedPage;
+
+        QueryResult raw = queryService.executeQuery(dataSourceId, sql, database, interactiveFetchLimit);
+        List<ColumnMetadata> columns = raw.columns() != null ? List.copyOf(raw.columns()) : List.of();
+        List<Map<String, Object>> allRows = raw.rows() != null ? List.copyOf(raw.rows()) : List.of();
+
+        if (columns.isEmpty() || allRows.isEmpty()) {
+            return new QueryPageResponse(
+                    null,
+                    columns,
+                    allRows,
+                    raw.executionTimeMs(),
+                    raw.message(),
+                    raw.truncated(),
+                    raw.rowLimit(),
+                    1,
+                    pageSize,
+                    allRows.size(),
+                    0,
+                    false,
+                    false
+            );
+        }
+
+        String resultId = UUID.randomUUID().toString();
+        CachedQuerySession session = new CachedQuerySession(
+                resultId,
+                ownerId,
+                dataSource.getGroupId(),
+                dataSource.getId(),
+                columns,
+                allRows,
+                raw.executionTimeMs(),
+                raw.message(),
+                raw.truncated(),
+                raw.rowLimit()
+        );
+        sessionCache.put(resultId, session);
+        return sliceSession(session, page, pageSize);
+    }
+
+    @Override
+    public QueryPageResponse getPage(String resultId, Integer requestedPage, Integer requestedPageSize) {
+        Long ownerId = AuthContext.require().id();
+        if (resultId == null || resultId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "查询结果缓存已过期或不存在，请重新执行 SQL");
+        }
+        CachedQuerySession session = sessionCache.getIfPresent(resultId);
+        if (session == null || !Objects.equals(session.ownerId(), ownerId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "查询结果缓存已过期或不存在，请重新执行 SQL");
+        }
+        DataSource dataSource = authorizedDataSourceService.requireDataSource(session.dataSourceId(), Permission.QUERY_USE);
+        if (!Objects.equals(session.groupId(), dataSource.getGroupId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "数据源所属项目组已变更，请重新执行 SQL");
+        }
+        return sliceSession(session, requestedPage, normalizePageSize(requestedPageSize));
+    }
+
+    @EventListener
+    public void onDataSourceInvalidated(DataSourceInvalidatedEvent event) {
+        if (event == null || event.dataSourceId() == null) {
+            return;
+        }
+        Long targetId = event.dataSourceId();
+        sessionCache.asMap().entrySet().removeIf(entry -> Objects.equals(entry.getValue().dataSourceId(), targetId));
+    }
+
+    private static int normalizePageSize(Integer requestedPageSize) {
+        if (requestedPageSize == null) {
+            return DEFAULT_PAGE_SIZE;
+        }
+        return Math.min(Math.max(requestedPageSize, MIN_PAGE_SIZE), MAX_PAGE_SIZE);
+    }
+
+    private static QueryPageResponse sliceSession(CachedQuerySession session, Integer requestedPage, int pageSize) {
+        int totalRows = session.rows().size();
+        int totalPages = (totalRows + pageSize - 1) / pageSize;
+        int page = requestedPage == null ? 1 : Math.min(Math.max(requestedPage, 1), totalPages);
+        int fromIndex = (page - 1) * pageSize;
+        int toIndex = Math.min(fromIndex + pageSize, totalRows);
+        List<Map<String, Object>> pageRows = List.copyOf(session.rows().subList(fromIndex, toIndex));
+
+        return new QueryPageResponse(
+                session.resultId(),
+                session.columns(),
+                pageRows,
+                session.executionTimeMs(),
+                session.message(),
+                session.truncated(),
+                session.rowLimit(),
+                page,
+                pageSize,
+                totalRows,
+                totalPages,
+                page < totalPages,
+                page > 1
+        );
+    }
+
+    private record CachedQuerySession(
+            String resultId,
+            Long ownerId,
+            Long groupId,
+            Long dataSourceId,
+            List<ColumnMetadata> columns,
+            List<Map<String, Object>> rows,
+            long executionTimeMs,
+            String message,
+            boolean truncated,
+            int rowLimit
+    ) {
+    }
+}

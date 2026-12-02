@@ -144,8 +144,19 @@ class MySqlDataSourcePluginTest {
         assertThat(executedSql).containsExactly("SHOW CREATE TABLE `crm_demo`.`orders`");
         assertThat(ddl).isEqualTo("CREATE TABLE `orders` (`id` bigint)");
 
+        String hyphenatedDdl = plugin.getTableDdl(new DataSourceConnectionInfo(
+                1L, "MYSQL", "localhost", 3306, "prod-db", "root", "root", Map.of()), "prod-db", "order-items");
+
+        assertThat(executedSql).containsExactly(
+                "SHOW CREATE TABLE `crm_demo`.`orders`",
+                "SHOW CREATE TABLE `prod-db`.`order-items`");
+        assertThat(hyphenatedDdl).isEqualTo("CREATE TABLE `orders` (`id` bigint)");
+
         assertThatThrownBy(() -> plugin.getTableDdl(new DataSourceConnectionInfo(
                 1L, "MYSQL", "localhost", 3306, "crm_demo", "root", "root", Map.of()), "crm_demo", "orders; DROP TABLE x"))
+                .isInstanceOf(DataSourceException.class);
+        assertThatThrownBy(() -> plugin.getTableDdl(new DataSourceConnectionInfo(
+                1L, "MYSQL", "localhost", 3306, "crm_demo", "root", "root", Map.of()), "crm_demo", "orders`x"))
                 .isInstanceOf(DataSourceException.class);
     }
 

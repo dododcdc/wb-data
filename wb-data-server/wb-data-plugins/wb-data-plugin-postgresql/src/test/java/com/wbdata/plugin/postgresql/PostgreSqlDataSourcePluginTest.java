@@ -265,6 +265,10 @@ class PostgreSqlDataSourcePluginTest {
         assertThat(ddl).contains("PRIMARY KEY (\"id\")");
         assertThat(ddl).contains("COMMENT ON TABLE \"dwd\".\"orders\" IS 'Orders table';");
         assertThat(ddl).contains("COMMENT ON COLUMN \"dwd\".\"orders\".\"id\" IS 'PK';");
+
+        String hyphenatedDdl = plugin.getTableDdl(new DataSourceConnectionInfo(
+                1L, "POSTGRESQL", "pg.internal", 5432, "analytics", "postgres", "pw", Map.of()), "analytics", "prod-schema.order-items");
+        assertThat(hyphenatedDdl).contains("CREATE TABLE \"prod-schema\".\"order-items\" (");
     }
 
     @Test

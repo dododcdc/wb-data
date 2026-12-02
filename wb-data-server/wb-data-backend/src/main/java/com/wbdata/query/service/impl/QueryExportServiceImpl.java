@@ -40,12 +40,15 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -70,6 +73,8 @@ public class QueryExportServiceImpl implements QueryExportService {
     private final AtomicInteger inFlightExports = new AtomicInteger(0);
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, ExportTask> tasks = new ConcurrentHashMap<>();
+    private final Map<String, TaskHandle> taskHandles = new ConcurrentHashMap<>();
+    private final Set<String> cancelledTaskIds = ConcurrentHashMap.newKeySet();
     private final Path exportDir = Path.of(System.getProperty("java.io.tmpdir"), "wb-data-query-exports");
 
     @Autowired
@@ -111,11 +116,23 @@ public class QueryExportServiceImpl implements QueryExportService {
                 normalizedFormat, ExportTaskStatus.PENDING, null, null, EXPORT_ROW_LIMIT, false, null, null, now, now);
         tasks.put(taskId, task);
 
+        AtomicBoolean started = new AtomicBoolean(false);
+        AtomicBoolean slotReleased = new AtomicBoolean(false);
+        TaskHandle handle = new TaskHandle(started, slotReleased);
+        taskHandles.put(taskId, handle);
         try {
-            executor.submit(() -> runExport(taskId, task.dataSourceId(), sql, database, normalizedFormat));
+            Future<?> future = executor.submit(() -> runExport(taskId, task.dataSourceId(), sql, database, normalizedFormat, handle));
+            handle.setFuture(future);
+            if (cancelledTaskIds.contains(taskId)) {
+                future.cancel(true);
+            }
         } catch (RuntimeException | Error submissionFailure) {
             tasks.remove(taskId);
-            inFlightExports.decrementAndGet();
+            taskHandles.remove(taskId);
+            cancelledTaskIds.remove(taskId);
+            if (slotReleased.compareAndSet(false, true)) {
+                inFlightExports.decrementAndGet();
+            }
             throw submissionFailure;
         }
         return toResponse(task);
@@ -137,6 +154,42 @@ public class QueryExportServiceImpl implements QueryExportService {
     public QueryExportTaskResponse getTask(String taskId) {
         evictExpiredTasks();
         return toResponse(requireTask(taskId));
+    }
+
+    @Override
+    public QueryExportTaskResponse cancelTask(String taskId) {
+        evictExpiredTasks();
+        ExportTask current = requireTask(taskId);
+        if (current.status() == ExportTaskStatus.SUCCESS || current.status() == ExportTaskStatus.FAILED) {
+            return toResponse(current);
+        }
+
+        cancelledTaskIds.add(taskId);
+        updateTask(taskId, task -> {
+            if (task.status() == ExportTaskStatus.SUCCESS || task.status() == ExportTaskStatus.FAILED) {
+                return task;
+            }
+            return task
+                    .withStatus(ExportTaskStatus.FAILED)
+                    .withErrorMessage("导出任务已取消")
+                    .withUpdatedAt(Instant.now());
+        });
+
+        TaskHandle handle = taskHandles.get(taskId);
+        if (handle != null) {
+            if (handle.slotReleased().compareAndSet(false, true)) {
+                inFlightExports.decrementAndGet();
+            }
+            Future<?> future = handle.future();
+            if (future != null) {
+                future.cancel(true);
+            }
+            if (handle.started().compareAndSet(false, true)) {
+                taskHandles.remove(taskId);
+                cancelledTaskIds.remove(taskId);
+            }
+        }
+        return toResponse(tasks.getOrDefault(taskId, current));
     }
 
     @PostConstruct
@@ -198,13 +251,32 @@ public class QueryExportServiceImpl implements QueryExportService {
         }
     }
 
-    private void runExport(String taskId, Long dataSourceId, String sql, String database, String format) {
+    private void runExport(String taskId,
+                           Long dataSourceId,
+                           String sql,
+                           String database,
+                           String format,
+                           TaskHandle handle) {
+        if (!handle.started().compareAndSet(false, true)) {
+            return;
+        }
         boolean permitAcquired = false;
         Path filePath = null;
         try {
             exportPermits.acquire();
             permitAcquired = true;
-            updateTask(taskId, task -> task.withStatus(ExportTaskStatus.RUNNING).withUpdatedAt(Instant.now()).withErrorMessage(null));
+            if (cancelledTaskIds.contains(taskId) || Thread.currentThread().isInterrupted()) {
+                throw new ExportCancelledException();
+            }
+            updateTask(taskId, task -> {
+                if (task.status() == ExportTaskStatus.FAILED || cancelledTaskIds.contains(taskId)) {
+                    return task;
+                }
+                return task.withStatus(ExportTaskStatus.RUNNING).withUpdatedAt(Instant.now()).withErrorMessage(null);
+            });
+            if (cancelledTaskIds.contains(taskId) || Thread.currentThread().isInterrupted()) {
+                throw new ExportCancelledException();
+            }
             String normalized = normalizeFormat(format);
             Files.createDirectories(exportDir);
             filePath = switch (normalized) {
@@ -212,12 +284,15 @@ public class QueryExportServiceImpl implements QueryExportService {
                 case "xlsx" -> Files.createTempFile(exportDir, "wb-query-export-" + taskId + "-", ".xlsx");
                 default -> throw new IllegalArgumentException("不支持的导出格式: " + format);
             };
-            QueryStreamSummary summary = streamExportFile(dataSourceId, sql, database, normalized, filePath);
+            QueryStreamSummary summary = streamExportFile(taskId, dataSourceId, sql, database, normalized, filePath);
             String fileName = "query-export-" + taskId + "." + normalized;
             Path completedPath = filePath;
             filePath = null;
             boolean[] stored = {false};
             updateTask(taskId, task -> {
+                if (task.status() == ExportTaskStatus.FAILED || cancelledTaskIds.contains(taskId)) {
+                    return task;
+                }
                 stored[0] = true;
                 return task
                         .withStatus(ExportTaskStatus.SUCCESS)
@@ -230,52 +305,70 @@ public class QueryExportServiceImpl implements QueryExportService {
             if (!stored[0]) {
                 deleteQuietly(completedPath);
             }
+        } catch (ExportCancelledException e) {
+            deleteQuietly(filePath);
+            updateTask(taskId, task -> task
+                    .withStatus(ExportTaskStatus.FAILED)
+                    .withErrorMessage("导出任务已取消")
+                    .withUpdatedAt(Instant.now()));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             deleteQuietly(filePath);
+            String message = cancelledTaskIds.contains(taskId) ? "导出任务已取消" : "导出任务已中断";
             updateTask(taskId, task -> task
                     .withStatus(ExportTaskStatus.FAILED)
-                    .withErrorMessage("导出任务已中断")
+                    .withErrorMessage(message)
                     .withUpdatedAt(Instant.now()));
         } catch (Exception e) {
             deleteQuietly(filePath);
+            String errorMsg = cancelledTaskIds.contains(taskId)
+                    ? "导出任务已取消"
+                    : (e.getMessage() == null || e.getMessage().isBlank() ? "导出失败，请稍后重试。" : e.getMessage());
             updateTask(taskId, task -> task
                     .withStatus(ExportTaskStatus.FAILED)
-                    .withErrorMessage(e.getMessage() == null || e.getMessage().isBlank() ? "导出失败，请稍后重试。" : e.getMessage())
+                    .withErrorMessage(errorMsg)
                     .withUpdatedAt(Instant.now()));
         } catch (Throwable t) {
             log.error("导出任务执行异常: taskId={}", taskId, t);
             deleteQuietly(filePath);
             updateTask(taskId, task -> task
                     .withStatus(ExportTaskStatus.FAILED)
-                    .withErrorMessage("导出任务执行异常，请稍后重试。")
+                    .withErrorMessage(cancelledTaskIds.contains(taskId) ? "导出任务已取消" : "导出任务执行异常，请稍后重试。")
                     .withUpdatedAt(Instant.now()));
         } finally {
+            taskHandles.remove(taskId);
+            cancelledTaskIds.remove(taskId);
             if (permitAcquired) {
                 exportPermits.release();
             }
-            inFlightExports.decrementAndGet();
+            if (handle.slotReleased().compareAndSet(false, true)) {
+                inFlightExports.decrementAndGet();
+            }
         }
     }
 
-    private QueryStreamSummary streamExportFile(Long dataSourceId,
+    private QueryStreamSummary streamExportFile(String taskId,
+                                                Long dataSourceId,
                                                 String sql,
                                                 String database,
                                                 String normalizedFormat,
                                                 Path filePath) throws IOException {
         return switch (normalizedFormat) {
-            case "csv" -> streamCsvFile(dataSourceId, sql, database, filePath);
-            case "xlsx" -> streamXlsxFile(dataSourceId, sql, database, filePath);
+            case "csv" -> streamCsvFile(taskId, dataSourceId, sql, database, filePath);
+            case "xlsx" -> streamXlsxFile(taskId, dataSourceId, sql, database, filePath);
             default -> throw new IllegalArgumentException("不支持的导出格式: " + normalizedFormat);
         };
     }
 
-    private QueryStreamSummary streamCsvFile(Long dataSourceId, String sql, String database, Path filePath) throws IOException {
+    private QueryStreamSummary streamCsvFile(String taskId, Long dataSourceId, String sql, String database, Path filePath) throws IOException {
         try (BufferedWriter writer = Files.newBufferedWriter(filePath, StandardCharsets.UTF_8)) {
             writer.write('\uFEFF');
             return queryService.streamQuery(dataSourceId, sql, database, EXPORT_ROW_LIMIT, new QueryRowHandler() {
                 @Override
                 public void onColumns(List<ColumnMetadata> columns) throws IOException {
+                    if (Thread.currentThread().isInterrupted() || cancelledTaskIds.contains(taskId)) {
+                        throw new ExportCancelledException();
+                    }
                     if (!columns.isEmpty()) {
                         writer.write(columns.stream().map(column -> escapeCsv(column.name())).collect(Collectors.joining(",")));
                         writer.newLine();
@@ -284,6 +377,9 @@ public class QueryExportServiceImpl implements QueryExportService {
 
                 @Override
                 public void onRow(List<Object> values) throws IOException {
+                    if (Thread.currentThread().isInterrupted() || cancelledTaskIds.contains(taskId)) {
+                        throw new ExportCancelledException();
+                    }
                     List<String> formatted = new ArrayList<>(values.size());
                     for (Object value : values) {
                         formatted.add(escapeCsv(formatCellValue(value)));
@@ -295,7 +391,7 @@ public class QueryExportServiceImpl implements QueryExportService {
         }
     }
 
-    private QueryStreamSummary streamXlsxFile(Long dataSourceId, String sql, String database, Path filePath) throws IOException {
+    private QueryStreamSummary streamXlsxFile(String taskId, Long dataSourceId, String sql, String database, Path filePath) throws IOException {
         try (SXSSFWorkbook workbook = new SXSSFWorkbook(500);
              OutputStream outputStream = Files.newOutputStream(filePath)) {
             try {
@@ -311,6 +407,9 @@ public class QueryExportServiceImpl implements QueryExportService {
                         new QueryRowHandler() {
                             @Override
                             public void onColumns(List<ColumnMetadata> columns) {
+                                if (Thread.currentThread().isInterrupted() || cancelledTaskIds.contains(taskId)) {
+                                    throw new ExportCancelledException();
+                                }
                                 if (!columns.isEmpty()) {
                                     Row headerRow = sheet.createRow(rowIndex[0]++);
                                     for (int columnIndex = 0; columnIndex < columns.size(); columnIndex++) {
@@ -322,6 +421,9 @@ public class QueryExportServiceImpl implements QueryExportService {
 
                             @Override
                             public void onRow(List<Object> values) {
+                                if (Thread.currentThread().isInterrupted() || cancelledTaskIds.contains(taskId)) {
+                                    throw new ExportCancelledException();
+                                }
                                 Row dataRow = sheet.createRow(rowIndex[0]++);
                                 for (int columnIndex = 0; columnIndex < values.size(); columnIndex++) {
                                     dataRow.createCell(columnIndex).setCellValue(
@@ -330,6 +432,9 @@ public class QueryExportServiceImpl implements QueryExportService {
                             }
                         });
 
+                if (Thread.currentThread().isInterrupted() || cancelledTaskIds.contains(taskId)) {
+                    throw new ExportCancelledException();
+                }
                 workbook.write(outputStream);
                 return summary;
             } finally {
@@ -455,6 +560,38 @@ public class QueryExportServiceImpl implements QueryExportService {
         }
         tasks.values().forEach(task -> deleteQuietly(task.filePath()));
         tasks.clear();
+        taskHandles.clear();
+        cancelledTaskIds.clear();
+    }
+
+    private static final class TaskHandle {
+        private final AtomicBoolean started;
+        private final AtomicBoolean slotReleased;
+        private volatile Future<?> future;
+
+        private TaskHandle(AtomicBoolean started, AtomicBoolean slotReleased) {
+            this.started = started;
+            this.slotReleased = slotReleased;
+        }
+
+        private AtomicBoolean started() {
+            return started;
+        }
+
+        private AtomicBoolean slotReleased() {
+            return slotReleased;
+        }
+
+        private Future<?> future() {
+            return future;
+        }
+
+        private void setFuture(Future<?> future) {
+            this.future = future;
+        }
+    }
+
+    private static final class ExportCancelledException extends RuntimeException {
     }
 
     enum ExportTaskStatus {
