@@ -5,11 +5,20 @@ import { useDebouncedValue } from '../../../hooks/useDebouncedValue';
 import { DS_PAGE_SIZE } from '../queryConstants';
 import {
     DEFAULT_DATASOURCE_STORAGE_KEY,
+    getScopedStorageKey,
     getStoredDefaultDataSourceId,
     getStoredLastDataSourceId,
     LAST_DATASOURCE_STORAGE_KEY,
     shouldPreferDefaultDataSourceOnMount,
 } from '../storageUtils';
+
+function isAuthorizationOrMissingError(error: unknown): boolean {
+    const err = error as { response?: { status?: number }; status?: number; message?: string } | null;
+    const status = err?.response?.status ?? err?.status;
+    if (status === 403 || status === 404) return true;
+    const message = err?.message ?? '';
+    return /\b40[34]\b|not found|不存在|无权限/i.test(message);
+}
 
 export interface DataSourceSelectionIntent {
     epoch: number;
@@ -42,11 +51,12 @@ export function useQueryDataSources({
     const [selectedDsId, setSelectedDsId] = useState('');
     const [selectedDs, setSelectedDs] = useState<DataSource | null>(null);
     const [preferredFetchedDs, setPreferredFetchedDs] = useState<DataSource | null>(null);
-    const [defaultDsId, setDefaultDsId] = useState(getStoredDefaultDataSourceId);
-    const [lastDsId, setLastDsId] = useState(getStoredLastDataSourceId);
+    const [defaultDsId, setDefaultDsId] = useState(() => getStoredDefaultDataSourceId(groupId));
+    const [lastDsId, setLastDsId] = useState(() => getStoredLastDataSourceId(groupId));
     const [dsKeyword, setDsKeyword] = useState('');
     const debouncedDsKeyword = useDebouncedValue(dsKeyword, 300);
 
+    const prevGroupIdRef = useRef(groupId);
     const preferDefaultDataSourceOnMountRef = useRef(shouldPreferDefaultDataSourceOnMount());
     const selectionEpochRef = useRef(0);
     const [selectionIntent, setSelectionIntent] = useState<DataSourceSelectionIntent>({
@@ -121,7 +131,11 @@ export function useQueryDataSources({
         setSelectedDsId(dataSourceId);
         setDsKeyword('');
         setSelectedDs(dataSourceId ? resolvedOption : null);
-    }, [dataSources, onBeforeDataSourceChange, selectedDs, selectedDsId]);
+        if (dataSourceId) {
+            setLastDsId(dataSourceId);
+            persistStorageValue(getScopedStorageKey(LAST_DATASOURCE_STORAGE_KEY, groupId), dataSourceId);
+        }
+    }, [dataSources, groupId, onBeforeDataSourceChange, selectedDs, selectedDsId]);
 
     const hasPreferredInList = useMemo(
         () => Boolean(preferredStoredDataSourceId) && dataSources.some((ds) => String(ds.id) === preferredStoredDataSourceId),
@@ -129,6 +143,7 @@ export function useQueryDataSources({
     );
     const numericPreferredId = Number(preferredStoredDataSourceId);
     const shouldFetchPreferredById = !selectedDsId
+        && !dataSourcesQuery.isLoading
         && !hasPreferredInList
         && Number.isFinite(numericPreferredId)
         && numericPreferredId > 0;
@@ -156,18 +171,41 @@ export function useQueryDataSources({
         applySelectedDataSource(String(preferredDsQuery.data.id), preferredDsQuery.data);
     }, [applySelectedDataSource, preferredDsQuery.data, selectedDsId, shouldFetchPreferredById]);
 
-    // Clear stale stored preference when preferred lookup fails
+    // Clear stale stored preference only on definite 403/404 responses (preserve on transient errors)
     useEffect(() => {
         if (!shouldFetchPreferredById || !preferredDsQuery.isError) return;
+        if (!isAuthorizationOrMissingError(preferredDsQuery.error)) return;
         if (defaultDsId === preferredStoredDataSourceId) {
             setDefaultDsId('');
-            persistStorageValue(DEFAULT_DATASOURCE_STORAGE_KEY, '');
+            persistStorageValue(getScopedStorageKey(DEFAULT_DATASOURCE_STORAGE_KEY, groupId), '');
+            try {
+                if (localStorage.getItem(DEFAULT_DATASOURCE_STORAGE_KEY) === preferredStoredDataSourceId) {
+                    localStorage.removeItem(DEFAULT_DATASOURCE_STORAGE_KEY);
+                }
+            } catch {
+                /* ignore */
+            }
         }
         if (lastDsId === preferredStoredDataSourceId) {
             setLastDsId('');
-            persistStorageValue(LAST_DATASOURCE_STORAGE_KEY, '');
+            persistStorageValue(getScopedStorageKey(LAST_DATASOURCE_STORAGE_KEY, groupId), '');
+            try {
+                if (localStorage.getItem(LAST_DATASOURCE_STORAGE_KEY) === preferredStoredDataSourceId) {
+                    localStorage.removeItem(LAST_DATASOURCE_STORAGE_KEY);
+                }
+            } catch {
+                /* ignore */
+            }
         }
-    }, [defaultDsId, lastDsId, preferredDsQuery.isError, preferredStoredDataSourceId, shouldFetchPreferredById]);
+    }, [
+        defaultDsId,
+        groupId,
+        lastDsId,
+        preferredDsQuery.error,
+        preferredDsQuery.isError,
+        preferredStoredDataSourceId,
+        shouldFetchPreferredById,
+    ]);
 
     // Sync matched selectedDs or auto-select sole datasource
     useEffect(() => {
@@ -178,6 +216,7 @@ export function useQueryDataSources({
             }
             return;
         }
+        if (dataSourcesQuery.isLoading) return;
         if (shouldFetchPreferredById && preferredDsQuery.isFetching) return;
         if (dsKeyword.trim() || dataSources.length === 0) return;
 
@@ -194,6 +233,7 @@ export function useQueryDataSources({
     }, [
         applySelectedDataSource,
         dataSources,
+        dataSourcesQuery.isLoading,
         dsKeyword,
         preferredDsQuery.isFetching,
         preferredStoredDataSourceId,
@@ -202,16 +242,27 @@ export function useQueryDataSources({
         shouldFetchPreferredById,
     ]);
 
-    // Persist last selected data source
+    // Reset datasource state cleanly when project group switches
     useEffect(() => {
-        if (!selectedDsId) return;
-        setLastDsId(selectedDsId);
-        persistStorageValue(LAST_DATASOURCE_STORAGE_KEY, selectedDsId);
-    }, [selectedDsId]);
-
-    useEffect(() => {
+        if (prevGroupIdRef.current === groupId) {
+            return;
+        }
+        prevGroupIdRef.current = groupId;
+        selectionEpochRef.current += 1;
+        setSelectionIntent({
+            epoch: selectionEpochRef.current,
+            dsId: '',
+            connectionDefault: undefined,
+            ignoreRemembered: true,
+        });
+        onBeforeDataSourceChange?.('', true);
+        setSelectedDsId('');
+        setSelectedDs(null);
         setPreferredFetchedDs(null);
-    }, [groupId]);
+        setDsKeyword('');
+        setDefaultDsId(getStoredDefaultDataSourceId(groupId));
+        setLastDsId(getStoredLastDataSourceId(groupId));
+    }, [groupId, onBeforeDataSourceChange]);
 
     const loadingDs = dataSourcesQuery.isFetching && !dataSourcesQuery.isFetchingNextPage;
     const loadingDsMore = dataSourcesQuery.isFetchingNextPage;
@@ -227,8 +278,8 @@ export function useQueryDataSources({
         if (!selectedDsId) return;
         const nextDefault = defaultDsId === selectedDsId ? '' : selectedDsId;
         setDefaultDsId(nextDefault);
-        persistStorageValue(DEFAULT_DATASOURCE_STORAGE_KEY, nextDefault);
-    }, [defaultDsId, selectedDsId]);
+        persistStorageValue(getScopedStorageKey(DEFAULT_DATASOURCE_STORAGE_KEY, groupId), nextDefault);
+    }, [defaultDsId, groupId, selectedDsId]);
 
     const getActiveDataSource = useCallback(() => {
         if (selectedDs && String(selectedDs.id) === selectedDsId) return selectedDs;

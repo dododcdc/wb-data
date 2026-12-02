@@ -96,11 +96,11 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     }
 
     /**
-     * 返回连接：如果有供应器则使用池化连接，否则使用直连。
+     * 返回连接：当存在供应器且 connectionInfo 携带 dataSourceId 时使用池化连接，否则直连。
      */
     protected Connection getConnection(DataSourceConnectionInfo connectionInfo) throws Exception {
         ConnectionSupplier supplier = connectionSupplier;
-        if (supplier != null) {
+        if (supplier != null && connectionInfo.dataSourceId() != null) {
             return supplier.getConnection(
                     connectionInfo,
                     buildJdbcUrl(connectionInfo),
@@ -108,6 +108,19 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
                     getClass().getClassLoader());
         }
         return openDirectConnection(connectionInfo);
+    }
+
+    /**
+     * 流式查询时是否需要临时关闭 autoCommit（如 PostgreSQL JDBC 游标拉取依赖 autoCommit=false）。
+     */
+    protected boolean requiresAutoCommitDisabledForStreaming() {
+        return false;
+    }
+
+    /**
+     * 配置流式查询 Statement 参数（如 MySQL fetchSize=Integer.MIN_VALUE / PostgreSQL fetchSize=1000）。
+     */
+    protected void configureStreamingStatement(Statement statement) throws SQLException {
     }
 
     // -------------------------------------------------------------------------
@@ -183,6 +196,9 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
 
     @Override
     public List<ColumnMetadata> getColumns(DataSourceConnectionInfo connectionInfo, String databaseName, String tableName) {
+        if (tableName == null || tableName.isBlank()) {
+            return Collections.emptyList();
+        }
         Set<String> primaryKeys = new HashSet<>();
         try (Connection connection = getConnection(connectionInfo)) {
             DatabaseMetaData metaData = connection.getMetaData();
@@ -196,8 +212,13 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
             }
 
             List<ColumnMetadata> columns = new ArrayList<>();
-            try (ResultSet colRs = metaData.getColumns(databaseName, null, tableName, "%")) {
+            String escapedTablePattern = escapeMetadataLikePattern(metaData, tableName);
+            try (ResultSet colRs = metaData.getColumns(databaseName, null, escapedTablePattern, "%")) {
                 while (colRs.next()) {
+                    String matchedTableName = readColumnQuietly(colRs, "TABLE_NAME");
+                    if (matchedTableName != null && !matchedTableName.equalsIgnoreCase(tableName)) {
+                        continue;
+                    }
                     String columnName = colRs.getString("COLUMN_NAME");
                     columns.add(new ColumnMetadata(
                             columnName,
@@ -211,6 +232,32 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
             return columns;
         } catch (Exception e) {
             throw new DataSourceException("获取字段列表失败: " + databaseName + "." + tableName, e);
+        }
+    }
+
+    protected static String escapeMetadataLikePattern(DatabaseMetaData metaData, String pattern) {
+        if (pattern == null || pattern.isEmpty()) {
+            return pattern;
+        }
+        String escape = "\\";
+        try {
+            String driverEscape = metaData.getSearchStringEscape();
+            if (driverEscape != null && !driverEscape.isEmpty()) {
+                escape = driverEscape;
+            }
+        } catch (Exception ignored) {
+            // 部分精简驱动或测试 mock 未实现 getSearchStringEscape
+        }
+        String escaped = pattern.replace(escape, escape + escape);
+        escaped = escaped.replace("%", escape + "%");
+        return escaped.replace("_", escape + "_");
+    }
+
+    private static String readColumnQuietly(ResultSet rs, String columnName) {
+        try {
+            return rs.getString(columnName);
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
@@ -259,7 +306,7 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
         List<ColumnMetadata> capturedColumns = new ArrayList<>();
         List<Map<String, Object>> rows = new ArrayList<>();
 
-        return runQueryStatement(request, rowLimit, (statement, hasResultSet) -> {
+        return runQueryStatement(request, rowLimit, false, (statement, hasResultSet) -> {
             if (!hasResultSet) {
                 int updateCount = statement.getUpdateCount();
                 return new QueryResult(
@@ -305,7 +352,7 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
         }
         long startTime = System.currentTimeMillis();
         int rowLimit = resolveRowLimit(request.rowLimit());
-        return runQueryStatement(request, rowLimit, (statement, hasResultSet) -> {
+        return runQueryStatement(request, rowLimit, true, (statement, hasResultSet) -> {
             if (!hasResultSet) {
                 rowHandler.onColumns(Collections.emptyList());
                 return new QueryStreamSummary(0, false, System.currentTimeMillis() - startTime);
@@ -326,36 +373,75 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     private record StreamOutcome(int rowCount, boolean truncated) {
     }
 
-    private <T> T runQueryStatement(QueryRequest request, int rowLimit, StatementResultHandler<T> handler) {
+    private <T> T runQueryStatement(QueryRequest request, int rowLimit, boolean streaming,
+                                      StatementResultHandler<T> handler) {
         DataSourceConnectionInfo connInfo = request.connectionInfo();
         int timeoutSeconds = resolveQueryTimeoutSeconds(request.timeoutSeconds());
         try (Connection connection = getConnection(connInfo)) {
-            String previousCatalog = null;
-            boolean catalogChanged = false;
-            if (connInfo.databaseName() != null && !connInfo.databaseName().isEmpty()) {
+            String initialCatalog = readCatalogQuietly(connection);
+            if (connInfo.databaseName() != null && !connInfo.databaseName().isBlank()) {
                 try {
-                    previousCatalog = readCatalogQuietly(connection);
-                    if (!connInfo.databaseName().equals(previousCatalog)) {
+                    if (!connInfo.databaseName().equals(initialCatalog)) {
                         connection.setCatalog(connInfo.databaseName());
-                        catalogChanged = true;
                     }
                 } catch (Exception ignored) {
                     // 某些驱动不支持 setCatalog
                 }
             }
-            try (Statement statement = connection.createStatement()) {
+            boolean autoCommitChangedForStreaming = false;
+            boolean previousAutoCommit = true;
+            if (streaming && requiresAutoCommitDisabledForStreaming()) {
+                try {
+                    previousAutoCommit = connection.getAutoCommit();
+                    if (previousAutoCommit) {
+                        connection.setAutoCommit(false);
+                        autoCommitChangedForStreaming = true;
+                    }
+                } catch (Exception ignored) {
+                    // 某些驱动不支持切换 autoCommit
+                }
+            }
+            try (Statement statement = streaming
+                    ? createStreamingStatement(connection)
+                    : connection.createStatement()) {
                 applyQueryTimeout(statement, timeoutSeconds);
                 int fetchRowLimit = rowLimit < Integer.MAX_VALUE ? rowLimit + 1 : rowLimit;
                 statement.setMaxRows(fetchRowLimit);
+                if (streaming) {
+                    try {
+                        configureStreamingStatement(statement);
+                    } catch (Exception ignored) {
+                        // mock 或部分驱动不支持自定义 fetchSize 时继续执行
+                    }
+                }
                 boolean hasResultSet = statement.execute(request.sql());
                 return handler.handle(statement, hasResultSet);
             } finally {
-                if (catalogChanged && previousCatalog != null && !previousCatalog.equals(connInfo.databaseName())) {
-                    restoreCatalogQuietly(connection, previousCatalog);
+                if (autoCommitChangedForStreaming) {
+                    try {
+                        connection.rollback();
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        connection.setAutoCommit(previousAutoCommit);
+                    } catch (Exception ignored) {
+                    }
+                }
+                String currentCatalog = readCatalogQuietly(connection);
+                if (initialCatalog != null && !initialCatalog.equals(currentCatalog)) {
+                    restoreCatalogQuietly(connection, initialCatalog);
                 }
             }
         } catch (Exception e) {
             throw new DataSourceException("执行查询失败: " + e.getMessage(), e);
+        }
+    }
+
+    private Statement createStreamingStatement(Connection connection) throws SQLException {
+        try {
+            return connection.createStatement(ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY);
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
+            return connection.createStatement();
         }
     }
 
@@ -434,13 +520,92 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
                 }
                 List<Object> row = new ArrayList<>(colCount);
                 for (int i = 1; i <= colCount; i++) {
-                    row.add(rs.getObject(i));
+                    row.add(normalizeJdbcValue(rs.getObject(i)));
                 }
                 rowHandler.onRow(Collections.unmodifiableList(row));
                 rowCount++;
             }
             return new StreamOutcome(rowCount, truncated);
         }
+    }
+
+    private static Object normalizeJdbcValue(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            if (value instanceof java.sql.Array sqlArray) {
+                try {
+                    Object rawArray = sqlArray.getArray();
+                    if (rawArray == null) {
+                        return null;
+                    }
+                    int len = java.lang.reflect.Array.getLength(rawArray);
+                    List<Object> items = new ArrayList<>(len);
+                    for (int i = 0; i < len; i++) {
+                        items.add(normalizeJdbcValue(java.lang.reflect.Array.get(rawArray, i)));
+                    }
+                    return items;
+                } finally {
+                    try {
+                        sqlArray.free();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            if (value instanceof java.sql.Clob clob) {
+                try {
+                    long len = clob.length();
+                    if (len <= 0) {
+                        return "";
+                    }
+                    return clob.getSubString(1L, (int) Math.min(len, 1_000_000L));
+                } finally {
+                    try {
+                        clob.free();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            if (value instanceof java.sql.Blob blob) {
+                try {
+                    long len = blob.length();
+                    if (len <= 0) {
+                        return new byte[0];
+                    }
+                    return blob.getBytes(1L, (int) Math.min(len, 1_000_000L));
+                } finally {
+                    try {
+                        blob.free();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            if (value instanceof java.sql.SQLXML xml) {
+                try {
+                    return xml.getString();
+                } finally {
+                    try {
+                        xml.free();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            if (value instanceof java.sql.Struct struct) {
+                Object[] attrs = struct.getAttributes();
+                if (attrs == null) {
+                    return List.of();
+                }
+                List<Object> items = new ArrayList<>(attrs.length);
+                for (Object attr : attrs) {
+                    items.add(normalizeJdbcValue(attr));
+                }
+                return items;
+            }
+        } catch (SQLException e) {
+            return String.valueOf(value);
+        }
+        return value;
     }
 
     private static List<String> resolveColumnKeys(ResultSetMetaData rsMeta, int colCount) throws SQLException {
@@ -748,9 +913,10 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     protected static <T> PageResult<T> paginate(List<T> allMatched, int page, int size) {
         int total = allMatched.size();
         int safePage = Math.max(page, 1);
-        int safeSize = size > 0 ? size : 200;
-        int fromIndex = Math.min((safePage - 1) * safeSize, total);
-        int toIndex = Math.min(fromIndex + safeSize, total);
+        int safeSize = size > 0 ? Math.min(size, 1000) : 200;
+        long offset = (long) (safePage - 1) * safeSize;
+        int fromIndex = (int) Math.min(offset, total);
+        int toIndex = (int) Math.min((long) fromIndex + safeSize, total);
         return new PageResult<>(new ArrayList<>(allMatched.subList(fromIndex, toIndex)), total, safePage, safeSize);
     }
 }

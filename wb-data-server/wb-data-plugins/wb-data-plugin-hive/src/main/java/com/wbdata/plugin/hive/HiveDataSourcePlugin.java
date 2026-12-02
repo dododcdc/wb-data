@@ -196,12 +196,7 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
             throw new DataSourceException("获取 Hive 表列表失败: " + resolvedDatabase, e);
         }
 
-        int total = allTables.size();
-        int safePage = Math.max(page, 1);
-        int safeSize = size > 0 ? size : 200;
-        int fromIndex = Math.min((safePage - 1) * safeSize, total);
-        int toIndex = Math.min(fromIndex + safeSize, total);
-        return new PageResult<>(new ArrayList<>(allTables.subList(fromIndex, toIndex)), total, safePage, safeSize);
+        return paginate(allTables, page, size);
     }
 
     @Override

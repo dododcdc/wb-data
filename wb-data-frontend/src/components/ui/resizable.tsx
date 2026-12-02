@@ -25,13 +25,14 @@ const ResizablePanelGroup = ({
   />
 );
 
-// Convert numeric minSize/maxSize/collapsedSize (0–100) to percentage strings;
+// Convert numeric size percentages (0–100) to percentage strings;
 // react-resizable-panels v4 treats plain numbers as px.
 type ResizablePanelProps = React.ComponentProps<typeof ResizablePrimitive.Panel> & {
   order?: number;
 };
 
 const ResizablePanel = ({
+  defaultSize,
   minSize,
   maxSize,
   collapsedSize,
@@ -42,6 +43,7 @@ const ResizablePanel = ({
 
   return (
     <ResizablePrimitive.Panel
+      defaultSize={typeof defaultSize === 'number' ? `${defaultSize}%` : defaultSize}
       minSize={typeof minSize === 'number' ? `${minSize}%` : minSize}
       maxSize={typeof maxSize === 'number' ? `${maxSize}%` : maxSize}
       collapsedSize={typeof collapsedSize === 'number' ? `${collapsedSize}%` : collapsedSize}

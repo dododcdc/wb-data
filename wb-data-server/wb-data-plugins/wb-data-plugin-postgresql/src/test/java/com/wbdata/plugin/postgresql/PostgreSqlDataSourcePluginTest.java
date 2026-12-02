@@ -267,6 +267,57 @@ class PostgreSqlDataSourcePluginTest {
         assertThat(ddl).contains("COMMENT ON COLUMN \"dwd\".\"orders\".\"id\" IS 'PK';");
     }
 
+    @Test
+    void streamQueryDisablesAutoCommitConfiguresFetchSizeAndRestoresSession() {
+        PostgreSqlDataSourcePlugin plugin = new PostgreSqlDataSourcePlugin();
+        List<Boolean> autoCommitEvents = new ArrayList<>();
+        List<Integer> fetchSizes = new ArrayList<>();
+        final boolean[] autoCommit = {true};
+        final boolean[] rolledBack = {false};
+
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier((info, jdbcUrl, driver, loader) ->
+                proxy(Connection.class, (p, m, a) -> switch (m.getName()) {
+                    case "getAutoCommit" -> autoCommit[0];
+                    case "setAutoCommit" -> {
+                        autoCommit[0] = (Boolean) a[0];
+                        autoCommitEvents.add((Boolean) a[0]);
+                        yield null;
+                    }
+                    case "rollback" -> {
+                        rolledBack[0] = true;
+                        yield null;
+                    }
+                    case "createStatement" -> proxy(Statement.class, (sp, sm, sa) -> switch (sm.getName()) {
+                        case "setFetchSize" -> {
+                            fetchSizes.add((Integer) sa[0]);
+                            yield null;
+                        }
+                        case "execute" -> false;
+                        default -> null;
+                    });
+                    default -> null;
+                }));
+
+        plugin.streamQuery(
+                new com.wbdata.plugin.api.QueryRequest(
+                        new DataSourceConnectionInfo(1L, "POSTGRESQL", "pg.internal", 5432, "analytics", "postgres", "pw", Map.of()),
+                        "SELECT 1",
+                        100),
+                new com.wbdata.plugin.api.QueryRowHandler() {
+                    @Override
+                    public void onColumns(List<com.wbdata.plugin.api.ColumnMetadata> columns) {
+                    }
+
+                    @Override
+                    public void onRow(List<Object> values) {
+                    }
+                });
+
+        assertThat(autoCommitEvents).containsExactly(false, true);
+        assertThat(rolledBack[0]).isTrue();
+        assertThat(fetchSizes).containsExactly(1000);
+    }
+
     private static ResultSet resultSet(List<Map<String, Object>> rows) {
         final int[] cursor = {-1};
         return proxy(ResultSet.class, (proxy, method, args) -> switch (method.getName()) {

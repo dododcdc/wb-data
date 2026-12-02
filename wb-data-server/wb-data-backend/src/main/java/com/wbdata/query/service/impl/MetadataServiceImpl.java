@@ -22,7 +22,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 @Service
 @RequiredArgsConstructor
@@ -38,6 +42,8 @@ public class MetadataServiceImpl implements MetadataService {
     private final DataSourceService dataSourceService;
     private final DataSourcePluginRegistry pluginRegistry;
     private final DataSourceConnectionInfoFactory connectionInfoFactory;
+    private final ConcurrentHashMap<Long, AtomicLong> cacheGenerations = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<LockKey, Object> loadingLocks = new ConcurrentHashMap<>();
 
     private final Cache<Long, List<String>> databasesCache = Caffeine.newBuilder()
             .maximumSize(DATABASES_CACHE_MAX_SIZE)
@@ -58,6 +64,9 @@ public class MetadataServiceImpl implements MetadataService {
             .maximumSize(DDL_CACHE_MAX_SIZE)
             .expireAfterWrite(COLUMNS_TTL_MINUTES, TimeUnit.MINUTES)
             .build();
+
+    private record LockKey(String namespace, Object key) {
+    }
 
     private record TablesCacheKey(Long dataSourceId, String databaseKey, String keywordKey, int page, int size) {
     }
@@ -84,9 +93,13 @@ public class MetadataServiceImpl implements MetadataService {
             return Collections.emptyList();
         }
 
-        List<String> loaded = List.copyOf(plugin.get().getDatabases(connectionInfoFactory.pooled(ds)));
-        databasesCache.put(dataSourceId, loaded);
-        return loaded;
+        return loadWithStampedeAndInvalidationGuard(
+                databasesCache,
+                "db",
+                dataSourceId,
+                dataSourceId,
+                () -> List.copyOf(plugin.get().getDatabases(connectionInfoFactory.pooled(ds))),
+                loaded -> true);
     }
 
     @Override
@@ -94,17 +107,6 @@ public class MetadataServiceImpl implements MetadataService {
         if (dataSourceId == null) {
             return new PageResult<>(Collections.emptyList(), 0, page, size);
         }
-        TablesCacheKey key = new TablesCacheKey(
-                dataSourceId,
-                normalizeCacheKey(databaseName),
-                normalizeCacheKey(keyword),
-                page,
-                size
-        );
-        PageResult<TableSummary> cached = tablesCache.getIfPresent(key);
-        if (cached != null) {
-            return cached;
-        }
 
         DataSource ds = dataSourceService.getById(dataSourceId);
         if (ds == null) {
@@ -115,15 +117,29 @@ public class MetadataServiceImpl implements MetadataService {
             return new PageResult<>(Collections.emptyList(), 0, page, size);
         }
 
-        PageResult<TableSummary> loaded = plugin.get().getTables(connectionInfoFactory.pooled(ds), databaseName, keyword, page, size);
-        PageResult<TableSummary> immutableResult = new PageResult<>(
-                loaded.data() == null ? List.of() : List.copyOf(loaded.data()),
-                loaded.total(),
-                loaded.page(),
-                loaded.size()
+        boolean caseSensitive = isCaseSensitiveEngine(ds.getType());
+        TablesCacheKey key = new TablesCacheKey(
+                dataSourceId,
+                normalizeCacheKey(databaseName, caseSensitive),
+                normalizeCacheKey(keyword, false),
+                page,
+                size
         );
-        tablesCache.put(key, immutableResult);
-        return immutableResult;
+        return loadWithStampedeAndInvalidationGuard(
+                tablesCache,
+                "tbl",
+                key,
+                dataSourceId,
+                () -> {
+                    PageResult<TableSummary> loaded = plugin.get().getTables(
+                            connectionInfoFactory.pooled(ds), databaseName, keyword, page, size);
+                    return new PageResult<>(
+                            loaded.data() == null ? List.of() : List.copyOf(loaded.data()),
+                            loaded.total(),
+                            loaded.page(),
+                            loaded.size());
+                },
+                loaded -> true);
     }
 
     @Override
@@ -131,16 +147,6 @@ public class MetadataServiceImpl implements MetadataService {
         if (dataSourceId == null) {
             return Collections.emptyList();
         }
-        ColumnsCacheKey key = new ColumnsCacheKey(
-                dataSourceId,
-                normalizeCacheKey(databaseName),
-                normalizeCacheKey(tableName)
-        );
-        List<ColumnMetadata> cached = columnsCache.getIfPresent(key);
-        if (cached != null) {
-            return cached;
-        }
-
         DataSource ds = dataSourceService.getById(dataSourceId);
         if (ds == null) {
             return Collections.emptyList();
@@ -150,9 +156,19 @@ public class MetadataServiceImpl implements MetadataService {
             return Collections.emptyList();
         }
 
-        List<ColumnMetadata> loaded = List.copyOf(plugin.get().getColumns(connectionInfoFactory.pooled(ds), databaseName, tableName));
-        columnsCache.put(key, loaded);
-        return loaded;
+        boolean caseSensitive = isCaseSensitiveEngine(ds.getType());
+        ColumnsCacheKey key = new ColumnsCacheKey(
+                dataSourceId,
+                normalizeCacheKey(databaseName, caseSensitive),
+                normalizeCacheKey(tableName, caseSensitive)
+        );
+        return loadWithStampedeAndInvalidationGuard(
+                columnsCache,
+                "col",
+                key,
+                dataSourceId,
+                () -> List.copyOf(plugin.get().getColumns(connectionInfoFactory.pooled(ds), databaseName, tableName)),
+                loaded -> !loaded.isEmpty());
     }
 
     @Override
@@ -160,16 +176,6 @@ public class MetadataServiceImpl implements MetadataService {
         if (dataSourceId == null) {
             return "";
         }
-        ColumnsCacheKey key = new ColumnsCacheKey(
-                dataSourceId,
-                normalizeCacheKey(databaseName),
-                normalizeCacheKey(tableName)
-        );
-        String cached = ddlCache.getIfPresent(key);
-        if (cached != null) {
-            return cached;
-        }
-
         DataSource ds = dataSourceService.getById(dataSourceId);
         if (ds == null) {
             return "";
@@ -179,12 +185,59 @@ public class MetadataServiceImpl implements MetadataService {
             return "";
         }
 
-        String ddl = plugin.get().getTableDdl(connectionInfoFactory.pooled(ds), databaseName, tableName);
-        if (ddl != null && !ddl.isBlank()) {
-            ddlCache.put(key, ddl);
-            return ddl;
+        boolean caseSensitive = isCaseSensitiveEngine(ds.getType());
+        ColumnsCacheKey key = new ColumnsCacheKey(
+                dataSourceId,
+                normalizeCacheKey(databaseName, caseSensitive),
+                normalizeCacheKey(tableName, caseSensitive)
+        );
+        String ddl = loadWithStampedeAndInvalidationGuard(
+                ddlCache,
+                "ddl",
+                key,
+                dataSourceId,
+                () -> {
+                    String raw = plugin.get().getTableDdl(connectionInfoFactory.pooled(ds), databaseName, tableName);
+                    return raw != null && !raw.isBlank() ? raw : "";
+                },
+                loaded -> loaded != null && !loaded.isBlank());
+        return ddl == null ? "" : ddl;
+    }
+
+    private <K, V> V loadWithStampedeAndInvalidationGuard(
+            Cache<K, V> cache,
+            String namespace,
+            K key,
+            Long dataSourceId,
+            Supplier<V> loader,
+            Predicate<V> shouldCache) {
+        V cached = cache.getIfPresent(key);
+        if (cached != null) {
+            return cached;
         }
-        return "";
+        LockKey lockKey = new LockKey(namespace, key);
+        Object lock = loadingLocks.computeIfAbsent(lockKey, ignored -> new Object());
+        synchronized (lock) {
+            try {
+                cached = cache.getIfPresent(key);
+                if (cached != null) {
+                    return cached;
+                }
+                long genBefore = currentGeneration(dataSourceId);
+                V loaded = loader.get();
+                if (shouldCache.test(loaded) && currentGeneration(dataSourceId) == genBefore) {
+                    cache.put(key, loaded);
+                }
+                return loaded;
+            } finally {
+                loadingLocks.remove(lockKey, lock);
+            }
+        }
+    }
+
+    private long currentGeneration(Long dataSourceId) {
+        AtomicLong gen = cacheGenerations.get(dataSourceId);
+        return gen != null ? gen.get() : 0L;
     }
 
     @Override
@@ -221,6 +274,7 @@ public class MetadataServiceImpl implements MetadataService {
         if (dataSourceId == null) {
             return;
         }
+        cacheGenerations.computeIfAbsent(dataSourceId, ignored -> new AtomicLong(0L)).incrementAndGet();
         databasesCache.invalidate(dataSourceId);
         List<TablesCacheKey> tableKeys = tablesCache.asMap().keySet().stream()
                 .filter(k -> Objects.equals(k.dataSourceId(), dataSourceId))
@@ -236,8 +290,20 @@ public class MetadataServiceImpl implements MetadataService {
         ddlCache.invalidateAll(ddlKeys);
     }
 
-    private static String normalizeCacheKey(String value) {
-        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    private static boolean isCaseSensitiveEngine(String dataSourceType) {
+        if (dataSourceType == null) {
+            return false;
+        }
+        String normalized = dataSourceType.trim().toUpperCase(Locale.ROOT);
+        return "POSTGRESQL".equals(normalized) || "CLICKHOUSE".equals(normalized);
+    }
+
+    private static String normalizeCacheKey(String value, boolean caseSensitive) {
+        if (value == null) {
+            return "";
+        }
+        String trimmed = value.trim();
+        return caseSensitive ? trimmed : trimmed.toLowerCase(Locale.ROOT);
     }
 
     private static String normalizePluginType(String dataSourceType) {

@@ -10,14 +10,19 @@ import com.wbdata.plugin.api.QueryStreamSummary;
 import com.wbdata.query.dto.QueryExportTaskResponse;
 import com.wbdata.query.service.QueryExportService;
 import com.wbdata.query.service.QueryService;
+import com.wbdata.sql.QuerySqlInspector;
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.streaming.SXSSFSheet;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -31,6 +36,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -39,16 +45,23 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Service
 public class QueryExportServiceImpl implements QueryExportService {
+    private static final Logger log = LoggerFactory.getLogger(QueryExportServiceImpl.class);
     private static final int EXPORT_ROW_LIMIT = 100_000;
     private static final int MAX_CONCURRENT_EXPORTS = 4;
     private static final int MAX_IN_FLIGHT_EXPORTS = 16;
     private static final int MAX_VISIBLE_TASKS = 20;
+    private static final int XLSX_MAX_CELL_LENGTH = 32_767;
+    private static final Pattern NUMERIC_LITERAL_PATTERN = Pattern.compile("^[+-]?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$");
     private static final Duration TASK_TTL = Duration.ofHours(1);
+    private static final Duration STUCK_TASK_TTL = Duration.ofHours(6);
 
     private final QueryService queryService;
     private final AuthorizedDataSourceService authorizedDataSourceService;
@@ -57,6 +70,7 @@ public class QueryExportServiceImpl implements QueryExportService {
     private final AtomicInteger inFlightExports = new AtomicInteger(0);
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, ExportTask> tasks = new ConcurrentHashMap<>();
+    private final Path exportDir = Path.of(System.getProperty("java.io.tmpdir"), "wb-data-query-exports");
 
     @Autowired
     public QueryExportServiceImpl(QueryService queryService, AuthorizedDataSourceService authorizedDataSourceService) {
@@ -77,6 +91,11 @@ public class QueryExportServiceImpl implements QueryExportService {
     public QueryExportTaskResponse createExportTask(Long dataSourceId, String sql, String database, String format) {
         Long ownerId = AuthContext.require().id();
         DataSource dataSource = authorizedDataSourceService.requireEnabledDataSource(dataSourceId, Permission.QUERY_EXPORT);
+        QuerySqlInspector.Inspection inspection = QuerySqlInspector.inspect(sql, dataSource.getType());
+        if (!inspection.readOnlyQuery()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "异步导出仅支持只读查询语句（如 SELECT / WITH / SHOW / DESCRIBE / EXPLAIN）");
+        }
         evictExpiredTasks();
         String normalizedFormat = normalizeFormat(format);
         if (!"csv".equals(normalizedFormat) && !"xlsx".equals(normalizedFormat)) {
@@ -120,6 +139,34 @@ public class QueryExportServiceImpl implements QueryExportService {
         return toResponse(requireTask(taskId));
     }
 
+    @PostConstruct
+    void cleanupOrphanFilesOnStartup() {
+        if (!Files.isDirectory(exportDir)) {
+            return;
+        }
+        try (Stream<Path> files = Files.list(exportDir)) {
+            files.filter(p -> p.getFileName().toString().startsWith("wb-query-export-"))
+                    .forEach(QueryExportServiceImpl::deleteQuietly);
+        } catch (IOException e) {
+            log.warn("启动清理历史导出临时文件失败: dir={}", exportDir, e);
+        }
+    }
+
+    @Override
+    public ExportDownload getDownload(String taskId) {
+        ExportTask task = requireTask(taskId);
+        if (task.status() != ExportTaskStatus.SUCCESS
+                || task.filePath() == null
+                || task.fileName() == null
+                || task.fileName().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "导出文件尚未准备完成");
+        }
+        if (!Files.exists(task.filePath())) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "导出文件已过期或不存在，请重新导出");
+        }
+        return new ExportDownload(task.fileName(), new FileSystemResource(task.filePath()));
+    }
+
     @Override
     public Resource getDownloadResource(String taskId) {
         ExportTask task = requireTask(taskId);
@@ -159,22 +206,30 @@ public class QueryExportServiceImpl implements QueryExportService {
             permitAcquired = true;
             updateTask(taskId, task -> task.withStatus(ExportTaskStatus.RUNNING).withUpdatedAt(Instant.now()).withErrorMessage(null));
             String normalized = normalizeFormat(format);
+            Files.createDirectories(exportDir);
             filePath = switch (normalized) {
-                case "csv" -> Files.createTempFile("wb-query-export-" + taskId + "-", ".csv");
-                case "xlsx" -> Files.createTempFile("wb-query-export-" + taskId + "-", ".xlsx");
+                case "csv" -> Files.createTempFile(exportDir, "wb-query-export-" + taskId + "-", ".csv");
+                case "xlsx" -> Files.createTempFile(exportDir, "wb-query-export-" + taskId + "-", ".xlsx");
                 default -> throw new IllegalArgumentException("不支持的导出格式: " + format);
             };
             QueryStreamSummary summary = streamExportFile(dataSourceId, sql, database, normalized, filePath);
             String fileName = "query-export-" + taskId + "." + normalized;
             Path completedPath = filePath;
             filePath = null;
-            updateTask(taskId, task -> task
-                    .withStatus(ExportTaskStatus.SUCCESS)
-                    .withFilePath(completedPath)
-                    .withFileName(fileName)
-                    .withExportedRows(summary.rowCount())
-                    .withTruncated(summary.truncated())
-                    .withUpdatedAt(Instant.now()));
+            boolean[] stored = {false};
+            updateTask(taskId, task -> {
+                stored[0] = true;
+                return task
+                        .withStatus(ExportTaskStatus.SUCCESS)
+                        .withFilePath(completedPath)
+                        .withFileName(fileName)
+                        .withExportedRows(summary.rowCount())
+                        .withTruncated(summary.truncated())
+                        .withUpdatedAt(Instant.now());
+            });
+            if (!stored[0]) {
+                deleteQuietly(completedPath);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             deleteQuietly(filePath);
@@ -187,6 +242,13 @@ public class QueryExportServiceImpl implements QueryExportService {
             updateTask(taskId, task -> task
                     .withStatus(ExportTaskStatus.FAILED)
                     .withErrorMessage(e.getMessage() == null || e.getMessage().isBlank() ? "导出失败，请稍后重试。" : e.getMessage())
+                    .withUpdatedAt(Instant.now()));
+        } catch (Throwable t) {
+            log.error("导出任务执行异常: taskId={}", taskId, t);
+            deleteQuietly(filePath);
+            updateTask(taskId, task -> task
+                    .withStatus(ExportTaskStatus.FAILED)
+                    .withErrorMessage("导出任务执行异常，请稍后重试。")
                     .withUpdatedAt(Instant.now()));
         } finally {
             if (permitAcquired) {
@@ -224,7 +286,7 @@ public class QueryExportServiceImpl implements QueryExportService {
                 public void onRow(List<Object> values) throws IOException {
                     List<String> formatted = new ArrayList<>(values.size());
                     for (Object value : values) {
-                        formatted.add(escapeCsv(value == null ? "" : String.valueOf(value)));
+                        formatted.add(escapeCsv(formatCellValue(value)));
                     }
                     writer.write(String.join(",", formatted));
                     writer.newLine();
@@ -252,7 +314,8 @@ public class QueryExportServiceImpl implements QueryExportService {
                                 if (!columns.isEmpty()) {
                                     Row headerRow = sheet.createRow(rowIndex[0]++);
                                     for (int columnIndex = 0; columnIndex < columns.size(); columnIndex++) {
-                                        headerRow.createCell(columnIndex).setCellValue(columns.get(columnIndex).name());
+                                        headerRow.createCell(columnIndex).setCellValue(
+                                                truncateXlsxCellValue(columns.get(columnIndex).name()));
                                     }
                                 }
                             }
@@ -261,8 +324,8 @@ public class QueryExportServiceImpl implements QueryExportService {
                             public void onRow(List<Object> values) {
                                 Row dataRow = sheet.createRow(rowIndex[0]++);
                                 for (int columnIndex = 0; columnIndex < values.size(); columnIndex++) {
-                                    Object value = values.get(columnIndex);
-                                    dataRow.createCell(columnIndex).setCellValue(value == null ? "" : String.valueOf(value));
+                                    dataRow.createCell(columnIndex).setCellValue(
+                                            truncateXlsxCellValue(formatCellValue(values.get(columnIndex))));
                                 }
                             }
                         });
@@ -275,10 +338,42 @@ public class QueryExportServiceImpl implements QueryExportService {
         }
     }
 
+    private String formatCellValue(Object value) {
+        if (value == null) {
+            return "";
+        }
+        if (value instanceof byte[] bytes) {
+            return "0x" + HexFormat.of().formatHex(bytes);
+        }
+        return String.valueOf(value);
+    }
+
+    private String truncateXlsxCellValue(String text) {
+        if (text.length() <= XLSX_MAX_CELL_LENGTH) {
+            return text;
+        }
+        return text.substring(0, XLSX_MAX_CELL_LENGTH - 3) + "...";
+    }
+
     private String escapeCsv(String value) {
-        boolean shouldQuote = value.contains(",") || value.contains("\n") || value.contains("\"");
-        String escaped = value.replace("\"", "\"\"");
+        String safe = neutralizeCsvFormula(value);
+        boolean shouldQuote = safe.contains(",") || safe.contains("\n") || safe.contains("\r") || safe.contains("\"");
+        String escaped = safe.replace("\"", "\"\"");
         return shouldQuote ? "\"" + escaped + "\"" : escaped;
+    }
+
+    private String neutralizeCsvFormula(String value) {
+        if (value.isEmpty()) {
+            return value;
+        }
+        char first = value.charAt(0);
+        if (first == '=' || first == '@' || first == '\t' || first == '\r') {
+            return "'" + value;
+        }
+        if ((first == '+' || first == '-') && !NUMERIC_LITERAL_PATTERN.matcher(value).matches()) {
+            return "'" + value;
+        }
+        return value;
     }
 
     private String normalizeFormat(String format) {
@@ -288,7 +383,8 @@ public class QueryExportServiceImpl implements QueryExportService {
         return format.toLowerCase();
     }
 
-    private void evictExpiredTasks() {
+    @Scheduled(fixedDelay = 300_000)
+    void evictExpiredTasks() {
         Instant now = Instant.now();
         tasks.values().removeIf(task -> {
             if (!isExpired(task, now)) {
@@ -301,7 +397,10 @@ public class QueryExportServiceImpl implements QueryExportService {
 
     static boolean isExpired(ExportTask task, Instant now) {
         boolean terminal = task.status() == ExportTaskStatus.SUCCESS || task.status() == ExportTaskStatus.FAILED;
-        return terminal && task.updatedAt().plus(TASK_TTL).isBefore(now);
+        if (terminal) {
+            return task.updatedAt().plus(TASK_TTL).isBefore(now);
+        }
+        return task.updatedAt().plus(STUCK_TASK_TTL).isBefore(now);
     }
 
     private static void deleteQuietly(Path path) {
@@ -349,6 +448,11 @@ public class QueryExportServiceImpl implements QueryExportService {
     @PreDestroy
     void shutdown() {
         executor.shutdownNow();
+        try {
+            executor.awaitTermination(2, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
         tasks.values().forEach(task -> deleteQuietly(task.filePath()));
         tasks.clear();
     }

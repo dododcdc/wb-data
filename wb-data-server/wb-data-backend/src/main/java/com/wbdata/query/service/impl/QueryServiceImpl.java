@@ -4,22 +4,42 @@ import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.plugin.DataSourceConnectionInfoFactory;
 import com.wbdata.datasource.plugin.DataSourcePluginRegistry;
 import com.wbdata.datasource.service.DataSourceService;
+import com.wbdata.plugin.api.DataSourceConnectionInfo;
 import com.wbdata.plugin.api.DataSourcePlugin;
 import com.wbdata.plugin.api.QueryRequest;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.plugin.api.QueryRowHandler;
 import com.wbdata.plugin.api.QueryStreamSummary;
+import com.wbdata.query.service.MetadataService;
 import com.wbdata.query.service.QueryService;
-import lombok.RequiredArgsConstructor;
+import com.wbdata.sql.QuerySqlInspector;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
-@RequiredArgsConstructor
 public class QueryServiceImpl implements QueryService {
 
     private final DataSourceService dataSourceService;
     private final DataSourcePluginRegistry pluginRegistry;
     private final DataSourceConnectionInfoFactory connectionInfoFactory;
+    private final MetadataService metadataService;
+
+    @Autowired
+    public QueryServiceImpl(DataSourceService dataSourceService,
+                            DataSourcePluginRegistry pluginRegistry,
+                            DataSourceConnectionInfoFactory connectionInfoFactory,
+                            MetadataService metadataService) {
+        this.dataSourceService = dataSourceService;
+        this.pluginRegistry = pluginRegistry;
+        this.connectionInfoFactory = connectionInfoFactory;
+        this.metadataService = metadataService;
+    }
+
+    QueryServiceImpl(DataSourceService dataSourceService,
+                     DataSourcePluginRegistry pluginRegistry,
+                     DataSourceConnectionInfoFactory connectionInfoFactory) {
+        this(dataSourceService, pluginRegistry, connectionInfoFactory, null);
+    }
 
     @Override
     public QueryResult executeQuery(Long dataSourceId, String sql, String database) {
@@ -29,16 +49,28 @@ public class QueryServiceImpl implements QueryService {
     @Override
     public QueryResult executeQuery(Long dataSourceId, String sql, String database, Integer rowLimit) {
         PluginTarget target = resolvePluginTarget(dataSourceId);
-        return target.plugin().executeQuery(new QueryRequest(
-                connectionInfoFactory.pooled(target.dataSource(), database),
-                sql,
-                rowLimit));
+        QuerySqlInspector.Inspection inspection = QuerySqlInspector.inspect(sql, target.dataSource().getType());
+        if (!inspection.singleStatement()) {
+            throw new IllegalArgumentException("自助查询仅支持单条 SQL 语句执行，请选中单条语句后再执行");
+        }
+        DataSourceConnectionInfo connectionInfo = inspection.sessionMutating()
+                ? connectionInfoFactory.bypassingPool(target.dataSource(), database)
+                : connectionInfoFactory.pooled(target.dataSource(), database);
+        QueryResult result = target.plugin().executeQuery(new QueryRequest(connectionInfo, sql, rowLimit));
+        if (inspection.ddlStatement() && metadataService != null) {
+            metadataService.invalidate(dataSourceId);
+        }
+        return result;
     }
 
     @Override
     public QueryStreamSummary streamQuery(Long dataSourceId, String sql, String database, Integer rowLimit,
                                           QueryRowHandler rowHandler) {
         PluginTarget target = resolvePluginTarget(dataSourceId);
+        QuerySqlInspector.Inspection inspection = QuerySqlInspector.inspect(sql, target.dataSource().getType());
+        if (!inspection.readOnlyQuery()) {
+            throw new IllegalArgumentException("异步导出仅支持只读查询语句（如 SELECT / WITH / SHOW / DESCRIBE / EXPLAIN）");
+        }
         return target.plugin().streamQuery(
                 new QueryRequest(connectionInfoFactory.pooled(target.dataSource(), database), sql, rowLimit),
                 rowHandler);

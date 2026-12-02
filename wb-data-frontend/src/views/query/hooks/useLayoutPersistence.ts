@@ -3,7 +3,7 @@
  * 集中管理 sidebar、result panel 的 localStorage 读写
  */
 
-import { useState, useCallback, useRef, useMemo } from 'react';
+import { useState, useCallback, useRef, useMemo, useEffect } from 'react';
 const SIDEBAR_STORAGE_KEY = 'querySidebarCollapsed';
 const SIDEBAR_EXPANDED_WIDTH_STORAGE_KEY = 'querySidebarExpandedWidth';
 const LEGACY_SIDEBAR_SIZE_STORAGE_KEY = 'querySidebarSize'; // 兼容旧版
@@ -230,6 +230,19 @@ export function useLayoutPersistence(options: UseLayoutPersistenceOptions = {}):
   // Refs for timers
   const sidebarTransitionTimerRef = useRef<number | null>(null);
   const resultTransitionTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (sidebarTransitionTimerRef.current !== null) {
+        window.clearTimeout(sidebarTransitionTimerRef.current);
+        sidebarTransitionTimerRef.current = null;
+      }
+      if (resultTransitionTimerRef.current !== null) {
+        window.clearTimeout(resultTransitionTimerRef.current);
+        resultTransitionTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Persist functions
   const persistSidebarCollapsed = useCallback((collapsed: boolean) => {

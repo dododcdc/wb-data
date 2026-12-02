@@ -75,11 +75,15 @@ vi.mock('./hooks/useQueryExecution', () => ({
         createAsyncExportTask: vi.fn(),
         downloadExportTask: vi.fn(),
         loadExportTasks: vi.fn(),
+        pendingDangerousExecution: null,
+        confirmDangerousExecution: vi.fn(),
+        cancelDangerousExecution: vi.fn(),
     })),
 }));
 
 vi.mock('./hooks/useMetadata', () => ({
     useMetadata: vi.fn(() => ({
+        invalidateSchemaMetadata: vi.fn(),
         selectedDsId: null,
         defaultDsId: null,
         dsKeyword: '',

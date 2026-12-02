@@ -17,10 +17,17 @@ import {
 import request from '../../../utils/request';
 import {
     QUERY_EXECUTION_TIMEOUT_MS,
+    EXPORT_DOWNLOAD_TIMEOUT_MS,
     PINNED_RESULT_LIMIT,
     EXPORT_TASK_POLL_INTERVAL_MS,
 } from '../queryConstants';
 import { upsertExportTask } from '../exportUtils';
+import {
+    detectHighRiskSql,
+    extractStatementAtCursor,
+    isDdlSql,
+    type HighRiskSqlMatch,
+} from '../sqlStatementGuard';
 import {
     QueryEditorError,
     ExportState,
@@ -34,7 +41,18 @@ import type { FeedbackPayload } from '../../../hooks/useOperationFeedback';
 
 // ==================== Types ====================
 
+export interface PendingDangerousExecution {
+    sql: string;
+    risk: HighRiskSqlMatch;
+    dataSourceName: string;
+    databaseName: string;
+}
+
 interface UseQueryExecutionParams {
+    /** Active project group ID for scoping & reset */
+    groupId?: number;
+    /** Whether current user holds query.export permission */
+    canExport?: boolean;
     /** Current SQL from editor */
     sql: string;
     /** Current result from useQueryEditor */
@@ -66,6 +84,22 @@ interface UseQueryExecutionParams {
     monacoRef: React.RefObject<typeof Monaco | null>;
     /** Global operation feedback */
     showFeedback: (payload: FeedbackPayload, durationMs?: number) => void;
+    /** Optional schema invalidation callback after DDL execution */
+    onSchemaChanged?: (dataSourceId: string) => void;
+}
+
+function resolveFormatterLanguage(dataSourceType?: string): 'mysql' | 'postgresql' | 'hive' | 'sql' {
+    switch (dataSourceType?.trim().toUpperCase()) {
+        case 'MYSQL':
+            return 'mysql';
+        case 'POSTGRESQL':
+            return 'postgresql';
+        case 'HIVE':
+        case 'HIVE_SQL':
+            return 'hive';
+        default:
+            return 'sql';
+    }
 }
 
 const DOWNLOAD_ERROR_MESSAGE = '请稍后重试';
@@ -92,6 +126,8 @@ async function resolveDownloadErrorMessage(error: unknown) {
 
 export function useQueryExecution(params: UseQueryExecutionParams) {
     const {
+        groupId,
+        canExport = true,
         sql,
         result,
         queryError,
@@ -108,6 +144,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         editorRef,
         monacoRef,
         showFeedback,
+        onSchemaChanged,
     } = params;
 
     // ---- Export state ----
@@ -122,6 +159,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
     const [lastExecutedDataSourceId, setLastExecutedDataSourceId] = useState('');
     const [lastExecutedDataSourceName, setLastExecutedDataSourceName] = useState('');
     const [lastExecutedDatabase, setLastExecutedDatabase] = useState('');
+    const [pendingDangerousExecution, setPendingDangerousExecution] = useState<PendingDangerousExecution | null>(null);
 
     // ---- Result tabs ----
     const [savedResults, setSavedResults] = useState<SavedQueryResult[]>([]);
@@ -129,10 +167,14 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
     const [currentResultTabNumber, setCurrentResultTabNumber] = useState<number | null>(null);
 
     // ---- Refs ----
+    const prevGroupIdRef = useRef(groupId);
     const exportMenuRef = useRef<HTMLDivElement>(null);
     const exportTasksMenuRef = useRef<HTMLDivElement>(null);
     const exportStateTimerRef = useRef<number | null>(null);
     const resultTabSequenceRef = useRef(1);
+    const queryRequestSeqRef = useRef(0);
+    const exportTasksSeqRef = useRef(0);
+    const queryAbortControllerRef = useRef<AbortController | null>(null);
 
     // ==================== Derived values ====================
 
@@ -175,12 +217,16 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
     }, []);
 
     const loadExportTasks = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
+        if (!canExport) return;
+        const seq = ++exportTasksSeqRef.current;
         if (!silent) setLoadingExportTasks(true);
 
         try {
             const tasks = await listQueryExportTasks();
+            if (seq !== exportTasksSeqRef.current) return;
             setExportTasks(tasks);
         } catch {
+            if (seq !== exportTasksSeqRef.current) return;
             if (!silent) {
                 showExportFeedback({
                     status: 'error',
@@ -188,25 +234,31 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
                 });
             }
         } finally {
-            if (!silent) setLoadingExportTasks(false);
+            if (!silent && seq === exportTasksSeqRef.current) setLoadingExportTasks(false);
         }
-    }, [showExportFeedback]);
+    }, [canExport, showExportFeedback]);
 
     // ==================== Query execution ====================
 
-    const handleRunQuery = useCallback(async (sqlToRun?: string) => {
+    const handleRunQuery = useCallback(async (sqlToRun?: string, options?: { skipRiskCheck?: boolean }) => {
         let finalSql = sqlToRun;
 
         const editor = editorRef.current;
         const monacoInstance = monacoRef.current;
 
-        if (!finalSql) {
+        if (finalSql === undefined) {
             if (editor) {
                 const selection = editor.getSelection();
-                if (selection && !selection.isEmpty()) {
-                    finalSql = editor.getModel()?.getValueInRange(selection);
+                const model = editor.getModel();
+                if (selection && !selection.isEmpty() && model) {
+                    finalSql = model.getValueInRange(selection);
+                } else if (model) {
+                    const position = editor.getPosition();
+                    finalSql = position
+                        ? extractStatementAtCursor(model.getValue(), model.getOffsetAt(position))
+                        : model.getValue();
                 } else {
-                    finalSql = editor.getModel()?.getValue() ?? '';
+                    finalSql = '';
                 }
             } else if (monacoInstance) {
                 const editors = monacoInstance.editor.getEditors();
@@ -219,21 +271,48 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         finalSql = finalSql ?? sql;
 
         if (!selectedDsId) {
+            if (currentResultTabNumber === null) {
+                setCurrentResultTabNumber(resultTabSequenceRef.current++);
+            }
+            setActiveResultTab('current');
             setResult(null);
             setQueryError('请先选择数据源后再执行 SQL。');
             setResultPanelState(false);
             return;
         }
         if (!finalSql.trim()) {
+            if (currentResultTabNumber === null) {
+                setCurrentResultTabNumber(resultTabSequenceRef.current++);
+            }
+            setActiveResultTab('current');
             setResult(null);
             setQueryError('请输入 SQL 语句后再执行。');
             setResultPanelState(false);
             return;
         }
 
+        if (!options?.skipRiskCheck) {
+            const risk = detectHighRiskSql(finalSql);
+            if (risk) {
+                const activeDataSource = getActiveDataSource();
+                setPendingDangerousExecution({
+                    sql: finalSql,
+                    risk,
+                    dataSourceName: activeDataSource?.name || `数据源 #${selectedDsId}`,
+                    databaseName: selectedDb,
+                });
+                return;
+            }
+        }
+
         if (currentResultTabNumber === null) {
             setCurrentResultTabNumber(resultTabSequenceRef.current++);
         }
+
+        queryAbortControllerRef.current?.abort();
+        const controller = new AbortController();
+        queryAbortControllerRef.current = controller;
+        const reqSeq = ++queryRequestSeqRef.current;
 
         setResult(null);
         setQueryError('');
@@ -246,7 +325,10 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         }
         setLoadingQuery(true);
         try {
-            const data = await executeQuery(Number(selectedDsId), finalSql, selectedDb);
+            const data = await executeQuery(Number(selectedDsId), finalSql, selectedDb, controller.signal);
+            if (reqSeq !== queryRequestSeqRef.current) {
+                return;
+            }
             const activeDataSource = getActiveDataSource();
             setResult(data);
             setLastExecutedSql(finalSql.trim());
@@ -254,36 +336,66 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
             setLastExecutedDataSourceName(activeDataSource?.name || '');
             setLastExecutedDatabase(selectedDb);
             setQueryError('');
+            if (isDdlSql(finalSql)) {
+                onSchemaChanged?.(selectedDsId);
+            }
         } catch (error: unknown) {
-            const requestError = error as QueryEditorError;
-            const rawMessage = requestError.response?.data?.message
-                || requestError.message
-                || '执行查询失败';
+            const requestError = error as QueryEditorError & { name?: string };
+            if (
+                reqSeq !== queryRequestSeqRef.current
+                || requestError.code === 'ERR_CANCELED'
+                || requestError.name === 'CanceledError'
+            ) {
+                return;
+            }
+            const responseMessage = requestError.response?.data?.message;
+            const rawMessage = responseMessage || requestError.message || '执行查询失败';
             const isTimeoutError =
                 requestError.code === 'ECONNABORTED'
-                || rawMessage.toLowerCase().includes('timeout')
-                || rawMessage.includes('超时');
+                || (!responseMessage && (rawMessage.toLowerCase().includes('timeout') || rawMessage.includes('超时')));
             const message = isTimeoutError
                 ? `查询超过 ${QUERY_EXECUTION_TIMEOUT_MS / 1000} 秒未完成，请检查 SQL 或数据源响应情况。`
                 : rawMessage;
             setQueryError(message);
             setResultPanelState(false);
         } finally {
-            setLoadingQuery(false);
+            if (reqSeq === queryRequestSeqRef.current) {
+                setLoadingQuery(false);
+                if (queryAbortControllerRef.current === controller) {
+                    queryAbortControllerRef.current = null;
+                }
+            }
         }
-    }, [currentResultTabNumber, getActiveDataSource, resultAutoOpen, selectedDb, selectedDsId, setResultPanelState, showExportFeedback, sql, editorRef, monacoRef, setResult, setQueryError, setLoadingQuery]);
+    }, [currentResultTabNumber, getActiveDataSource, onSchemaChanged, resultAutoOpen, selectedDb, selectedDsId, setResultPanelState, showExportFeedback, sql, editorRef, monacoRef, setResult, setQueryError, setLoadingQuery]);
+
+    const cancelDangerousExecution = useCallback(() => {
+        setPendingDangerousExecution(null);
+    }, []);
+
+    const confirmDangerousExecution = useCallback(async () => {
+        if (!pendingDangerousExecution) return;
+        const sqlToExecute = pendingDangerousExecution.sql;
+        setPendingDangerousExecution(null);
+        await handleRunQuery(sqlToExecute, { skipRiskCheck: true });
+    }, [handleRunQuery, pendingDangerousExecution]);
 
     // ==================== SQL formatting ====================
 
     const handleFormat = useCallback(async () => {
-        if (!editorRef.current) return;
-        const raw = editorRef.current.getValue();
-        const { formatSqlContent } = await import('../../../components/sql-editor/sqlFormatting');
-        const formatted = formatSqlContent(raw);
+        const activeDataSource = getActiveDataSource();
+        const language = resolveFormatterLanguage(activeDataSource?.type);
+        const [{ formatSqlContent }, { applyFormattedSqlToEditor }] = await Promise.all([
+            import('../../../components/sql-editor/sqlFormatting'),
+            import('../../../components/sql-editor/sqlEditorCore'),
+        ]);
+        const editor = editorRef.current;
+        if (!editor) return;
+        const raw = editor.getValue();
+        const formatted = formatSqlContent(raw, { language });
         if (formatted !== raw) {
-            editorRef.current.setValue(formatted);
+            applyFormattedSqlToEditor(editor, formatted);
         }
-    }, [editorRef]);
+    }, [editorRef, getActiveDataSource]);
 
     // ==================== Result tab management ====================
 
@@ -367,9 +479,12 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
             );
             setExportTasks((currentTasks) => upsertExportTask(currentTasks, task));
             setShowExportMenu(false);
-            setShowExportTasksMenu(true);
             showExportFeedback({ status: 'idle' });
-            void loadExportTasks({ silent: true });
+            if (showExportTasksMenu) {
+                void loadExportTasks({ silent: true });
+            } else {
+                setShowExportTasksMenu(true);
+            }
         } catch (error: unknown) {
             const requestError = error as QueryEditorError;
             showExportFeedback({
@@ -378,21 +493,26 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
                 message: requestError.response?.data?.message || requestError.message || `${formatLabel} 导出任务创建失败，请重试。`,
             });
         }
-    }, [activeResultDataSourceId, activeResultDatabase, activeResultSql, loadExportTasks, showExportFeedback]);
+    }, [activeResultDataSourceId, activeResultDatabase, activeResultSql, loadExportTasks, showExportFeedback, showExportTasksMenu]);
 
-    const downloadExportTask = useCallback(async (taskId: string) => {
+    const downloadExportTask = useCallback(async (taskId: string, preferredFileName?: string | null) => {
         try {
             const blob = await request.get<unknown, Blob>(getQueryExportTaskDownloadUrl(taskId), {
                 responseType: 'blob',
+                timeout: EXPORT_DOWNLOAD_TIMEOUT_MS,
             });
+            const fallbackName = exportTasks.find((t) => t.taskId === taskId)?.fileName;
+            const resolvedFileName = preferredFileName?.trim() || fallbackName?.trim() || `query-export-${taskId}.csv`;
             const url = window.URL.createObjectURL(blob);
             const link = document.createElement('a');
             link.href = url;
-            link.download = '';
+            link.download = resolvedFileName;
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
-            window.URL.revokeObjectURL(url);
+            window.setTimeout(() => {
+                window.URL.revokeObjectURL(url);
+            }, 10_000);
         } catch (error) {
             showFeedback({
                 tone: 'error',
@@ -400,34 +520,37 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
                 detail: await resolveDownloadErrorMessage(error),
             });
         }
-    }, [showFeedback]);
+    }, [exportTasks, showFeedback]);
 
     // ==================== Effects ====================
 
-    // Clean up export feedback timer
+    // Clean up timers and abort any in-flight query on unmount
     useEffect(() => {
         return () => {
             if (exportStateTimerRef.current !== null) {
                 window.clearTimeout(exportStateTimerRef.current);
             }
+            queryAbortControllerRef.current?.abort();
+            queryAbortControllerRef.current = null;
         };
     }, []);
 
     // Load export tasks on mount
     useEffect(() => {
+        if (!canExport) return;
         void loadExportTasks({ silent: true });
-    }, [loadExportTasks]);
+    }, [canExport, loadExportTasks]);
 
     // Poll active export tasks
     useEffect(() => {
-        if (activeExportTaskCount === 0) return;
+        if (!canExport || activeExportTaskCount === 0) return;
 
         const timer = window.setInterval(() => {
             void loadExportTasks({ silent: true });
         }, EXPORT_TASK_POLL_INTERVAL_MS);
 
         return () => window.clearInterval(timer);
-    }, [activeExportTaskCount, loadExportTasks]);
+    }, [activeExportTaskCount, canExport, loadExportTasks]);
 
     // Close export menus on backdrop click or Escape
     useEffect(() => {
@@ -465,9 +588,36 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
 
     // Refresh tasks when export tasks menu opens
     useEffect(() => {
-        if (!showExportTasksMenu) return;
+        if (!canExport || !showExportTasksMenu) return;
         void loadExportTasks();
-    }, [loadExportTasks, showExportTasksMenu]);
+    }, [canExport, loadExportTasks, showExportTasksMenu]);
+
+    // Reset query results, tabs, and export tasks when project group changes
+    useEffect(() => {
+        if (prevGroupIdRef.current === groupId) {
+            return;
+        }
+        prevGroupIdRef.current = groupId;
+        queryRequestSeqRef.current += 1;
+        exportTasksSeqRef.current += 1;
+        queryAbortControllerRef.current?.abort();
+        queryAbortControllerRef.current = null;
+        setLoadingQuery(false);
+        setResult(null);
+        setQueryError('');
+        setLastExecutedSql('');
+        setLastExecutedDataSourceId('');
+        setLastExecutedDataSourceName('');
+        setLastExecutedDatabase('');
+        setPendingDangerousExecution(null);
+        setSavedResults([]);
+        setActiveResultTab('current');
+        setCurrentResultTabNumber(null);
+        setExportTasks([]);
+        setShowExportMenu(false);
+        setShowExportTasksMenu(false);
+        showExportFeedback({ status: 'idle' });
+    }, [groupId, setLoadingQuery, setQueryError, setResult, showExportFeedback]);
 
     // ==================== Return ====================
 
@@ -487,6 +637,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
 
         // Execution tracking
         lastExecutedSql,
+        pendingDangerousExecution,
 
         // Result tabs
         savedResults,
@@ -505,6 +656,8 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
 
         // Actions
         handleRunQuery,
+        confirmDangerousExecution,
+        cancelDangerousExecution,
         handleFormat,
         handlePinCurrentResult,
         handleCloseSavedResult,

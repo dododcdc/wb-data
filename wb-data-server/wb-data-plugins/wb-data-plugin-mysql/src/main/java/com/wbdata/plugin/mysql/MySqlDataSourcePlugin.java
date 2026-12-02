@@ -10,6 +10,7 @@ import com.wbdata.plugin.api.PluginFieldDescriptor;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Set;
@@ -163,6 +164,11 @@ public final class MySqlDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
                 validateDatabaseName(connectionInfo.databaseName(), "mysql"),
                 suffix
         );
+    }
+
+    @Override
+    protected void configureStreamingStatement(Statement statement) throws SQLException {
+        statement.setFetchSize(Integer.MIN_VALUE);
     }
 
     @Override

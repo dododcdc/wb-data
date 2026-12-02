@@ -22,27 +22,30 @@ public final class DataSourceConnectionInfoFactory {
         return build(dataSource, null);
     }
 
-    /** 覆盖库名的变体：画布/查询场景允许在请求里指定其他 database。空串回退数据源默认库。 */
+    /** 覆盖库名的变体：画布/查询场景允许在请求里指定其他 database。空白串回退数据源默认库。 */
     public DataSourceConnectionInfo pooled(DataSource dataSource, String databaseNameOverride) {
-        String databaseName = databaseNameOverride != null && !databaseNameOverride.isEmpty()
-                ? databaseNameOverride : dataSource.getDatabaseName();        return new DataSourceConnectionInfo(
-                dataSource.getId(),
-                dataSource.getType(),
-                dataSource.getHost(),
-                dataSource.getPort(),
-                databaseName,
-                dataSource.getUsername(),
-                dataSource.getPassword(),
-                dataSource.getConnectionParams());
+        return build(dataSource, dataSource.getId(), databaseNameOverride);
+    }
+
+    /** 绕过连接池且可覆盖目标库：用于 USE/SET/临时表等会修改会话状态的语句。 */
+    public DataSourceConnectionInfo bypassingPool(DataSource dataSource, String databaseNameOverride) {
+        return build(dataSource, null, databaseNameOverride);
     }
 
     private DataSourceConnectionInfo build(DataSource dataSource, Long dataSourceId) {
+        return build(dataSource, dataSourceId, null);
+    }
+
+    private DataSourceConnectionInfo build(DataSource dataSource, Long dataSourceId, String databaseNameOverride) {
+        String databaseName = databaseNameOverride != null && !databaseNameOverride.isBlank()
+                ? databaseNameOverride.trim()
+                : dataSource.getDatabaseName();
         return new DataSourceConnectionInfo(
                 dataSourceId,
                 dataSource.getType(),
                 dataSource.getHost(),
                 dataSource.getPort(),
-                dataSource.getDatabaseName(),
+                databaseName,
                 dataSource.getUsername(),
                 dataSource.getPassword(),
                 dataSource.getConnectionParams());

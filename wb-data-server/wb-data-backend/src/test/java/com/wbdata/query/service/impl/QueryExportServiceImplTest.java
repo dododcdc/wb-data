@@ -437,11 +437,93 @@ class QueryExportServiceImplTest {
         verifyNoInteractions(queryService);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "DELETE FROM orders WHERE id = 1",
+            "DROP TABLE orders",
+            "TRUNCATE TABLE orders",
+            "SELECT 1; DROP TABLE orders;"
+    })
+    void rejectsNonReadOnlyOrMultiStatementExportsWithBadRequest(String dangerousSql) {
+        assertStatus(HttpStatus.BAD_REQUEST, () -> service.createExportTask(1L, dangerousSql, "db", "csv"));
+        verifyNoInteractions(queryService);
+    }
+
+    @Test
+    void neutralizesCsvFormulaInjectionQuotesCarriageReturnsAndFormatsBinaryAsHex() throws Exception {
+        when(queryService.streamQuery(anyLong(), anyString(), anyString(), anyInt(), any())).thenAnswer(invocation -> {
+            QueryRowHandler handler = invocation.getArgument(4);
+            handler.onColumns(List.of(
+                    new ColumnMetadata("formula", "VARCHAR", 64, true, "", false),
+                    new ColumnMetadata("num", "DECIMAL", 10, true, "", false),
+                    new ColumnMetadata("cr_text", "VARCHAR", 64, true, "", false),
+                    new ColumnMetadata("raw_bytes", "VARBINARY", 64, true, "", false)
+            ));
+            handler.onRow(List.of("=SUM(A1)", "-12.5", "line1\rline2", new byte[]{0x0A, (byte) 0xFF}));
+            return new QueryStreamSummary(1, false, 3L);
+        });
+
+        String taskId = service.createExportTask(1L, "select 1", "db", "csv").taskId();
+        QueryExportTaskResponse done = awaitTerminal(taskId);
+        assertThat(done.status()).isEqualTo("SUCCESS");
+
+        String csv = Files.readString(service.getDownloadResource(taskId).getFile().toPath());
+        assertThat(csv).contains("'=SUM(A1),-12.5,\"line1\rline2\",0x0aff");
+    }
+
+    @Test
+    void truncatesOverlongCellsInXlsxWithoutFailing() throws Exception {
+        String longText = "a".repeat(35_000);
+        when(queryService.streamQuery(anyLong(), anyString(), anyString(), anyInt(), any())).thenAnswer(invocation -> {
+            QueryRowHandler handler = invocation.getArgument(4);
+            handler.onColumns(List.of(new ColumnMetadata("payload", "TEXT", 65535, true, "", false)));
+            handler.onRow(List.of(longText));
+            return new QueryStreamSummary(1, false, 5L);
+        });
+
+        String taskId = service.createExportTask(1L, "select 1", "db", "xlsx").taskId();
+        QueryExportTaskResponse done = awaitTerminal(taskId);
+        assertThat(done.status()).isEqualTo("SUCCESS");
+
+        try (InputStream in = service.getDownloadResource(taskId).getInputStream();
+             var workbook = WorkbookFactory.create(in)) {
+            String cellValue = workbook.getSheetAt(0).getRow(1).getCell(0).getStringCellValue();
+            assertThat(cellValue).hasSize(32_767);
+            assertThat(cellValue).endsWith("...");
+        }
+    }
+
     @Test
     void unknownTaskReturnsNotFound() {
         assertNotFound(() -> service.getTask("missing"));
         assertNotFound(() -> service.getDownloadFileName("missing"));
         assertNotFound(() -> service.getDownloadResource("missing"));
+        assertNotFound(() -> service.getDownload("missing"));
+    }
+
+    @Test
+    void getDownloadReturnsConflictWhenNotReadyAndNotFoundWhenFileDisappeared() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch started = new CountDownLatch(1);
+        Mockito.doAnswer(invocation -> {
+            started.countDown();
+            release.await(5, TimeUnit.SECONDS);
+            QueryRowHandler handler = invocation.getArgument(4);
+            handler.onColumns(List.of(new ColumnMetadata("id", "INT", 11, false, "", true)));
+            handler.onRow(List.of(1));
+            return new QueryStreamSummary(1, false, 1L);
+        }).when(queryService).streamQuery(anyLong(), anyString(), anyString(), anyInt(), any());
+
+        String taskId = service.createExportTask(1L, "select 1", "db", "csv").taskId();
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        assertStatus(HttpStatus.CONFLICT, () -> service.getDownload(taskId));
+
+        release.countDown();
+        assertThat(awaitTerminal(taskId).status()).isEqualTo("SUCCESS");
+
+        Path exported = service.getDownload(taskId).resource().getFile().toPath();
+        Files.deleteIfExists(exported);
+        assertStatus(HttpStatus.NOT_FOUND, () -> service.getDownload(taskId));
     }
 
     @Test

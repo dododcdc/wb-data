@@ -32,6 +32,8 @@ export function useQueryTablesAndColumns({
     const tableScrollRef = useRef<HTMLDivElement | null>(null);
     const columnCacheRef = useRef(columnCache);
     columnCacheRef.current = columnCache;
+    const expandedTablesRef = useRef(expandedTables);
+    expandedTablesRef.current = expandedTables;
     const columnLoadPromisesRef = useRef<Map<string, Promise<ColumnMetadata[] | null>>>(new Map());
 
     const debouncedScopeAndKeyword = useDebouncedValue(
@@ -47,6 +49,7 @@ export function useQueryTablesAndColumns({
         setTableKeywordCommitted('');
         setColumnCache(new Map());
         setExpandedTables(new Set());
+        setLoadingColumns(new Set());
     }, [selectedDsId, selectedDb]);
 
     const numericDsId = selectedDsId ? Number(selectedDsId) : 0;
@@ -64,6 +67,7 @@ export function useQueryTablesAndColumns({
             TABLE_PAGE_SIZE,
         ),
         getNextPageParam: (lastPage, allPages) => {
+            if (lastPage.data.length === 0) return undefined;
             const loadedCount = allPages.reduce((sum, page) => sum + page.data.length, 0);
             return loadedCount < lastPage.total ? allPages.length + 1 : undefined;
         },
@@ -94,12 +98,12 @@ export function useQueryTablesAndColumns({
 
     const handleTableScroll = useCallback(() => {
         const el = tableScrollRef.current;
-        if (!el || loadingMoreTables || !tableHasMore || !tablesEnabled) return;
+        if (!el || loadingTables || loadingMoreTables || !tableHasMore || !tablesEnabled) return;
         const { scrollTop, scrollHeight, clientHeight } = el;
         if (scrollHeight - scrollTop - clientHeight < 100) {
             void fetchNextTablesPage();
         }
-    }, [fetchNextTablesPage, loadingMoreTables, tableHasMore, tablesEnabled]);
+    }, [fetchNextTablesPage, loadingMoreTables, loadingTables, tableHasMore, tablesEnabled]);
 
     const handleTableScrollRef = useCallback((node: HTMLDivElement | null) => {
         if (tableScrollRef.current === node) return;
@@ -148,18 +152,19 @@ export function useQueryTablesAndColumns({
     }, [activeDbRef, activeDsIdRef, groupId, queryClient]);
 
     const toggleTableExpand = useCallback((tableName: string) => {
+        const currentlyExpanded = expandedTablesRef.current.has(tableName);
         setExpandedTables((prev) => {
             const next = new Set(prev);
-            if (next.has(tableName)) {
+            if (currentlyExpanded) {
                 next.delete(tableName);
             } else {
                 next.add(tableName);
-                if (!columnCacheRef.current.has(tableName) && selectedDsId && selectedDb) {
-                    void loadColumns(Number(selectedDsId), selectedDb, tableName);
-                }
             }
             return next;
         });
+        if (!currentlyExpanded && !columnCacheRef.current.has(tableName) && selectedDsId && selectedDb) {
+            void loadColumns(Number(selectedDsId), selectedDb, tableName);
+        }
     }, [loadColumns, selectedDb, selectedDsId]);
 
     return {

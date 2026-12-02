@@ -25,6 +25,7 @@ export interface QueryResultsPanelProps {
 
     displayedResult: QueryResult | null;
     displayedQueryError: string | null;
+    currentTabToneClass?: string;
     currentResultCanPin: boolean;
     loadingQuery: boolean;
     queryResultLoadingVisible: boolean;
@@ -48,14 +49,14 @@ export interface QueryResultsPanelProps {
     handleToggleSavedResultPin: (id: string) => void;
     handleFillSavedSql: () => void;
     createAsyncExportTask: (format: 'csv' | 'xlsx') => Promise<void>;
-    downloadExportTask: (taskId: string) => void;
+    downloadExportTask: (taskId: string, preferredFileName?: string | null) => void;
     loadExportTasks: () => Promise<void>;
 }
 
 export function QueryResultsPanel({
     resultCollapsed, toggleResultPanel,
     activeResultTab, setActiveResultTab, savedResults, currentResultTabNumber, activeSavedResult, hasCurrentResultTab,
-    displayedResult, displayedQueryError, currentResultCanPin, loadingQuery, queryResultLoadingVisible,
+    displayedResult, displayedQueryError, currentTabToneClass, currentResultCanPin, loadingQuery, queryResultLoadingVisible,
     canExport, exportState, exportTasks, loadingExportTasks, activeExportTaskCount, shouldShowExportTasksButton,
     showExportMenu, setShowExportMenu, showExportTasksMenu, setShowExportTasksMenu, exportMenuRef, exportTasksMenuRef,
     handlePinCurrentResult, handleCloseSavedResult, handleToggleSavedResultPin, handleFillSavedSql,
@@ -137,7 +138,7 @@ export function QueryResultsPanel({
                                     role="tab"
                                     tabIndex={0}
                                     aria-selected={activeResultTab === 'current'}
-                                    className={`result-tab ${activeResultTab === 'current' ? 'is-active' : ''} ${queryFeedback.toneClass}`.trim()}
+                                    className={`result-tab ${activeResultTab === 'current' ? 'is-active' : ''} ${currentTabToneClass ?? queryFeedback.toneClass}`.trim()}
                                     onClick={() => setActiveResultTab('current')}
                                     onKeyDown={(event) => {
                                         if (event.key === 'Enter' || event.key === ' ') {
@@ -163,13 +164,23 @@ export function QueryResultsPanel({
                                                         }
                                                         handlePinCurrentResult();
                                                     }}
-                                                    aria-label={currentResultCanPin ? '钉住当前结果' : `最多保留 ${PINNED_RESULT_LIMIT} 个结果`}
+                                                    aria-label={
+                                                        currentResultCanPin
+                                                            ? '钉住当前结果'
+                                                            : savedResults.length >= PINNED_RESULT_LIMIT
+                                                                ? `最多保留 ${PINNED_RESULT_LIMIT} 个结果`
+                                                                : '当前结果暂不可钉住'
+                                                    }
                                                 >
                                                     <Pin size={12} className="result-tab-pin" />
                                                 </button>
                                             </TooltipTrigger>
                                             <TooltipContent className="tooltip-content" side="top">
-                                                {currentResultCanPin ? '钉住当前结果' : `最多保留 ${PINNED_RESULT_LIMIT} 个结果`}
+                                                {currentResultCanPin
+                                                    ? '钉住当前结果'
+                                                    : savedResults.length >= PINNED_RESULT_LIMIT
+                                                        ? `最多保留 ${PINNED_RESULT_LIMIT} 个结果`
+                                                        : '当前结果暂不可钉住'}
                                             </TooltipContent>
                                         </Tooltip>
                                 </div>
@@ -245,7 +256,7 @@ export function QueryResultsPanel({
                                             <div className="export-task-empty">当前没有导出任务。</div>
                                         ) : exportTasks.map((task) => {
                                             const statusMeta = getExportTaskStatusMeta(task.status);
-                                            const exportedRowsSummary = task.exportedRows
+                                            const exportedRowsSummary = task.exportedRows != null
                                                 ? `${task.exportedRows.toLocaleString('zh-CN')} 条`
                                                 : null;
                                             const rowLimitSummary = task.truncated && task.rowLimit
@@ -278,7 +289,7 @@ export function QueryResultsPanel({
                                                         <button
                                                             type="button"
                                                             className="export-task-download"
-                                                            onClick={() => downloadExportTask(task.taskId)}
+                                                            onClick={() => downloadExportTask(task.taskId, task.fileName)}
                                                         >
                                                             下载
                                                         </button>
@@ -313,11 +324,21 @@ export function QueryResultsPanel({
                             </Tooltip>
                             {showExportMenu && (
                                 <div className="export-menu" role="menu">
-                                    <button className="export-menu-item" role="menuitem" onClick={() => void createAsyncExportTask('csv')}>
+                                    <button
+                                        className="export-menu-item"
+                                        role="menuitem"
+                                        disabled={exportState.status === 'exporting'}
+                                        onClick={() => void createAsyncExportTask('csv')}
+                                    >
                                         <FileText size={14} />
                                         <span>导出 CSV</span>
                                     </button>
-                                    <button className="export-menu-item" role="menuitem" onClick={() => void createAsyncExportTask('xlsx')}>
+                                    <button
+                                        className="export-menu-item"
+                                        role="menuitem"
+                                        disabled={exportState.status === 'exporting'}
+                                        onClick={() => void createAsyncExportTask('xlsx')}
+                                    >
                                         <Sheet size={14} />
                                         <span>导出 Excel</span>
                                     </button>
@@ -355,7 +376,7 @@ export function QueryResultsPanel({
             </div>
             {!resultCollapsed && (
                 <div className="results-container">
-                    {activeResultTab === 'current' && queryResultLoadingVisible ? (
+                    {activeResultTab === 'current' && queryResultLoadingVisible && !displayedResultHasRows ? (
                         <div className="result-loading-placeholder" aria-live="polite" aria-busy="true">
                             <div className="result-loading-placeholder-line short" />
                             <div className="result-loading-placeholder-line medium" />
@@ -384,7 +405,9 @@ export function QueryResultsPanel({
                             <div className="result-feedback-copy">
                                 <span className="result-feedback-kicker">{queryFeedback.label}</span>
                                 <h3>{queryFeedback.title}</h3>
-                                <p>{queryFeedback.description}</p>
+                                {queryFeedback.description && ((queryFeedback.state !== 'error' && queryFeedback.state !== 'timeout') || queryFeedback.description !== displayedQueryError) ? (
+                                    <p>{queryFeedback.description}</p>
+                                ) : null}
                                 {activeSavedResult ? (
                                     <div className="result-feedback-meta">
                                         <span>{activeSavedResult.dataSourceName || '未知数据源'}</span>

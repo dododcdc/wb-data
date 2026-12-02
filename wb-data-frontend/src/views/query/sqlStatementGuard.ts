@@ -1,0 +1,238 @@
+export type HighRiskSqlKind = 'DROP' | 'TRUNCATE' | 'DELETE_NO_WHERE' | 'UPDATE_NO_WHERE';
+
+export interface HighRiskSqlMatch {
+    kind: HighRiskSqlKind;
+    label: string;
+    summary: string;
+}
+
+interface StatementSpan {
+    rawStart: number;
+    rawEnd: number;
+    text: string;
+}
+
+const DDL_LEADING_KEYWORDS = new Set(['CREATE', 'DROP', 'ALTER', 'TRUNCATE', 'RENAME', 'COMMENT']);
+
+function isIdentifierStart(ch: string): boolean {
+    return (ch >= 'a' && ch <= 'z')
+        || (ch >= 'A' && ch <= 'Z')
+        || ch === '_'
+        || ch.charCodeAt(0) >= 0x80;
+}
+
+function isIdentifierPart(ch: string): boolean {
+    return isIdentifierStart(ch) || (ch >= '0' && ch <= '9') || ch === '$';
+}
+
+function skipQuoted(text: string, start: number, quote: string, backslashEscape: boolean): number {
+    let i = start + 1;
+    while (i < text.length) {
+        const ch = text[i];
+        i += 1;
+        if (ch === '\\' && backslashEscape) {
+            if (i < text.length) i += 1;
+        } else if (ch === quote) {
+            if (i < text.length && text[i] === quote) {
+                i += 1;
+            } else {
+                return i;
+            }
+        }
+    }
+    return text.length;
+}
+
+/**
+ * 提取光标所在的单条 SQL 语句：
+ * - 跳过字符串字面量与注释中的 `;`
+ * - 光标停在末尾空行时回退到最后一条非空语句，不会把整篇编辑器 SQL 全发出去
+ */
+export function extractStatementAtCursor(fullText: string, cursorOffset: number): string {
+    const safeOffset = Math.max(0, Math.min(cursorOffset, fullText.length));
+    const spans: StatementSpan[] = [];
+
+    let segmentStart = 0;
+    let hasCodeToken = false;
+    let i = 0;
+
+    const pushSegment = (segmentEnd: number) => {
+        if (hasCodeToken) {
+            const text = fullText.slice(segmentStart, segmentEnd).trim();
+            if (text) {
+                spans.push({ rawStart: segmentStart, rawEnd: segmentEnd, text });
+            }
+        }
+    };
+
+    while (i < fullText.length) {
+        const ch = fullText[i];
+        const next = i + 1 < fullText.length ? fullText[i + 1] : '';
+
+        if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+            i += 1;
+            continue;
+        }
+        if ((ch === '-' && next === '-') || ch === '#') {
+            i += ch === '#' ? 1 : 2;
+            while (i < fullText.length && fullText[i] !== '\n' && fullText[i] !== '\r') {
+                i += 1;
+            }
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            i += 2;
+            while (i < fullText.length) {
+                if (fullText[i] === '*' && fullText[i + 1] === '/') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if (ch === ';') {
+            pushSegment(i);
+            segmentStart = i + 1;
+            hasCodeToken = false;
+            i += 1;
+            continue;
+        }
+
+        hasCodeToken = true;
+        if (ch === '\'' || ch === '"' || ch === '`') {
+            i = skipQuoted(fullText, i, ch, ch !== '`');
+        } else {
+            i += 1;
+        }
+    }
+
+    pushSegment(fullText.length);
+
+    if (spans.length === 0) {
+        return '';
+    }
+
+    const exact = spans.find((span) => safeOffset >= span.rawStart && safeOffset <= span.rawEnd);
+    if (exact) {
+        return exact.text;
+    }
+
+    for (let idx = spans.length - 1; idx >= 0; idx -= 1) {
+        if (spans[idx].rawEnd < safeOffset) {
+            return spans[idx].text;
+        }
+    }
+
+    return spans[0].text;
+}
+
+function collectTopLevelKeywords(sql: string): string[] {
+    const tokens: string[] = [];
+    let parenDepth = 0;
+    let i = 0;
+
+    while (i < sql.length) {
+        const ch = sql[i];
+        const next = i + 1 < sql.length ? sql[i + 1] : '';
+
+        if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+            i += 1;
+            continue;
+        }
+        if ((ch === '-' && next === '-') || ch === '#') {
+            i += ch === '#' ? 1 : 2;
+            while (i < sql.length && sql[i] !== '\n' && sql[i] !== '\r') {
+                i += 1;
+            }
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            i += 2;
+            while (i < sql.length) {
+                if (sql[i] === '*' && sql[i + 1] === '/') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if (ch === '\'' || ch === '"' || ch === '`') {
+            i = skipQuoted(sql, i, ch, ch !== '`');
+            continue;
+        }
+        if (ch === '(') {
+            parenDepth += 1;
+            i += 1;
+            continue;
+        }
+        if (ch === ')') {
+            parenDepth = Math.max(0, parenDepth - 1);
+            i += 1;
+            continue;
+        }
+        if (isIdentifierStart(ch)) {
+            const start = i;
+            i += 1;
+            while (i < sql.length && isIdentifierPart(sql[i])) {
+                i += 1;
+            }
+            if (parenDepth === 0) {
+                tokens.push(sql.slice(start, i).toUpperCase());
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    return tokens;
+}
+
+/**
+ * 识别需要弹窗二次确认的高危 SQL（DROP / TRUNCATE / 无 WHERE 的 DELETE 或 UPDATE）。
+ */
+export function detectHighRiskSql(sql: string): HighRiskSqlMatch | null {
+    const tokens = collectTopLevelKeywords(sql);
+    if (tokens.length === 0) {
+        return null;
+    }
+    const leading = tokens[0];
+    if (leading === 'DROP') {
+        return {
+            kind: 'DROP',
+            label: 'DROP 删除对象语句',
+            summary: '该语句将永久删除数据库对象，执行后不可撤销。',
+        };
+    }
+    if (leading === 'TRUNCATE') {
+        return {
+            kind: 'TRUNCATE',
+            label: 'TRUNCATE 清空表语句',
+            summary: '该语句将清空整张表的数据，执行后不可撤销。',
+        };
+    }
+    if (leading === 'DELETE' && !tokens.includes('WHERE')) {
+        return {
+            kind: 'DELETE_NO_WHERE',
+            label: '无 WHERE 条件的 DELETE 语句',
+            summary: '未检测到 WHERE 过滤条件，将删除目标表中的全部数据。',
+        };
+    }
+    if (leading === 'UPDATE' && !tokens.includes('WHERE')) {
+        return {
+            kind: 'UPDATE_NO_WHERE',
+            label: '无 WHERE 条件的 UPDATE 语句',
+            summary: '未检测到 WHERE 过滤条件，将更新目标表中的全部数据。',
+        };
+    }
+    return null;
+}
+
+/**
+ * 判断语句是否为可能变更库/表结构的 DDL，用于在执行成功后自动失效元数据缓存。
+ */
+export function isDdlSql(sql: string): boolean {
+    const tokens = collectTopLevelKeywords(sql);
+    return tokens.length > 0 && DDL_LEADING_KEYWORDS.has(tokens[0]);
+}

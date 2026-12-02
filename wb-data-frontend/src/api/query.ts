@@ -92,12 +92,13 @@ export const getMetadataTableDdl = (dataSourceId: number, databaseName: string, 
     );
 };
 
-export const executeQuery = (dataSourceId: number, sql: string, database?: string) => {
+export const executeQuery = (dataSourceId: number, sql: string, database?: string, signal?: AbortSignal) => {
     return request.post<unknown, QueryResult>(`/api/v1/query/execute/${dataSourceId}`, {
         sql,
         database
     }, {
         timeout: 65_000,
+        ...(signal ? { signal } : {}),
         headers: {
             'Content-Type': 'application/json',
         },
@@ -125,6 +126,5 @@ export const listQueryExportTasks = () => {
 };
 
 export const getQueryExportTaskDownloadUrl = (taskId: string) => {
-    const baseURL = request.defaults.baseURL || '';
-    return `${baseURL}/api/v1/query/export/tasks/${encodeURIComponent(taskId)}/download`;
+    return `/api/v1/query/export/tasks/${encodeURIComponent(taskId)}/download`;
 };

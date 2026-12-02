@@ -6,6 +6,7 @@ export {
     DEFAULT_DATASOURCE_STORAGE_KEY,
     LAST_DATASOURCE_STORAGE_KEY,
     LAST_DATABASE_BY_DATASOURCE_STORAGE_KEY,
+    getScopedStorageKey,
     getStoredDefaultDataSourceId,
     getStoredLastDataSourceId,
     getStoredLastDatabaseByDataSource,

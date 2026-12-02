@@ -113,6 +113,35 @@ class MetadataServiceImplTest {
         verify(plugin, times(2)).getTableDdl(Mockito.any(), Mockito.anyString(), Mockito.anyString());
     }
 
+    @Test
+    void preservesCaseSensitivityForPostgresAndAvoidsWritingStaleDataAcrossInvalidateRace() {
+        DataSource pgDs = new DataSource();
+        pgDs.setId(2L);
+        pgDs.setType("POSTGRESQL");
+        pgDs.setHost("localhost");
+        when(dataSourceService.getById(2L)).thenReturn(pgDs);
+        when(pluginRegistry.getPlugin("POSTGRESQL")).thenReturn(Optional.of(plugin));
+
+        when(plugin.getColumns(Mockito.any(), Mockito.eq("Analytics"), Mockito.eq("User")))
+                .thenReturn(List.of(new ColumnMetadata("upper_id", "INT", 11, false, "", true)));
+        when(plugin.getColumns(Mockito.any(), Mockito.eq("Analytics"), Mockito.eq("user")))
+                .thenReturn(List.of(new ColumnMetadata("lower_id", "INT", 11, false, "", true)));
+
+        assertThat(service.getColumns(2L, "Analytics", "User")).extracting(ColumnMetadata::name)
+                .containsExactly("upper_id");
+        assertThat(service.getColumns(2L, "Analytics", "user")).extracting(ColumnMetadata::name)
+                .containsExactly("lower_id");
+
+        // In-flight load interrupted by invalidate() must not write stale databases into cache
+        when(plugin.getDatabases(Mockito.any())).thenAnswer(invocation -> {
+            service.invalidate(2L);
+            return List.of("stale_db");
+        }).thenReturn(List.of("fresh_db"));
+
+        assertThat(service.getDatabases(2L)).containsExactly("stale_db");
+        assertThat(service.getDatabases(2L)).containsExactly("fresh_db");
+    }
+
     private static DataSource dataSource() {
         DataSource ds = new DataSource();
         ds.setId(1L);

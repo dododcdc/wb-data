@@ -11,7 +11,8 @@ export const TABLE_PAGE_SIZE = 200;
 
 // ==================== 执行配置 ====================
 
-export const QUERY_EXECUTION_TIMEOUT_MS = 10_000;
+export const QUERY_EXECUTION_TIMEOUT_MS = 65_000;
+export const EXPORT_DOWNLOAD_TIMEOUT_MS = 120_000;
 export const EXPORT_TASK_POLL_INTERVAL_MS = 2_000;
 export const EXPORT_MAX_ROWS = 100_000;
 export const PINNED_RESULT_LIMIT = 5;

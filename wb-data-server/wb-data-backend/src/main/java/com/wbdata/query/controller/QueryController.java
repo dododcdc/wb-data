@@ -60,7 +60,9 @@ public class QueryController {
                                                        @RequestParam(defaultValue = "1") int page,
                                                        @RequestParam(defaultValue = "200") int size) {
         authorizedDataSourceService.requireEnabledDataSource(dataSourceId, Permission.QUERY_USE);
-        return Result.success(metadataService.getTables(dataSourceId, databaseName, keyword, page, size));
+        int safePage = Math.max(page, 1);
+        int safeSize = Math.min(Math.max(size, 1), 1000);
+        return Result.success(metadataService.getTables(dataSourceId, databaseName, keyword, safePage, safeSize));
     }
 
     @Operation(summary = "获取指定表的字段信息")
@@ -115,12 +117,11 @@ public class QueryController {
     @Operation(summary = "下载导出文件")
     @GetMapping("/export/tasks/{taskId}/download")
     public ResponseEntity<Resource> downloadExportTask(@PathVariable String taskId) {
-        String fileName = queryExportService.getDownloadFileName(taskId);
-        Resource resource = queryExportService.getDownloadResource(taskId);
+        QueryExportService.ExportDownload download = queryExportService.getDownload(taskId);
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(fileName).build().toString())
-                .contentType(MediaTypeFactory.getMediaType(fileName).orElse(MediaType.APPLICATION_OCTET_STREAM))
-                .body(resource);
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(download.fileName()).build().toString())
+                .contentType(MediaTypeFactory.getMediaType(download.fileName()).orElse(MediaType.APPLICATION_OCTET_STREAM))
+                .body(download.resource());
     }
 
     /**

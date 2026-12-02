@@ -1397,6 +1397,12 @@
     color: var(--color-text-primary);
 }
 
+.wb-query-data-grid .query-cell-null {
+    color: var(--color-text-muted);
+    font-style: italic;
+    opacity: 0.72;
+}
+
 /* States */
 .loading-state,
 .empty-state {

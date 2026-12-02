@@ -15,6 +15,7 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -154,6 +155,16 @@ public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlug
     @Override
     protected String driverClassName() {
         return "org.postgresql.Driver";
+    }
+
+    @Override
+    protected boolean requiresAutoCommitDisabledForStreaming() {
+        return true;
+    }
+
+    @Override
+    protected void configureStreamingStatement(Statement statement) throws SQLException {
+        statement.setFetchSize(1000);
     }
 
     @Override
@@ -415,9 +426,15 @@ public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlug
         }
 
         List<ColumnMetadata> columns = new ArrayList<>();
-        try (ResultSet colRs = metaData.getColumns(catalog, schemaPattern, tableName, "%")) {
+        String escapedSchema = schemaPattern != null ? escapeMetadataLikePattern(metaData, schemaPattern) : null;
+        String escapedTable = escapeMetadataLikePattern(metaData, tableName);
+        try (ResultSet colRs = metaData.getColumns(catalog, escapedSchema, escapedTable, "%")) {
             while (colRs.next()) {
                 if (excludeSystemSchemas && isSystemSchema(readColumnQuietly(colRs, "TABLE_SCHEM"))) {
+                    continue;
+                }
+                String matchedTableName = readColumnQuietly(colRs, "TABLE_NAME");
+                if (matchedTableName != null && tableName != null && !matchedTableName.equalsIgnoreCase(tableName)) {
                     continue;
                 }
                 String columnName = colRs.getString("COLUMN_NAME");

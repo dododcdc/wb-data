@@ -6,11 +6,18 @@ import org.springframework.core.io.Resource;
 import java.util.List;
 
 public interface QueryExportService {
+    record ExportDownload(String fileName, Resource resource) {
+    }
+
     QueryExportTaskResponse createExportTask(Long dataSourceId, String sql, String database, String format);
 
     List<QueryExportTaskResponse> listTasks();
 
     QueryExportTaskResponse getTask(String taskId);
+
+    default ExportDownload getDownload(String taskId) {
+        return new ExportDownload(getDownloadFileName(taskId), getDownloadResource(taskId));
+    }
 
     Resource getDownloadResource(String taskId);
 

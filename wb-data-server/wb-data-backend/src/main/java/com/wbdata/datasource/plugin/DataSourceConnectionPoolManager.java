@@ -2,6 +2,7 @@ package com.wbdata.datasource.plugin;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.RemovalCause;
 import com.wbdata.datasource.entity.DataSource;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -11,6 +12,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
@@ -23,6 +26,8 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * HikariCP 连接池管理器
@@ -49,7 +54,8 @@ public class DataSourceConnectionPoolManager {
     private static final long EXPIRE_AFTER_ACCESS_MINUTES = 30;
 
     private final PoolFactory poolFactory;
-    private final Cache<PoolKey, HikariDataSource> poolCache;
+    private final Cache<PoolKey, ManagedPool> poolCache;
+    private final Set<ManagedPool> pendingClosePools = ConcurrentHashMap.newKeySet();
 
     record PoolKey(Long dataSourceId, String jdbcUrl) {
     }
@@ -65,15 +71,20 @@ public class DataSourceConnectionPoolManager {
     }
 
     DataSourceConnectionPoolManager(PoolFactory poolFactory) {
+        this(poolFactory, MAX_POOL_COUNT);
+    }
+
+    DataSourceConnectionPoolManager(PoolFactory poolFactory, long maxPoolCount) {
         this.poolFactory = poolFactory != null ? poolFactory : this::createPool;
         this.poolCache = Caffeine.newBuilder()
-                .maximumSize(MAX_POOL_COUNT)
+                .maximumSize(maxPoolCount)
                 .expireAfterAccess(EXPIRE_AFTER_ACCESS_MINUTES, TimeUnit.MINUTES)
-                .removalListener((key, pool, cause) -> {
-                    if (pool != null && !((HikariDataSource) pool).isClosed()) {
-                        log.info("关闭数据源连接池, poolKey={}, 原因={}", key, cause);
-                        ((HikariDataSource) pool).close();
+                .removalListener((PoolKey key, ManagedPool managed, RemovalCause cause) -> {
+                    if (managed == null || cause == RemovalCause.EXPLICIT) {
+                        return;
                     }
+                    log.info("淘汰数据源连接池, poolKey={}, 原因={}", key, cause);
+                    managed.retire(pendingClosePools);
                 })
                 .build();
     }
@@ -90,9 +101,65 @@ public class DataSourceConnectionPoolManager {
     public Connection getConnection(DataSource ds, String jdbcUrl, String driverClassName, ClassLoader driverClassLoader)
             throws SQLException {
         PoolKey poolKey = new PoolKey(ds.getId(), jdbcUrl);
-        HikariDataSource pool = poolCache.get(poolKey,
-                key -> poolFactory.create(ds, jdbcUrl, driverClassName, driverClassLoader));
-        return pool.getConnection();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            ManagedPool managed = poolCache.get(poolKey,
+                    key -> new ManagedPool(poolFactory.create(ds, jdbcUrl, driverClassName, driverClassLoader)));
+            if (managed.tryAcquireLease()) {
+                return leaseConnection(managed);
+            }
+            poolCache.asMap().remove(poolKey, managed);
+        }
+        ManagedPool fresh = new ManagedPool(poolFactory.create(ds, jdbcUrl, driverClassName, driverClassLoader));
+        if (!fresh.tryAcquireLease()) {
+            throw new SQLException("连接池已关闭: " + poolKey);
+        }
+        poolCache.put(poolKey, fresh);
+        return leaseConnection(fresh);
+    }
+
+    private Connection leaseConnection(ManagedPool managed) throws SQLException {
+        try {
+            return wrapConnection(managed.delegate.getConnection(), managed);
+        } catch (Throwable error) {
+            managed.releaseLease(pendingClosePools);
+            throw error;
+        }
+    }
+
+    private Connection wrapConnection(Connection raw, ManagedPool managed) {
+        AtomicBoolean closed = new AtomicBoolean(false);
+        return (Connection) Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    if ("close".equals(method.getName()) && method.getParameterCount() == 0) {
+                        if (closed.compareAndSet(false, true)) {
+                            try {
+                                return method.invoke(raw, args);
+                            } catch (InvocationTargetException e) {
+                                throw e.getCause();
+                            } finally {
+                                managed.releaseLease(pendingClosePools);
+                            }
+                        }
+                        return null;
+                    }
+                    if ("unwrap".equals(method.getName()) && method.getParameterCount() == 1
+                            && Connection.class.equals(args[0])) {
+                        return raw;
+                    }
+                    if ("equals".equals(method.getName()) && method.getParameterCount() == 1) {
+                        return proxy == args[0];
+                    }
+                    if ("hashCode".equals(method.getName()) && method.getParameterCount() == 0) {
+                        return System.identityHashCode(proxy);
+                    }
+                    try {
+                        return method.invoke(raw, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     /**
@@ -107,11 +174,69 @@ public class DataSourceConnectionPoolManager {
                 .filter(key -> Objects.equals(key.dataSourceId(), dataSourceId))
                 .toList();
         for (PoolKey key : matchingKeys) {
-            HikariDataSource pool = poolCache.getIfPresent(key);
-            poolCache.invalidate(key);
-            if (pool != null && !pool.isClosed()) {
+            ManagedPool managed = poolCache.asMap().remove(key);
+            if (managed != null && !managed.isClosed()) {
                 log.info("使数据源连接池失效, dataSourceId={}", dataSourceId);
-                pool.close();
+                managed.forceClose(pendingClosePools);
+            }
+        }
+    }
+
+    private static final class ManagedPool {
+        private final HikariDataSource delegate;
+        private final AtomicInteger activeLeases = new AtomicInteger(0);
+        private final AtomicBoolean retired = new AtomicBoolean(false);
+
+        private ManagedPool(HikariDataSource delegate) {
+            this.delegate = delegate;
+        }
+
+        private boolean tryAcquireLease() {
+            while (true) {
+                if (retired.get() || delegate.isClosed()) {
+                    return false;
+                }
+                activeLeases.incrementAndGet();
+                if (!retired.get() && !delegate.isClosed()) {
+                    return true;
+                }
+                if (activeLeases.decrementAndGet() == 0 && retired.get()) {
+                    closeDelegate();
+                }
+            }
+        }
+
+        private void releaseLease(Set<ManagedPool> pendingClosePools) {
+            int remaining = activeLeases.decrementAndGet();
+            if (remaining <= 0 && retired.get()) {
+                pendingClosePools.remove(this);
+                closeDelegate();
+            }
+        }
+
+        private void retire(Set<ManagedPool> pendingClosePools) {
+            retired.set(true);
+            if (activeLeases.get() <= 0) {
+                pendingClosePools.remove(this);
+                closeDelegate();
+            } else {
+                pendingClosePools.add(this);
+            }
+        }
+
+        private void forceClose(Set<ManagedPool> pendingClosePools) {
+            retired.set(true);
+            pendingClosePools.remove(this);
+            closeDelegate();
+        }
+
+        private boolean isClosed() {
+            return delegate.isClosed();
+        }
+
+        private void closeDelegate() {
+            if (!delegate.isClosed()) {
+                delegate.close();
             }
         }
     }
@@ -216,9 +341,9 @@ public class DataSourceConnectionPoolManager {
     @PreDestroy
     public void closeAll() {
         log.info("正在关闭所有连接池...");
-        poolCache.asMap().values().forEach(pool -> {
-            if (!pool.isClosed()) pool.close();
-        });
+        poolCache.asMap().values().forEach(managed -> managed.forceClose(pendingClosePools));
         poolCache.invalidateAll();
+        pendingClosePools.forEach(ManagedPool::closeDelegate);
+        pendingClosePools.clear();
     }
 }

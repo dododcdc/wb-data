@@ -17,15 +17,15 @@ export function useKeyboardShortcuts(options: UseKeyboardShortcutsOptions) {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Cmd/Ctrl + B: toggle sidebar
-      if ((e.metaKey || e.ctrlKey) && e.key === 'b') {
+      // Cmd/Ctrl + B: toggle sidebar (avoid intercepting Shift/Alt combos like DevTools or Bookmarks)
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         onToggleSidebar?.();
         return;
       }
 
-      // Cmd/Ctrl + J: toggle result panel
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+      // Cmd/Ctrl + J: toggle result panel (avoid hijacking Cmd+Opt+J / Ctrl+Shift+J DevTools Console)
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
         e.preventDefault();
         onToggleResultPanel?.();
         return;

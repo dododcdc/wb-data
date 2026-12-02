@@ -41,8 +41,14 @@ class DataSourceConnectionInfoFactoryTest {
         DataSource ds = sample();
 
         assertThat(factory.pooled(ds, "other_db").databaseName()).isEqualTo("other_db");
+        assertThat(factory.pooled(ds, "  trimmed_db  ").databaseName()).isEqualTo("trimmed_db");
         assertThat(factory.pooled(ds, "").databaseName()).isEqualTo("warehouse");
+        assertThat(factory.pooled(ds, "   ").databaseName()).isEqualTo("warehouse");
         assertThat(factory.pooled(ds, null).databaseName()).isEqualTo("warehouse");
+
+        DataSourceConnectionInfo bypass = factory.bypassingPool(ds, "other_db");
+        assertThat(bypass.dataSourceId()).isNull();
+        assertThat(bypass.databaseName()).isEqualTo("other_db");
     }
 
     @Test

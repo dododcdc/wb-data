@@ -148,4 +148,52 @@ class MySqlDataSourcePluginTest {
                 1L, "MYSQL", "localhost", 3306, "crm_demo", "root", "root", Map.of()), "crm_demo", "orders; DROP TABLE x"))
                 .isInstanceOf(DataSourceException.class);
     }
+
+    @Test
+    void streamQueryConfiguresForwardOnlyStreamingFetchSizeAndRestoresCatalog() {
+        MySqlDataSourcePlugin plugin = new MySqlDataSourcePlugin();
+        List<Integer> fetchSizes = new ArrayList<>();
+        List<String> catalogs = new ArrayList<>();
+        final String[] currentCatalog = {"crm_demo"};
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier((info, jdbcUrl, driver, loader) ->
+                (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class}, (p, m, a) -> switch (m.getName()) {
+                    case "getCatalog" -> currentCatalog[0];
+                    case "setCatalog" -> {
+                        currentCatalog[0] = (String) a[0];
+                        catalogs.add((String) a[0]);
+                        yield null;
+                    }
+                    case "createStatement" -> (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[]{Statement.class}, (sp, sm, sa) -> switch (sm.getName()) {
+                        case "setFetchSize" -> {
+                            fetchSizes.add((Integer) sa[0]);
+                            yield null;
+                        }
+                        case "execute" -> {
+                            currentCatalog[0] = "other_db";
+                            yield false;
+                        }
+                        default -> null;
+                    });
+                    default -> null;
+                }));
+
+        plugin.streamQuery(
+                new com.wbdata.plugin.api.QueryRequest(
+                        new DataSourceConnectionInfo(1L, "MYSQL", "localhost", 3306, "crm_demo", "root", "root", Map.of()),
+                        "SELECT 1",
+                        100),
+                new com.wbdata.plugin.api.QueryRowHandler() {
+                    @Override
+                    public void onColumns(List<com.wbdata.plugin.api.ColumnMetadata> columns) {
+                    }
+
+                    @Override
+                    public void onRow(List<Object> values) {
+                    }
+                });
+
+        assertThat(fetchSizes).containsExactly(Integer.MIN_VALUE);
+        assertThat(currentCatalog[0]).isEqualTo("crm_demo");
+        assertThat(catalogs).contains("crm_demo");
+    }
 }

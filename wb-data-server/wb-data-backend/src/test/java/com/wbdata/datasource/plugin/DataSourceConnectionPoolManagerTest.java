@@ -50,6 +50,40 @@ class DataSourceConnectionPoolManagerTest {
         assertThat(createdPools.get("2|jdbc:postgresql://pg:5432/db_a").isClosed()).isTrue();
     }
 
+    @Test
+    void defersClosingEvictedPoolUntilActiveConnectionCloses() throws Exception {
+        Map<String, HikariDataSource> createdPools = new ConcurrentHashMap<>();
+        DataSourceConnectionPoolManager manager = new DataSourceConnectionPoolManager(
+                (ds, jdbcUrl, driver, loader) -> {
+                    HikariDataSource pool = mockPool(jdbcUrl);
+                    createdPools.put(ds.getId() + "|" + jdbcUrl, pool);
+                    return pool;
+                },
+                1);
+
+        DataSource ds1 = dataSource(1L);
+        DataSource ds2 = dataSource(2L);
+
+        Connection leased = manager.getConnection(ds1, "jdbc:postgresql://pg:5432/db_1", "org.postgresql.Driver", null);
+        // 触发 maxSize=1 容量淘汰 ds1 的池，此时仍有活跃连接未关闭
+        Connection second = manager.getConnection(ds2, "jdbc:postgresql://pg:5432/db_2", "org.postgresql.Driver", null);
+
+        // 等待 Caffeine 异步淘汰触发
+        long deadline = System.currentTimeMillis() + 2000;
+        HikariDataSource evictedPool = createdPools.get("1|jdbc:postgresql://pg:5432/db_1");
+        // 即使淘汰已经发生，仍在使用的池也不能提前关闭
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertThat(evictedPool.isClosed()).isFalse();
+
+        leased.close();
+        assertThat(evictedPool.isClosed()).isTrue();
+
+        second.close();
+        manager.closeAll();
+    }
+
     private static HikariDataSource mockPool(String jdbcUrl) {
         HikariDataSource pool = mock(HikariDataSource.class, jdbcUrl);
         AtomicBoolean closed = new AtomicBoolean(false);

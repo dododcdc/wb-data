@@ -180,6 +180,7 @@ export function QueryToolbar({
                                 <button
                                     className="run-button"
                                     onClick={() => handleRunQuery()}
+                                    disabled={queryLoadingVisible}
                                     aria-label="执行 SQL"
                                 >
                                     {queryLoadingVisible ? <Loader2 className="animate-spin" size={16} /> : <Play size={16} fill="white" />}

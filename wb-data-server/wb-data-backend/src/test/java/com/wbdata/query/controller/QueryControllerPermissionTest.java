@@ -67,8 +67,8 @@ class QueryControllerPermissionTest {
     @Test
     void taskListingDetailsAndDownloadDelegateAuthorizationToService() {
         ByteArrayResource resource = new ByteArrayResource(new byte[0]);
-        when(queryExportService.getDownloadFileName("t1")).thenReturn("export.csv");
-        when(queryExportService.getDownloadResource("t1")).thenReturn(resource);
+        when(queryExportService.getDownload("t1"))
+                .thenReturn(new QueryExportService.ExportDownload("export.csv", resource));
 
         controller.listExportTasks();
         controller.getExportTask("t1");
@@ -76,8 +76,7 @@ class QueryControllerPermissionTest {
 
         verify(queryExportService).listTasks();
         verify(queryExportService).getTask("t1");
-        verify(queryExportService).getDownloadFileName("t1");
-        verify(queryExportService).getDownloadResource("t1");
+        verify(queryExportService).getDownload("t1");
         verifyNoInteractions(authorizedDataSourceService);
     }
 }

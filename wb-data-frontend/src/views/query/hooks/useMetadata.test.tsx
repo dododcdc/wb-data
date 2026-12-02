@@ -435,4 +435,42 @@ describe('useMetadata', () => {
 
         expect(result.current.columnCache.has('slow_tbl')).toBe(false);
     });
+
+    it('resets selected datasource and database when switching project group while keeping each group default isolated', async () => {
+        const dsGroup10 = makeDataSource({ id: 101, name: 'g10_ds', databaseName: 'g10_db' });
+        const dsGroup20 = makeDataSource({ id: 201, name: 'g20_ds', databaseName: 'g20_db' });
+
+        localStorage.setItem('query-default-datasource-id:g10', '101');
+        vi.mocked(getDataSourcePage).mockImplementation(async ({ groupId }) => ({
+            records: groupId === 10 ? [dsGroup10] : [dsGroup20],
+            total: 1,
+            size: 50,
+            current: 1,
+            pages: 1,
+        }));
+        vi.mocked(getMetadataDatabases).mockImplementation(async (dsId) => (
+            dsId === 101 ? ['g10_db'] : ['g20_db']
+        ));
+
+        const { wrapper } = createWrapper();
+        const { result, rerender } = renderHook(
+            ({ gid }: { gid: number }) => useMetadata(gid),
+            { initialProps: { gid: 10 }, wrapper },
+        );
+
+        await waitFor(() => {
+            expect(result.current.selectedDsId).toBe('101');
+            expect(result.current.selectedDb).toBe('g10_db');
+        });
+
+        rerender({ gid: 20 });
+
+        await waitFor(() => {
+            expect(result.current.selectedDsId).toBe('201');
+            expect(result.current.selectedDb).toBe('g20_db');
+        });
+
+        // Group 10 scoped default must remain untouched after switching to Group 20
+        expect(localStorage.getItem('query-default-datasource-id:g10')).toBe('101');
+    });
 });

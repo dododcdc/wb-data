@@ -25,7 +25,10 @@ import { useMetadata } from './hooks/useMetadata';
 import { useKeyboardFocusMode } from '../../hooks/useKeyboardFocusMode';
 import { useDelayedBusy } from '../../hooks/useDelayedBusy';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
+import { ConfirmDialog } from '../../components/ui/confirm-dialog';
+import { extractStatementAtCursor } from './sqlStatementGuard';
 import { setupQueryEditorActions } from './queryEditorActions';
+import { buildQueryFeedback } from './feedbackUtils';
 import './Query.css';
 
 
@@ -57,6 +60,7 @@ export default function Query() {
         handleTableScroll, handleTableScrollRef, toggleTableExpand, tableScrollElement,
         columnCache, loadingColumns, loadColumns,
         dialectMetadata,
+        invalidateSchemaMetadata,
     } = metadata;
 
     // ---- Layout state ----
@@ -109,6 +113,17 @@ export default function Query() {
         }
     }, [resultCollapsed, resultPanelRef, setResultPanelState]);
 
+    const handleSetResultPanelState = useCallback((collapsed: boolean) => {
+        setResultPanelState(collapsed);
+        const panel = resultPanelRef.current;
+        if (!panel) return;
+        if (collapsed && !panel.isCollapsed()) {
+            panel.collapse();
+        } else if (!collapsed && panel.isCollapsed()) {
+            panel.expand();
+        }
+    }, [resultPanelRef, setResultPanelState]);
+
     // ---- SQL editor state ----
     const {
         sql, result, queryError, loadingQuery,
@@ -120,12 +135,16 @@ export default function Query() {
 
 
     const execution = useQueryExecution({
+        groupId,
+        canExport,
         sql, result, queryError, loadingQuery,
         setSql, setResult, setQueryError, setLoadingQuery,
         selectedDsId, selectedDb, getActiveDataSource,
-        resultAutoOpen, resultCollapsed, setResultPanelState,
+        resultAutoOpen, resultCollapsed,
+        setResultPanelState: handleSetResultPanelState,
         editorRef, monacoRef,
         showFeedback,
+        onSchemaChanged: invalidateSchemaMetadata,
     });
 
     const {
@@ -137,6 +156,7 @@ export default function Query() {
         savedResults, activeResultTab, setActiveResultTab, currentResultTabNumber,
         activeSavedResult, hasCurrentResultTab,
         displayedResult, displayedQueryError, currentResultCanPin,
+        pendingDangerousExecution, confirmDangerousExecution, cancelDangerousExecution,
         handleRunQuery, handleFormat, handlePinCurrentResult,
         handleCloseSavedResult, handleToggleSavedResultPin, handleFillSavedSql,
         createAsyncExportTask, downloadExportTask, loadExportTasks,
@@ -161,38 +181,13 @@ export default function Query() {
         (loadingTables || loadingMoreTables || tableTotal > 0);
 
     /**
-     * Extracts the SQL statement the cursor is currently on.
-     * Splits the full text by semicolons and finds the segment that contains
-     * the cursor's character offset position — like DataGrip.
+     * Extracts the SQL statement the cursor is currently on (quote/comment-aware).
      */
     const getStatementAtCursor = useCallback((editor: MonacoEditorInstance): string => {
         const model = editor.getModel();
         const position = editor.getPosition();
         if (!model || !position) return sql;
-
-        const fullText = model.getValue();
-        const cursorOffset = model.getOffsetAt(position);
-
-        // Split statements by semicolons
-        const stmts: { start: number; end: number; text: string }[] = [];
-        let start = 0;
-        for (let i = 0; i <= fullText.length; i++) {
-            if (i === fullText.length || fullText[i] === ';') {
-                const text = fullText.slice(start, i).trim();
-                if (text) stmts.push({ start, end: i, text });
-                start = i + 1;
-            }
-        }
-
-        // Find the statement where the cursor is
-        for (const stmt of stmts) {
-            if (cursorOffset >= stmt.start && cursorOffset <= stmt.end + 1) {
-                return stmt.text;
-            }
-        }
-
-        // Fallback: return the full SQL
-        return fullText.trim();
+        return extractStatementAtCursor(model.getValue(), model.getOffsetAt(position));
     }, [sql]);
 
     const handleRunQueryRef = useRef(handleRunQuery);
@@ -246,6 +241,12 @@ export default function Query() {
 
     const queryLoadingVisible = useDelayedBusy(loadingQuery, { delayMs: 0, minVisibleMs: 420 });
     const queryResultLoadingVisible = useDelayedBusy(loadingQuery && !result && !queryError, { delayMs: 120, minVisibleMs: 280 });
+    const currentTabFeedback = buildQueryFeedback({
+        result: hasCurrentResultTab ? result : null,
+        queryError: hasCurrentResultTab ? queryError : '',
+        loadingQuery: hasCurrentResultTab ? loadingQuery : false,
+        queryLoadingVisible: hasCurrentResultTab ? queryResultLoadingVisible : false,
+    });
 
     return (
         <div className={`query-page-container h-full w-full flex overflow-hidden ${sidebarTransitioning ? 'sidebar-transitioning' : ''}`}>
@@ -321,7 +322,7 @@ export default function Query() {
                         queryLoadingVisible={queryLoadingVisible}
                     />
 
-                    <div className="flex-1 min-height-0">
+                    <div className="flex-1 min-h-0">
                         <ResizablePanelGroup 
                             direction="vertical" 
                             autoSaveId="query-main-vertical-layout"
@@ -355,6 +356,7 @@ export default function Query() {
                                     hasCurrentResultTab={hasCurrentResultTab}
                                     displayedResult={displayedResult}
                                     displayedQueryError={displayedQueryError}
+                                    currentTabToneClass={currentTabFeedback.toneClass}
                                     currentResultCanPin={currentResultCanPin}
                                     loadingQuery={loadingQuery}
                                     queryResultLoadingVisible={queryResultLoadingVisible}
@@ -384,6 +386,35 @@ export default function Query() {
                 </ResizablePanel>
             </ResizablePanelGroup>
             {tableHoverCardProps ? <SqlTableHoverCard {...tableHoverCardProps} /> : null}
+            <ConfirmDialog
+                open={Boolean(pendingDangerousExecution)}
+                onOpenChange={(open) => {
+                    if (!open) cancelDangerousExecution();
+                }}
+                title="确认执行高危 SQL"
+                icon="warning"
+                variant="destructive"
+                confirmText="确认执行"
+                cancelText="取消"
+                onConfirm={confirmDangerousExecution}
+                description={pendingDangerousExecution ? (
+                    <div className="space-y-2 text-left">
+                        <p className="font-medium text-foreground">
+                            {pendingDangerousExecution.risk.label}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                            {pendingDangerousExecution.risk.summary}
+                        </p>
+                        <div className="text-xs text-muted-foreground">
+                            目标环境：<span className="font-medium text-foreground">{pendingDangerousExecution.dataSourceName}</span>
+                            {pendingDangerousExecution.databaseName ? ` / ${pendingDangerousExecution.databaseName}` : ''}
+                        </div>
+                        <pre className="max-h-36 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-xs text-foreground whitespace-pre-wrap break-all">
+                            {pendingDangerousExecution.sql}
+                        </pre>
+                    </div>
+                ) : undefined}
+            />
         </div>
     );
 }

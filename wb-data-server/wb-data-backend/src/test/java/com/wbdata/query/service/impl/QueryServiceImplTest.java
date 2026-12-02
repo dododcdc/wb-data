@@ -9,6 +9,7 @@ import com.wbdata.plugin.api.QueryRequest;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.plugin.api.QueryRowHandler;
 import com.wbdata.plugin.api.QueryStreamSummary;
+import com.wbdata.query.service.MetadataService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -20,6 +21,8 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class QueryServiceImplTest {
@@ -27,8 +30,10 @@ class QueryServiceImplTest {
     private final DataSourceService dataSourceService = Mockito.mock(DataSourceService.class);
     private final DataSourcePluginRegistry pluginRegistry = Mockito.mock(DataSourcePluginRegistry.class);
     private final DataSourcePlugin plugin = Mockito.mock(DataSourcePlugin.class);
+    private final MetadataService metadataService = Mockito.mock(MetadataService.class);
     private final DataSourceConnectionInfoFactory connectionInfoFactory = new DataSourceConnectionInfoFactory();
-    private final QueryServiceImpl service = new QueryServiceImpl(dataSourceService, pluginRegistry, connectionInfoFactory);
+    private final QueryServiceImpl service = new QueryServiceImpl(
+            dataSourceService, pluginRegistry, connectionInfoFactory, metadataService);
 
     @Test
     void missingDataSourceThrows() {
@@ -111,6 +116,56 @@ class QueryServiceImplTest {
         assertThat(captor.getValue().connectionInfo().databaseName()).isEqualTo("analytics");
         assertThat(captor.getValue().sql()).isEqualTo("select * from t");
         assertThat(captor.getValue().rowLimit()).isEqualTo(100_000);
+    }
+
+    @Test
+    void multiStatementIsRejectedBeforeReachingPlugin() {
+        when(dataSourceService.getById(1L)).thenReturn(dataSource());
+        when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
+
+        assertThatThrownBy(() -> service.executeQuery(1L, "SELECT 1; DROP TABLE orders;", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("仅支持单条 SQL");
+        verifyNoInteractions(plugin);
+    }
+
+    @Test
+    void ddlStatementsExecuteAndInvalidateMetadataCache() {
+        when(dataSourceService.getById(1L)).thenReturn(dataSource());
+        when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
+        when(plugin.executeQuery(any())).thenReturn(new QueryResult(List.of(), List.of(), 5L, "Affected rows: 0", false, 500));
+
+        service.executeQuery(1L, "DROP TABLE IF EXISTS tmp_orders", "crm_demo");
+
+        QueryRequest sent = capturedRequest();
+        assertThat(sent.connectionInfo().dataSourceId()).isEqualTo(1L);
+        assertThat(sent.connectionInfo().databaseName()).isEqualTo("crm_demo");
+        verify(metadataService).invalidate(1L);
+    }
+
+    @Test
+    void sessionMutatingStatementsBypassConnectionPool() {
+        when(dataSourceService.getById(1L)).thenReturn(dataSource());
+        when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
+        when(plugin.executeQuery(any())).thenReturn(new QueryResult(List.of(), List.of(), 2L, "Affected rows: 0", false, 500));
+
+        service.executeQuery(1L, "USE other_db", "crm_demo");
+
+        QueryRequest sent = capturedRequest();
+        assertThat(sent.connectionInfo().dataSourceId()).isNull();
+        assertThat(sent.connectionInfo().databaseName()).isEqualTo("crm_demo");
+    }
+
+    @Test
+    void streamQueryRejectsWriteStatements() {
+        when(dataSourceService.getById(1L)).thenReturn(dataSource());
+        when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
+        QueryRowHandler handler = Mockito.mock(QueryRowHandler.class);
+
+        assertThatThrownBy(() -> service.streamQuery(1L, "DELETE FROM orders", "analytics", 1000, handler))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("仅支持只读查询");
+        verifyNoInteractions(plugin);
     }
 
     private QueryRequest capturedRequest() {

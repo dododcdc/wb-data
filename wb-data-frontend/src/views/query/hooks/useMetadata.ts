@@ -1,9 +1,11 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import { useQueryDataSources } from './useQueryDataSources';
 import { useQueryDatabasesAndDialect } from './useQueryDatabasesAndDialect';
 import { useQueryTablesAndColumns } from './useQueryTablesAndColumns';
 
 export function useMetadata(groupId: number | undefined) {
+    const queryClient = useQueryClient();
     const prepareDbChangeRef = useRef<(nextDataSourceId: string, isSwitch: boolean) => void>(() => undefined);
     const activeDsIdRef = useRef('');
     const activeDbRef = useRef('');
@@ -44,7 +46,13 @@ export function useMetadata(groupId: number | undefined) {
         activeDbRef,
     });
 
+    const invalidateSchemaMetadata = useCallback(() => {
+        void queryClient.invalidateQueries({ queryKey: ['query', 'databases'] });
+        void queryClient.invalidateQueries({ queryKey: ['query', 'tables'] });
+    }, [queryClient]);
+
     return {
+        invalidateSchemaMetadata,
         // Data source
         dataSources: dataSourceState.dataSources,
         selectedDsId: dataSourceState.selectedDsId,
