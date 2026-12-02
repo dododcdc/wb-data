@@ -425,12 +425,9 @@
     font-weight: 500;
 }
 
-.parameter-value-field {
-    grid-column: 1 / 3;
-}
-
+.parameter-value-field,
 .parameter-description-field {
-    grid-column: 3;
+    grid-column: 1 / -1;
 }
 
 .parameter-runtime-basis,
@@ -449,10 +446,6 @@
 
 .parameter-runtime-offset {
     grid-column: 3;
-}
-
-.parameter-runtime-offset + .parameter-description-field {
-    grid-column: 1 / -1;
 }
 
 .parameter-form-error {
@@ -535,8 +528,7 @@
     .parameter-source-field,
     .parameter-runtime-basis,
     .parameter-runtime-format,
-    .parameter-runtime-offset,
-    .parameter-runtime-offset + .parameter-description-field {
+    .parameter-runtime-offset {
         grid-column: 1;
         grid-row: auto;
     }
