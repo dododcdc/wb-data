@@ -1,4 +1,5 @@
 import type { OfflineFlowPublicationItem, OfflineFlowVersionItem } from '../../../api/offline';
+import { formatLocalDateTime } from '../../../lib/dateTime';
 import type { DiffKind } from './flowVersionDiff';
 
 export interface VersionSelection {
@@ -212,13 +213,7 @@ export function formatVersionTime(value?: string | null): string {
     if (!value) return '—';
     const parsed = new Date(value);
     if (Number.isNaN(parsed.getTime())) return value;
-    return parsed.toLocaleString('zh-CN', {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-    });
+    return formatLocalDateTime(parsed);
 }
 
 export function formatDataSourceDisplay(

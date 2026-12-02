@@ -3,6 +3,7 @@
  */
 
 import { QueryExportTask, QueryExportTaskStatus } from '../../api/query';
+import { formatTimestamp } from '../../utils/pagination';
 
 // ==================== 类型 ====================
 
@@ -38,16 +39,7 @@ export function getExportTaskStatusMeta(status: QueryExportTaskStatus): ExportTa
 // ==================== 时间格式化 ====================
 
 export function formatTaskTimestamp(timestamp: string): string {
-    try {
-        return new Intl.DateTimeFormat('zh-CN', {
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-        }).format(new Date(timestamp));
-    } catch {
-        return timestamp;
-    }
+    return formatTimestamp(timestamp);
 }
 
 // ==================== 导出格式化 ====================

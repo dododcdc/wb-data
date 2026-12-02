@@ -21,7 +21,7 @@ import { DataList, type DataListColumn } from '../../components/ui/list/DataList
 import { RowActions, type RowActionItem } from '../../components/ui/list/RowActions';
 import { StatusPill } from '../../components/ui/list/StatusPill';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
-import { formatTime } from '../../lib/dateTime';
+import { formatBrowserDateTime } from '../../lib/dateTime';
 import {
     dataSourceTypeBadgeClass,
     dataSourceTypeLabel,
@@ -182,7 +182,7 @@ export function WorkspaceHome({
             key: 'time',
             header: '开始时间',
             mono: true,
-            cell: (row) => formatTime(row.startDate ?? row.createdAt ?? row.plannedAt),
+            cell: (row) => formatBrowserDateTime(row.startDate ?? row.createdAt ?? row.plannedAt),
         },
         {
             key: 'duration',

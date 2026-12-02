@@ -23,6 +23,7 @@ import { RowActions, type RowActionItem } from '../../components/ui/list/RowActi
 import { StatusPill } from '../../components/ui/list/StatusPill';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
 import { getErrorMessage } from '../../utils/error';
+import { formatTimestamp } from './config';
 
 interface KestraSyncSettingsTabProps {
     groupId: number;
@@ -417,10 +418,7 @@ function KestraSyncTable({
             mono: true,
             width: 200,
             cell: (row) => row.item?.lastSyncAt
-                ? new Date(row.item.lastSyncAt).toLocaleString('zh-CN', {
-                    year: 'numeric', month: '2-digit', day: '2-digit',
-                    hour: '2-digit', minute: '2-digit', second: '2-digit',
-                })
+                ? formatTimestamp(row.item.lastSyncAt)
                 : row.item ? '无' : '未开启自动同步',
         },
         {

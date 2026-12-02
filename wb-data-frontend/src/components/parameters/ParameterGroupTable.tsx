@@ -6,6 +6,7 @@ import { DataList, type DataListColumn } from '../../components/ui/list/DataList
 import { RowActions, type RowActionItem } from '../../components/ui/list/RowActions';
 import { StatusPill } from '../../components/ui/list/StatusPill';
 import { OwnerCell } from '../../components/owner/OwnerCell';
+import { formatTimestamp } from '../../utils/pagination';
 
 interface ParameterGroupTableProps {
     data: ParameterGroupSummary[];
@@ -29,16 +30,6 @@ interface ParameterGroupTableProps {
     onCreate: () => void;
     onClearFilters: () => void;
     onRetry: () => void;
-}
-
-function formatUpdatedAt(value: string) {
-    return new Intl.DateTimeFormat('zh-CN', {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-    }).format(new Date(value));
 }
 
 export function ParameterGroupTable(props: ParameterGroupTableProps) {
@@ -221,8 +212,8 @@ export function ParameterGroupTable(props: ParameterGroupTableProps) {
             key: 'updatedAt',
             header: '最近更新',
             mono: true,
-            width: 120,
-            cell: (record) => formatUpdatedAt(record.updatedAt),
+            width: 176,
+            cell: (record) => formatTimestamp(record.updatedAt),
         },
         {
             key: 'actions',

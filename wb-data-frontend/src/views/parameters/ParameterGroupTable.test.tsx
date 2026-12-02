@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import type { ParameterGroupSummary } from '../../api/parameterGroups';
 import { TooltipProvider } from '../../components/ui/tooltip';
+import { formatTimestamp } from '../../utils/pagination';
 import { ParameterGroupTable } from './ParameterGroupTable';
 
 afterEach(cleanup);
@@ -51,6 +52,10 @@ function renderTable(overrides: Partial<ComponentProps<typeof ParameterGroupTabl
 describe('ParameterGroupTable', () => {
     it('keeps preview and edit direct and moves archive into the overflow menu', () => {
         const { props } = renderTable();
+
+        const formattedUpdatedAt = formatTimestamp(record.updatedAt);
+        expect(formattedUpdatedAt).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+        expect(screen.getByText(formattedUpdatedAt)).toBeTruthy();
 
         fireEvent.click(screen.getByRole('button', { name: '预览日常公共参数' }));
         expect(props.onPreview).toHaveBeenCalledWith(record);
