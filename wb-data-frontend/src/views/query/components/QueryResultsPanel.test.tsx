@@ -204,4 +204,40 @@ describe('QueryResultsPanel pagination & export cancellation', () => {
         expect(screen.getByRole('menuitem', { name: '导出 Excel' })).toBeTruthy();
         expect(container.querySelector('.export-menu-note')).toBeNull();
     });
+
+    it('defers result filtering during IME composition until compositionEnd', () => {
+        const displayedResult: QueryResult = {
+            resultId: 'session-ime',
+            columns: [{ name: 'coupon_name', type: 'VARCHAR', size: 64, nullable: false, remarks: '', primaryKey: false }],
+            rows: [{ coupon_name: '满200减30' }, { coupon_name: '新人专享8折' }],
+            executionTimeMs: 6,
+            message: 'Success',
+            truncated: false,
+            rowLimit: 5000,
+            page: 1,
+            pageSize: 100,
+            totalRows: 2,
+            totalPages: 1,
+            hasNextPage: false,
+            hasPreviousPage: false,
+        };
+
+        renderPanel({ displayedResult });
+
+        const filterInput = screen.getByLabelText('筛选当前页') as HTMLInputElement;
+        fireEvent.compositionStart(filterInput);
+        fireEvent.change(filterInput, { target: { value: 'man' } });
+
+        expect(filterInput.value).toBe('man');
+        expect(screen.getByTitle('满200减30')).toBeTruthy();
+        expect(screen.getByTitle('新人专享8折')).toBeTruthy();
+        expect(screen.queryByText(/当前页匹配/)).toBeNull();
+
+        fireEvent.change(filterInput, { target: { value: '满200' } });
+        fireEvent.compositionEnd(filterInput);
+
+        expect(screen.getByText('当前页匹配 1 / 2 条')).toBeTruthy();
+        expect(screen.getByTitle('满200减30')).toBeTruthy();
+        expect(screen.queryByTitle('新人专享8折')).toBeNull();
+    });
 });

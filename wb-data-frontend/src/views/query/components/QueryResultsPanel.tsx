@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Loader2,
     Code2,
@@ -94,8 +94,10 @@ export function QueryResultsPanel({
 }: QueryResultsPanelProps) {
 
     const resultsContainerRef = useRef<HTMLDivElement>(null);
+    const filterComposingRef = useRef(false);
     const [pageInput, setPageInput] = useState('1');
     const [resultFilterKeyword, setResultFilterKeyword] = useState('');
+    const [resultFilterCommitted, setResultFilterCommitted] = useState('');
     const [filteredRowCount, setFilteredRowCount] = useState(0);
 
     const hasHiddenResultHint =
@@ -131,9 +133,15 @@ export function QueryResultsPanel({
         }
     }, [displayedResult?.page, displayedResult?.pageSize, displayedResult?.resultId]);
 
-    useEffect(() => {
+    const clearResultFilter = useCallback(() => {
+        filterComposingRef.current = false;
         setResultFilterKeyword('');
-    }, [activeResultTab, displayedResult?.resultId, displayedResult?.page]);
+        setResultFilterCommitted('');
+    }, []);
+
+    useEffect(() => {
+        clearResultFilter();
+    }, [activeResultTab, clearResultFilter, displayedResult?.resultId, displayedResult?.page]);
 
     const commitPageInput = () => {
         const parsed = Number.parseInt(pageInput.trim(), 10);
@@ -490,8 +498,8 @@ export function QueryResultsPanel({
                         {displayedResultHasRows ? (
                             <QueryResultGrid
                                 result={displayedResult!}
-                                filterKeyword={resultFilterKeyword}
-                                onClearFilter={() => setResultFilterKeyword('')}
+                                filterKeyword={resultFilterCommitted}
+                                onClearFilter={clearResultFilter}
                                 onFilteredCountChange={setFilteredRowCount}
                                 onCopyFeedback={onCopyFeedback}
                             />
@@ -546,7 +554,7 @@ export function QueryResultsPanel({
                                         </TooltipContent>
                                     </Tooltip>
                                 ) : null}
-                                {resultFilterKeyword.trim() ? (
+                                {resultFilterCommitted.trim() ? (
                                     <span className="result-pagination-filter-tag">
                                         当前页匹配 {filteredRowCount} / {displayedResult!.rows.length} 条
                                     </span>
@@ -561,11 +569,26 @@ export function QueryResultsPanel({
                                         className="result-pagination-filter-input"
                                         placeholder="筛选当前页..."
                                         value={resultFilterKeyword}
-                                        onChange={(event) => setResultFilterKeyword(event.target.value)}
+                                        onChange={(event) => {
+                                            const value = event.target.value;
+                                            setResultFilterKeyword(value);
+                                            if (!filterComposingRef.current) {
+                                                setResultFilterCommitted(value);
+                                            }
+                                        }}
+                                        onCompositionStart={() => {
+                                            filterComposingRef.current = true;
+                                        }}
+                                        onCompositionEnd={(event) => {
+                                            filterComposingRef.current = false;
+                                            const value = (event.target as HTMLInputElement).value;
+                                            setResultFilterKeyword(value);
+                                            setResultFilterCommitted(value);
+                                        }}
                                         onKeyDown={(event) => {
-                                            if (event.key === 'Escape' && resultFilterKeyword) {
+                                            if (event.key === 'Escape' && (resultFilterKeyword || resultFilterCommitted)) {
                                                 event.stopPropagation();
-                                                setResultFilterKeyword('');
+                                                clearResultFilter();
                                             }
                                         }}
                                     />
@@ -574,7 +597,7 @@ export function QueryResultsPanel({
                                             type="button"
                                             className="result-pagination-filter-clear"
                                             aria-label="清空当前页筛选"
-                                            onClick={() => setResultFilterKeyword('')}
+                                            onClick={clearResultFilter}
                                         >
                                             <X size={11} />
                                         </button>
