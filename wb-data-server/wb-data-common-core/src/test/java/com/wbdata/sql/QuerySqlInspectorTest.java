@@ -79,4 +79,27 @@ class QuerySqlInspectorTest {
                     assertThat(info.ddlStatement()).isTrue();
                 });
     }
+
+    @Test
+    void stripsTrailingSemicolonIntoExecutableSqlWhilePreservingInternalSemicolons() {
+        QuerySqlInspector.Inspection hiveCreate = QuerySqlInspector.inspect(
+                "CREATE TABLE if NOT EXISTS dm_crm.dwd_article_code_all_d (id string) stored as orc ; ",
+                "HIVE");
+        assertThat(hiveCreate.singleStatement()).isTrue();
+        assertThat(hiveCreate.ddlStatement()).isTrue();
+        assertThat(hiveCreate.executableSql())
+                .isEqualTo("CREATE TABLE if NOT EXISTS dm_crm.dwd_article_code_all_d (id string) stored as orc");
+
+        QuerySqlInspector.Inspection withTrailingComment = QuerySqlInspector.inspect(
+                "SELECT 'a;b' AS txt FROM orders; -- trailing comment",
+                "MYSQL");
+        assertThat(withTrailingComment.singleStatement()).isTrue();
+        assertThat(withTrailingComment.executableSql()).isEqualTo("SELECT 'a;b' AS txt FROM orders");
+
+        QuerySqlInspector.Inspection invalidMulti = QuerySqlInspector.inspect(
+                "SELECT 1; SELECT 2;",
+                "HIVE");
+        assertThat(invalidMulti.singleStatement()).isFalse();
+        assertThat(invalidMulti.executableSql()).isEmpty();
+    }
 }

@@ -147,6 +147,18 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
     }
 
     @Override
+    protected String prepareQuerySql(String sql) {
+        if (sql == null) {
+            return null;
+        }
+        String trimmed = sql.trim();
+        if (trimmed.endsWith(";")) {
+            return trimmed.substring(0, trimmed.length() - 1).trim();
+        }
+        return trimmed;
+    }
+
+    @Override
     protected String buildJdbcUrl(DataSourceConnectionInfo connectionInfo) {
         return String.format(
                 "jdbc:hive2://%s:%s/%s",

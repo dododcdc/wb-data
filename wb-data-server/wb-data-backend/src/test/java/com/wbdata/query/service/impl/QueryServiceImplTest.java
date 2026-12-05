@@ -168,6 +168,30 @@ class QueryServiceImplTest {
         verifyNoInteractions(plugin);
     }
 
+    @Test
+    void stripsTrailingSemicolonBeforeForwardingQueryAndStreamToPlugin() {
+        DataSource hiveDs = dataSource();
+        hiveDs.setType("HIVE");
+        when(dataSourceService.getById(1L)).thenReturn(hiveDs);
+        when(pluginRegistry.getPlugin("HIVE")).thenReturn(Optional.of(plugin));
+        when(plugin.executeQuery(any())).thenReturn(new QueryResult(List.of(), List.of(), 5L, "Affected rows: 0", false, 500));
+
+        service.executeQuery(1L, "CREATE TABLE if NOT EXISTS dm_crm.t (id string) stored as orc ;", "dm_crm");
+
+        QueryRequest ddlRequest = capturedRequest();
+        assertThat(ddlRequest.sql()).isEqualTo("CREATE TABLE if NOT EXISTS dm_crm.t (id string) stored as orc");
+        verify(metadataService).invalidate(1L);
+
+        QueryRowHandler handler = Mockito.mock(QueryRowHandler.class);
+        when(plugin.streamQuery(any(), Mockito.same(handler)))
+                .thenReturn(new QueryStreamSummary(1, false, 3L));
+        service.streamQuery(1L, "SELECT * FROM dm_crm.t;", "dm_crm", 1000, handler);
+
+        ArgumentCaptor<QueryRequest> streamCaptor = ArgumentCaptor.forClass(QueryRequest.class);
+        verify(plugin).streamQuery(streamCaptor.capture(), Mockito.same(handler));
+        assertThat(streamCaptor.getValue().sql()).isEqualTo("SELECT * FROM dm_crm.t");
+    }
+
     private QueryRequest capturedRequest() {
         ArgumentCaptor<QueryRequest> captor = ArgumentCaptor.forClass(QueryRequest.class);
         Mockito.verify(plugin).executeQuery(captor.capture());

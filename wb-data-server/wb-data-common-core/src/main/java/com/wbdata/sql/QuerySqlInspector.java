@@ -35,7 +35,8 @@ public final class QuerySqlInspector {
             String leadingKeyword,
             boolean readOnlyQuery,
             boolean ddlStatement,
-            boolean sessionMutating
+            boolean sessionMutating,
+            String executableSql
     ) {
     }
 
@@ -53,6 +54,7 @@ public final class QuerySqlInspector {
 
         boolean hasToken = false;
         boolean terminated = false;
+        int trailingSemicolonIndex = -1;
         String leadingKeyword = null;
         String secondKeyword = null;
         boolean hasForbiddenReadOnlyKeyword = false;
@@ -89,6 +91,7 @@ public final class QuerySqlInspector {
                     return invalid();
                 }
                 terminated = true;
+                trailingSemicolonIndex = i;
                 i++;
                 continue;
             }
@@ -158,11 +161,15 @@ public final class QuerySqlInspector {
                         || ("CREATE".equals(leadingKeyword)
                                 && ("TEMPORARY".equals(secondKeyword) || "TEMP".equals(secondKeyword))));
 
-        return new Inspection(true, leadingKeyword, readOnlyQuery, ddlStatement, sessionMutating);
+        String executableSql = trailingSemicolonIndex >= 0
+                ? sql.substring(0, trailingSemicolonIndex).trim()
+                : sql.trim();
+
+        return new Inspection(true, leadingKeyword, readOnlyQuery, ddlStatement, sessionMutating, executableSql);
     }
 
     private static Inspection invalid() {
-        return new Inspection(false, null, false, false, false);
+        return new Inspection(false, null, false, false, false, "");
     }
 
     private static int skipQuoted(String sql, int start, char quote, boolean backslashEscape) {

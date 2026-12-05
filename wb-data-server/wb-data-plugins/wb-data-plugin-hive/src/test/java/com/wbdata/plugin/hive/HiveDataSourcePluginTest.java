@@ -3,6 +3,8 @@ package com.wbdata.plugin.hive;
 import com.wbdata.plugin.api.AbstractJdbcDataSourcePlugin;
 import com.wbdata.plugin.api.DataSourceConnectionInfo;
 import com.wbdata.plugin.api.DataSourceException;
+import com.wbdata.plugin.api.QueryRequest;
+import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.plugin.api.TableDetail;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -141,5 +143,31 @@ class HiveDataSourcePluginTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> plugin.getTableDdl(new DataSourceConnectionInfo(
                 1L, "HIVE", "hive.internal", 10000, "default", "hive", "", Map.of()), "ods", "orders; DROP TABLE x"))
                 .isInstanceOf(com.wbdata.plugin.api.DataSourceException.class);
+    }
+
+    @Test
+    void executeQueryStripsTrailingSemicolonForHiveJdbc() {
+        HiveDataSourcePlugin plugin = new HiveDataSourcePlugin();
+        List<String> executedSql = new ArrayList<>();
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier((info, jdbcUrl, driver, loader) ->
+                (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class}, (p, m, a) -> switch (m.getName()) {
+                    case "createStatement" -> (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[]{Statement.class}, (sp, sm, sa) -> switch (sm.getName()) {
+                        case "execute" -> {
+                            executedSql.add((String) sa[0]);
+                            yield false;
+                        }
+                        case "getUpdateCount" -> 0;
+                        default -> null;
+                    });
+                    default -> null;
+                }));
+
+        QueryResult result = plugin.executeQuery(new QueryRequest(
+                new DataSourceConnectionInfo(1L, "HIVE", "hive.internal", 10000, "dm_crm", "hive", "", Map.of()),
+                "CREATE TABLE if NOT EXISTS dm_crm.dwd_article_code_all_d (id string) stored as orc ; ",
+                500));
+
+        assertThat(executedSql).containsExactly("CREATE TABLE if NOT EXISTS dm_crm.dwd_article_code_all_d (id string) stored as orc");
+        assertThat(result.message()).isEqualTo("Affected rows: 0");
     }
 }

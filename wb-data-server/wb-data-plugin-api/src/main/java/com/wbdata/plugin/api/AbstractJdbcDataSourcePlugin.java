@@ -118,6 +118,13 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     }
 
     /**
+     * 执行查询前对 SQL 做方言级规范化（如移除 HiveServer2 不支持的末尾分号）。
+     */
+    protected String prepareQuerySql(String sql) {
+        return sql;
+    }
+
+    /**
      * 配置流式查询 Statement 参数（如 MySQL fetchSize=Integer.MIN_VALUE / PostgreSQL fetchSize=1000）。
      */
     protected void configureStreamingStatement(Statement statement) throws SQLException {
@@ -414,7 +421,7 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
                         // mock 或部分驱动不支持自定义 fetchSize 时继续执行
                     }
                 }
-                boolean hasResultSet = statement.execute(request.sql());
+                boolean hasResultSet = statement.execute(prepareQuerySql(request.sql()));
                 return handler.handle(statement, hasResultSet);
             } finally {
                 if (autoCommitChangedForStreaming) {

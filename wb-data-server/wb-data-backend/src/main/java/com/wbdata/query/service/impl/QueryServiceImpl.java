@@ -56,7 +56,7 @@ public class QueryServiceImpl implements QueryService {
         DataSourceConnectionInfo connectionInfo = inspection.sessionMutating()
                 ? connectionInfoFactory.bypassingPool(target.dataSource(), database)
                 : connectionInfoFactory.pooled(target.dataSource(), database);
-        QueryResult result = target.plugin().executeQuery(new QueryRequest(connectionInfo, sql, rowLimit));
+        QueryResult result = target.plugin().executeQuery(new QueryRequest(connectionInfo, inspection.executableSql(), rowLimit));
         if (inspection.ddlStatement() && metadataService != null) {
             metadataService.invalidate(dataSourceId);
         }
@@ -72,7 +72,7 @@ public class QueryServiceImpl implements QueryService {
             throw new IllegalArgumentException("异步导出仅支持只读查询语句（如 SELECT / WITH / SHOW / DESCRIBE / EXPLAIN）");
         }
         return target.plugin().streamQuery(
-                new QueryRequest(connectionInfoFactory.pooled(target.dataSource(), database), sql, rowLimit),
+                new QueryRequest(connectionInfoFactory.pooled(target.dataSource(), database), inspection.executableSql(), rowLimit),
                 rowHandler);
     }
 
