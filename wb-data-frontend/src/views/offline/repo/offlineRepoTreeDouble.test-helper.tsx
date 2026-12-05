@@ -23,25 +23,36 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
                 data-testid="repo-tree-double"
                 data-recent-flows={(props.recentFlowPaths ?? []).join(',')}
                 data-revealed-flow={revealedFlowPath ?? ''}
+                data-server-search={String(Boolean(props.serverSearchActive))}
             >
                 {search && nodes.length === 0 ? <p role="status">{props.noSearchMatchesText ?? '没有匹配的目录'}</p> : null}
                 {nodes.map(([path, node]) => (
-                    <button
-                        key={path}
-                        type="button"
-                        onClick={() => {
-                            if (node.kind === 'DIRECTORY') props.onSelectDirectory?.(path);
-                        }}
-                        onDoubleClick={() => {
-                            if (node.kind === 'FLOW') props.onOpenFlow?.(node.path);
-                        }}
-                        onContextMenu={(event) => {
-                            event.preventDefault();
-                            if (!props.readonly) props.onContextMenu?.(path, { x: event.clientX, y: event.clientY });
-                        }}
-                    >
-                        {node.name}
-                    </button>
+                    <div key={path} style={{ display: 'inline-flex' }}>
+                        {node.kind === 'DIRECTORY' && node.hasChildren && node.children.length === 0 && props.onExpandDirectory ? (
+                            <button
+                                type="button"
+                                aria-label={`展开 ${node.name}`}
+                                onClick={() => props.onExpandDirectory?.(node.path)}
+                            >
+                                expand
+                            </button>
+                        ) : null}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                if (node.kind === 'DIRECTORY') props.onSelectDirectory?.(path);
+                            }}
+                            onDoubleClick={() => {
+                                if (node.kind === 'FLOW') props.onOpenFlow?.(node.path);
+                            }}
+                            onContextMenu={(event) => {
+                                event.preventDefault();
+                                if (!props.readonly) props.onContextMenu?.(path, { x: event.clientX, y: event.clientY });
+                            }}
+                        >
+                            {node.name}
+                        </button>
+                    </div>
                 ))}
             </div>
         );

@@ -68,6 +68,7 @@ export default function OfflineWorkbench() {
     const [parameterDialogOpen, setParameterDialogOpen] = useState(false);
     const [dependencyDialogOpen, setDependencyDialogOpen] = useState(false);
     const [flowOwners, setFlowOwners] = useState<AssetOwnerSummary[]>([]);
+    const [ownerRefreshToken, setOwnerRefreshToken] = useState(0);
     const [transferState, setTransferState] = useState<{
         open: boolean;
         mode: 'selected' | 'by-owner';
@@ -137,8 +138,18 @@ export default function OfflineWorkbench() {
     } = flowEditing;
     const { setScheduleDialogOpen, loadScheduleSnapshot, executionDetail } = flowExecutionAndSchedule;
 
-    const { repoTree, treeLoading, refreshRepoTree, resolveTreeNode } = useOfflineRepoTree({
+    const {
+        repoTree,
+        treeLoading,
+        loadingDirs,
+        refreshRepoTree,
+        refreshDirectories,
+        loadDirectoryChildren,
+        revealFlowPath,
+        resolveTreeNode,
+    } = useOfflineRepoTree({
         groupId,
+        activeFlowPath: activeFlowPath ?? searchParams.get('flow')?.trim() ?? null,
         savedDocument: draftSession?.baseDocument,
         showError,
     });
@@ -213,9 +224,22 @@ export default function OfflineWorkbench() {
     const nodeStatuses = useMemo(() => computeExecutionNodeStatuses(executionDetail), [executionDetail]);
 
     const refreshWorkspace = useCallback(async () => {
+        setOwnerRefreshToken((n) => n + 1);
         await Promise.all([refreshRepoStatus(), refreshRepoTree(), refreshRemoteStatus()]);
         refreshDeployment();
     }, [refreshDeployment, refreshRepoStatus, refreshRepoTree, refreshRemoteStatus]);
+
+    const refreshTreeAfterMutation = useCallback(async (
+        dirApiPaths: readonly string[],
+        options?: { removePrefixes?: readonly string[]; includeRecent?: boolean; revealPath?: string },
+    ) => {
+        await Promise.all([
+            refreshRepoStatus(),
+            refreshDirectories(dirApiPaths, options),
+            refreshRemoteStatus(),
+        ]);
+        refreshDeployment();
+    }, [refreshDeployment, refreshDirectories, refreshRemoteStatus, refreshRepoStatus]);
 
     const { openFlowDocument } = useOfflineWorkbenchNavigation({
         groupId,
@@ -266,6 +290,8 @@ export default function OfflineWorkbench() {
         draftSession,
         defaultTimezone,
         refreshRepoTree: refreshWorkspace,
+        refreshDirectories: refreshTreeAfterMutation,
+        onTreeStructureChanged: () => setOwnerRefreshToken((n) => n + 1),
         openFlowDocument,
         leaveCurrentFlow: flowEditing.leaveCurrentFlow,
         setActiveFlowPath: flowEditing.setActiveFlowPath,
@@ -289,7 +315,7 @@ export default function OfflineWorkbench() {
 
     useEffect(() => {
         void loadFlowOwners();
-    }, [loadFlowOwners, repoTree]);
+    }, [loadFlowOwners, activeBranch, ownerRefreshToken]);
 
     const handleOpenSingleFlowTransfer = useCallback((flowPath: string, flowName: string) => {
         setTransferError('');
@@ -514,8 +540,10 @@ export default function OfflineWorkbench() {
                             },
                         }}
                         tree={{
+                            groupId,
                             data: repoTree,
                             loading: treeLoading,
+                            loadingDirs,
                             flowLoading: flowEditing.flowLoading,
                             activeFlowPath,
                             canWrite: canWriteOnBranch && !flowEditing.nodeEditorOpen && !onlineMode.onlineNodeEditorOpen && flowEditing.draftSaveState !== 'saving' && !isDirty,
@@ -523,6 +551,8 @@ export default function OfflineWorkbench() {
                             ownerSummaries: flowOwners,
                             canBulkTransferOwner: !isProtectedMainBranch && (canManageOthersOwnership || (canWriteOnBranch && currentUser?.id != null)),
                             onOpenBulkTransferOwner: handleOpenBulkFlowTransfer,
+                            onExpandDirectory: (dirApiPath) => void loadDirectoryChildren(dirApiPath),
+                            onRevealFlow: revealFlowPath,
                             onOpenFlow: (path) => void openFlowDocument(path),
                             onContextMenu: treeMutations.handleContextMenu,
                             onMoveNode: treeMutations.handleMoveNode,

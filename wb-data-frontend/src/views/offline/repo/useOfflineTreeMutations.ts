@@ -19,7 +19,8 @@ import {
     removeFolderRecoverySnapshots,
     removeRecoverySnapshot,
 } from '../draft/recoverySnapshotStore';
-import { treePathToFlowApiPath, treePathToFolderApiPath } from './repoTreePaths';
+import { getParentFolderApiPath, treePathToFlowApiPath, treePathToFolderApiPath } from './repoTreePaths';
+import type { RefreshDirectoriesOptions } from './useOfflineRepoTree';
 
 interface UseOfflineTreeMutationsParams {
     groupId: number | null;
@@ -28,6 +29,8 @@ interface UseOfflineTreeMutationsParams {
     draftSession: FlowDraftSession | null;
     defaultTimezone?: string;
     refreshRepoTree: () => Promise<void>;
+    refreshDirectories?: (dirApiPaths: readonly string[], options?: RefreshDirectoriesOptions) => Promise<void>;
+    onTreeStructureChanged?: () => void;
     openFlowDocument: (path: string) => Promise<boolean>;
     leaveCurrentFlow: (session: FlowDraftSession) => void;
     setActiveFlowPath: (path: string | null) => void;
@@ -62,6 +65,8 @@ export function useOfflineTreeMutations({
     draftSession,
     defaultTimezone,
     refreshRepoTree,
+    refreshDirectories,
+    onTreeStructureChanged,
     openFlowDocument,
     leaveCurrentFlow,
     setActiveFlowPath,
@@ -72,6 +77,7 @@ export function useOfflineTreeMutations({
     const [newFlowDialogOpen, setNewFlowDialogOpen] = useState(false);
     const [newFlowName, setNewFlowName] = useState('');
     const [newFlowCreating, setNewFlowCreating] = useState(false);
+    const [newFlowError, setNewFlowError] = useState('');
     const [newFlowParentPath, setNewFlowParentPath] = useState('');
     const [newFlowTimezone, setNewFlowTimezone] = useState(defaultTimezone || 'Asia/Shanghai');
     const [newFlowCrossGroupDependency, setNewFlowCrossGroupDependency] = useState<OfflineCrossGroupDependency>('ALLOW');
@@ -79,6 +85,7 @@ export function useOfflineTreeMutations({
     const [newFolderDialogOpen, setNewFolderDialogOpen] = useState(false);
     const [newFolderName, setNewFolderName] = useState('');
     const [newFolderCreating, setNewFolderCreating] = useState(false);
+    const [newFolderError, setNewFolderError] = useState('');
     const [newFolderParentPath, setNewFolderParentPath] = useState('');
     const [newItemMenuOpen, setNewItemMenuOpen] = useState(false);
     const [contextMenuOpen, setContextMenuOpen] = useState(false);
@@ -124,11 +131,38 @@ export function useOfflineTreeMutations({
         }
     }, [defaultTimezone]);
 
+    const updateNewFlowName = useCallback((value: string) => {
+        setNewFlowName(value);
+        setNewFlowError('');
+    }, []);
+
+    const updateNewFlowParentPath = useCallback((value: string) => {
+        setNewFlowParentPath(value);
+        setNewFlowError('');
+    }, []);
+
+    const updateNewFolderName = useCallback((value: string) => {
+        setNewFolderName(value);
+        setNewFolderError('');
+    }, []);
+
+    const updateNewFolderParentPath = useCallback((value: string) => {
+        setNewFolderParentPath(value);
+        setNewFolderError('');
+    }, []);
+
     useEffect(() => {
         if (!newFlowDialogOpen) {
             setNewFlowOwnerUserId(currentUserId ?? null);
+            setNewFlowError('');
         }
     }, [currentUserId, newFlowDialogOpen]);
+
+    useEffect(() => {
+        if (!newFolderDialogOpen) {
+            setNewFolderError('');
+        }
+    }, [newFolderDialogOpen]);
 
     const handleCreateFlow = useCallback(async () => {
         if (!groupId || !newFlowName.trim()) return;
@@ -137,6 +171,7 @@ export function useOfflineTreeMutations({
         const parentPath = parentPathClean ? `${parentPathClean}/${name}` : name;
         const path = `_flows/${parentPath}/flow.yaml`;
         setNewFlowCreating(true);
+        setNewFlowError('');
         try {
             await saveOfflineFlowDocument({
                 groupId,
@@ -158,18 +193,25 @@ export function useOfflineTreeMutations({
             setNewFlowName('');
             setNewFlowParentPath('');
             showFeedback({ tone: 'success', title: '任务创建成功', detail: '' });
-            await refreshRepoTree();
+            onTreeStructureChanged?.();
+            if (refreshDirectories) {
+                await refreshDirectories([getParentFolderApiPath(path)], { revealPath: path });
+            } else {
+                await refreshRepoTree();
+            }
             await openFlowDocument(path);
         } catch (error) {
+            const detail = getErrorMessage(error, '');
+            setNewFlowError(detail || '创建任务失败');
             showFeedback({
                 tone: 'error',
                 title: '创建任务失败',
-                detail: getErrorMessage(error, ''),
+                detail,
             });
         } finally {
             setNewFlowCreating(false);
         }
-    }, [defaultTimezone, groupId, newFlowName, newFlowOwnerUserId, newFlowParentPath, newFlowTimezone, newFlowCrossGroupDependency, openFlowDocument, refreshRepoTree, showFeedback]);
+    }, [defaultTimezone, groupId, newFlowName, newFlowOwnerUserId, newFlowParentPath, newFlowTimezone, newFlowCrossGroupDependency, onTreeStructureChanged, openFlowDocument, refreshDirectories, refreshRepoTree, showFeedback]);
 
     const handleCreateFolder = useCallback(async () => {
         if (!groupId || !newFolderName.trim()) return;
@@ -177,23 +219,30 @@ export function useOfflineTreeMutations({
         const parentPath = newFolderParentPath ? `${newFolderParentPath}/${name}` : name;
         const folderPath = `_flows/${parentPath}`;
         setNewFolderCreating(true);
+        setNewFolderError('');
         try {
             await createOfflineFolder(groupId, folderPath);
             setNewFolderDialogOpen(false);
             setNewFolderName('');
             setNewFolderParentPath('');
             showFeedback({ tone: 'success', title: '文件夹创建成功', detail: '' });
-            await refreshRepoTree();
+            if (refreshDirectories) {
+                await refreshDirectories([getParentFolderApiPath(folderPath)], { revealPath: folderPath, includeRecent: false });
+            } else {
+                await refreshRepoTree();
+            }
         } catch (error) {
+            const detail = getErrorMessage(error, '');
+            setNewFolderError(detail || '创建文件夹失败');
             showFeedback({
                 tone: 'error',
                 title: '创建文件夹失败',
-                detail: getErrorMessage(error, ''),
+                detail,
             });
         } finally {
             setNewFolderCreating(false);
         }
-    }, [groupId, newFolderName, newFolderParentPath, refreshRepoTree, showFeedback]);
+    }, [groupId, newFolderName, newFolderParentPath, refreshDirectories, refreshRepoTree, showFeedback]);
 
     const handleDeleteFlow = useCallback(async () => {
         if (!groupId || !deleteFlowPath) return;
@@ -208,7 +257,12 @@ export function useOfflineTreeMutations({
                 setDraftSession(null);
             }
             showFeedback({ tone: 'success', title: '任务已删除', detail: '' });
-            await refreshRepoTree();
+            onTreeStructureChanged?.();
+            if (refreshDirectories) {
+                await refreshDirectories([getParentFolderApiPath(deleteFlowPath)]);
+            } else {
+                await refreshRepoTree();
+            }
         } catch (error) {
             setDeleteFlowError(getErrorMessage(error, '删除任务失败'));
             showFeedback({
@@ -219,7 +273,7 @@ export function useOfflineTreeMutations({
         } finally {
             setDeleteFlowLoading(false);
         }
-    }, [activeFlowPath, deleteFlowPath, groupId, refreshRepoTree, setActiveFlowPath, setDraftSession, showFeedback]);
+    }, [activeFlowPath, deleteFlowPath, groupId, onTreeStructureChanged, refreshDirectories, refreshRepoTree, setActiveFlowPath, setDraftSession, showFeedback]);
 
     const handleRenameFlow = useCallback(async () => {
         if (!groupId || !renameFlowPath || !renameFlowName.trim()) return;
@@ -239,7 +293,13 @@ export function useOfflineTreeMutations({
                 setActiveFlowPath(newPath);
             }
             showFeedback({ tone: 'success', title: '任务已重命名', detail: `${renameFlowOriginalName} → ${newName}` });
-            await refreshRepoTree();
+            if (refreshDirectories) {
+                await refreshDirectories([getParentFolderApiPath(oldPath), getParentFolderApiPath(newPath)], {
+                    revealPath: activeFlowPath === oldPath ? newPath : undefined,
+                });
+            } else {
+                await refreshRepoTree();
+            }
             if (activeFlowPath === newPath || activeFlowPath === oldPath) {
                 await openFlowDocument(newPath !== oldPath ? newPath : oldPath);
             }
@@ -258,6 +318,7 @@ export function useOfflineTreeMutations({
         groupId,
         leaveCurrentFlow,
         openFlowDocument,
+        refreshDirectories,
         refreshRepoTree,
         renameFlowName,
         renameFlowOriginalName,
@@ -283,7 +344,14 @@ export function useOfflineTreeMutations({
             setActiveFlowPath(nextState.activeFlowPath);
             setDraftSession(nextState.draftSession);
             showFeedback({ tone: 'success', title: '文件夹已删除', detail: '' });
-            await refreshRepoTree();
+            onTreeStructureChanged?.();
+            if (refreshDirectories) {
+                await refreshDirectories([getParentFolderApiPath(deleteFolderPath)], {
+                    removePrefixes: [deleteFolderPath],
+                });
+            } else {
+                await refreshRepoTree();
+            }
         } catch (error) {
             showFeedback({
                 tone: 'error',
@@ -293,7 +361,7 @@ export function useOfflineTreeMutations({
         } finally {
             setDeleteFolderLoading(false);
         }
-    }, [activeFlowPath, deleteFolderPath, draftSession, groupId, leaveCurrentFlow, refreshRepoTree, setActiveFlowPath, setDraftSession, showFeedback]);
+    }, [activeFlowPath, deleteFolderPath, draftSession, groupId, leaveCurrentFlow, onTreeStructureChanged, refreshDirectories, refreshRepoTree, setActiveFlowPath, setDraftSession, showFeedback]);
 
     const handleRenameFolder = useCallback(async () => {
         if (!groupId || !renameFolderPath || !renameFolderName.trim()) return;
@@ -313,14 +381,23 @@ export function useOfflineTreeMutations({
             }
             moveFolderRecoverySnapshots(groupId, oldPath, newPath);
 
-            if (activeFlowPath && activeFlowPath.startsWith(`${oldPath}/`)) {
-                const refreshedPath = activeFlowPath.replace(oldPath, newPath);
+            const refreshedPath = activeFlowPath && activeFlowPath.startsWith(`${oldPath}/`)
+                ? activeFlowPath.replace(oldPath, newPath)
+                : null;
+            if (refreshedPath) {
                 setActiveFlowPath(refreshedPath);
                 await openFlowDocument(refreshedPath);
             }
 
             showFeedback({ tone: 'success', title: '文件夹已重命名', detail: `${renameFolderOriginalName} → ${newName}` });
-            await refreshRepoTree();
+            if (refreshDirectories) {
+                await refreshDirectories([getParentFolderApiPath(oldPath), getParentFolderApiPath(newPath)], {
+                    removePrefixes: [oldPath, newPath],
+                    revealPath: refreshedPath ?? undefined,
+                });
+            } else {
+                await refreshRepoTree();
+            }
         } catch (error) {
             showFeedback({
                 tone: 'error',
@@ -336,6 +413,7 @@ export function useOfflineTreeMutations({
         groupId,
         leaveCurrentFlow,
         openFlowDocument,
+        refreshDirectories,
         refreshRepoTree,
         renameFolderName,
         renameFolderOriginalName,
@@ -394,7 +472,17 @@ export function useOfflineTreeMutations({
                 : null;
             if (reopenedPath) setActiveFlowPath(reopenedPath);
             showFeedback({ tone: 'success', title: isFlow ? '任务已移动' : '文件夹已移动', detail: node.name });
-            await refreshRepoTree();
+            if (refreshDirectories) {
+                await refreshDirectories(
+                    [getParentFolderApiPath(oldPath), getParentFolderApiPath(newPath)],
+                    {
+                        removePrefixes: isFlow ? undefined : [oldPath, newPath],
+                        revealPath: reopenedPath ?? undefined,
+                    },
+                );
+            } else {
+                await refreshRepoTree();
+            }
             if (isCurrent() && reopenedPath && (currentRef.current.activeFlowPath === reopenedPath
                 || currentRef.current.activeFlowPath === current.activeFlowPath)) {
                 await openFlowDocument(reopenedPath);
@@ -406,15 +494,20 @@ export function useOfflineTreeMutations({
                 title: isFlow ? '移动任务失败' : '移动文件夹失败',
                 detail: getErrorMessage(error, ''),
             });
-            await refreshRepoTree();
+            if (refreshDirectories) {
+                await refreshDirectories([getParentFolderApiPath(oldPath), getParentFolderApiPath(newPath)]);
+            } else {
+                await refreshRepoTree();
+            }
         }
-    }, [groupId, leaveCurrentFlow, openFlowDocument, refreshRepoTree, resolveTreeNode, setActiveFlowPath, setDraftSession, showFeedback]);
+    }, [groupId, leaveCurrentFlow, openFlowDocument, refreshDirectories, refreshRepoTree, resolveTreeNode, setActiveFlowPath, setDraftSession, showFeedback]);
 
     const openNewFlowDialogFromContext = useCallback((node: OfflineRepoTreeNode) => {
         setContextMenuOpen(false);
         const relativePath = node.path.replace(/^_flows\/?/, '');
         setNewFlowParentPath(relativePath);
         setNewFlowName('');
+        setNewFlowError('');
         setNewFlowTimezone(defaultTimezone || 'Asia/Shanghai');
         setNewFlowCrossGroupDependency('ALLOW');
         setNewFlowOwnerUserId(currentUserId ?? null);
@@ -426,6 +519,7 @@ export function useOfflineTreeMutations({
         const relativePath = node.path.replace(/^_flows\/?/, '');
         setNewFolderParentPath(relativePath);
         setNewFolderName('');
+        setNewFolderError('');
         setNewFolderDialogOpen(true);
     }, []);
 
@@ -464,6 +558,7 @@ export function useOfflineTreeMutations({
     const openRootNewFlowDialog = useCallback(() => {
         setNewFlowParentPath('');
         setNewFlowName('');
+        setNewFlowError('');
         setNewFlowTimezone(defaultTimezone || 'Asia/Shanghai');
         setNewFlowCrossGroupDependency('ALLOW');
         setNewFlowOwnerUserId(currentUserId ?? null);
@@ -474,7 +569,7 @@ export function useOfflineTreeMutations({
         newFlowDialogOpen,
         setNewFlowDialogOpen,
         newFlowName,
-        setNewFlowName,
+        setNewFlowName: updateNewFlowName,
         newFlowTimezone,
         setNewFlowTimezone,
         newFlowCrossGroupDependency,
@@ -482,15 +577,17 @@ export function useOfflineTreeMutations({
         newFlowOwnerUserId,
         setNewFlowOwnerUserId,
         newFlowCreating,
+        newFlowError,
         newFlowParentPath,
-        setNewFlowParentPath,
+        setNewFlowParentPath: updateNewFlowParentPath,
         newFolderDialogOpen,
         setNewFolderDialogOpen,
         newFolderName,
-        setNewFolderName,
+        setNewFolderName: updateNewFolderName,
         newFolderCreating,
+        newFolderError,
         newFolderParentPath,
-        setNewFolderParentPath,
+        setNewFolderParentPath: updateNewFolderParentPath,
         newItemMenuOpen,
         setNewItemMenuOpen,
         contextMenuOpen,

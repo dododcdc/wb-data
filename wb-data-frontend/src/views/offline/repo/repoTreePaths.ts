@@ -57,7 +57,99 @@ export function treePathToFlowApiPath(treePath: string): string {
 }
 
 export function treePathToFolderApiPath(treePath: string): string {
-    return `${FLOWS_PREFIX}${treePath.replace(/\/+$/, '')}`;
+    const trimmed = treePath.replace(/\/+$/, '');
+    return trimmed ? `${FLOWS_PREFIX}${trimmed}` : '_flows';
+}
+
+export function normalizeFolderApiPath(apiPath: string | null | undefined): string {
+    const trimmed = (apiPath ?? '').trim().replace(/^\/+|\/+$/g, '');
+    return trimmed || '_flows';
+}
+
+export function getParentFolderApiPath(apiPath: string): string {
+    const normalized = apiPath.trim().replace(/^\/+|\/+$/g, '');
+    if (!normalized || normalized === '_flows') return '_flows';
+    const withoutFlowSuffix = normalized.endsWith(FLOW_FILE_SUFFIX)
+        ? normalized.slice(0, -FLOW_FILE_SUFFIX.length)
+        : normalized;
+    const lastSlash = withoutFlowSuffix.lastIndexOf('/');
+    if (lastSlash <= 0) return '_flows';
+    const parent = withoutFlowSuffix.slice(0, lastSlash);
+    return parent.startsWith('_flows') ? parent : '_flows';
+}
+
+export function getAncestorFolderApiPaths(apiPath: string): string[] {
+    const normalized = apiPath.trim().replace(/^\/+|\/+$/g, '');
+    if (!normalized) return ['_flows'];
+    const withoutFlowSuffix = normalized.endsWith(FLOW_FILE_SUFFIX)
+        ? normalized.slice(0, -FLOW_FILE_SUFFIX.length)
+        : normalized;
+    const isFlow = normalized.endsWith(FLOW_FILE_SUFFIX);
+    const segments = withoutFlowSuffix.split('/').filter(Boolean);
+    if (segments[0] !== '_flows') return ['_flows'];
+    const limit = isFlow ? Math.max(1, segments.length - 1) : segments.length;
+    const result: string[] = [];
+    for (let i = 1; i <= limit; i += 1) {
+        result.push(segments.slice(0, i).join('/'));
+    }
+    return result;
+}
+
+export function mergeRepoTreeChildren(
+    root: OfflineRepoTreeNode,
+    childrenByParent: Record<string, OfflineRepoTreeNode[]>,
+): OfflineRepoTreeNode {
+    const normalizedUpdates = new Map<string, OfflineRepoTreeNode[]>();
+    Object.entries(childrenByParent).forEach(([key, value]) => {
+        normalizedUpdates.set(normalizeFolderApiPath(key), value ?? []);
+    });
+    if (normalizedUpdates.size === 0) return root;
+
+    const visit = (node: OfflineRepoTreeNode): OfflineRepoTreeNode => {
+        if (node.kind === 'FLOW') return node;
+        const dirKey = node.kind === 'ROOT' ? '_flows' : normalizeFolderApiPath(node.path);
+        const existingByPath = new Map<string, OfflineRepoTreeNode>();
+        (node.children ?? []).forEach((child) => {
+            existingByPath.set(child.path, child);
+        });
+
+        const updatedChildren = normalizedUpdates.get(dirKey);
+        if (updatedChildren !== undefined) {
+            const nextChildren = updatedChildren.map((incoming) => {
+                if (incoming.kind === 'FLOW') return incoming;
+                const incomingKey = normalizeFolderApiPath(incoming.path);
+                if (normalizedUpdates.has(incomingKey)) {
+                    return visit(incoming);
+                }
+                const existing = existingByPath.get(incoming.path);
+                if (
+                    existing
+                    && existing.kind === 'DIRECTORY'
+                    && existing.children.length > 0
+                    && incoming.children.length === 0
+                    && incoming.hasChildren !== false
+                ) {
+                    return visit({ ...incoming, children: existing.children });
+                }
+                return incoming;
+            });
+            return {
+                ...node,
+                children: nextChildren,
+                hasChildren: nextChildren.length > 0,
+            };
+        }
+
+        let changed = false;
+        const nextChildren = (node.children ?? []).map((child) => {
+            const nextChild = visit(child);
+            if (nextChild !== child) changed = true;
+            return nextChild;
+        });
+        return changed ? { ...node, children: nextChildren, hasChildren: nextChildren.length > 0 } : node;
+    };
+
+    return visit(root);
 }
 
 export function flowApiPathToTreePath(apiPath: string): string {

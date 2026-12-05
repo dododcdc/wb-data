@@ -1,5 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+    AlertCircle,
     ArrowLeftRight,
     Copy,
     FileCode2,
@@ -7,10 +8,19 @@ import {
     FolderPlus,
     LoaderCircle,
     Pencil,
+    Search,
     Trash2,
+    X,
 } from 'lucide-react';
 
-import type { OfflineCrossGroupDependency, OfflineRepoTreeNode, OfflineRepoTreeResponse } from '../../../api/offline';
+import {
+    getOfflineRepoTreeChildren,
+    searchOfflineRepoTree,
+    type OfflineCrossGroupDependency,
+    type OfflineRepoTreeNode,
+    type OfflineRepoTreeResponse,
+} from '../../../api/offline';
+import { mergeRepoTreeChildren, normalizeFolderApiPath } from './repoTreePaths';
 import { OwnerSelect } from '../../../components/owner/OwnerSelect';
 import { Button } from '../../../components/ui/button';
 import { ConfirmDialog } from '../../../components/ui/confirm-dialog';
@@ -35,6 +45,7 @@ import {
 } from '../../../components/ui/combobox';
 import { POPULAR_TIMEZONES, TIMEZONES, getTimezoneOffset } from '../schedule/ScheduleUtils';
 import '../OfflineContextMenu.css';
+import './OfflineTreeActionDialogs.css';
 
 interface CreateAction {
     open: boolean;
@@ -47,6 +58,7 @@ interface CreateAction {
     crossGroupDependency?: OfflineCrossGroupDependency;
     onCrossGroupDependencyChange?: (value: OfflineCrossGroupDependency) => void;
     pending: boolean;
+    error?: string;
     onOpenChange: (open: boolean) => void;
     onNameChange: (name: string) => void;
     onParentPathChange: (path: string) => void;
@@ -101,40 +113,156 @@ interface OfflineTreeActionDialogsProps {
 }
 
 function PathPicker({
+    groupId,
     rootNode,
     selectedPath,
     onSelect,
 }: {
+    groupId?: number;
     rootNode: OfflineRepoTreeNode;
     selectedPath: string;
     onSelect: (path: string) => void;
 }) {
     const [search, setSearch] = useState('');
+    const [debouncedSearch, setDebouncedSearch] = useState('');
+    const [lazyRoot, setLazyRoot] = useState<OfflineRepoTreeNode>(rootNode);
+    const [loadingDirs, setLoadingDirs] = useState<ReadonlySet<string>>(() => new Set());
+    const [serverSearchRoot, setServerSearchRoot] = useState<OfflineRepoTreeNode | null>(null);
     const treeRef = useRef<OfflineRepoTreeHandle>(null);
     const composingRef = useRef(false);
+    const loadedDirsRef = useRef<Set<string>>(new Set());
+    const searchSeqRef = useRef(0);
+
+    const initialSelectedRef = useRef(selectedPath);
+    initialSelectedRef.current = selectedPath;
+
+    useEffect(() => {
+        setLazyRoot(rootNode);
+        loadedDirsRef.current.clear();
+        const initialPath = initialSelectedRef.current;
+        if (initialPath && groupId && typeof getOfflineRepoTreeChildren === 'function') {
+            const revealApiPath = initialPath.startsWith('_flows')
+                ? initialPath
+                : `_flows/${initialPath.replace(/^\/+|\/+$/g, '')}`;
+            void getOfflineRepoTreeChildren(groupId, {
+                parentPath: '_flows',
+                revealPath: revealApiPath,
+                directoriesOnly: true,
+                includeRecent: false,
+            }).then((res) => {
+                if (!res?.childrenByParent) return;
+                Object.keys(res.childrenByParent).forEach((k) => {
+                    loadedDirsRef.current.add(normalizeFolderApiPath(k));
+                });
+                setLazyRoot((prev) => mergeRepoTreeChildren(prev, res.childrenByParent));
+            }).catch(() => undefined);
+        }
+    }, [groupId, rootNode]);
+
+    useEffect(() => {
+        const trimmed = search.trim();
+        if (!trimmed) {
+            setDebouncedSearch('');
+            return undefined;
+        }
+        const timer = window.setTimeout(() => {
+            setDebouncedSearch(trimmed);
+        }, 250);
+        return () => window.clearTimeout(timer);
+    }, [search]);
+
+    useEffect(() => {
+        if (!debouncedSearch || !groupId || typeof searchOfflineRepoTree !== 'function') {
+            setServerSearchRoot(null);
+            return;
+        }
+        const seq = ++searchSeqRef.current;
+        void searchOfflineRepoTree(groupId, {
+            keyword: debouncedSearch,
+            directoriesOnly: true,
+            limit: 200,
+        }).then((res) => {
+            if (searchSeqRef.current !== seq) return;
+            if (res?.root) {
+                setServerSearchRoot(res.root);
+            }
+        }).catch(() => {
+            if (searchSeqRef.current === seq) setServerSearchRoot(null);
+        });
+    }, [debouncedSearch, groupId]);
+
+    const handleExpandDirectory = useCallback((dirApiPath: string) => {
+        if (!groupId || typeof getOfflineRepoTreeChildren !== 'function') return;
+        const normalizedDir = normalizeFolderApiPath(dirApiPath);
+        if (loadedDirsRef.current.has(normalizedDir)) return;
+        setLoadingDirs((prev) => new Set(prev).add(normalizedDir));
+        void getOfflineRepoTreeChildren(groupId, {
+            parentPath: normalizedDir,
+            directoriesOnly: true,
+            includeRecent: false,
+        }).then((res) => {
+            if (!res) return;
+            const byParent = res.childrenByParent ?? { [normalizedDir]: res.children ?? [] };
+            Object.keys(byParent).forEach((k) => loadedDirsRef.current.add(normalizeFolderApiPath(k)));
+            setLazyRoot((prev) => mergeRepoTreeChildren(prev, byParent));
+        }).finally(() => {
+            setLoadingDirs((prev) => {
+                const next = new Set(prev);
+                next.delete(normalizedDir);
+                return next;
+            });
+        });
+    }, [groupId]);
+
     const applySearch = (value: string) => {
-        treeRef.current?.setSearch(value.trim() ? value.trim() : null);
+        if (!serverSearchRoot) {
+            treeRef.current?.setSearch(value.trim() ? value.trim() : null);
+        }
     };
+    const serverSearchActive = Boolean(serverSearchRoot && debouncedSearch);
 
     return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <Input
-                placeholder="搜索目录..."
-                value={search}
-                onCompositionStart={() => { composingRef.current = true; }}
-                onCompositionEnd={(event) => {
-                    composingRef.current = false;
-                    applySearch(event.currentTarget.value);
-                }}
-                onChange={(event) => {
-                    setSearch(event.target.value);
-                    if (!composingRef.current) {
-                        applySearch(event.target.value);
-                    }
-                }}
-                style={{ height: 32, fontSize: '0.84rem' }}
-            />
-            <div style={{ border: '1px solid var(--color-border)', borderRadius: 6, background: 'var(--color-surface)', padding: '4px 2px' }}>
+        <div className="offline-path-picker">
+            <div className="offline-path-search-wrap">
+                <Search size={13} className="offline-path-search-icon" aria-hidden="true" />
+                <Input
+                    placeholder="搜索目录..."
+                    value={search}
+                    onCompositionStart={() => { composingRef.current = true; }}
+                    onCompositionEnd={(event) => {
+                        composingRef.current = false;
+                        applySearch(event.currentTarget.value);
+                    }}
+                    onChange={(event) => {
+                        setSearch(event.target.value);
+                        if (!composingRef.current) {
+                            applySearch(event.target.value);
+                        }
+                    }}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                            event.preventDefault();
+                        }
+                    }}
+                    className="offline-path-search-input"
+                />
+                {search ? (
+                    <button
+                        type="button"
+                        className="offline-path-search-clear"
+                        aria-label="清空目录搜索"
+                        onClick={() => {
+                            setSearch('');
+                            setDebouncedSearch('');
+                            setServerSearchRoot(null);
+                            treeRef.current?.setSearch(null);
+                        }}
+                    >
+                        <X size={12} aria-hidden="true" />
+                    </button>
+                ) : null}
+            </div>
+            <div className="offline-path-tree-box">
                 <button
                     type="button"
                     className={`offline-tree-row is-directory${!selectedPath ? ' is-active' : ''}`}
@@ -145,15 +273,18 @@ function PathPicker({
                     <span className="offline-tree-row-icon"><FolderOpen size={13} /></span>
                     <span className="offline-tree-row-label">{rootNode.name}</span>
                 </button>
-                <div style={{ height: 168 }}>
+                <div className="offline-path-tree-scroll">
                     <OfflineRepoTree
                         ref={treeRef}
-                        root={rootNode}
-                        dataKey="path-picker"
+                        root={serverSearchActive && serverSearchRoot ? serverSearchRoot : lazyRoot}
+                        dataKey={groupId ?? 'path-picker'}
                         directoriesOnly
                         readonly
                         canWrite={false}
+                        loadingDirs={loadingDirs}
+                        serverSearchActive={serverSearchActive}
                         selectedTreePath={selectedPath ? `${selectedPath}/` : null}
+                        onExpandDirectory={handleExpandDirectory}
                         onSelectDirectory={(treePath) => onSelect(treePath.replace(/\/+$/, ''))}
                     />
                 </div>
@@ -185,12 +316,97 @@ function CreateDialog({
         };
     }, [tzQuery]);
 
+    useEffect(() => {
+        if (!action.open) {
+            setTzQuery('');
+        }
+    }, [action.open]);
+
     const close = () => {
         action.onOpenChange(false);
         action.onNameChange('');
         action.onParentPathChange('');
+        setTzQuery('');
     };
     const isFlow = kind === '任务';
+    const nameInputId = isFlow ? 'new-flow-name' : 'new-folder-name';
+    const cleanParentPath = action.parentPath.replace(/^_flows\/?/, '').replace(/\/+$/, '');
+    const rootName = repoTree?.root.name ?? '根目录';
+    const selectedPathLabel = cleanParentPath ? `已选：${cleanParentPath}` : `默认：${rootName}`;
+    const trimmedName = action.name.trim();
+    const previewSegments = [rootName, ...cleanParentPath.split('/').filter(Boolean), trimmedName];
+    const previewText = previewSegments.join(' / ');
+
+    const ownerField = isFlow && action.onOwnerUserIdChange ? (
+        <div className="offline-create-field">
+            <div className="offline-create-label-row">
+                <label htmlFor="new-flow-owner" className="offline-create-label">
+                    负责人
+                </label>
+            </div>
+            <OwnerSelect
+                id="new-flow-owner"
+                ariaLabel="负责人"
+                className="offline-create-select"
+                groupId={action.groupId ?? undefined}
+                value={action.ownerUserId}
+                onChange={action.onOwnerUserIdChange}
+                disabled={action.pending}
+                menuContainer={dialogEl}
+            />
+        </div>
+    ) : null;
+
+    const timezoneField = isFlow && action.onTimezoneChange ? (
+        <div className="offline-create-field">
+            <div className="offline-create-label-row">
+                <label htmlFor="new-flow-timezone" className="offline-create-label">
+                    运行时区
+                </label>
+            </div>
+            <Combobox
+                value={action.timezone || 'Asia/Shanghai'}
+                onInputValueChange={setTzQuery}
+                onValueChange={(value) => {
+                    if (value) {
+                        action.onTimezoneChange?.(value);
+                        setTzQuery('');
+                    }
+                }}
+                disabled={action.pending}
+            >
+                <div className="offline-combobox-wrapper">
+                    <ComboboxInput
+                        id="new-flow-timezone"
+                        aria-label="运行时区"
+                        placeholder=""
+                        disabled={action.pending}
+                    />
+                    <ComboboxTrigger />
+                </div>
+                <ComboboxContent container={dialogEl}>
+                    {filteredTimezones.popular.map((tz) => (
+                        <ComboboxItem key={tz} value={tz}>
+                            <span className="offline-tz-name">{tz}</span>
+                            <span className="offline-tz-offset">{getTimezoneOffset(tz)}</span>
+                        </ComboboxItem>
+                    ))}
+                    {filteredTimezones.popular.length > 0 && filteredTimezones.rest.length > 0 && (
+                        <div className="offline-tz-divider" />
+                    )}
+                    {filteredTimezones.rest.map((tz) => (
+                        <ComboboxItem key={tz} value={tz}>
+                            <span className="offline-tz-name">{tz}</span>
+                            <span className="offline-tz-offset">{getTimezoneOffset(tz)}</span>
+                        </ComboboxItem>
+                    ))}
+                    {filteredTimezones.popular.length === 0 && filteredTimezones.rest.length === 0 && (
+                        <ComboboxEmpty>未找到匹配的时区</ComboboxEmpty>
+                    )}
+                </ComboboxContent>
+            </Combobox>
+        </div>
+    ) : null;
 
     return (
         <Dialog open={action.open} onOpenChange={(open) => {
@@ -198,127 +414,110 @@ function CreateDialog({
             if (!open) {
                 action.onNameChange('');
                 action.onParentPathChange('');
+                setTzQuery('');
             }
         }}>
-            <DialogContent ref={setDialogEl} style={{ maxWidth: isFlow ? '520px' : '460px' }}>
+            <DialogContent ref={setDialogEl} className="offline-create-dialog" style={{ maxWidth: isFlow ? '540px' : '460px' }}>
                 <DialogHeader>
                     <DialogTitle>新建{kind}</DialogTitle>
                     <DialogDescription>
-                        {isFlow ? '输入任务名称并配置运行时区，将自动创建空白任务' : '输入文件夹名称，将在指定路径下创建文件夹'}
+                        {isFlow ? '创建空白离线任务，配置基础属性与存储位置' : '输入文件夹名称，将在指定路径下创建文件夹'}
                     </DialogDescription>
                 </DialogHeader>
-                <div className="dialog-body">
-                    <div style={{ marginBottom: 16 }}>
-                        <label style={{ display: 'block', marginBottom: 6, fontSize: '0.84rem', color: 'var(--color-text-secondary)' }}>
-                            {isFlow ? '任务名称' : '文件夹名称'}
-                        </label>
-                        <Input
-                            value={action.name}
-                            onChange={(event) => action.onNameChange(event.target.value)}
-                            placeholder="例如：data_pipeline"
-                            autoFocus
-                            style={{ width: '100%' }}
-                        />
-                    </div>
-                    {isFlow && action.onOwnerUserIdChange ? (
-                        <div style={{ marginBottom: 16 }}>
-                            <label htmlFor="new-flow-owner" style={{ display: 'block', marginBottom: 6, fontSize: '0.84rem', color: 'var(--color-text-secondary)' }}>
-                                负责人
-                            </label>
-                            <OwnerSelect
-                                id="new-flow-owner"
-                                ariaLabel="负责人"
-                                groupId={action.groupId ?? undefined}
-                                value={action.ownerUserId}
-                                onChange={action.onOwnerUserIdChange}
-                                disabled={action.pending}
-                                menuContainer={dialogEl}
+                <form
+                    className="offline-create-form"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        if (!action.name.trim() || action.pending) return;
+                        action.onSubmit();
+                    }}
+                >
+                    <div className="dialog-body">
+                        {action.error ? (
+                            <div className="offline-create-error" role="alert">
+                                <AlertCircle size={15} className="offline-create-error-icon" aria-hidden="true" />
+                                <span>{action.error}</span>
+                            </div>
+                        ) : null}
+                        <div className="offline-create-field">
+                            <div className="offline-create-label-row">
+                                <label htmlFor={nameInputId} className="offline-create-label">
+                                    <span>{isFlow ? '任务名称' : '文件夹名称'}</span>
+                                    <span className="offline-create-required" aria-hidden="true">*</span>
+                                </label>
+                            </div>
+                            <Input
+                                id={nameInputId}
+                                value={action.name}
+                                onChange={(event) => action.onNameChange(event.target.value)}
+                                placeholder="例如：data_pipeline"
+                                autoFocus
+                                className="offline-create-input"
                             />
                         </div>
-                    ) : null}
-                    {isFlow && action.onTimezoneChange ? (
-                        <div style={{ marginBottom: 16 }}>
-                            <label style={{ display: 'block', marginBottom: 6, fontSize: '0.84rem', color: 'var(--color-text-secondary)' }}>
-                                运行时区
-                            </label>
-                            <Combobox
-                                value={action.timezone || 'Asia/Shanghai'}
-                                onInputValueChange={setTzQuery}
-                                onValueChange={(value) => {
-                                    if (value) {
-                                        action.onTimezoneChange?.(value);
-                                        setTzQuery('');
-                                    }
-                                }}
-                                disabled={action.pending}
-                            >
-                                <div className="offline-combobox-wrapper">
-                                    <ComboboxInput
-                                        placeholder=""
-                                        disabled={action.pending}
-                                    />
-                                    <ComboboxTrigger />
-                                </div>
-                                <ComboboxContent>
-                                    {filteredTimezones.popular.map((tz) => (
-                                        <ComboboxItem key={tz} value={tz}>
-                                            <span className="offline-tz-name">{tz}</span>
-                                            <span className="offline-tz-offset">{getTimezoneOffset(tz)}</span>
-                                        </ComboboxItem>
-                                    ))}
-                                    {filteredTimezones.popular.length > 0 && filteredTimezones.rest.length > 0 && (
-                                        <div className="offline-tz-divider" />
-                                    )}
-                                    {filteredTimezones.rest.map((tz) => (
-                                        <ComboboxItem key={tz} value={tz}>
-                                            <span className="offline-tz-name">{tz}</span>
-                                            <span className="offline-tz-offset">{getTimezoneOffset(tz)}</span>
-                                        </ComboboxItem>
-                                    ))}
-                                    {filteredTimezones.popular.length === 0 && filteredTimezones.rest.length === 0 && (
-                                        <ComboboxEmpty>未找到匹配的时区</ComboboxEmpty>
-                                    )}
-                                </ComboboxContent>
-                            </Combobox>
-                        </div>
-                    ) : null}
-                    {isFlow && action.onCrossGroupDependencyChange ? (
-                        <label className="mb-4 flex items-center justify-between gap-4 text-sm">
-                            <span>
-                                允许被其他项目组依赖
-                                <span className="mt-1 block text-xs text-muted-foreground">关闭后，同项目组仍可依赖此任务</span>
-                            </span>
-                            <button
-                                type="button"
-                                role="switch"
-                                aria-label="允许被其他项目组依赖"
-                                aria-checked={action.crossGroupDependency !== 'DENY'}
-                                disabled={action.pending}
-                                className="offline-switch"
-                                onClick={() => action.onCrossGroupDependencyChange?.(action.crossGroupDependency === 'DENY' ? 'ALLOW' : 'DENY')}
-                            >
-                                <span className="offline-switch-thumb" aria-hidden="true" />
-                            </button>
-                        </label>
-                    ) : null}
-                    <div>
-                        <label style={{ display: 'block', marginBottom: 6, fontSize: '0.84rem', color: 'var(--color-text-secondary)' }}>
-                            存储路径 {action.parentPath ? `（已选：${action.parentPath.replace('_flows/', '')}）` : `（默认：${repoTree?.root.name ?? '根目录'}）`}
-                        </label>
-                        {repoTree ? (
-                            <PathPicker rootNode={repoTree.root} selectedPath={action.parentPath} onSelect={action.onParentPathChange} />
+                        {ownerField && timezoneField ? (
+                            <div className="offline-create-row-2col">
+                                {ownerField}
+                                {timezoneField}
+                            </div>
                         ) : (
-                            <div style={{ padding: '12px', color: 'var(--color-text-secondary)', fontSize: '0.84rem' }}>加载目录树中...</div>
+                            <>
+                                {ownerField}
+                                {timezoneField}
+                            </>
                         )}
+                        {isFlow && action.onCrossGroupDependencyChange ? (
+                            <label className="offline-create-switch-row">
+                                <span className="offline-create-switch-copy">
+                                    <span className="offline-create-switch-title">允许被其他项目组依赖</span>
+                                    <span className="offline-create-switch-hint">关闭后，同项目组仍可依赖此任务</span>
+                                </span>
+                                <button
+                                    type="button"
+                                    role="switch"
+                                    aria-label="允许被其他项目组依赖"
+                                    aria-checked={action.crossGroupDependency !== 'DENY'}
+                                    disabled={action.pending}
+                                    className="offline-switch"
+                                    onClick={() => action.onCrossGroupDependencyChange?.(action.crossGroupDependency === 'DENY' ? 'ALLOW' : 'DENY')}
+                                >
+                                    <span className="offline-switch-thumb" aria-hidden="true" />
+                                </button>
+                            </label>
+                        ) : null}
+                        <div className="offline-create-field">
+                            <div className="offline-create-label-row">
+                                <span className="offline-create-label">存储路径</span>
+                                <span className="offline-create-selected-path" title={selectedPathLabel}>
+                                    {selectedPathLabel}
+                                </span>
+                            </div>
+                            {repoTree ? (
+                                <PathPicker
+                                    groupId={repoTree.groupId}
+                                    rootNode={repoTree.root}
+                                    selectedPath={action.parentPath}
+                                    onSelect={action.onParentPathChange}
+                                />
+                            ) : (
+                                <div style={{ padding: '12px', color: 'var(--color-text-secondary)', fontSize: '0.84rem' }}>加载目录树中...</div>
+                            )}
+                            {trimmedName ? (
+                                <div className="offline-create-path-preview" title={previewText}>
+                                    <span className="offline-create-path-preview-label">生成路径：</span>
+                                    <code>{previewText}</code>
+                                </div>
+                            ) : null}
+                        </div>
                     </div>
-                </div>
-                <DialogFooter>
-                    <Button type="button" variant="outline" size="sm" onClick={close} disabled={action.pending}>取消</Button>
-                    <Button type="button" variant="default" size="sm" onClick={action.onSubmit} disabled={!action.name.trim() || action.pending}>
-                        {action.pending ? <LoaderCircle size={14} className="offline-spin" /> : null}
-                        {action.pending ? '创建中…' : '创建'}
-                    </Button>
-                </DialogFooter>
+                    <DialogFooter>
+                        <Button type="button" variant="outline" size="sm" onClick={close} disabled={action.pending}>取消</Button>
+                        <Button type="submit" variant="default" size="sm" disabled={!action.name.trim() || action.pending}>
+                            {action.pending ? <LoaderCircle size={14} className="offline-spin" /> : null}
+                            {action.pending ? '创建中…' : '创建'}
+                        </Button>
+                    </DialogFooter>
+                </form>
             </DialogContent>
         </Dialog>
     );

@@ -21,10 +21,12 @@ import {
 } from 'lucide-react';
 
 import type { AssetOwnerSummary, OwnerStatus } from '../../api/groupSettings';
-import type {
-    BranchItem,
-    OfflineRepoTreeNode,
-    OfflineRepoTreeResponse,
+import {
+    searchOfflineRepoTree,
+    type BranchItem,
+    type OfflineRepoTreeNode,
+    type OfflineRepoTreeResponse,
+    type OfflineRepoTreeSearchResponse,
 } from '../../api/offline';
 import { SimpleSelect } from '../../components/SimpleSelect';
 import { formatOwnerDisplay } from '../../components/owner/ownerUtils';
@@ -79,8 +81,10 @@ interface CreationControls {
 }
 
 interface TreeControls {
+    groupId?: number | null;
     data: OfflineRepoTreeResponse | null;
     loading: boolean;
+    loadingDirs?: ReadonlySet<string>;
     flowLoading: boolean;
     activeFlowPath: string | null;
     canWrite: boolean;
@@ -89,6 +93,8 @@ interface TreeControls {
     canBulkTransferOwner?: boolean;
     onOpenBulkTransferOwner?: (initialFromOwnerUserId: number | null) => void;
     onOpenFlow: (path: string) => void;
+    onExpandDirectory?: (dirApiPath: string) => void;
+    onRevealFlow?: (flowApiPath: string) => Promise<void>;
     onContextMenu: (node: OfflineRepoTreeNode, position: { x: number; y: number }) => void;
     onMoveNode: (sourceTreePath: string, newTreePath: string) => Promise<void>;
 }
@@ -104,6 +110,21 @@ function parseSelectedOwnerUserId(filter: string, currentUserId: number | null |
         return Number.isFinite(parsed) ? parsed : null;
     }
     return null;
+}
+
+function mapOwnerFilterToApiParam(
+    filter: string,
+    currentUserId: number | null | undefined,
+): string | undefined {
+    if (filter === OWNER_FILTER_ALL) return undefined;
+    if (filter === OWNER_FILTER_UNASSIGNED) return 'UNASSIGNED';
+    if (filter === OWNER_FILTER_MINE) {
+        return currentUserId != null ? String(currentUserId) : 'UNASSIGNED';
+    }
+    if (filter.startsWith('USER:')) {
+        return filter.slice(5);
+    }
+    return undefined;
 }
 
 function matchesOwnerFilter(
@@ -243,6 +264,12 @@ export function OfflineWorkbenchSidebar({
         [branch.branches, branch.label],
     );
     const [ownerFilter, setOwnerFilter] = useState<string>(OWNER_FILTER_ALL);
+    const [debouncedSearch, setDebouncedSearch] = useState('');
+    const [serverSearchResult, setServerSearchResult] = useState<OfflineRepoTreeSearchResponse | null>(null);
+    const [serverSearchLoading, setServerSearchLoading] = useState(false);
+    const serverSearchGenRef = useRef(0);
+    const effectiveGroupId = tree.groupId ?? tree.data?.groupId ?? null;
+    const serverSearchCapable = Boolean(tree.groupId != null && typeof searchOfflineRepoTree === 'function');
 
     const ownerCollection = useMemo(
         () => collectFlowOwners(tree.data?.root, tree.ownerSummaries),
@@ -284,10 +311,16 @@ export function OfflineWorkbenchSidebar({
         return recent.filter((p) => allowed.has(p));
     }, [filteredRoot, ownerFilter, tree.data]);
 
-    const treeNodeIndex = useMemo(
-        () => (tree.data ? indexNodesByTreePath(tree.data.root, tree.data.recentFlowPaths) : null),
-        [tree.data],
-    );
+    const trimmedSearch = treeSearch.trim();
+    const serverQueryActive = serverSearchCapable && (debouncedSearch.length > 0 || ownerFilter !== OWNER_FILTER_ALL);
+    const activeServerTree = serverQueryActive && serverSearchResult ? serverSearchResult : null;
+
+    const treeNodeIndex = useMemo(() => {
+        if (activeServerTree) {
+            return indexNodesByTreePath(activeServerTree.root, []);
+        }
+        return tree.data ? indexNodesByTreePath(tree.data.root, tree.data.recentFlowPaths) : null;
+    }, [activeServerTree, tree.data]);
 
     useEffect(() => {
         setTreeVisible(true);
@@ -295,17 +328,78 @@ export function OfflineWorkbenchSidebar({
 
     useEffect(() => {
         isSearchComposingRef.current = false;
+        serverSearchGenRef.current += 1;
         setTreeSearch('');
+        setDebouncedSearch('');
         setOwnerFilter(OWNER_FILTER_ALL);
+        setServerSearchResult(null);
+        setServerSearchLoading(false);
         treeHandleRef.current?.setSearch(null);
     }, [tree.data?.groupId, branch.label]);
+
+    useEffect(() => {
+        if (!serverSearchCapable) {
+            setDebouncedSearch('');
+            return undefined;
+        }
+        if (isSearchComposingRef.current) {
+            return undefined;
+        }
+        if (!trimmedSearch) {
+            setDebouncedSearch('');
+            return undefined;
+        }
+        const timer = window.setTimeout(() => {
+            setDebouncedSearch(trimmedSearch);
+        }, 250);
+        return () => window.clearTimeout(timer);
+    }, [serverSearchCapable, trimmedSearch]);
+
+    useEffect(() => {
+        if (!serverQueryActive || effectiveGroupId == null) {
+            serverSearchGenRef.current += 1;
+            setServerSearchResult(null);
+            setServerSearchLoading(false);
+            return;
+        }
+        const generation = ++serverSearchGenRef.current;
+        const apiOwner = mapOwnerFilterToApiParam(ownerFilter, tree.currentUserId);
+        setServerSearchLoading(true);
+        void searchOfflineRepoTree(effectiveGroupId, {
+            keyword: debouncedSearch || undefined,
+            ownerFilter: apiOwner,
+            limit: 200,
+        }).then((result) => {
+            if (serverSearchGenRef.current !== generation) return;
+            if (result && result.root) {
+                setServerSearchResult(result);
+            } else {
+                setServerSearchResult(null);
+            }
+        }).catch(() => {
+            if (serverSearchGenRef.current === generation) {
+                setServerSearchResult(null);
+            }
+        }).finally(() => {
+            if (serverSearchGenRef.current === generation) {
+                setServerSearchLoading(false);
+            }
+        });
+    }, [branch.label, debouncedSearch, effectiveGroupId, ownerFilter, serverQueryActive, tree.currentUserId, tree.data]);
 
     const applyTreeSearch = (nextValue: string) => {
         const trimmed = nextValue.trim();
         if (trimmed && !treeVisible) {
             setTreeVisible(true);
         }
-        treeHandleRef.current?.setSearch(trimmed || null);
+        if (!serverSearchCapable) {
+            treeHandleRef.current?.setSearch(trimmed || null);
+            return;
+        }
+        if (!trimmed) {
+            setDebouncedSearch('');
+            treeHandleRef.current?.setSearch(null);
+        }
     };
 
     useEffect(() => {
@@ -339,7 +433,7 @@ export function OfflineWorkbenchSidebar({
         && !busy
         && !branch.switching
         && tree.activeFlowPath
-        && treeNodeIndex?.has(flowApiPathToTreePath(tree.activeFlowPath)),
+        && (tree.onRevealFlow || treeNodeIndex?.has(flowApiPathToTreePath(tree.activeFlowPath))),
     );
     const handleRootToggle = () => {
         if (treeVisible) {
@@ -351,12 +445,30 @@ export function OfflineWorkbenchSidebar({
     const handleLocateActiveFlow = () => {
         if (!tree.activeFlowPath) return;
         const activePath = tree.activeFlowPath;
-        if (!treeVisible) {
-            setTreeVisible(true);
-            requestAnimationFrame(() => treeHandleRef.current?.revealFlow(activePath));
+        if (ownerFilter !== OWNER_FILTER_ALL || treeSearch) {
+            setTreeSearch('');
+            setDebouncedSearch('');
+            setOwnerFilter(OWNER_FILTER_ALL);
+            setServerSearchResult(null);
+            treeHandleRef.current?.setSearch(null);
+        }
+        const reveal = () => {
+            if (!treeVisible) {
+                setTreeVisible(true);
+                requestAnimationFrame(() => treeHandleRef.current?.revealFlow(activePath));
+                return;
+            }
+            if (tree.onRevealFlow) {
+                requestAnimationFrame(() => treeHandleRef.current?.revealFlow(activePath));
+                return;
+            }
+            treeHandleRef.current?.revealFlow(activePath);
+        };
+        if (tree.onRevealFlow) {
+            void tree.onRevealFlow(activePath).then(reveal);
             return;
         }
-        treeHandleRef.current?.revealFlow(activePath);
+        reveal();
     };
 
     return (
@@ -714,8 +826,44 @@ export function OfflineWorkbenchSidebar({
                             <span className="offline-tree-row-icon"><FolderOpen size={15} /></span>
                             <span className="offline-tree-row-label">{tree.data.root.name}</span>
                         </button>
-                        <div hidden={!treeVisible} style={{ flex: 1, minHeight: 0 }}>
-                            {ownerFilter !== OWNER_FILTER_ALL && (filteredRoot?.children?.length ?? 0) === 0 ? (
+                        <div hidden={!treeVisible} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                            {activeServerTree?.truncated ? (
+                                <div className="offline-tree-search-truncated" role="status">
+                                    仅显示前 {activeServerTree.matchCount} 条结果，请输入更精确的关键词
+                                </div>
+                            ) : null}
+                            {activeServerTree ? (
+                                (activeServerTree.root.children?.length ?? 0) === 0 ? (
+                                    <div className="offline-tree-owner-empty" role="status">
+                                        {debouncedSearch ? '没有匹配的任务' : '当前负责人筛选下暂无任务'}
+                                    </div>
+                                ) : (
+                                    <OfflineRepoTree
+                                        key={`${tree.data.groupId}:${branch.label}:search`}
+                                        ref={treeHandleRef}
+                                        className="offline-repo-tree"
+                                        root={activeServerTree.root}
+                                        recentFlowPaths={[]}
+                                        dataKey={`${tree.data.groupId}:${branch.label}:search`}
+                                        serverSearchActive
+                                        selectedTreePath={tree.activeFlowPath ? flowApiPathToTreePath(tree.activeFlowPath) : null}
+                                        canWrite={tree.canWrite && !busy && !branch.switching}
+                                        iconSpriteSheet={SCHEDULE_BADGE_SPRITE}
+                                        noSearchMatchesText="没有匹配的任务"
+                                        renderBadge={renderScheduleBadge}
+                                        onOpenFlow={tree.onOpenFlow}
+                                        onMoveNode={tree.onMoveNode}
+                                        onContextMenu={(treePath, position) => {
+                                            const node = treeNodeIndex?.get(treePath);
+                                            if (node && (node.kind === 'FLOW' || creation.canWrite)) {
+                                                tree.onContextMenu(node, position);
+                                            }
+                                        }}
+                                    />
+                                )
+                            ) : serverQueryActive && serverSearchLoading ? (
+                                <div className="offline-tree-owner-empty" role="status">正在搜索任务…</div>
+                            ) : ownerFilter !== OWNER_FILTER_ALL && (filteredRoot?.children?.length ?? 0) === 0 ? (
                                 <div className="offline-tree-owner-empty">当前负责人筛选下暂无任务</div>
                             ) : (
                                 <OfflineRepoTree
@@ -725,11 +873,13 @@ export function OfflineWorkbenchSidebar({
                                     root={filteredRoot ?? tree.data.root}
                                     recentFlowPaths={filteredRecentFlowPaths}
                                     dataKey={`${tree.data.groupId}:${branch.label}:${ownerFilter}`}
+                                    loadingDirs={tree.loadingDirs}
                                     selectedTreePath={tree.activeFlowPath ? flowApiPathToTreePath(tree.activeFlowPath) : null}
                                     canWrite={tree.canWrite && !busy && !branch.switching}
                                     iconSpriteSheet={SCHEDULE_BADGE_SPRITE}
                                     noSearchMatchesText="没有匹配的任务"
                                     renderBadge={renderScheduleBadge}
+                                    onExpandDirectory={tree.onExpandDirectory}
                                     onOpenFlow={tree.onOpenFlow}
                                     onMoveNode={tree.onMoveNode}
                                     onContextMenu={(treePath, position) => {

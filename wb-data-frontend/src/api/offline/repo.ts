@@ -58,12 +58,43 @@ export interface OfflineRepoTreeNode {
     ownerName?: string | null;
     ownerUsername?: string | null;
     ownerStatus?: OwnerStatus | null;
+    hasChildren?: boolean;
 }
 
 export interface OfflineRepoTreeResponse {
     groupId: number;
     root: OfflineRepoTreeNode;
     recentFlowPaths?: string[];
+}
+
+export interface OfflineRepoTreeChildrenResponse {
+    groupId: number;
+    rootName: string;
+    parentPath: string;
+    children: OfflineRepoTreeNode[];
+    childrenByParent: Record<string, OfflineRepoTreeNode[]>;
+    recentFlowPaths?: string[];
+}
+
+export interface OfflineRepoTreeSearchResponse {
+    groupId: number;
+    root: OfflineRepoTreeNode;
+    matchCount: number;
+    truncated: boolean;
+}
+
+export interface OfflineRepoTreeChildrenParams {
+    parentPath?: string;
+    revealPath?: string;
+    directoriesOnly?: boolean;
+    includeRecent?: boolean;
+}
+
+export interface OfflineRepoTreeSearchParams {
+    keyword?: string;
+    ownerFilter?: string;
+    directoriesOnly?: boolean;
+    limit?: number;
 }
 
 export interface BranchItem {
@@ -105,6 +136,24 @@ export const getOfflineRepoStatus = (groupId: number) => {
 
 export const getOfflineRepoTree = (groupId: number) => {
     return request.get<unknown, OfflineRepoTreeResponse>(offlinePath(groupId, '/repo/tree'));
+};
+
+export const getOfflineRepoTreeChildren = (
+    groupId: number,
+    params?: OfflineRepoTreeChildrenParams,
+) => {
+    return request.get<unknown, OfflineRepoTreeChildrenResponse>(offlinePath(groupId, '/repo/tree/children'), {
+        params,
+    });
+};
+
+export const searchOfflineRepoTree = (
+    groupId: number,
+    params?: OfflineRepoTreeSearchParams,
+) => {
+    return request.get<unknown, OfflineRepoTreeSearchResponse>(offlinePath(groupId, '/repo/tree/search'), {
+        params,
+    });
 };
 
 export const getOfflineRepoRemote = (groupId: number) => {

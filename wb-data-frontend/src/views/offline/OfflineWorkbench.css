@@ -281,6 +281,15 @@
     color: var(--color-text-muted);
 }
 
+.offline-tree-search-truncated {
+    padding: 4px 10px;
+    font-size: 0.72rem;
+    color: var(--color-text-muted);
+    background: var(--color-bg-subtle, rgba(15, 23, 42, 0.03));
+    border-radius: 6px;
+    margin: 2px 6px 4px;
+}
+
 .offline-repo-tree {
     flex: 1;
     min-height: 0;

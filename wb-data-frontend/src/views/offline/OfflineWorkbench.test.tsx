@@ -245,6 +245,9 @@ vi.mock('../../api/offline', async () => {
         ...actual,
         getOfflineRepoStatus: vi.fn(),
         getOfflineRepoTree: vi.fn(),
+        getOfflineRepoTreeChildren: vi.fn(),
+        searchOfflineRepoTree: vi.fn(),
+        getOfflineFlowOwners: vi.fn().mockResolvedValue([]),
         getOfflineRepoRemote: vi.fn(),
         getOfflineFlowDocument: vi.fn(),
         getOfflineFlowSnapshot: vi.fn(),
@@ -2169,5 +2172,134 @@ describe('OfflineWorkbench online mode', () => {
             expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'one step flow push');
             expect(offlineApi.pushOfflineCurrentFlow).toHaveBeenCalledTimes(2);
         });
+    });
+
+    it('loads directories lazily via getOfflineRepoTreeChildren and does not refetch flow owners on save or expand', async () => {
+        const offlineApi = await import('../../api/offline');
+        authState.currentGroup = { id: 1, name: 'Team' };
+        authState.permissions = ['offline.write', 'group.settings'];
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockResolvedValue({ ...makeRepoStatus(), branch: 'feature/lazy' });
+        vi.mocked(offlineApi.getOfflineFlowOwners).mockResolvedValue([
+            { userId: 7, displayName: 'Dev', username: 'dev', status: 'ACTIVE', count: 2 },
+        ]);
+        vi.mocked(offlineApi.getOfflineRepoTreeChildren)
+            .mockResolvedValueOnce({
+                groupId: 1,
+                rootName: 'Team',
+                parentPath: '_flows',
+                children: [
+                    {
+                        id: '_flows/ods',
+                        kind: 'DIRECTORY',
+                        name: 'ods',
+                        path: '_flows/ods',
+                        children: [],
+                        scheduleState: 'NONE',
+                        schedulePeriod: null,
+                        dependencyCount: 0,
+                        hasChildren: true,
+                    },
+                    {
+                        id: 'flow-1',
+                        kind: 'FLOW',
+                        name: 'Example Flow',
+                        path: '_flows/example/flow.yaml',
+                        children: [],
+                        scheduleState: 'NONE',
+                        schedulePeriod: null,
+                        dependencyCount: 0,
+                    },
+                ],
+                childrenByParent: {
+                    _flows: [
+                        {
+                            id: '_flows/ods',
+                            kind: 'DIRECTORY',
+                            name: 'ods',
+                            path: '_flows/ods',
+                            children: [],
+                            scheduleState: 'NONE',
+                            schedulePeriod: null,
+                            dependencyCount: 0,
+                            hasChildren: true,
+                        },
+                        {
+                            id: 'flow-1',
+                            kind: 'FLOW',
+                            name: 'Example Flow',
+                            path: '_flows/example/flow.yaml',
+                            children: [],
+                            scheduleState: 'NONE',
+                            schedulePeriod: null,
+                            dependencyCount: 0,
+                        },
+                    ],
+                },
+                recentFlowPaths: ['_flows/example/flow.yaml'],
+            })
+            .mockResolvedValueOnce({
+                groupId: 1,
+                rootName: 'Team',
+                parentPath: '_flows/ods',
+                children: [
+                    {
+                        id: '_flows/ods/child_task/flow.yaml',
+                        kind: 'FLOW',
+                        name: 'child_task',
+                        path: '_flows/ods/child_task/flow.yaml',
+                        children: [],
+                        scheduleState: 'NONE',
+                        schedulePeriod: null,
+                        dependencyCount: 0,
+                    },
+                ],
+                childrenByParent: {
+                    '_flows/ods': [
+                        {
+                            id: '_flows/ods/child_task/flow.yaml',
+                            kind: 'FLOW',
+                            name: 'child_task',
+                            path: '_flows/ods/child_task/flow.yaml',
+                            children: [],
+                            scheduleState: 'NONE',
+                            schedulePeriod: null,
+                            dependencyCount: 0,
+                        },
+                    ],
+                },
+                recentFlowPaths: [],
+            });
+        vi.mocked(offlineApi.getOfflineFlowDocument).mockResolvedValue(makeFlowDocument());
+        vi.mocked(offlineApi.saveOfflineFlowDocument).mockResolvedValue({
+            ...makeFlowDocument(),
+            documentHash: 'saved-hash-2',
+            documentUpdatedAt: 201,
+        });
+
+        try {
+            renderOfflineWorkbench();
+
+            const expandBtn = await screen.findByRole('button', { name: '展开 ods' });
+            const ownerCallsBeforeExpand = vi.mocked(offlineApi.getOfflineFlowOwners).mock.calls.length;
+            fireEvent.click(expandBtn);
+
+            await screen.findByRole('button', { name: 'child_task' });
+            expect(offlineApi.getOfflineRepoTreeChildren).toHaveBeenCalledWith(1, {
+                parentPath: '_flows/ods',
+                includeRecent: false,
+            });
+            expect(vi.mocked(offlineApi.getOfflineFlowOwners).mock.calls.length).toBe(ownerCallsBeforeExpand);
+
+            fireEvent.doubleClick(screen.getByRole('button', { name: 'Example Flow' }));
+            await screen.findByTestId('flow-canvas');
+            fireEvent.click(screen.getByRole('button', { name: '模拟画布修改' }));
+
+            await waitFor(() => {
+                expect(offlineApi.saveOfflineFlowDocument).toHaveBeenCalled();
+            }, { timeout: 3000 });
+            expect(vi.mocked(offlineApi.getOfflineFlowOwners).mock.calls.length).toBe(ownerCallsBeforeExpand);
+        } finally {
+            vi.mocked(offlineApi.getOfflineRepoTreeChildren).mockReset();
+        }
     });
 });

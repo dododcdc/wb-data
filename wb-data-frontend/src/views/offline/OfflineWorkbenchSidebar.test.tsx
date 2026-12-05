@@ -1,11 +1,19 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as offlineApi from '../../api/offline';
 import type { OfflineRepoTreeResponse } from '../../api/offline';
 import { TooltipProvider } from '../../components/ui/tooltip';
 import { OfflineWorkbenchSidebar } from './OfflineWorkbenchSidebar';
 
 vi.mock('./repo/OfflineRepoTree', () => import('./repo/offlineRepoTreeDouble.test-helper'));
+vi.mock('../../api/offline', async () => {
+    const actual = await vi.importActual<typeof import('../../api/offline')>('../../api/offline');
+    return {
+        ...actual,
+        searchOfflineRepoTree: vi.fn(),
+    };
+});
 
 afterEach(cleanup);
 
@@ -436,5 +444,189 @@ describe('OfflineWorkbenchSidebar', () => {
         expect(screen.queryByText('还有已保存但未提交的任务')).toBeNull();
         expect(screen.getAllByText('feature/policy-review').length).toBeGreaterThan(0);
         expect(screen.getByRole('button', { name: '切换到 main' })).toBeTruthy();
+    });
+
+    it('debounces search input by 250ms, queries server tree with ownerFilter and shows truncation hint', async () => {
+        vi.useFakeTimers();
+        try {
+            const data = createTree(['alpha_task']);
+            vi.mocked(offlineApi.searchOfflineRepoTree).mockResolvedValue({
+                groupId: 4,
+                root: {
+                    id: 'group-4',
+                    kind: 'ROOT',
+                    name: 'policy',
+                    path: '',
+                    scheduleState: 'NONE',
+                    schedulePeriod: null,
+                    dependencyCount: 0,
+                    children: [
+                        {
+                            id: '_flows/matched/remote_task/flow.yaml',
+                            kind: 'FLOW',
+                            name: 'remote_task',
+                            path: '_flows/matched/remote_task/flow.yaml',
+                            children: [],
+                            scheduleState: 'NONE',
+                            schedulePeriod: null,
+                            dependencyCount: 0,
+                        },
+                    ],
+                },
+                matchCount: 200,
+                truncated: true,
+            });
+
+            render(
+                <OfflineWorkbenchSidebar
+                    isGroupAdmin
+                    branch={{
+                        label: 'feature/policy-review',
+                        canSwitch: true,
+                        menuOpen: false,
+                        tooltipOpen: false,
+                        loading: false,
+                        switching: false,
+                        branches: [{
+                            name: 'feature/policy-review',
+                            current: true,
+                            local: true,
+                            remote: false,
+                            remoteName: null,
+                            trackingBranch: null,
+                        }],
+                        dirtyState: null,
+                        onToggleMenu: vi.fn(),
+                        onMenuOpenChange: vi.fn(),
+                        onTooltipOpenChange: vi.fn(),
+                        onSwitch: vi.fn(),
+                    }}
+                    repository={{
+                        available: true,
+                        loading: false,
+                        committing: false,
+                        pushLoading: false,
+                        canCommit: false,
+                        canPush: false,
+                        dirty: false,
+                        ahead: false,
+                        onRefresh: vi.fn(),
+                        onOpenCommit: vi.fn(),
+                        onOpenPush: vi.fn(),
+                    }}
+                    creation={{
+                        canWrite: true,
+                        menuOpen: false,
+                        onMenuOpenChange: vi.fn(),
+                        onOpenNewFlow: vi.fn(),
+                        onOpenNewFolder: vi.fn(),
+                    }}
+                    tree={{
+                        groupId: 4,
+                        data,
+                        loading: false,
+                        flowLoading: false,
+                        activeFlowPath: null,
+                        canWrite: true,
+                        onOpenFlow: vi.fn(),
+                        onContextMenu: vi.fn(),
+                        onMoveNode: vi.fn(),
+                    }}
+                />,
+                { wrapper: TooltipProvider },
+            );
+
+            const search = screen.getByRole('searchbox', { name: '筛选任务' });
+            fireEvent.change(search, { target: { value: 'remote' } });
+            expect(offlineApi.searchOfflineRepoTree).not.toHaveBeenCalled();
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(250);
+            });
+
+            expect(offlineApi.searchOfflineRepoTree).toHaveBeenCalledWith(4, {
+                keyword: 'remote',
+                ownerFilter: undefined,
+                limit: 200,
+            });
+            expect(screen.getByRole('button', { name: 'remote_task' })).toBeTruthy();
+            expect(screen.getByRole('status').textContent).toContain('仅显示前 200 条结果');
+        } finally {
+            vi.useRealTimers();
+            vi.mocked(offlineApi.searchOfflineRepoTree).mockReset();
+        }
+    });
+
+    it('invokes onRevealFlow before revealing an unloaded active flow', async () => {
+        const data = createTree([]);
+        const onRevealFlow = vi.fn().mockResolvedValue(undefined);
+
+        render(
+            <OfflineWorkbenchSidebar
+                isGroupAdmin
+                branch={{
+                    label: 'main',
+                    canSwitch: true,
+                    menuOpen: false,
+                    tooltipOpen: false,
+                    loading: false,
+                    switching: false,
+                    branches: [{
+                        name: 'main',
+                        current: true,
+                        local: true,
+                        remote: false,
+                        remoteName: null,
+                        trackingBranch: null,
+                    }],
+                    dirtyState: null,
+                    onToggleMenu: vi.fn(),
+                    onMenuOpenChange: vi.fn(),
+                    onTooltipOpenChange: vi.fn(),
+                    onSwitch: vi.fn(),
+                }}
+                repository={{
+                    available: true,
+                    loading: false,
+                    committing: false,
+                    pushLoading: false,
+                    canCommit: false,
+                    canPush: false,
+                    dirty: false,
+                    ahead: false,
+                    onRefresh: vi.fn(),
+                    onOpenCommit: vi.fn(),
+                    onOpenPush: vi.fn(),
+                }}
+                creation={{
+                    canWrite: false,
+                    menuOpen: false,
+                    onMenuOpenChange: vi.fn(),
+                    onOpenNewFlow: vi.fn(),
+                    onOpenNewFolder: vi.fn(),
+                }}
+                tree={{
+                    groupId: 4,
+                    data,
+                    loading: false,
+                    flowLoading: false,
+                    activeFlowPath: '_flows/nested/deep/flow.yaml',
+                    canWrite: false,
+                    onRevealFlow,
+                    onOpenFlow: vi.fn(),
+                    onContextMenu: vi.fn(),
+                    onMoveNode: vi.fn(),
+                }}
+            />,
+            { wrapper: TooltipProvider },
+        );
+
+        const locateBtn = screen.getByRole('button', { name: '定位当前任务' }) as HTMLButtonElement;
+        expect(locateBtn.disabled).toBe(false);
+        fireEvent.click(locateBtn);
+
+        await waitFor(() => {
+            expect(onRevealFlow).toHaveBeenCalledWith('_flows/nested/deep/flow.yaml');
+        });
     });
 });

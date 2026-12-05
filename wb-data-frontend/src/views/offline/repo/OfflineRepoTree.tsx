@@ -37,6 +37,7 @@ interface OfflineRepoTreeCallbacks {
     onMoveNode?: (sourceTreePath: string, newTreePath: string) => Promise<void>;
     onContextMenu?: (treePath: string, position: { x: number; y: number }) => void;
     onSelectDirectory?: (treePath: string) => void;
+    onExpandDirectory?: (dirApiPath: string) => void;
     renderBadge?: (node: OfflineRepoTreeNode) => FileTreeRowDecoration | null;
 }
 
@@ -51,6 +52,8 @@ interface OfflineRepoTreeProps extends OfflineRepoTreeCallbacks {
     directoriesOnly?: boolean;
     readonly?: boolean;
     noSearchMatchesText?: string;
+    loadingDirs?: ReadonlySet<string>;
+    serverSearchActive?: boolean;
 }
 
 const HOST_THEME_STYLE = {
@@ -111,24 +114,31 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
         const {
             root, recentFlowPaths, dataKey, selectedTreePath, canWrite, className, iconSpriteSheet,
             directoriesOnly = false, readonly = false, noSearchMatchesText = '没有匹配的目录',
+            loadingDirs, serverSearchActive = false,
         } = props;
         const callbacksRef = useRef(props);
         callbacksRef.current = props;
         const movingRef = useRef(false);
         const syncingSelectionRef = useRef(false);
         const preferredRecentTreePathRef = useRef<string | null>(null);
+        const previouslyExpandedRef = useRef<Set<string>>(new Set());
         const [noSearchMatches, setNoSearchMatches] = useState(false);
 
         const { paths, nodeIndex } = useMemo(
             () => buildRepoTreeEntries(root, { directoriesOnly, recentFlowPaths }),
             [root, directoriesOnly, recentFlowPaths],
         );
+        const pathsKey = useMemo(() => paths.join('\n'), [paths]);
         const pathsRef = useRef(paths);
         pathsRef.current = paths;
         const nodeIndexRef = useRef(nodeIndex);
         nodeIndexRef.current = nodeIndex;
         const canWriteRef = useRef(canWrite);
         canWriteRef.current = canWrite;
+        const loadingDirsRef = useRef(loadingDirs);
+        loadingDirsRef.current = loadingDirs;
+        const serverSearchActiveRef = useRef(serverSearchActive);
+        serverSearchActiveRef.current = serverSearchActive;
 
         const { model } = useFileTree({
             paths: [],
@@ -180,7 +190,11 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
             },
             renderRowDecoration: ({ item }) => {
                 const node = nodeIndexRef.current.get(item.path);
-                return node?.kind === 'FLOW' ? callbacksRef.current.renderBadge?.(node) ?? null : null;
+                if (!node) return null;
+                if (node.kind === 'DIRECTORY' && loadingDirsRef.current?.has(node.path)) {
+                    return { text: '…', title: '正在加载目录' };
+                }
+                return node.kind === 'FLOW' ? callbacksRef.current.renderBadge?.(node) ?? null : null;
             },
             composition: readonly ? undefined : {
                 contextMenu: {
@@ -199,17 +213,68 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
         });
 
         const lastDataKeyRef = useRef<typeof dataKey>(undefined);
+        const lastPathsKeyRef = useRef<string | null>(null);
+
+        const syncExpandedSnapshot = (targetModel: FileTreeModel, targetPaths: readonly string[]) => {
+            const nextExpanded = new Set<string>();
+            targetPaths.filter(isDirectoryTreePath).forEach((dirPath) => {
+                if ((targetModel.getItem(dirPath) as FileTreeDirectoryHandle | null)?.isExpanded()) {
+                    nextExpanded.add(dirPath);
+                }
+            });
+            previouslyExpandedRef.current = nextExpanded;
+        };
+
+        useEffect(() => {
+            return model.subscribe(() => {
+                if (syncingSelectionRef.current) return;
+                const nextExpanded = new Set<string>();
+                pathsRef.current.filter(isDirectoryTreePath).forEach((dirTreePath) => {
+                    const isExpanded = Boolean((model.getItem(dirTreePath) as FileTreeDirectoryHandle | null)?.isExpanded());
+                    if (!isExpanded) return;
+                    nextExpanded.add(dirTreePath);
+                    if (!previouslyExpandedRef.current.has(dirTreePath) && !serverSearchActiveRef.current) {
+                        const node = nodeIndexRef.current.get(dirTreePath);
+                        if (node?.kind === 'DIRECTORY' && node.hasChildren && node.children.length === 0) {
+                            callbacksRef.current.onExpandDirectory?.(node.path);
+                        }
+                    }
+                });
+                previouslyExpandedRef.current = nextExpanded;
+            });
+        }, [model]);
+
         useEffect(() => {
             const isSameScope = lastDataKeyRef.current === dataKey;
             if (!isSameScope) {
                 preferredRecentTreePathRef.current = null;
             }
+            if (isSameScope && lastPathsKeyRef.current === pathsKey && !serverSearchActive) {
+                model.setComposition(model.getComposition());
+                return;
+            }
             lastDataKeyRef.current = dataKey;
+            lastPathsKeyRef.current = pathsKey;
             syncingSelectionRef.current = true;
             resetTreePaths(model, paths, !isSameScope);
+            if (serverSearchActive) {
+                paths.filter(isDirectoryTreePath).forEach((dirPath) => {
+                    if (dirPath !== RECENT_FLOWS_DIR_PATH) {
+                        (model.getItem(dirPath) as FileTreeDirectoryHandle | null)?.expand();
+                    }
+                });
+            }
+            syncExpandedSnapshot(model, paths);
             syncingSelectionRef.current = false;
-            setNoSearchMatches(!!model.getSearchValue() && model.getSearchMatchingPaths().length === 0);
-        }, [model, paths, dataKey]);
+            setNoSearchMatches(
+                !serverSearchActive && !!model.getSearchValue() && model.getSearchMatchingPaths().length === 0,
+            );
+        }, [model, paths, pathsKey, dataKey, serverSearchActive]);
+
+        useEffect(() => {
+            if (lastDataKeyRef.current === undefined) return;
+            model.setComposition(model.getComposition());
+        }, [model, loadingDirs]);
 
         useEffect(() => {
             const targetNode = selectedTreePath ? nodeIndex.get(selectedTreePath) : undefined;
@@ -248,6 +313,7 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
                 getAncestorDirectoryTreePaths(targetTreePath).forEach((ancestorPath) => {
                     (model.getItem(ancestorPath) as FileTreeDirectoryHandle | null)?.expand();
                 });
+                syncExpandedSnapshot(model, pathsRef.current);
                 model.getSelectedPaths().forEach((selected) => {
                     if (selected !== targetTreePath) model.getItem(selected)?.deselect();
                 });

@@ -370,4 +370,63 @@ describe('OfflineRepoTree with the real Trees model', () => {
         expect(drag.canDrag!(['y/task'])).toBe(true);
         expect(drag.canDrop!(drop(['y/task'], null))).toBe(true);
     });
+
+    it('skips resetPaths and refreshes row decoration when only flow metadata changes', () => {
+        const view = mount({
+            renderBadge: (item) => (item.scheduleState === 'ENABLED' ? { text: 'D' } : null),
+        });
+        const resetSpy = vi.spyOn(model, 'resetPaths');
+        const setCompSpy = vi.spyOn(model, 'setComposition');
+
+        const updatedRoot = {
+            ...root,
+            children: root.children.map((dir) => (
+                dir.path !== '_flows/x'
+                    ? dir
+                    : {
+                        ...dir,
+                        children: dir.children.map((child) => (
+                            child.path === '_flows/x/task/flow.yaml'
+                                ? { ...child, scheduleState: 'ENABLED' as const, schedulePeriod: 'DAILY' as const }
+                                : child
+                        )),
+                    }
+            )),
+        };
+
+        view.rerender(<OfflineRepoTree {...view.props} root={updatedRoot} />);
+
+        expect(resetSpy).not.toHaveBeenCalled();
+        expect(setCompSpy).toHaveBeenCalled();
+        expect(options.renderRowDecoration!({
+            item: { path: 'x/task' } as never,
+            row: {} as never,
+        })).toEqual({ text: 'D' });
+    });
+
+    it('invokes onExpandDirectory when an unloaded directory with hasChildren=true expands and auto-expands serverSearchActive results', () => {
+        const lazyRoot: OfflineRepoTreeNode = node('ROOT', '', [
+            { ...node('DIRECTORY', 'lazy_dir', []), hasChildren: true },
+        ]);
+        const onExpandDirectory = vi.fn();
+        const view = mount({ root: lazyRoot, onExpandDirectory });
+
+        act(() => {
+            directory('lazy_dir/').expand();
+        });
+        expect(onExpandDirectory).toHaveBeenCalledWith('_flows/lazy_dir');
+
+        const searchResultRoot: OfflineRepoTreeNode = node('ROOT', '', [
+            node('DIRECTORY', 'matched_dir', [node('FLOW', 'matched_dir/job_1')]),
+        ]);
+        view.rerender(
+            <OfflineRepoTree
+                {...view.props}
+                dataKey="4:main:search"
+                root={searchResultRoot}
+                serverSearchActive
+            />,
+        );
+        expect(directory('matched_dir/').isExpanded()).toBe(true);
+    });
 });
