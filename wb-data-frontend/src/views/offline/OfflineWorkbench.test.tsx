@@ -979,7 +979,7 @@ describe('OfflineWorkbench commit UI', () => {
         flowCanvasRenderSpy.mockClear();
 
         fireEvent.click(screen.getByRole('button', { name: '打开传输节点' }));
-        await screen.findByTestId('transfer-node-dialog');
+        await screen.findByTestId('transfer-node-dialog', {}, { timeout: 10000 });
 
         await waitFor(() => {
             expect(flowCanvasRenderSpy.mock.calls.length).toBeGreaterThan(0);
@@ -1165,7 +1165,7 @@ describe('OfflineWorkbench commit UI', () => {
         expect(await screen.findByRole('dialog', { name: '提交仓库' })).toBeTruthy();
     });
 
-    it('flushes the dirty draft before switching branch without a discard dialog', async () => {
+    it('flushes the dirty draft before switching branch without a discard dialog', { timeout: 15000 }, async () => {
         const offlineApi = await import('../../api/offline');
         authState.currentGroup = { id: 1, name: 'Team' };
         authState.permissions = ['offline.write', 'group.settings'];

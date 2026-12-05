@@ -1,9 +1,6 @@
-import type { Dispatch, SetStateAction } from 'react';
+import { Suspense, lazy, type Dispatch, type SetStateAction } from 'react';
 import type { OfflineFlowDependencySettings, OfflineRepoTreeResponse } from '../../api/offline';
 import { SaveConflictDialog } from './draft/SaveConflictDialog';
-import { NodeEditorDialog } from './editor/NodeEditorDialog';
-import { ExecutionTimeContextDialog } from './execution/ExecutionTimeContextDialog';
-import { OfflineExecutionDialog } from './execution/OfflineExecutionDialog';
 import { OfflineCommitDialogs } from './repo/OfflineCommitDialogs';
 import { OfflineFlowPushDialog } from './repo/OfflineFlowPushDialog';
 import { OfflineRepositoryDialogs } from './repo/OfflineRepositoryDialogs';
@@ -11,18 +8,40 @@ import { OfflineTreeActionDialogs } from './repo/OfflineTreeActionDialogs';
 import type { useOfflinePublishWorkflow } from './repo/useOfflinePublishWorkflow';
 import type { useOfflineRepositoryWorkflow } from './repo/useOfflineRepositoryWorkflow';
 import type { useOfflineTreeMutations } from './repo/useOfflineTreeMutations';
-import { DependencyAwareScheduleDialog } from './schedule/DependencyAwareScheduleDialog';
-import { DependencyDialog } from './schedule/DependencyDialog';
-import { FlowParameterDialog } from './schedule/FlowParameterDialog';
 import type { TransferConfig } from './transfer/transferTypes';
 import type { TransferNodeDraftState } from './transfer/TransferNodeDialog';
 import type { useOfflineWorkbenchSession } from './useOfflineWorkbenchSession';
-import { OfflineOnlineInspectionDialogs } from './version/OfflineOnlineInspectionDialogs';
 import { OfflineRollbackConfirmDialog } from './version/OfflineRollbackConfirmDialog';
-import { OfflineVersionCompareDialog } from './version/OfflineVersionCompareDialog';
-import { OfflineVersionHistoryDrawer } from './version/OfflineVersionHistoryDrawer';
 import type { useOfflineOnlineMode } from './version/useOfflineOnlineMode';
 import type { useOfflineVersionWorkflow } from './version/useOfflineVersionWorkflow';
+
+const NodeEditorDialog = lazy(() =>
+    import('./editor/NodeEditorDialog').then((m) => ({ default: m.NodeEditorDialog })),
+);
+const ExecutionTimeContextDialog = lazy(() =>
+    import('./execution/ExecutionTimeContextDialog').then((m) => ({ default: m.ExecutionTimeContextDialog })),
+);
+const OfflineExecutionDialog = lazy(() =>
+    import('./execution/OfflineExecutionDialog').then((m) => ({ default: m.OfflineExecutionDialog })),
+);
+const DependencyAwareScheduleDialog = lazy(() =>
+    import('./schedule/DependencyAwareScheduleDialog').then((m) => ({ default: m.DependencyAwareScheduleDialog })),
+);
+const DependencyDialog = lazy(() =>
+    import('./schedule/DependencyDialog').then((m) => ({ default: m.DependencyDialog })),
+);
+const FlowParameterDialog = lazy(() =>
+    import('./schedule/FlowParameterDialog').then((m) => ({ default: m.FlowParameterDialog })),
+);
+const OfflineOnlineInspectionDialogs = lazy(() =>
+    import('./version/OfflineOnlineInspectionDialogs').then((m) => ({ default: m.OfflineOnlineInspectionDialogs })),
+);
+const OfflineVersionCompareDialog = lazy(() =>
+    import('./version/OfflineVersionCompareDialog').then((m) => ({ default: m.OfflineVersionCompareDialog })),
+);
+const OfflineVersionHistoryDrawer = lazy(() =>
+    import('./version/OfflineVersionHistoryDrawer').then((m) => ({ default: m.OfflineVersionHistoryDrawer })),
+);
 
 type WorkbenchSessionState = ReturnType<typeof useOfflineWorkbenchSession>;
 type RepositoryWorkflowState = ReturnType<typeof useOfflineRepositoryWorkflow>;
@@ -99,123 +118,131 @@ export function OfflineWorkbenchDialogs({
                 onDiscardAndReload={() => void flowEditing.discardSaveConflict()}
             />
 
-            <OfflineExecutionDialog
-                open={flowExecutionAndSchedule.executionDialogOpen}
-                executions={flowExecutionAndSchedule.executions}
-                loading={flowExecutionAndSchedule.executionsLoading}
-                detail={flowExecutionAndSchedule.executionDetail}
-                detailLoading={flowExecutionAndSchedule.executionDetailLoading}
-                activeExecutionId={flowExecutionAndSchedule.activeExecutionId}
-                actionPending={flowExecutionAndSchedule.executionActionPending}
-                requestedByFilter={flowExecutionAndSchedule.executionRequestedByFilter}
-                currentUserId={currentUserId}
-                onOpenChange={(open) => flowExecutionAndSchedule.setExecutionDialogOpen(open)}
-                onRefresh={() => void flowExecutionAndSchedule.refreshExecutions(flowExecutionAndSchedule.activeExecutionId)}
-                onSelectExecution={(executionId) => void flowExecutionAndSchedule.loadExecutionDetail(executionId)}
-                onStopAll={() => void flowExecutionAndSchedule.stopAllExecutions()}
-                onRequestedByFilterChange={(requestedBy) => {
-                    flowExecutionAndSchedule.setExecutionRequestedByFilter(requestedBy);
-                    void flowExecutionAndSchedule.refreshExecutions(flowExecutionAndSchedule.activeExecutionId, requestedBy);
-                }}
-            />
+            <Suspense fallback={null}>
+                {flowExecutionAndSchedule.executionDialogOpen ? (
+                    <OfflineExecutionDialog
+                        open={flowExecutionAndSchedule.executionDialogOpen}
+                        executions={flowExecutionAndSchedule.executions}
+                        loading={flowExecutionAndSchedule.executionsLoading}
+                        detail={flowExecutionAndSchedule.executionDetail}
+                        detailLoading={flowExecutionAndSchedule.executionDetailLoading}
+                        activeExecutionId={flowExecutionAndSchedule.activeExecutionId}
+                        actionPending={flowExecutionAndSchedule.executionActionPending}
+                        requestedByFilter={flowExecutionAndSchedule.executionRequestedByFilter}
+                        currentUserId={currentUserId}
+                        onOpenChange={(open) => flowExecutionAndSchedule.setExecutionDialogOpen(open)}
+                        onRefresh={() => void flowExecutionAndSchedule.refreshExecutions(flowExecutionAndSchedule.activeExecutionId)}
+                        onSelectExecution={(executionId) => void flowExecutionAndSchedule.loadExecutionDetail(executionId)}
+                        onStopAll={() => void flowExecutionAndSchedule.stopAllExecutions()}
+                        onRequestedByFilterChange={(requestedBy) => {
+                            flowExecutionAndSchedule.setExecutionRequestedByFilter(requestedBy);
+                            void flowExecutionAndSchedule.refreshExecutions(flowExecutionAndSchedule.activeExecutionId, requestedBy);
+                        }}
+                    />
+                ) : null}
 
-            <ExecutionTimeContextDialog
-                open={flowExecutionAndSchedule.executionContextDialogOpen}
-                timezone={
-                    flowExecutionAndSchedule.executionTimeRequirement.timezone
-                    || flowDocument?.runtimeTimezone
-                    || flowDocument?.schedule?.timezone
-                    || defaultTimezone
-                }
-                parameterKeys={flowExecutionAndSchedule.executionTimeRequirement.parameterKeys}
-                definitions={flowDocument?.parameterBinding?.definitions}
-                plannedTime={flowExecutionAndSchedule.plannedTime}
-                parameterOverrides={flowExecutionAndSchedule.parameterOverrides}
-                envCode={flowExecutionAndSchedule.executionEnvCode}
-                environments={flowExecutionAndSchedule.environments}
-                pending={flowExecutionAndSchedule.executionSubmitting}
-                onOpenChange={flowExecutionAndSchedule.setExecutionContextDialogOpen}
-                onPlannedTimeChange={flowExecutionAndSchedule.setPlannedTime}
-                onParameterOverridesChange={flowExecutionAndSchedule.setParameterOverrides}
-                onEnvCodeChange={flowExecutionAndSchedule.setExecutionEnvCode}
-                onConfirm={() => void flowExecutionAndSchedule.confirmExecution()}
-            />
+                {flowExecutionAndSchedule.executionContextDialogOpen ? (
+                    <ExecutionTimeContextDialog
+                        open={flowExecutionAndSchedule.executionContextDialogOpen}
+                        timezone={
+                            flowExecutionAndSchedule.executionTimeRequirement.timezone
+                            || flowDocument?.runtimeTimezone
+                            || flowDocument?.schedule?.timezone
+                            || defaultTimezone
+                        }
+                        parameterKeys={flowExecutionAndSchedule.executionTimeRequirement.parameterKeys}
+                        definitions={flowDocument?.parameterBinding?.definitions}
+                        plannedTime={flowExecutionAndSchedule.plannedTime}
+                        parameterOverrides={flowExecutionAndSchedule.parameterOverrides}
+                        envCode={flowExecutionAndSchedule.executionEnvCode}
+                        environments={flowExecutionAndSchedule.environments}
+                        pending={flowExecutionAndSchedule.executionSubmitting}
+                        onOpenChange={flowExecutionAndSchedule.setExecutionContextDialogOpen}
+                        onPlannedTimeChange={flowExecutionAndSchedule.setPlannedTime}
+                        onParameterOverridesChange={flowExecutionAndSchedule.setParameterOverrides}
+                        onEnvCodeChange={flowExecutionAndSchedule.setExecutionEnvCode}
+                        onConfirm={() => void flowExecutionAndSchedule.confirmExecution()}
+                    />
+                ) : null}
 
-            <DependencyAwareScheduleDialog
-                groupId={groupId}
-                path={activeFlowPath}
-                dependencyConfig={flowDocument?.dependencyConfig}
-                savedPeriod={draftSession?.baseDocument.schedule?.period ?? null}
-                open={onlineMode.canvasMode === 'dev' && flowExecutionAndSchedule.scheduleDialogOpen}
-                schedule={flowExecutionAndSchedule.schedule}
-                cron={flowExecutionAndSchedule.scheduleCron || ''}
-                period={flowExecutionAndSchedule.schedulePeriod}
-                timezone={flowExecutionAndSchedule.scheduleTimezone || ''}
-                retryEnabled={flowExecutionAndSchedule.scheduleRetryEnabled}
-                retryCount={flowExecutionAndSchedule.scheduleRetryCount}
-                retryIntervalMinutes={flowExecutionAndSchedule.scheduleRetryIntervalMinutes}
-                saving={flowExecutionAndSchedule.scheduleSaving}
-                flowId={flowDocument?.flowId ?? null}
-                hasRemote={remoteStatus?.hasRemote ?? repoStatus?.hasRemote ?? true}
-                hasLocalOrUnpushedChanges={isDirty || !!repoStatus?.dirty || !!repoStatus?.ahead}
-                onOpenChange={(open) => {
-                    flowExecutionAndSchedule.setScheduleDialogOpen(open);
-                    if (open && activeFlowPath) {
-                        void flowExecutionAndSchedule.loadScheduleSnapshot(activeFlowPath);
-                    }
-                }}
-                onPeriodChange={flowExecutionAndSchedule.changeSchedulePeriod}
-                onRetryChange={flowExecutionAndSchedule.changeScheduleRetry}
-                onSave={() => void flowExecutionAndSchedule.stageSchedule()}
-                onToggle={(enabled) => void flowExecutionAndSchedule.toggleSchedule(enabled)}
-            />
+                {onlineMode.canvasMode === 'dev' && flowExecutionAndSchedule.scheduleDialogOpen ? (
+                    <DependencyAwareScheduleDialog
+                        groupId={groupId}
+                        path={activeFlowPath}
+                        dependencyConfig={flowDocument?.dependencyConfig}
+                        savedPeriod={draftSession?.baseDocument.schedule?.period ?? null}
+                        open={onlineMode.canvasMode === 'dev' && flowExecutionAndSchedule.scheduleDialogOpen}
+                        schedule={flowExecutionAndSchedule.schedule}
+                        cron={flowExecutionAndSchedule.scheduleCron || ''}
+                        period={flowExecutionAndSchedule.schedulePeriod}
+                        timezone={flowExecutionAndSchedule.scheduleTimezone || ''}
+                        retryEnabled={flowExecutionAndSchedule.scheduleRetryEnabled}
+                        retryCount={flowExecutionAndSchedule.scheduleRetryCount}
+                        retryIntervalMinutes={flowExecutionAndSchedule.scheduleRetryIntervalMinutes}
+                        saving={flowExecutionAndSchedule.scheduleSaving}
+                        flowId={flowDocument?.flowId ?? null}
+                        hasRemote={remoteStatus?.hasRemote ?? repoStatus?.hasRemote ?? true}
+                        hasLocalOrUnpushedChanges={isDirty || !!repoStatus?.dirty || !!repoStatus?.ahead}
+                        onOpenChange={(open) => {
+                            flowExecutionAndSchedule.setScheduleDialogOpen(open);
+                            if (open && activeFlowPath) {
+                                void flowExecutionAndSchedule.loadScheduleSnapshot(activeFlowPath);
+                            }
+                        }}
+                        onPeriodChange={flowExecutionAndSchedule.changeSchedulePeriod}
+                        onRetryChange={flowExecutionAndSchedule.changeScheduleRetry}
+                        onSave={() => void flowExecutionAndSchedule.stageSchedule()}
+                        onToggle={(enabled) => void flowExecutionAndSchedule.toggleSchedule(enabled)}
+                    />
+                ) : null}
 
-            {onlineMode.canvasMode === 'dev' && dependencyDialogOpen && groupId && flowDocument && flowDocument.groupId === groupId ? (
-                <DependencyDialog
-                    key={`${groupId}:${activeFlowPath}`}
-                    groupId={groupId}
-                    document={flowDocument}
-                    canWrite={canWrite}
-                    onClose={() => onDependencyDialogOpenChange(false)}
-                    onStage={onStageDependencyConfig}
-                />
-            ) : null}
+                {onlineMode.canvasMode === 'dev' && dependencyDialogOpen && groupId && flowDocument && flowDocument.groupId === groupId ? (
+                    <DependencyDialog
+                        key={`${groupId}:${activeFlowPath}`}
+                        groupId={groupId}
+                        document={flowDocument}
+                        canWrite={canWrite}
+                        onClose={() => onDependencyDialogOpenChange(false)}
+                        onStage={onStageDependencyConfig}
+                    />
+                ) : null}
 
-            {groupId && flowDocument ? (
-                <FlowParameterDialog
-                    open={onlineMode.canvasMode === 'dev' && parameterDialogOpen}
-                    groupId={groupId}
-                    binding={flowDocument.parameterBinding}
-                    onOpenChange={onParameterDialogOpenChange}
-                    onStage={session.stageParameterBinding}
-                />
-            ) : null}
+                {groupId && flowDocument && onlineMode.canvasMode === 'dev' && parameterDialogOpen ? (
+                    <FlowParameterDialog
+                        open={onlineMode.canvasMode === 'dev' && parameterDialogOpen}
+                        groupId={groupId}
+                        binding={flowDocument.parameterBinding}
+                        onOpenChange={onParameterDialogOpenChange}
+                        onStage={session.stageParameterBinding}
+                    />
+                ) : null}
 
-            {groupId && activeFlowPath ? (
-                <OfflineVersionHistoryDrawer
-                    groupId={groupId}
-                    path={activeFlowPath}
-                    open={versionWorkflow.versionHistoryOpen}
-                    canWrite={canWrite}
-                    onOpenChange={versionWorkflow.setVersionHistoryOpen}
-                    onCompare={(base, target) => void versionWorkflow.handleCompareVersions(base, target)}
-                    onRollback={(selection) => versionWorkflow.setRollbackTarget(selection)}
-                />
-            ) : null}
+                {groupId && activeFlowPath && versionWorkflow.versionHistoryOpen ? (
+                    <OfflineVersionHistoryDrawer
+                        groupId={groupId}
+                        path={activeFlowPath}
+                        open={versionWorkflow.versionHistoryOpen}
+                        canWrite={canWrite}
+                        onOpenChange={versionWorkflow.setVersionHistoryOpen}
+                        onCompare={(base, target) => void versionWorkflow.handleCompareVersions(base, target)}
+                        onRollback={(selection) => versionWorkflow.setRollbackTarget(selection)}
+                    />
+                ) : null}
 
-            {groupId && activeFlowPath && versionWorkflow.versionCompare ? (
-                <OfflineVersionCompareDialog
-                    groupId={groupId}
-                    path={activeFlowPath}
-                    base={versionWorkflow.versionCompare.base}
-                    target={versionWorkflow.versionCompare.target}
-                    open={versionWorkflow.versionCompare.open}
-                    canWrite={canWrite}
-                    onOpenChange={(open) => versionWorkflow.setVersionCompare((current) => (current ? { ...current, open } : null))}
-                    onBeforeLoadWorktree={versionWorkflow.ensureWorktreeFlushed}
-                    onRollback={(selection) => versionWorkflow.setRollbackTarget(selection)}
-                />
-            ) : null}
+                {groupId && activeFlowPath && versionWorkflow.versionCompare ? (
+                    <OfflineVersionCompareDialog
+                        groupId={groupId}
+                        path={activeFlowPath}
+                        base={versionWorkflow.versionCompare.base}
+                        target={versionWorkflow.versionCompare.target}
+                        open={versionWorkflow.versionCompare.open}
+                        canWrite={canWrite}
+                        onOpenChange={(open) => versionWorkflow.setVersionCompare((current) => (current ? { ...current, open } : null))}
+                        onBeforeLoadWorktree={versionWorkflow.ensureWorktreeFlushed}
+                        onRollback={(selection) => versionWorkflow.setRollbackTarget(selection)}
+                    />
+                ) : null}
+            </Suspense>
 
             <OfflineCommitDialogs
                 flowCommitOpen={publishWorkflow.flowCommitDialogOpen}
@@ -291,37 +318,43 @@ export function OfflineWorkbenchDialogs({
                 onCreateBranch={onCreateBranch}
             />
 
-            <NodeEditorDialog
-                open={onlineMode.canvasMode === 'dev' && flowEditing.nodeEditorOpen}
-                activeNode={flowEditing.activeNode}
-                groupId={groupId}
-                content={flowEditing.nodeEditorContent}
-                parameterDefinitions={flowDocument?.parameterBinding?.definitions}
-                onOpenChange={flowEditing.setNodeEditorOpen}
-                onTempSave={onNodeEditorTempSave}
-                onContentChange={flowEditing.updateNodeEditorContent}
-                onDraftChange={session.handleNodeEditorDraftChange}
-                onTransferChange={onTransferNodeDraftChange}
-            />
+            <Suspense fallback={null}>
+                {onlineMode.canvasMode === 'dev' && flowEditing.nodeEditorOpen ? (
+                    <NodeEditorDialog
+                        open={onlineMode.canvasMode === 'dev' && flowEditing.nodeEditorOpen}
+                        activeNode={flowEditing.activeNode}
+                        groupId={groupId}
+                        content={flowEditing.nodeEditorContent}
+                        parameterDefinitions={flowDocument?.parameterBinding?.definitions}
+                        onOpenChange={flowEditing.setNodeEditorOpen}
+                        onTempSave={onNodeEditorTempSave}
+                        onContentChange={flowEditing.updateNodeEditorContent}
+                        onDraftChange={session.handleNodeEditorDraftChange}
+                        onTransferChange={onTransferNodeDraftChange}
+                    />
+                ) : null}
 
-            <OfflineOnlineInspectionDialogs
-                visible={onlineMode.canvasMode === 'online'}
-                groupId={groupId}
-                onlineDocument={onlineMode.onlineDocument}
-                confirmedRevision={onlineMode.confirmedRevision}
-                defaultTimezone={defaultTimezone}
-                onlineScheduleResponse={onlineMode.onlineScheduleResponse}
-                onlineActiveNode={onlineMode.onlineActiveNode}
-                onlineNodeContent={onlineMode.onlineNodeContent}
-                scheduleDialogOpen={onlineMode.onlineScheduleDialogOpen}
-                dependencyDialogOpen={onlineMode.onlineDependencyDialogOpen}
-                parameterDialogOpen={onlineMode.onlineParameterDialogOpen}
-                nodeEditorOpen={onlineMode.onlineNodeEditorOpen}
-                onScheduleDialogOpenChange={onlineMode.setOnlineScheduleDialogOpen}
-                onDependencyDialogClose={() => onlineMode.setOnlineDependencyDialogOpen(false)}
-                onParameterDialogOpenChange={onlineMode.setOnlineParameterDialogOpen}
-                onNodeEditorOpenChange={onlineMode.setOnlineNodeEditorOpen}
-            />
+                {onlineMode.canvasMode === 'online' && groupId && onlineMode.onlineDocument ? (
+                    <OfflineOnlineInspectionDialogs
+                        visible={onlineMode.canvasMode === 'online'}
+                        groupId={groupId}
+                        onlineDocument={onlineMode.onlineDocument}
+                        confirmedRevision={onlineMode.confirmedRevision}
+                        defaultTimezone={defaultTimezone}
+                        onlineScheduleResponse={onlineMode.onlineScheduleResponse}
+                        onlineActiveNode={onlineMode.onlineActiveNode}
+                        onlineNodeContent={onlineMode.onlineNodeContent}
+                        scheduleDialogOpen={onlineMode.onlineScheduleDialogOpen}
+                        dependencyDialogOpen={onlineMode.onlineDependencyDialogOpen}
+                        parameterDialogOpen={onlineMode.onlineParameterDialogOpen}
+                        nodeEditorOpen={onlineMode.onlineNodeEditorOpen}
+                        onScheduleDialogOpenChange={onlineMode.setOnlineScheduleDialogOpen}
+                        onDependencyDialogClose={() => onlineMode.setOnlineDependencyDialogOpen(false)}
+                        onParameterDialogOpenChange={onlineMode.setOnlineParameterDialogOpen}
+                        onNodeEditorOpenChange={onlineMode.setOnlineNodeEditorOpen}
+                    />
+                ) : null}
+            </Suspense>
 
             <OfflineTreeActionDialogs
                 repoTree={repoTree}
