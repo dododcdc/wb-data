@@ -75,8 +75,10 @@ export const testGitConnection = (groupId: number, payload: SaveGitConfigPayload
     });
 };
 
-export const getGitSyncConfigs = (groupId: number) => {
-    return request.get<unknown, GitSyncConfigList>(groupScopedPath(groupId, '/git/sync-config'));
+export const getGitSyncConfigs = (groupId: number, options?: { includeBranches?: boolean }) => {
+    const basePath = groupScopedPath(groupId, '/git/sync-config');
+    const path = options?.includeBranches === false ? `${basePath}?includeBranches=false` : basePath;
+    return request.get<unknown, GitSyncConfigList>(path);
 };
 
 export const createGitSyncConfig = (

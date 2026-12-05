@@ -28,7 +28,7 @@ export function OfflineDeploymentBadge({
         }
         let cancelled = false;
         const load = () => {
-            void getGitSyncConfigs(groupId)
+            void getGitSyncConfigs(groupId, { includeBranches: false })
                 .then((response) => {
                     if (!cancelled) {
                         setPolledConfig(response.configs.find((item) => item.branch === branch) ?? null);

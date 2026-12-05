@@ -5,7 +5,6 @@ import com.wbdata.auth.context.GroupAccessContext;
 import com.wbdata.auth.enums.Permission;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.mapper.DataSourceMapper;
-import com.wbdata.git.dto.GitSyncConfigListResponse;
 import com.wbdata.git.dto.GitSyncConfigResponse;
 import com.wbdata.git.service.GitSyncConfigService;
 import com.wbdata.group.entity.WbProjectGroupMember;
@@ -609,10 +608,8 @@ public class WorkspaceSummaryService {
 
     private GitSyncSummary buildGitSyncSummary(Long groupId) {
         try {
-            GitSyncConfigListResponse listResponse = gitSyncConfigService.list(groupId);
-            List<GitSyncConfigResponse> configs = listResponse != null && listResponse.configs() != null
-                    ? listResponse.configs()
-                    : List.of();
+            List<GitSyncConfigResponse> rawConfigs = gitSyncConfigService.listConfigs(groupId);
+            List<GitSyncConfigResponse> configs = rawConfigs != null ? rawConfigs : List.of();
             if (configs.isEmpty()) {
                 return new GitSyncSummary(false, 0, null, null, null, null);
             }

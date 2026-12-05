@@ -81,6 +81,7 @@ describe('OfflineDeploymentBadge', () => {
             );
 
             const badge = await screen.findByRole('status');
+            expect(getGitSyncConfigsSpy).toHaveBeenCalledWith(4, { includeBranches: false });
             expect(badge.textContent).toContain('状态未知');
             expect(badge.getAttribute('title')).toBeNull();
 

@@ -56,6 +56,47 @@ class GitSyncConfigServiceTest {
     }
 
     @Test
+    void listConfigs_returnsAllGroupConfigsWithoutRemoteBranchLookup() {
+        WbGitSyncConfigMapper mapper = Mockito.mock(WbGitSyncConfigMapper.class);
+        GitConfigService gitConfigService = Mockito.mock(GitConfigService.class);
+        GitCommandService gitCommandService = Mockito.mock(GitCommandService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        GitSyncConfigService service = service(mapper, gitConfigService, gitCommandService, kestraClient);
+
+        WbGitSyncConfig main = existing("main");
+        main.setId(10L);
+        WbGitSyncConfig disabled = existing("feature/policy-review");
+        disabled.setId(11L);
+        disabled.setEnabled(false);
+        when(mapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(main, disabled));
+
+        List<GitSyncConfigResponse> configs = service.listConfigs(4L);
+
+        assertThat(configs).extracting(GitSyncConfigResponse::branch)
+                .containsExactly("main", "feature/policy-review");
+        verify(gitCommandService, never()).listRemoteBranchNames(Mockito.anyLong());
+        verify(gitCommandService, never()).listBranches(Mockito.anyLong());
+    }
+
+    @Test
+    void list_whenIncludeBranchesFalse_skipsRemoteBranchLookup() {
+        WbGitSyncConfigMapper mapper = Mockito.mock(WbGitSyncConfigMapper.class);
+        GitConfigService gitConfigService = Mockito.mock(GitConfigService.class);
+        GitCommandService gitCommandService = Mockito.mock(GitCommandService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        GitSyncConfigService service = service(mapper, gitConfigService, gitCommandService, kestraClient);
+
+        when(mapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(existing("main")));
+
+        GitSyncConfigListResponse response = service.list(4L, false);
+
+        assertThat(response.configs()).extracting(GitSyncConfigResponse::branch).containsExactly("main");
+        assertThat(response.availableBranches()).isEmpty();
+        assertThat(response.syncCron()).isEqualTo("*/5 * * * *");
+        verify(gitCommandService, never()).listRemoteBranchNames(Mockito.anyLong());
+    }
+
+    @Test
     void create_upsertsSyncFlowYamlForBranch() {
         WbGitSyncConfigMapper mapper = Mockito.mock(WbGitSyncConfigMapper.class);
         GitConfigService gitConfigService = Mockito.mock(GitConfigService.class);

@@ -90,6 +90,7 @@ describe('useOnlineFlowSnapshot', () => {
         await waitFor(() => {
             expect(result.current.status).toBe('unconfirmed');
         });
+        expect(getGitSyncConfigs).toHaveBeenCalledWith(10, { includeBranches: false });
         expect(result.current.confirmedRevision).toBeNull();
         expect(result.current.onlineDocument).toBeNull();
         expect(getOfflineFlowSnapshot).not.toHaveBeenCalled();

@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +44,15 @@ class GitBranchOperations extends GitRepositoryOperations {
         workingTreeStatus.ensureClean(runGit(repoPath, "status", "--porcelain"));
     }
 
+    void scrubLegacyHttpOriginIfNeeded(Long groupId) {
+        Path repoPath = primaryRepoPath(groupId);
+        ensureRepoExists(repoPath);
+        String currentRemote = getCurrentRemote(repoPath);
+        if (hasEmbeddedHttpCredentials(currentRemote)) {
+            runGit(repoPath, "remote", "set-url", "origin", stripCredentials(currentRemote));
+        }
+    }
+
     List<String> listRemoteBranchNames(Long groupId) {
         Path repoPath = primaryRepoPath(groupId);
         ensureRepoExists(repoPath);
@@ -50,7 +60,8 @@ class GitBranchOperations extends GitRepositoryOperations {
             return List.of();
         }
         try {
-            runRemoteGit(repoPath, gitRemotePort, groupId, "fetch", "--prune", "origin");
+            String output = runRemoteGit(repoPath, gitRemotePort, groupId, "ls-remote", "--heads", "origin");
+            return parseRemoteHeads(output);
         } catch (GitException ex) {
             List<String> cached = readCachedRemoteBranchNames(repoPath);
             if (!cached.isEmpty()) {
@@ -62,7 +73,22 @@ class GitBranchOperations extends GitRepositoryOperations {
                     "无法连接远程 Git 仓库刷新分支列表，请稍后重试或检查网络与 Token 配置"
             );
         }
-        return readCachedRemoteBranchNames(repoPath);
+    }
+
+    private List<String> parseRemoteHeads(String lsRemoteOutput) {
+        if (lsRemoteOutput == null || lsRemoteOutput.isBlank()) {
+            return List.of();
+        }
+        return lsRemoteOutput.lines()
+                .map(String::trim)
+                .filter(line -> !line.isBlank())
+                .map(line -> line.split("\\s+", 2))
+                .filter(parts -> parts.length == 2 && parts[1].startsWith("refs/heads/"))
+                .map(parts -> parts[1].substring("refs/heads/".length()).trim())
+                .filter(name -> !name.isBlank())
+                .distinct()
+                .sorted(Comparator.naturalOrder())
+                .toList();
     }
 
     private List<String> readCachedRemoteBranchNames(Path repoPath) {

@@ -6,7 +6,6 @@ import com.wbdata.auth.enums.SystemRole;
 import com.wbdata.auth.service.AuthSession;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.mapper.DataSourceMapper;
-import com.wbdata.git.dto.GitSyncConfigListResponse;
 import com.wbdata.git.dto.GitSyncConfigResponse;
 import com.wbdata.git.service.GitSyncConfigService;
 import com.wbdata.group.mapper.WbProjectGroupMemberMapper;
@@ -42,6 +41,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -156,15 +156,11 @@ class WorkspaceSummaryServiceTest {
         ));
 
         when(parameterGroupMapper.selectCount(any())).thenReturn(6L);
-        when(gitSyncConfigService.list(1L)).thenReturn(new GitSyncConfigListResponse(
-                List.of(new GitSyncConfigResponse(
-                        11L, 1L, "main", "g1-main", "sync-flows-g1-main", true,
-                        LocalDateTime.of(2026, 11, 25, 22, 10), "SUCCESS", "ok", "abc1234",
-                        LocalDateTime.of(2026, 11, 25, 22, 10), "CONFIRMED"
-                )),
-                List.of("main"),
-                "0 */5 * * * *"
-        ));
+        when(gitSyncConfigService.listConfigs(1L)).thenReturn(List.of(new GitSyncConfigResponse(
+                11L, 1L, "main", "g1-main", "sync-flows-g1-main", true,
+                LocalDateTime.of(2026, 11, 25, 22, 10), "SUCCESS", "ok", "abc1234",
+                LocalDateTime.of(2026, 11, 25, 22, 10), "CONFIRMED"
+        )));
         when(projectGroupMemberMapper.selectCount(any())).thenReturn(5L);
 
         WorkspaceSummaryResponse summary = service.getSummary(access);
@@ -206,6 +202,8 @@ class WorkspaceSummaryServiceTest {
         assertThat(summary.parameters().activeCount()).isEqualTo(6);
         assertThat(summary.gitSync().configured()).isTrue();
         assertThat(summary.members().totalCount()).isEqualTo(5);
+        verify(gitSyncConfigService).listConfigs(1L);
+        verify(gitSyncConfigService, never()).list(anyLong());
     }
 
     @Test

@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -31,8 +32,10 @@ public class GitSyncConfigController {
     private final GitSyncConfigService gitSyncConfigService;
 
     @GetMapping
-    public Result<GitSyncConfigListResponse> list(@RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context) {
-        return Result.success(gitSyncConfigService.list(context.groupId()));
+    public Result<GitSyncConfigListResponse> list(
+            @RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context,
+            @RequestParam(name = "includeBranches", defaultValue = "true") boolean includeBranches) {
+        return Result.success(gitSyncConfigService.list(context.groupId(), includeBranches));
     }
 
     @PostMapping

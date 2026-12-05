@@ -59,12 +59,24 @@ public class GitSyncConfigService {
         this.runtimeEnvironmentService = runtimeEnvironmentService;
     }
 
-    public GitSyncConfigListResponse list(Long groupId) {
+    public List<GitSyncConfigResponse> listConfigs(Long groupId) {
         List<WbGitSyncConfig> configs = syncConfigMapper.selectList(groupQuery(groupId));
         Map<String, String> envNames = resolveEnvNames();
+        return configs.stream().map(cfg -> toResponse(cfg, envNames)).toList();
+    }
+
+    public GitSyncConfigListResponse list(Long groupId) {
+        return list(groupId, true);
+    }
+
+    public GitSyncConfigListResponse list(Long groupId, boolean includeBranches) {
+        List<GitSyncConfigResponse> configs = listConfigs(groupId);
+        List<String> availableBranches = includeBranches
+                ? knownBranches(groupId).stream().toList()
+                : List.of();
         return new GitSyncConfigListResponse(
-                configs.stream().map(cfg -> toResponse(cfg, envNames)).toList(),
-                knownBranches(groupId).stream().toList(),
+                configs,
+                availableBranches,
                 syncProperties.getSyncCron()
         );
     }

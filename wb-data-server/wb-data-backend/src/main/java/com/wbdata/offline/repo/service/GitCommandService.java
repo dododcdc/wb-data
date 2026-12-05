@@ -288,7 +288,13 @@ public class GitCommandService extends GitRepositoryOperations {
     }
 
     public List<String> listRemoteBranchNames(Long groupId) {
-        return repoLockManager.withLock(groupId, () -> branchOperations.listRemoteBranchNames(groupId));
+        if (hasEmbeddedHttpCredentials(getCurrentRemote(primaryRepoPath(groupId)))) {
+            repoLockManager.withLock(groupId, () -> {
+                branchOperations.scrubLegacyHttpOriginIfNeeded(groupId);
+                return null;
+            });
+        }
+        return branchOperations.listRemoteBranchNames(groupId);
     }
 
     public String createBranch(Long groupId, String name, String baseBranch) {

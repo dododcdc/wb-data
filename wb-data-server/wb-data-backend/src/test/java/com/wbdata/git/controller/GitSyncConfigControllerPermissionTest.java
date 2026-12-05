@@ -16,7 +16,7 @@ class GitSyncConfigControllerPermissionTest {
 
     @Test
     void listRequiresOfflineReadAndMutationsRequireGroupSettings() throws Exception {
-        Method list = GitSyncConfigController.class.getMethod("list", GroupAuthContext.class);
+        Method list = GitSyncConfigController.class.getMethod("list", GroupAuthContext.class, boolean.class);
         Method create = GitSyncConfigController.class.getMethod("create", GroupAuthContext.class, CreateGitSyncConfigRequest.class);
         Method createAll = GitSyncConfigController.class.getMethod("createAllKnownBranches", GroupAuthContext.class);
         Method updateStatus = GitSyncConfigController.class.getMethod("updateStatus", GroupAuthContext.class, Long.class, UpdateGitSyncConfigStatusRequest.class);

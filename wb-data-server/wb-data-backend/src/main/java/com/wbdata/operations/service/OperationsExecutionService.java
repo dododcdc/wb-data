@@ -957,7 +957,7 @@ public class OperationsExecutionService {
         }
         if (execution.namespace() != null && gitSyncConfigService != null && groupId != null) {
             try {
-                List<GitSyncConfigResponse> configs = gitSyncConfigService.list(groupId).configs();
+                List<GitSyncConfigResponse> configs = gitSyncConfigService.listConfigs(groupId);
                 if (configs != null) {
                     for (GitSyncConfigResponse cfg : configs) {
                         if (execution.namespace().equals(cfg.namespace())

@@ -22,6 +22,11 @@ import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPInputStream;
 
@@ -204,6 +209,82 @@ class GitCommandServiceBranchTest {
 
         assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
         assertThat(ex.getReason()).contains("无法连接远程 Git 仓库");
+    }
+
+    @Test
+    void listRemoteBranchNames_doesNotBlockGroupRepoLockWhileFetchingRemote() throws Exception {
+        OfflineProperties properties = properties();
+        Path repo = properties.resolveRepoPath(1L);
+        Path remote = tempDir.resolve("remote-slow.git");
+        initRepoWithRemote(repo, remote);
+        createRemoteOnlyBranch(remote, "feature/remote-slow");
+
+        CountDownLatch enteredRemote = new CountDownLatch(1);
+        CountDownLatch releaseRemote = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        ExecutorService serverExecutor = Executors.newCachedThreadPool();
+        server.setExecutor(serverExecutor);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            String query = exchange.getRequestURI().getRawQuery();
+            try {
+                if (path.endsWith("/info/refs") && "service=git-upload-pack".equals(query)) {
+                    enteredRemote.countDown();
+                    releaseRemote.await(5, TimeUnit.SECONDS);
+                    byte[] refs = runGitRpc(remote, new byte[0], "--advertise-refs");
+                    ByteArrayOutputStream body = new ByteArrayOutputStream();
+                    body.write("001e# service=git-upload-pack\n0000".getBytes(StandardCharsets.UTF_8));
+                    body.write(refs);
+                    byte[] bytes = body.toByteArray();
+                    exchange.getResponseHeaders().set("Content-Type", "application/x-git-upload-pack-advertisement");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                    return;
+                }
+                exchange.sendResponseHeaders(404, -1);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                exchange.sendResponseHeaders(500, -1);
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+
+        RepoLockManager repoLockManager = new RepoLockManager();
+        ExecutorService clientExecutor = Executors.newFixedThreadPool(2);
+        try {
+            GitCommandService gitCommandService = new GitCommandService(
+                    properties,
+                    Mockito.mock(OfflineGitRemotePort.class),
+                    Mockito.mock(OfflineFlowDocumentService.class),
+                    Mockito.mock(OfflinePublishHistoryPort.class),
+                    repoLockManager
+            );
+            String cleanUrl = "http://127.0.0.1:" + server.getAddress().getPort() + "/wb-data-1.git";
+            git(repo, "remote", "set-url", "origin", cleanUrl);
+
+            CompletableFuture<List<String>> remoteFuture = CompletableFuture.supplyAsync(
+                    () -> gitCommandService.listRemoteBranchNames(1L),
+                    clientExecutor
+            );
+            assertThat(enteredRemote.await(5, TimeUnit.SECONDS)).isTrue();
+
+            String lockResult = CompletableFuture.supplyAsync(
+                    () -> repoLockManager.withLock(1L, () -> "unblocked"),
+                    clientExecutor
+            ).get(2, TimeUnit.SECONDS);
+            assertThat(lockResult).isEqualTo("unblocked");
+
+            releaseRemote.countDown();
+            List<String> branches = remoteFuture.get(5, TimeUnit.SECONDS);
+            assertThat(branches).containsExactly("feature/remote-slow", "main");
+        } finally {
+            releaseRemote.countDown();
+            clientExecutor.shutdownNow();
+            server.stop(0);
+            serverExecutor.shutdownNow();
+        }
     }
 
     private static byte[] runGitRpc(Path bareRemote, byte[] input, String... extraArgs) throws IOException, InterruptedException {

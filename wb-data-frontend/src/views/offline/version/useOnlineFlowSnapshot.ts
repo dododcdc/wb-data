@@ -94,7 +94,7 @@ export function useOnlineFlowSnapshot({
         let cancelled = false;
         const load = () => {
             const version = ++deploymentRequestVersionRef.current;
-            void getGitSyncConfigs(groupId)
+            void getGitSyncConfigs(groupId, { includeBranches: false })
                 .then((response) => {
                     if (cancelled || deploymentRequestVersionRef.current !== version) return;
                     const matched = response.configs.find((item) => item.branch === branch) ?? null;
