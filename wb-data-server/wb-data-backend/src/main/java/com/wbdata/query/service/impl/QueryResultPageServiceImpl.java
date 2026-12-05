@@ -10,13 +10,18 @@ import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.plugin.api.ColumnMetadata;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.query.dto.QueryPageResponse;
+import com.wbdata.query.mapper.WbDatasourceQueryDailyMapper;
 import com.wbdata.query.service.QueryResultPageService;
 import com.wbdata.query.service.QueryService;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
+
+import java.time.LocalDate;
 
 import java.util.List;
 import java.util.Map;
@@ -24,6 +29,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+@Slf4j
 @Service
 public class QueryResultPageServiceImpl implements QueryResultPageService {
 
@@ -38,6 +44,13 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
     private final AuthorizedDataSourceService authorizedDataSourceService;
     private final int interactiveFetchLimit;
     private final Cache<String, CachedQuerySession> sessionCache;
+    @Nullable
+    private WbDatasourceQueryDailyMapper queryDailyMapper;
+
+    @Autowired(required = false)
+    public void setQueryDailyMapper(@Nullable WbDatasourceQueryDailyMapper queryDailyMapper) {
+        this.queryDailyMapper = queryDailyMapper;
+    }
 
     @Autowired
     public QueryResultPageServiceImpl(QueryService queryService,
@@ -88,6 +101,7 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
         int page = requestedPage == null || requestedPage < 1 ? 1 : requestedPage;
 
         QueryResult raw = queryService.executeQuery(dataSourceId, sql, database, interactiveFetchLimit);
+        recordDailyQueryCount(dataSource);
         List<ColumnMetadata> columns = raw.columns() != null ? List.copyOf(raw.columns()) : List.of();
         List<Map<String, Object>> allRows = raw.rows() != null ? List.copyOf(raw.rows()) : List.of();
 
@@ -150,6 +164,18 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
         }
         Long targetId = event.dataSourceId();
         sessionCache.asMap().entrySet().removeIf(entry -> Objects.equals(entry.getValue().dataSourceId(), targetId));
+    }
+
+    private void recordDailyQueryCount(DataSource dataSource) {
+        if (queryDailyMapper == null || dataSource == null || dataSource.getGroupId() == null || dataSource.getId() == null) {
+            return;
+        }
+        try {
+            queryDailyMapper.incrementDailyCount(dataSource.getGroupId(), dataSource.getId(), LocalDate.now());
+        } catch (RuntimeException ex) {
+            log.debug("记录自助查询日级计数失败，已忽略: groupId={}, dataSourceId={}, error={}",
+                    dataSource.getGroupId(), dataSource.getId(), ex.getMessage());
+        }
     }
 
     private static int normalizePageSize(Integer requestedPageSize) {

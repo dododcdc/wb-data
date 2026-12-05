@@ -1,5 +1,7 @@
 package com.wbdata.offline.service;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.wbdata.offline.config.OfflineProperties;
 import com.wbdata.offline.repo.service.RepoLockManager;
 import lombok.RequiredArgsConstructor;
@@ -15,12 +17,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /**
  * 只读汇总任意 Git 分支快照的任务规模、调度数量及提交信息，不修改或切换本地工作区。
@@ -38,6 +43,10 @@ public class OfflineBranchSummaryService {
     private final RepoLockManager repoLockManager;
     private final OfflineFlowYamlSupport yamlSupport = new OfflineFlowYamlSupport();
     private final ConcurrentHashMap<String, CachedCommitSummary> commitCache = new ConcurrentHashMap<>();
+    private final Cache<Long, Map<Long, Integer>> workingTreeRefCache = Caffeine.newBuilder()
+            .maximumSize(512)
+            .expireAfterWrite(30, TimeUnit.SECONDS)
+            .build();
 
     public record BranchSnapshotSummary(
             String branch,
@@ -52,11 +61,29 @@ public class OfflineBranchSummaryService {
     ) {
     }
 
+    public record FlowScheduleEntry(
+            boolean enabled,
+            String period,
+            String cron
+    ) {
+    }
+
+    public record BranchAnalyticsSnapshot(
+            boolean exists,
+            int flowCount,
+            int scheduledFlowCount,
+            List<FlowScheduleEntry> schedules,
+            Map<Long, Integer> dataSourceRefCounts
+    ) {
+    }
+
     private record CachedCommitSummary(
             String headCommitMessage,
             Instant headCommitAt,
             int flowCount,
-            int scheduledFlowCount
+            int scheduledFlowCount,
+            List<FlowScheduleEntry> schedules,
+            Map<Long, Integer> dataSourceRefCounts
     ) {
     }
 
@@ -70,6 +97,27 @@ public class OfflineBranchSummaryService {
         }
         String normalizedBranch = branch.trim();
         return repoLockManager.withLock(groupId, () -> summarizeBranchUnlocked(groupId, normalizedBranch));
+    }
+
+    public BranchAnalyticsSnapshot summarizeBranchAnalytics(Long groupId, String branch) {
+        if (!isValidBranchName(branch)) {
+            return notFoundAnalytics();
+        }
+        String normalizedBranch = branch.trim();
+        return repoLockManager.withLock(groupId, () -> summarizeBranchAnalyticsUnlocked(groupId, normalizedBranch));
+    }
+
+    public Map<Long, Integer> summarizeWorkingTreeDataSourceRefs(Long groupId) {
+        if (groupId == null) {
+            return Map.of();
+        }
+        Map<Long, Integer> cached = workingTreeRefCache.getIfPresent(groupId);
+        if (cached != null) {
+            return cached;
+        }
+        Map<Long, Integer> computed = repoLockManager.withLock(groupId, () -> scanWorkingTreeDataSourceRefsUnlocked(groupId));
+        workingTreeRefCache.put(groupId, computed);
+        return computed;
     }
 
     private List<String> listAvailableBranchesUnlocked(Long groupId) {
@@ -133,14 +181,7 @@ public class OfflineBranchSummaryService {
         }
 
         String cacheKey = groupId + ":" + headCommitId;
-        CachedCommitSummary cached = commitCache.get(cacheKey);
-        if (cached == null) {
-            cached = inspectCommitSummary(repoPath, headCommitId);
-            if (commitCache.size() >= MAX_CACHE_ENTRIES) {
-                commitCache.clear();
-            }
-            commitCache.put(cacheKey, cached);
-        }
+        CachedCommitSummary cached = loadCachedCommitSummary(repoPath, cacheKey, headCommitId);
 
         return new BranchSnapshotSummary(
                 branch,
@@ -153,6 +194,43 @@ public class OfflineBranchSummaryService {
                 cached.flowCount(),
                 cached.scheduledFlowCount()
         );
+    }
+
+    private BranchAnalyticsSnapshot summarizeBranchAnalyticsUnlocked(Long groupId, String branch) {
+        Path repoPath = offlineProperties.resolveRepoPath(groupId);
+        if (!isGitRepoInitialized(repoPath)) {
+            return notFoundAnalytics();
+        }
+
+        String headCommitId = tryRunGit(repoPath, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch);
+        if (headCommitId == null || headCommitId.isBlank()) {
+            headCommitId = tryRunGit(repoPath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + branch);
+        }
+        if (headCommitId == null || headCommitId.isBlank()) {
+            return notFoundAnalytics();
+        }
+
+        String cacheKey = groupId + ":" + headCommitId;
+        CachedCommitSummary cached = loadCachedCommitSummary(repoPath, cacheKey, headCommitId);
+        return new BranchAnalyticsSnapshot(
+                true,
+                cached.flowCount(),
+                cached.scheduledFlowCount(),
+                cached.schedules(),
+                cached.dataSourceRefCounts()
+        );
+    }
+
+    private CachedCommitSummary loadCachedCommitSummary(Path repoPath, String cacheKey, String headCommitId) {
+        CachedCommitSummary cached = commitCache.get(cacheKey);
+        if (cached == null) {
+            cached = inspectCommitSummary(repoPath, headCommitId);
+            if (commitCache.size() >= MAX_CACHE_ENTRIES) {
+                commitCache.clear();
+            }
+            commitCache.put(cacheKey, cached);
+        }
+        return cached;
     }
 
     private CachedCommitSummary inspectCommitSummary(Path repoPath, String headCommitId) {
@@ -180,9 +258,11 @@ public class OfflineBranchSummaryService {
                 "--full-tree",
                 headCommitId,
                 "--",
-                "_flows"
+                "_flows",
+                "transfers"
         );
-        List<String> blobShas = new ArrayList<>();
+        List<TreeBlobEntry> flowBlobs = new ArrayList<>();
+        List<TreeBlobEntry> transferBlobs = new ArrayList<>();
         if (treeOutput != null && !treeOutput.isBlank()) {
             for (String line : treeOutput.split("\n")) {
                 if (line.isBlank()) {
@@ -193,23 +273,95 @@ public class OfflineBranchSummaryService {
                     continue;
                 }
                 String meta = line.substring(0, tabIndex);
-                String path = line.substring(tabIndex + 1);
+                String path = line.substring(tabIndex + 1).replace('\\', '/');
                 String[] parts = meta.split("\\s+");
                 if (parts.length < 3 || !"blob".equals(parts[1])) {
                     continue;
                 }
                 if (isFlowYamlPath(path)) {
-                    blobShas.add(parts[2]);
+                    flowBlobs.add(new TreeBlobEntry(path, parts[2]));
+                } else if (isTransferJsonPath(path)) {
+                    transferBlobs.add(new TreeBlobEntry(path, parts[2]));
                 }
             }
         }
 
-        int flowCount = blobShas.size();
-        int scheduledFlowCount = blobShas.isEmpty() ? 0 : countEnabledSchedulesBatch(repoPath, blobShas);
-        return new CachedCommitSummary(headCommitMessage, headCommitAt, flowCount, scheduledFlowCount);
+        int flowCount = flowBlobs.size();
+        if (flowBlobs.isEmpty()) {
+            return new CachedCommitSummary(headCommitMessage, headCommitAt, 0, 0, List.of(), Map.of());
+        }
+        CommitFlowDetails details = inspectFlowBlobsBatch(repoPath, flowBlobs, transferBlobs);
+        return new CachedCommitSummary(
+                headCommitMessage,
+                headCommitAt,
+                flowCount,
+                details.scheduledFlowCount(),
+                details.schedules(),
+                details.dataSourceRefCounts()
+        );
     }
 
-    private int countEnabledSchedulesBatch(Path repoPath, List<String> blobShas) {
+    private record TreeBlobEntry(String path, String sha) {
+    }
+
+    private record CommitFlowDetails(
+            int scheduledFlowCount,
+            List<FlowScheduleEntry> schedules,
+            Map<Long, Integer> dataSourceRefCounts
+    ) {
+    }
+
+    private CommitFlowDetails inspectFlowBlobsBatch(Path repoPath,
+                                                    List<TreeBlobEntry> flowBlobs,
+                                                    List<TreeBlobEntry> transferBlobs) {
+        List<TreeBlobEntry> allEntries = new ArrayList<>(flowBlobs.size() + transferBlobs.size());
+        allEntries.addAll(flowBlobs);
+        allEntries.addAll(transferBlobs);
+
+        List<String> payloads = readGitBlobsBatch(repoPath, allEntries);
+        Map<String, Set<Long>> transferDsIdsByPath = new LinkedHashMap<>();
+        for (int i = flowBlobs.size(); i < allEntries.size() && i < payloads.size(); i++) {
+            String path = allEntries.get(i).path();
+            String jsonContent = payloads.get(i);
+            transferDsIdsByPath.put(path, OfflineDataSourceRefParser.extractDataSourceIdsFromTransferJson(jsonContent));
+        }
+
+        int enabledCount = 0;
+        List<FlowScheduleEntry> schedules = new ArrayList<>(flowBlobs.size());
+        Map<Long, Integer> refCounts = new LinkedHashMap<>();
+        for (int i = 0; i < flowBlobs.size() && i < payloads.size(); i++) {
+            String yamlContent = payloads.get(i);
+            try {
+                OfflineFlowYamlSupport.ScheduleData schedule = yamlSupport.readSchedule(yamlContent);
+                if (schedule != null) {
+                    if (schedule.enabled()) {
+                        enabledCount++;
+                    }
+                    String period = schedule.period() != null ? schedule.period().name() : null;
+                    schedules.add(new FlowScheduleEntry(schedule.enabled(), period, schedule.cron()));
+                } else {
+                    schedules.add(new FlowScheduleEntry(false, null, null));
+                }
+            } catch (RuntimeException ignored) {
+                // Malformed YAML in historical commits should not break workspace summary.
+                schedules.add(new FlowScheduleEntry(false, null, null));
+            }
+
+            Set<Long> flowDsIds = new LinkedHashSet<>(OfflineDataSourceRefParser.extractDataSourceIdsFromFlowYaml(yamlContent));
+            for (String transferPath : OfflineDataSourceRefParser.extractTransferConfigPathsFromFlowYaml(yamlContent)) {
+                Set<Long> transferIds = transferDsIdsByPath.get(transferPath);
+                if (transferIds != null) {
+                    flowDsIds.addAll(transferIds);
+                }
+            }
+            for (Long dsId : flowDsIds) {
+                refCounts.merge(dsId, 1, Integer::sum);
+            }
+        }
+        return new CommitFlowDetails(enabledCount, List.copyOf(schedules), Map.copyOf(refCounts));
+    }
+
+    private List<String> readGitBlobsBatch(Path repoPath, List<TreeBlobEntry> entries) {
         Process process;
         try {
             process = new ProcessBuilder("git", "-C", repoPath.toString(), "cat-file", "--batch")
@@ -220,8 +372,8 @@ public class OfflineBranchSummaryService {
 
         CompletableFuture<Void> stdinFuture = CompletableFuture.runAsync(() -> {
             try (OutputStream out = process.getOutputStream()) {
-                for (String sha : blobShas) {
-                    out.write((sha + "\n").getBytes(StandardCharsets.UTF_8));
+                for (TreeBlobEntry entry : entries) {
+                    out.write((entry.sha() + "\n").getBytes(StandardCharsets.UTF_8));
                 }
                 out.flush();
             } catch (IOException ex) {
@@ -237,15 +389,16 @@ public class OfflineBranchSummaryService {
             }
         });
 
-        int enabledCount = 0;
+        List<String> payloads = new ArrayList<>(entries.size());
         try (BufferedInputStream in = new BufferedInputStream(process.getInputStream())) {
-            for (int i = 0; i < blobShas.size(); i++) {
+            for (int i = 0; i < entries.size(); i++) {
                 String header = readAsciiLine(in);
                 if (header == null) {
                     break;
                 }
                 String[] parts = header.split(" ");
                 if (parts.length == 2 && "missing".equals(parts[1])) {
+                    payloads.add("");
                     continue;
                 }
                 if (parts.length < 3) {
@@ -260,16 +413,7 @@ public class OfflineBranchSummaryService {
                 }
                 // git cat-file --batch appends a trailing LF after each object payload
                 in.read();
-
-                String yamlContent = new String(payload, StandardCharsets.UTF_8);
-                try {
-                    OfflineFlowYamlSupport.ScheduleData schedule = yamlSupport.readSchedule(yamlContent);
-                    if (schedule != null && schedule.enabled()) {
-                        enabledCount++;
-                    }
-                } catch (RuntimeException ignored) {
-                    // Malformed YAML in historical commits should not break workspace summary.
-                }
+                payloads.add(new String(payload, StandardCharsets.UTF_8));
             }
 
             if (!process.waitFor(BATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
@@ -282,7 +426,7 @@ public class OfflineBranchSummaryService {
                 String errMsg = new String(stderr, StandardCharsets.UTF_8).trim();
                 throw new IllegalStateException("执行 git cat-file --batch 失败: " + errMsg);
             }
-            return enabledCount;
+            return payloads;
         } catch (IOException ex) {
             process.destroyForcibly();
             throw new IllegalStateException("读取 git cat-file --batch 输出失败", ex);
@@ -291,6 +435,53 @@ public class OfflineBranchSummaryService {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("执行 git cat-file --batch 被中断", ex);
         }
+    }
+
+    private Map<Long, Integer> scanWorkingTreeDataSourceRefsUnlocked(Long groupId) {
+        Path repoPath = offlineProperties.resolveRepoPath(groupId);
+        Path flowsDir = repoPath.resolve("_flows");
+        if (!Files.isDirectory(flowsDir)) {
+            return Map.of();
+        }
+        Map<Long, Integer> refCounts = new LinkedHashMap<>();
+        try (Stream<Path> walk = Files.walk(flowsDir)) {
+            List<Path> flowFiles = walk
+                    .filter(Files::isRegularFile)
+                    .filter(p -> "flow.yaml".equals(p.getFileName().toString()))
+                    .toList();
+            for (Path flowFile : flowFiles) {
+                String relativeFlow = repoPath.relativize(flowFile).toString().replace('\\', '/');
+                if (!isFlowYamlPath(relativeFlow)) {
+                    continue;
+                }
+                String yamlContent;
+                try {
+                    yamlContent = Files.readString(flowFile, StandardCharsets.UTF_8);
+                } catch (IOException ex) {
+                    continue;
+                }
+                Set<Long> flowDsIds = new LinkedHashSet<>(OfflineDataSourceRefParser.extractDataSourceIdsFromFlowYaml(yamlContent));
+                for (String transferRel : OfflineDataSourceRefParser.extractTransferConfigPathsFromFlowYaml(yamlContent)) {
+                    Path transferFile = repoPath.resolve(transferRel).normalize();
+                    if (!transferFile.startsWith(repoPath) || !Files.isRegularFile(transferFile)) {
+                        continue;
+                    }
+                    try {
+                        String jsonContent = Files.readString(transferFile, StandardCharsets.UTF_8);
+                        flowDsIds.addAll(OfflineDataSourceRefParser.extractDataSourceIdsFromTransferJson(jsonContent));
+                    } catch (IOException ignored) {
+                        // Ignore unreadable transfer file.
+                    }
+                }
+                for (Long dsId : flowDsIds) {
+                    refCounts.merge(dsId, 1, Integer::sum);
+                }
+            }
+        } catch (IOException ex) {
+            log.warn("扫描工作区数据源引用失败: groupId={}, error={}", groupId, ex.getMessage());
+            return Map.of();
+        }
+        return Map.copyOf(refCounts);
     }
 
     private String readAsciiLine(BufferedInputStream in) throws IOException {
@@ -326,6 +517,22 @@ public class OfflineBranchSummaryService {
         return true;
     }
 
+    private boolean isTransferJsonPath(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            return false;
+        }
+        String normalized = rawPath.replace('\\', '/');
+        if (!normalized.endsWith(".transfer.json")) {
+            return false;
+        }
+        for (String segment : normalized.split("/")) {
+            if (segment.startsWith(".")) {
+                return false;
+            }
+        }
+        return normalized.startsWith("transfers/") || normalized.startsWith("_flows/");
+    }
+
     private boolean isGitRepoInitialized(Path repoPath) {
         return Files.isDirectory(repoPath) && OfflineProperties.isGitRepoInitialized(repoPath);
     }
@@ -353,6 +560,10 @@ public class OfflineBranchSummaryService {
 
     private BranchSnapshotSummary notFound(String branch) {
         return new BranchSnapshotSummary(branch, false, null, null, null, false, false, 0, 0);
+    }
+
+    private BranchAnalyticsSnapshot notFoundAnalytics() {
+        return new BranchAnalyticsSnapshot(false, 0, 0, List.of(), Map.of());
     }
 
     private String tryRunGit(Path repoPath, String... args) {

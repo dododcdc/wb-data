@@ -303,6 +303,91 @@ public class OperationsExecutionService {
         );
     }
 
+    public record ExecutionSample(
+            String flowId,
+            String status,
+            Instant startDate,
+            Long durationMs
+    ) {
+    }
+
+    public record DashboardExecutionWindow(
+            List<String> syncedBranches,
+            boolean branchSynced,
+            int activeCount,
+            List<ExecutionSample> samples
+    ) {
+    }
+
+    public DashboardExecutionWindow listExecutionWindowForDashboard(Long groupId,
+                                                                    @Nullable String requestedBranch,
+                                                                    Instant from,
+                                                                    Instant to,
+                                                                    int maxRecords) {
+        if (from != null && to != null && from.isAfter(to)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "时间范围不合法");
+        }
+        Instant effectiveTo = to == null ? Instant.now() : to;
+        Instant effectiveFrom = from == null ? effectiveTo.minus(Duration.ofDays(14)) : from;
+        LinkedHashMap<String, String> namespaceToBranch = scopedNamespaces(groupId);
+        List<String> syncedBranches = namespaceToBranch.values().stream().distinct().toList();
+        String normalizedBranch = blankToNull(requestedBranch);
+        if (normalizedBranch != null && !syncedBranches.contains(normalizedBranch)) {
+            return new DashboardExecutionWindow(syncedBranches, false, 0, List.of());
+        }
+        List<String> targetNamespaces = targetNamespaces(namespaceToBranch, normalizedBranch)
+                .stream()
+                .filter(this::isBusinessNamespace)
+                .toList();
+        if (targetNamespaces.isEmpty()) {
+            return new DashboardExecutionWindow(syncedBranches, false, 0, List.of());
+        }
+
+        int boundedMax = Math.max(1, Math.min(maxRecords, 2000));
+        Map<String, String> baseFilters = buildBaseSearchFilters(targetNamespaces, effectiveFrom, effectiveTo, null, null);
+        int activeCount;
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Long> activeFuture = submitCountQuery(executor, withStateIn(baseFilters, ACTIVE_STATES_PARAM));
+            activeCount = toCount(awaitFuture(activeFuture));
+        }
+
+        List<ExecutionSample> samples = new java.util.ArrayList<>();
+        int page = 1;
+        while (samples.size() < boundedMax) {
+            int remaining = boundedMax - samples.size();
+            int fetchSize = Math.min(MAX_PAGE_SIZE, remaining);
+            KestraExecutionPage execPage = safePage(kestraClient.searchExecutionsPage(
+                    baseFilters, page, fetchSize, SORT_START_DATE_DESC));
+            List<KestraExecutionSnapshot> results = execPage.results();
+            if (results == null || results.isEmpty()) {
+                break;
+            }
+            for (KestraExecutionSnapshot execution : results) {
+                if (!isBusinessExecution(execution, namespaceToBranch)) {
+                    continue;
+                }
+                Instant startTime = execution.startDate() != null ? execution.startDate() : execution.createdAt();
+                samples.add(new ExecutionSample(
+                        execution.flowId(),
+                        OperationsForceSuccess.effectiveStatus(execution),
+                        startTime,
+                        durationMs(execution.startDate(), execution.endDate())
+                ));
+                if (samples.size() >= boundedMax) {
+                    break;
+                }
+            }
+            if (results.size() < fetchSize) {
+                break;
+            }
+            page++;
+            if (page > 10) {
+                break;
+            }
+        }
+        return new DashboardExecutionWindow(syncedBranches, true, activeCount, List.copyOf(samples));
+    }
+
     public OperationsExecutionDetailResponse getExecution(Long groupId, String executionId) {
         Scope scope = loadScope(groupId);
         KestraExecutionSnapshot execution = requireAccessibleExecution(scope, executionId);
