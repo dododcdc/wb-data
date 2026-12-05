@@ -54,6 +54,14 @@ export function useQueryTablesAndColumns({
         setLoadingColumns(new Set());
     }, [selectedDsId, selectedDb]);
 
+    const resetColumnState = useCallback(() => {
+        columnLoadPromisesRef.current.clear();
+        setColumnCache(new Map());
+        setColumnErrors(new Map());
+        setExpandedTables(new Set());
+        setLoadingColumns(new Set());
+    }, []);
+
     const numericDsId = selectedDsId ? Number(selectedDsId) : 0;
     const tablesEnabled = Boolean(selectedDsId && selectedDb) && Number.isFinite(numericDsId) && numericDsId > 0;
 
@@ -228,5 +236,6 @@ export function useQueryTablesAndColumns({
         loadingColumns,
         loadColumns,
         retryLoadColumns,
+        resetColumnState,
     };
 }

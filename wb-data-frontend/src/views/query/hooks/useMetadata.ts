@@ -45,11 +45,14 @@ export function useMetadata(groupId: number | undefined) {
         activeDsIdRef,
         activeDbRef,
     });
+    const { resetColumnState } = tableAndColumnState;
 
     const invalidateSchemaMetadata = useCallback(() => {
+        resetColumnState();
         void queryClient.invalidateQueries({ queryKey: ['query', 'databases'] });
         void queryClient.invalidateQueries({ queryKey: ['query', 'tables'] });
-    }, [queryClient]);
+        void queryClient.invalidateQueries({ queryKey: ['query', 'columns'] });
+    }, [queryClient, resetColumnState]);
 
     return {
         invalidateSchemaMetadata,

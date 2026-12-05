@@ -1,18 +1,18 @@
 /**
  * 自助查询 SQL 智能补全 / Hover / 实时诊断 hook
- * 基于共享 SQL 补全与 AST 分析内核，支持跨库补全、CTE/子查询作用域推导、JOIN ON 推荐、Hover 文档与语法检查。
+ * 基于共享 SQL 补全与 AST 分析内核，并统一复用 TanStack Query 缓存元数据（与左侧栏共享失效前缀）。
  */
 
 import { useCallback, useEffect, useRef } from 'react';
+import { useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import type * as Monaco from 'monaco-editor';
 import {
-    getDialectMetadata,
     getMetadataColumns,
-    getMetadataDatabases,
     getMetadataTableDdl,
     getMetadataTables,
     type ColumnMetadata,
     type DialectMetadata,
+    type PageResult,
     type TableSummary,
 } from '../../../api/query';
 import {
@@ -25,13 +25,16 @@ import {
     type SqlCompletionContextSnapshot,
 } from '../../../components/sql-editor/completion/createSqlCompletionProvider';
 import { registerSqlHoverProvider } from '../../../components/sql-editor/completion/createSqlHoverProvider';
-import {
-    sharedSqlCompletionMetadataStore,
-    type SqlCompletionMetadataClient,
-} from '../../../components/sql-editor/completion/sqlCompletionMetadataStore';
 import { useSqlTableHoverCard } from '../../../components/sql-editor/hover/useSqlTableHoverCard';
 
+const COMPLETION_TABLE_FETCH_SIZE = 500;
+const TABLES_STALE_TIME_MS = 2 * 60_000;
+const TABLE_SEARCH_STALE_TIME_MS = 60_000;
+const COLUMNS_STALE_TIME_MS = 5 * 60_000;
+
 export interface SqlCompletionDeps {
+    /** 当前项目组 ID（用于隔离 TanStack Query 缓存） */
+    groupId?: number;
     /** 当前可用的表列表（侧边栏兜底） */
     tables: TableSummary[];
     /** 当前可用的数据库列表 */
@@ -50,128 +53,193 @@ export interface SqlCompletionDeps {
     loadColumns: (dsId: number, dbName: string, tableName: string) => Promise<ColumnMetadata[] | null>;
 }
 
-function buildScopeKey(dsId: string): string {
-    return dsId ? `query:${dsId}` : '';
+function completionTablesKey(groupId: number | undefined, dsId: number, databaseName: string) {
+    return ['query', 'tables', 'completion', groupId, dsId, databaseName.trim().toLowerCase()] as const;
 }
 
-function createQueryMetadataClient(dsId: number): SqlCompletionMetadataClient {
-    return {
-        getDatabases: () => getMetadataDatabases(dsId),
-        getTables: (databaseName, keyword, size) => getMetadataTables(dsId, databaseName, keyword, 1, size),
-        getColumns: (databaseName, tableName) => getMetadataColumns(dsId, databaseName, tableName),
-        getDialect: () => getDialectMetadata(dsId),
-    };
+function completionTableSearchKey(
+    groupId: number | undefined,
+    dsId: number,
+    databaseName: string,
+    keyword: string,
+) {
+    return [
+        'query',
+        'tables',
+        'completion-search',
+        groupId,
+        dsId,
+        databaseName.trim().toLowerCase(),
+        keyword.trim().toLowerCase(),
+    ] as const;
+}
+
+function completionColumnsKey(
+    groupId: number | undefined,
+    dsId: number,
+    databaseName: string,
+    tableName: string,
+) {
+    return [
+        'query',
+        'columns',
+        'completion',
+        groupId,
+        dsId,
+        databaseName.trim().toLowerCase(),
+        tableName.trim().toLowerCase(),
+    ] as const;
+}
+
+function getFreshQueryData<T>(
+    queryClient: QueryClient,
+    queryKey: QueryKey,
+    staleTimeMs: number,
+): T | undefined {
+    const state = queryClient.getQueryState<T>(queryKey);
+    if (!state || state.isInvalidated || state.data === undefined) {
+        return undefined;
+    }
+    if (Date.now() - state.dataUpdatedAt >= staleTimeMs) {
+        return undefined;
+    }
+    return state.data;
+}
+
+function mergeTableSummaries(primary: TableSummary[], extra: TableSummary[]): TableSummary[] {
+    if (extra.length === 0) return primary;
+    const seen = new Set(primary.map((t) => t.name.trim().toLowerCase()));
+    const merged = [...primary];
+    for (const item of extra) {
+        const key = item.name.trim().toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            merged.push(item);
+        }
+    }
+    return merged;
 }
 
 export function useSqlCompletion(deps: SqlCompletionDeps) {
-    const tablesRef = useRef(deps.tables);
-    const databasesRef = useRef(deps.databases);
-    const columnCacheRef = useRef(deps.columnCache);
-    const dialectMetadataRef = useRef(deps.dialectMetadata);
-    const dialectRef = useRef(resolveSqlAnalysisDialect(deps.dataSourceType));
-    const activeDsIdRef = useRef(deps.activeDsId);
-    const activeDbRef = useRef(deps.activeDb);
-    const loadColumnsRef = useRef(deps.loadColumns);
+    const queryClient = useQueryClient();
+    const depsRef = useRef(deps);
+    depsRef.current = deps;
+
+    const resolvedDialect = resolveSqlAnalysisDialect(deps.dataSourceType);
+    const dialectRef = useRef(resolvedDialect);
     const diagnosticsHandleRef = useRef<SqlDiagnosticsHandle | null>(null);
     const { tableHoverCardProps, attachEditor: attachTableHoverCard } = useSqlTableHoverCard();
 
-    const resolvedDialect = resolveSqlAnalysisDialect(deps.dataSourceType);
-
-    useEffect(() => { tablesRef.current = deps.tables; }, [deps.tables]);
-    useEffect(() => { databasesRef.current = deps.databases; }, [deps.databases]);
-    useEffect(() => { columnCacheRef.current = deps.columnCache; }, [deps.columnCache]);
-    useEffect(() => { dialectMetadataRef.current = deps.dialectMetadata; }, [deps.dialectMetadata]);
     useEffect(() => {
         dialectRef.current = resolvedDialect;
         diagnosticsHandleRef.current?.revalidate();
     }, [resolvedDialect]);
-    useEffect(() => { activeDsIdRef.current = deps.activeDsId; }, [deps.activeDsId]);
-    useEffect(() => { activeDbRef.current = deps.activeDb; }, [deps.activeDb]);
-    useEffect(() => { loadColumnsRef.current = deps.loadColumns; }, [deps.loadColumns]);
-
-    // 将页面已获取的元数据同步注入共享缓存，避免重复请求
-    useEffect(() => {
-        const scopeKey = buildScopeKey(deps.activeDsId);
-        if (!scopeKey) return;
-        if (deps.databases.length > 0) {
-            sharedSqlCompletionMetadataStore.seedDatabases(scopeKey, deps.databases);
-        }
-        if (deps.dialectMetadata) {
-            sharedSqlCompletionMetadataStore.seedDialect(scopeKey, deps.dialectMetadata);
-        }
-        if (deps.activeDb) {
-            deps.columnCache.forEach((cols, tableName) => {
-                sharedSqlCompletionMetadataStore.seedColumns(scopeKey, deps.activeDb, tableName, cols);
-            });
-        }
-    }, [deps.activeDb, deps.activeDsId, deps.columnCache, deps.databases, deps.dialectMetadata]);
 
     const registerCompletionProvider = useCallback((
         monaco: typeof Monaco,
         editor?: Monaco.editor.IStandaloneCodeEditor,
     ): Monaco.IDisposable => {
         const getSnapshot = (): SqlCompletionContextSnapshot => {
-            const dsIdStr = activeDsIdRef.current;
+            const current = depsRef.current;
+            const dsIdStr = current.activeDsId;
             const numericDsId = Number(dsIdStr);
             const hasValidDs = Boolean(dsIdStr) && Number.isFinite(numericDsId) && numericDsId > 0;
-            const scopeKey = buildScopeKey(dsIdStr);
-            const activeDb = activeDbRef.current;
-            const client = hasValidDs ? createQueryMetadataClient(numericDsId) : null;
+            const activeDb = current.activeDb;
+            const groupId = current.groupId;
 
-            const cachedActiveTables = scopeKey && activeDb
-                ? sharedSqlCompletionMetadataStore.getCachedTables(scopeKey, activeDb)
+            const cachedActiveTables = hasValidDs && activeDb
+                ? getFreshQueryData<PageResult<TableSummary>>(
+                    queryClient,
+                    completionTablesKey(groupId, numericDsId, activeDb),
+                    TABLES_STALE_TIME_MS,
+                )?.data
                 : undefined;
 
             return {
-                scopeKey,
+                scopeKey: dsIdStr ? `query:${dsIdStr}` : '',
                 activeDb,
-                databases: databasesRef.current,
-                tables: cachedActiveTables ?? tablesRef.current,
-                dialectMetadata: dialectMetadataRef.current,
+                databases: current.databases,
+                tables: cachedActiveTables ?? current.tables,
+                dialectMetadata: current.dialectMetadata,
                 dialect: dialectRef.current,
                 getTargetModelUri: () => editor?.getModel?.()?.uri?.toString() ?? null,
                 loadTablesForDatabase: async (databaseName, keyword) => {
-                    if (!client || !scopeKey || !databaseName) {
-                        return databaseName.toLowerCase() === activeDb.toLowerCase() ? tablesRef.current : [];
+                    if (!hasValidDs || !databaseName) {
+                        return databaseName.toLowerCase() === activeDb.toLowerCase() ? current.tables : [];
                     }
                     try {
-                        return await sharedSqlCompletionMetadataStore.getTablesForDatabase(
-                            scopeKey,
-                            databaseName,
-                            client,
-                            keyword,
-                        );
+                        const basePage = await queryClient.fetchQuery({
+                            queryKey: completionTablesKey(groupId, numericDsId, databaseName),
+                            queryFn: () => getMetadataTables(
+                                numericDsId,
+                                databaseName,
+                                undefined,
+                                1,
+                                COMPLETION_TABLE_FETCH_SIZE,
+                            ),
+                            staleTime: TABLES_STALE_TIME_MS,
+                        });
+                        const baseItems = basePage.data ?? [];
+                        const total = basePage.total ?? baseItems.length;
+                        const trimmedKeyword = keyword?.trim() ?? '';
+
+                        if (!trimmedKeyword || total <= baseItems.length) {
+                            return baseItems;
+                        }
+
+                        const matched = await queryClient.fetchQuery({
+                            queryKey: completionTableSearchKey(groupId, numericDsId, databaseName, trimmedKeyword),
+                            queryFn: () => getMetadataTables(
+                                numericDsId,
+                                databaseName,
+                                trimmedKeyword,
+                                1,
+                                COMPLETION_TABLE_FETCH_SIZE,
+                            ),
+                            staleTime: TABLE_SEARCH_STALE_TIME_MS,
+                        }).then((page) => page.data ?? []).catch(() => [] as TableSummary[]);
+
+                        return mergeTableSummaries(baseItems, matched);
                     } catch {
-                        return databaseName.toLowerCase() === activeDb.toLowerCase() ? tablesRef.current : [];
+                        return databaseName.toLowerCase() === activeDb.toLowerCase() ? current.tables : [];
                     }
                 },
                 loadColumnsForTable: async (databaseName, tableName) => {
-                    if (!client || !scopeKey || !databaseName || !tableName) {
+                    if (!hasValidDs || !databaseName || !tableName) {
                         return null;
                     }
                     if (databaseName.toLowerCase() === activeDb.toLowerCase()) {
-                        const cols = await loadColumnsRef.current(numericDsId, databaseName, tableName);
-                        if (cols) {
-                            sharedSqlCompletionMetadataStore.seedColumns(scopeKey, databaseName, tableName, cols);
-                        }
-                        return cols;
+                        return current.loadColumns(numericDsId, databaseName, tableName);
                     }
-                    return sharedSqlCompletionMetadataStore.getColumnsForTable(scopeKey, databaseName, tableName, client);
+                    try {
+                        return await queryClient.fetchQuery({
+                            queryKey: completionColumnsKey(groupId, numericDsId, databaseName, tableName),
+                            queryFn: () => getMetadataColumns(numericDsId, databaseName, tableName),
+                            staleTime: COLUMNS_STALE_TIME_MS,
+                        });
+                    } catch {
+                        return null;
+                    }
                 },
                 getCachedColumns: (databaseName, tableName) => {
                     if (databaseName.toLowerCase() === activeDb.toLowerCase()) {
-                        const direct = columnCacheRef.current.get(tableName);
+                        const direct = current.columnCache.get(tableName);
                         if (direct) return direct;
                         const lowerTarget = tableName.toLowerCase();
-                        for (const [key, cols] of columnCacheRef.current.entries()) {
+                        for (const [key, cols] of current.columnCache.entries()) {
                             if (key.toLowerCase() === lowerTarget) {
                                 return cols;
                             }
                         }
                     }
-                    return scopeKey
-                        ? sharedSqlCompletionMetadataStore.getCachedColumns(scopeKey, databaseName, tableName)
-                        : undefined;
+                    if (!hasValidDs || !databaseName || !tableName) {
+                        return undefined;
+                    }
+                    return getFreshQueryData<ColumnMetadata[]>(
+                        queryClient,
+                        completionColumnsKey(groupId, numericDsId, databaseName, tableName),
+                        COLUMNS_STALE_TIME_MS,
+                    );
                 },
                 loadTableDdl: async (databaseName, tableName) => {
                     if (!hasValidDs || !databaseName || !tableName) {
@@ -207,7 +275,7 @@ export function useSqlCompletion(deps: SqlCompletionDeps) {
                 }
             },
         };
-    }, [attachTableHoverCard]);
+    }, [attachTableHoverCard, queryClient]);
 
     return { registerCompletionProvider, tableHoverCardProps };
 }

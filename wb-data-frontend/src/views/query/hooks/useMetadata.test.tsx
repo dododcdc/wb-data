@@ -547,4 +547,75 @@ describe('useMetadata', () => {
             expect(result.current.columnCache.get('orders')?.map((c) => c.name)).toEqual(['id']);
         });
     });
+
+    it('invalidates React Query sidebar and completion caches plus columnCache on invalidateSchemaMetadata', async () => {
+        const ds1 = makeDataSource({ id: 1, name: 'hive_ds', type: 'HIVE', databaseName: 'dm_crm' });
+        vi.mocked(getDataSourcePage).mockResolvedValue({
+            records: [ds1],
+            total: 1,
+            size: 50,
+            current: 1,
+            pages: 1,
+        });
+        vi.mocked(getMetadataDatabases).mockResolvedValue(['dm_crm']);
+        vi.mocked(getMetadataTables)
+            .mockResolvedValueOnce({
+                data: [{ name: 'existing_tbl', type: 'TABLE', remarks: '' }],
+                total: 1,
+                page: 1,
+                size: 200,
+            })
+            .mockResolvedValue({
+                data: [
+                    { name: 'existing_tbl', type: 'TABLE', remarks: '' },
+                    { name: 'dwd_series_code_all_d', type: 'TABLE', remarks: '' },
+                ],
+                total: 2,
+                page: 1,
+                size: 200,
+            });
+        vi.mocked(getMetadataColumns).mockResolvedValue([
+            { name: 'id', type: 'STRING', size: 0, nullable: true, remarks: '', primaryKey: false },
+        ]);
+
+        const { wrapper, queryClient } = createWrapper();
+        const { result } = renderHook(() => useMetadata(10), { wrapper });
+
+        await waitFor(() => {
+            expect(result.current.tables.map((t) => t.name)).toEqual(['existing_tbl']);
+        });
+
+        act(() => {
+            result.current.toggleTableExpand('existing_tbl');
+        });
+        await waitFor(() => {
+            expect(result.current.columnCache.get('existing_tbl')?.map((c) => c.name)).toEqual(['id']);
+        });
+
+        const completionKey = ['query', 'tables', 'completion', 10, 1, 'dm_crm'] as const;
+        queryClient.setQueryData(completionKey, {
+            data: [{ name: 'existing_tbl', type: 'TABLE', remarks: '' }],
+            total: 1,
+            page: 1,
+            size: 500,
+        });
+
+        act(() => {
+            result.current.invalidateSchemaMetadata();
+        });
+
+        expect(queryClient.getQueryState(completionKey)?.isInvalidated).toBe(true);
+        expect(result.current.columnCache.size).toBe(0);
+
+        await waitFor(() => {
+            expect(result.current.tables.map((t) => t.name)).toEqual(['existing_tbl', 'dwd_series_code_all_d']);
+        });
+
+        const refreshedCompletionPage = await queryClient.fetchQuery({
+            queryKey: completionKey,
+            queryFn: () => getMetadataTables(1, 'dm_crm', undefined, 1, 500),
+            staleTime: 2 * 60_000,
+        });
+        expect(refreshedCompletionPage.data.map((t) => t.name)).toEqual(['existing_tbl', 'dwd_series_code_all_d']);
+    });
 });

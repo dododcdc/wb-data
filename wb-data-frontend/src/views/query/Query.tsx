@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
 import { usePanelRef } from 'react-resizable-panels';
 import { useAuthStore } from '../../utils/auth';
@@ -168,8 +168,10 @@ export default function Query() {
         createAsyncExportTask, downloadExportTask, cancelExportTask, loadExportTasks,
     } = execution;
 
-    const completionProviderRef = useRef<{ dispose: () => void } | null>(null);
-    const queryEditorActionsDisposeRef = useRef<(() => void) | null>(null);
+    const [mountedEditor, setMountedEditor] = useState<{
+        editor: MonacoEditorInstance;
+        monaco: typeof Monaco;
+    } | null>(null);
 
     useKeyboardShortcuts({
         onToggleSidebar: handleToggleSidebar,
@@ -208,6 +210,7 @@ export default function Query() {
 
 
     const { registerCompletionProvider, tableHoverCardProps } = useSqlCompletion({
+        groupId,
         tables,
         databases,
         columnCache,
@@ -218,32 +221,30 @@ export default function Query() {
         loadColumns,
     });
 
-    const handleEditorDidMount = (editor: MonacoEditorInstance, monaco: typeof Monaco) => {
+    const handleEditorDidMount = useCallback((editor: MonacoEditorInstance, monaco: typeof Monaco) => {
         monacoRef.current = monaco;
         editorRef.current = editor;
+        setMountedEditor({ editor, monaco });
+    }, []);
 
-        // Register custom completion provider for SQL (scene-owned)
-        completionProviderRef.current?.dispose();
-        completionProviderRef.current = registerCompletionProvider(monaco, editor);
+    useEffect(() => {
+        if (!mountedEditor) return;
 
-        // Register query-specific actions (Cmd/Ctrl+Enter for execution)
-        queryEditorActionsDisposeRef.current?.();
-        queryEditorActionsDisposeRef.current = setupQueryEditorActions(monaco, editor, {
-            onExecute: (sql?: string) => {
-                handleRunQueryRef.current(sql);
+        // Register custom completion provider and query actions in a paired effect
+        // so React StrictMode / Vite HMR cleanups always re-register cleanly.
+        const completionDisposable = registerCompletionProvider(mountedEditor.monaco, mountedEditor.editor);
+        const disposeActions = setupQueryEditorActions(mountedEditor.monaco, mountedEditor.editor, {
+            onExecute: (sqlToRun?: string) => {
+                handleRunQueryRef.current(sqlToRun);
             },
             getStatementAtCursor: (ed) => getStatementAtCursorRef.current(ed),
         });
-    };
 
-    useEffect(() => {
         return () => {
-            queryEditorActionsDisposeRef.current?.();
-            queryEditorActionsDisposeRef.current = null;
-            completionProviderRef.current?.dispose();
-            completionProviderRef.current = null;
+            disposeActions();
+            completionDisposable.dispose();
         };
-    }, []);
+    }, [mountedEditor, registerCompletionProvider]);
 
     const queryLoadingVisible = useDelayedBusy(loadingQuery, { delayMs: 0, minVisibleMs: 420 });
     const queryResultLoadingVisible = useDelayedBusy(loadingQuery && !result && !queryError, { delayMs: 120, minVisibleMs: 280 });

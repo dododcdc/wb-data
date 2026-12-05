@@ -241,4 +241,49 @@ describe('Query', () => {
         expect(actionDispose).toHaveBeenCalledTimes(1);
         expect(completionDispose).toHaveBeenCalledTimes(1);
     });
+
+    it('re-registers query actions and completion provider across StrictMode double-effect and HMR-style re-renders', async () => {
+        const { default: Query } = await import('./Query');
+        const { useSqlCompletion } = await import('./hooks/useSqlCompletion');
+
+        const { rerender, unmount } = render(
+            <React.StrictMode>
+                <Query />
+            </React.StrictMode>,
+        );
+
+        expect(registerCompletionProviderMock.mock.calls.length).toBe(completionDispose.mock.calls.length + 1);
+        expect(setupQueryEditorActionsMock.mock.calls.length).toBe(actionDispose.mock.calls.length + 1);
+
+        const nextRegisterMock = vi.fn(() => ({ dispose: completionDispose }));
+        vi.mocked(useSqlCompletion).mockReturnValue({
+            registerCompletionProvider: nextRegisterMock,
+            tableHoverCardProps: {
+                state: null,
+                onClose: vi.fn(),
+                onMouseEnter: vi.fn(),
+                onMouseLeave: vi.fn(),
+                onInteractionLockChange: vi.fn(),
+                onLoadTableDdl: vi.fn(async () => null),
+            },
+        });
+
+        rerender(
+            <React.StrictMode>
+                <Query />
+            </React.StrictMode>,
+        );
+
+        expect(nextRegisterMock).toHaveBeenCalled();
+        expect(
+            registerCompletionProviderMock.mock.calls.length + nextRegisterMock.mock.calls.length,
+        ).toBe(completionDispose.mock.calls.length + 1);
+
+        unmount();
+
+        expect(
+            registerCompletionProviderMock.mock.calls.length + nextRegisterMock.mock.calls.length,
+        ).toBe(completionDispose.mock.calls.length);
+        expect(setupQueryEditorActionsMock.mock.calls.length).toBe(actionDispose.mock.calls.length);
+    });
 });
