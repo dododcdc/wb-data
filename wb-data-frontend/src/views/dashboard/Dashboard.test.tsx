@@ -2,37 +2,28 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { stopOperationsExecution } from '../../api/operations';
-import { getWorkspaceSummary, type WorkspaceSummaryResponse } from '../../api/workspace';
-import * as SimpleSelectModule from '../../components/SimpleSelect';
+import {
+    getWorkspaceDashboard,
+    getWorkspaceSummary,
+    type WorkspaceDashboardResponse,
+    type WorkspaceSummaryResponse,
+} from '../../api/workspace';
 import { TooltipProvider } from '../../components/ui/tooltip';
-import { useAuthStore } from '../../utils/auth';
 import { LAST_DATASOURCE_STORAGE_KEY } from '../../constants/queryStorage';
+import { useAuthStore } from '../../utils/auth';
 import Dashboard from './Dashboard';
-
-const { showSuccess, showError } = vi.hoisted(() => ({
-    showSuccess: vi.fn(),
-    showError: vi.fn(),
-}));
 
 vi.mock('../../api/workspace', async (importOriginal) => {
     const actual = await importOriginal<typeof import('../../api/workspace')>();
     return {
         ...actual,
         getWorkspaceSummary: vi.fn(),
+        getWorkspaceDashboard: vi.fn(),
     };
 });
 
-vi.mock('../../api/operations', () => ({
-    stopOperationsExecution: vi.fn(),
-}));
-
-vi.mock('../../hooks/useOperationFeedback', () => ({
-    useOperationFeedback: () => ({ showSuccess, showError }),
-}));
-
 const getWorkspaceSummaryMock = vi.mocked(getWorkspaceSummary);
-const stopOperationsExecutionMock = vi.mocked(stopOperationsExecution);
+const getWorkspaceDashboardMock = vi.mocked(getWorkspaceDashboard);
 
 function LocationProbe() {
     const location = useLocation();
@@ -68,20 +59,19 @@ function buildFullSummary(overrides: Partial<WorkspaceSummaryResponse> = {}): Wo
         role: 'GROUP_ADMIN',
         onboarding: false,
         datasources: {
-            total: 12,
-            enabledCount: 10,
+            total: 4,
+            enabledCount: 4,
             byType: [
-                { type: 'MYSQL', count: 5 },
-                { type: 'HIVE', count: 3 },
-                { type: 'POSTGRESQL', count: 2 },
-                { type: 'CLICKHOUSE', count: 2 },
+                { type: 'MYSQL', count: 2 },
+                { type: 'HIVE', count: 1 },
+                { type: 'CLICKHOUSE', count: 1 },
             ],
             items: [
                 {
                     id: 101,
                     name: 'prod_order_mysql',
                     type: 'MYSQL',
-                    description: '核心订单库',
+                    description: '交易核心库',
                     databaseName: 'order_db',
                     status: 'ENABLED',
                 },
@@ -89,8 +79,8 @@ function buildFullSummary(overrides: Partial<WorkspaceSummaryResponse> = {}): Wo
                     id: 102,
                     name: 'dwh_hive_prod',
                     type: 'HIVE',
-                    description: '离线数仓',
-                    databaseName: 'dw_prod',
+                    description: '数仓明晰层',
+                    databaseName: 'dwd',
                     status: 'ENABLED',
                 },
             ],
@@ -100,34 +90,17 @@ function buildFullSummary(overrides: Partial<WorkspaceSummaryResponse> = {}): Wo
             branch: 'main',
             workingTreeBranch: 'main',
             availableBranches: ['main'],
-            dirty: true,
-            ahead: true,
+            dirty: false,
+            ahead: false,
             hasRemote: true,
             hasUpstream: true,
-            headCommitId: 'abc1234',
-            headCommitMessage: 'fix(dwd): 补齐退款口径',
-            headCommitAt: new Date(Date.now() - 10 * 60_000).toISOString(),
-            flowCount: 1284,
-            scheduledFlowCount: 846,
-            dirtyFlowCount: 2,
-            recentFlows: [
-                {
-                    path: '_flows/ods/ods_order_pay_sync/flow.yaml',
-                    name: 'ods_order_pay_sync',
-                    directory: '_flows/ods/',
-                    scheduleState: 'ENABLED',
-                    schedulePeriod: 'DAILY',
-                    dirty: true,
-                },
-                {
-                    path: '_flows/dwd/dwd_trade_detail_di/flow.yaml',
-                    name: 'dwd_trade_detail_di',
-                    directory: '_flows/dwd/',
-                    scheduleState: 'ENABLED',
-                    schedulePeriod: 'DAILY',
-                    dirty: false,
-                },
-            ],
+            headCommitId: 'abcdef123456',
+            headCommitMessage: 'chore: sync etl',
+            headCommitAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+            flowCount: 42,
+            scheduledFlowCount: 36,
+            dirtyFlowCount: 0,
+            recentFlows: [],
         },
         operations: {
             available: true,
@@ -142,70 +115,8 @@ function buildFullSummary(overrides: Partial<WorkspaceSummaryResponse> = {}): Wo
                 active: 2,
                 stopped: 0,
             },
-            attentionExecutions: [
-                {
-                    id: 'exec-fail-1',
-                    namespace: 'g1-main',
-                    flowId: 'ods_order_pay_sync',
-                    branch: 'main',
-                    status: 'FAILED',
-                    plannedAt: '2026-11-25T02:00:00Z',
-                    createdAt: '2026-11-25T02:00:01Z',
-                    startDate: '2026-11-25T02:00:04Z',
-                    endDate: '2026-11-25T02:00:46Z',
-                    durationMs: 42000,
-                    rerunnable: true,
-                    stoppable: false,
-                    rerun: false,
-                },
-                {
-                    id: 'exec-run-1',
-                    namespace: 'g1-main',
-                    flowId: 'ads_gmv_hourly_agg',
-                    branch: 'main',
-                    status: 'RUNNING',
-                    plannedAt: '2026-11-25T14:00:00Z',
-                    createdAt: '2026-11-25T14:00:01Z',
-                    startDate: '2026-11-25T14:00:02Z',
-                    endDate: null,
-                    durationMs: null,
-                    rerunnable: false,
-                    stoppable: true,
-                    rerun: false,
-                },
-            ],
-            recentExecutions: [
-                {
-                    id: 'exec-fail-1',
-                    namespace: 'g1-main',
-                    flowId: 'ods_order_pay_sync',
-                    branch: 'main',
-                    status: 'FAILED',
-                    plannedAt: '2026-11-25T02:00:00Z',
-                    createdAt: '2026-11-25T02:00:01Z',
-                    startDate: '2026-11-25T02:00:04Z',
-                    endDate: '2026-11-25T02:00:46Z',
-                    durationMs: 42000,
-                    rerunnable: true,
-                    stoppable: false,
-                    rerun: false,
-                },
-                {
-                    id: 'exec-ok-1',
-                    namespace: 'g1-main',
-                    flowId: 'dwd_member_profile_df',
-                    branch: 'main',
-                    status: 'SUCCESS',
-                    plannedAt: '2026-11-25T01:00:00Z',
-                    createdAt: '2026-11-25T01:00:01Z',
-                    startDate: '2026-11-25T01:00:03Z',
-                    endDate: '2026-11-25T01:06:51Z',
-                    durationMs: 408000,
-                    rerunnable: true,
-                    stoppable: false,
-                    rerun: false,
-                },
-            ],
+            attentionExecutions: [],
+            recentExecutions: [],
         },
         parameters: { activeCount: 6 },
         gitSync: {
@@ -221,26 +132,123 @@ function buildFullSummary(overrides: Partial<WorkspaceSummaryResponse> = {}): Wo
     };
 }
 
+function buildFullDashboard(overrides: Partial<WorkspaceDashboardResponse> = {}): WorkspaceDashboardResponse {
+    return {
+        groupId: 1,
+        groupName: '电商核心数仓',
+        range: '14d',
+        selectedBranch: 'main',
+        workingTreeBranch: 'main',
+        availableBranches: ['main', 'feat/q4-cohort'],
+        branchSynced: true,
+        operationsAvailable: true,
+        operationsErrorMessage: null,
+        kpi: {
+            successRate: 97.4,
+            successRateDelta: 1.8,
+            failedCount: 33,
+            totalExecutions: 1284,
+            avgDailyExecutions: 91.7,
+            activeCount: 2,
+            p95DurationMs: 268000,
+            avgDurationMs: 112000,
+            p95DurationDeltaMs: -18000,
+            enabledDataSourceCount: 12,
+            scheduledFlowCount: 36,
+            rateSparkline: [96.2, 97.0, 95.1, 98.2, 97.4],
+            execSparkline: [84, 92, 95, 88, 96],
+            p95Sparkline: [290000, 285000, 276000, 270000, 268000],
+        },
+        dailyTrend: [
+            {
+                date: '2026-11-24',
+                label: '11-24',
+                total: 90,
+                success: 86,
+                failed: 3,
+                stopped: 1,
+                successRate: 95.6,
+            },
+            {
+                date: '2026-11-25',
+                label: '11-25',
+                total: 102,
+                success: 100,
+                failed: 2,
+                stopped: 0,
+                successRate: 98.0,
+            },
+        ],
+        scheduleDistribution: {
+            scheduledFlowCount: 36,
+            totalFlowCount: 42,
+            peakHour: 2,
+            peakCount: 14,
+            hourlyCounts: [
+                2, 4, 14, 3, 2, 1, 2, 1, 1, 1, 0, 0,
+                1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0,
+            ],
+            periods: {
+                daily: 22,
+                hourly: 8,
+                weekly: 4,
+                other: 2,
+                manual: 6,
+            },
+        },
+        durationRanking: [
+            {
+                flowId: 'dwd_trade_detail_di',
+                p50DurationMs: 125000,
+                p95DurationMs: 312000,
+                deltaPercent: 24.5,
+                degraded: true,
+                runCount: 14,
+            },
+            {
+                flowId: 'ods_order_pay_sync',
+                p50DurationMs: 42000,
+                p95DurationMs: 95000,
+                deltaPercent: -8.2,
+                degraded: false,
+                runCount: 14,
+            },
+        ],
+        datasourceUsage: {
+            totalCount: 14,
+            enabledCount: 12,
+            byType: [
+                { type: 'MYSQL', count: 6 },
+                { type: 'HIVE', count: 4 },
+                { type: 'CLICKHOUSE', count: 2 },
+            ],
+            topItems: [
+                {
+                    id: 101,
+                    name: 'prod_order_mysql',
+                    type: 'MYSQL',
+                    offlineRefCount: 28,
+                    queryCount: 164,
+                    totalUsage: 192,
+                },
+                {
+                    id: 102,
+                    name: 'dwh_hive_prod',
+                    type: 'HIVE',
+                    offlineRefCount: 32,
+                    queryCount: 48,
+                    totalUsage: 80,
+                },
+            ],
+        },
+        ...overrides,
+    };
+}
+
 describe('Dashboard', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         localStorage.clear();
-        vi.spyOn(SimpleSelectModule, 'SimpleSelect').mockImplementation(
-            ({ value, options, onChange, ariaLabel, className }) => (
-                <select
-                    aria-label={ariaLabel}
-                    className={className}
-                    value={value}
-                    onChange={(event) => onChange(event.target.value)}
-                >
-                    {options.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                        </option>
-                    ))}
-                </select>
-            ),
-        );
         useAuthStore.setState({
             token: 'test-token',
             userInfo: { id: 10, username: 'linchen', displayName: '林晨', systemRole: 'USER' },
@@ -266,114 +274,102 @@ describe('Dashboard', () => {
         cleanup();
     });
 
-    it('renders workspace home with tabs, deep links, and stop execution confirmation', async () => {
+    it('renders workspace dashboard KPIs, charts, and omits navbar action buttons from header', async () => {
         getWorkspaceSummaryMock.mockResolvedValue(buildFullSummary());
-        stopOperationsExecutionMock.mockResolvedValue(undefined);
+        getWorkspaceDashboardMock.mockResolvedValue(buildFullDashboard());
 
         renderDashboard();
 
         expect(await screen.findByRole('heading', { name: '电商核心数仓' })).toBeTruthy();
+
+        // User decision: Header must not duplicate navbar entry buttons.
+        expect(screen.queryByRole('button', { name: '新建 SQL 查询' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '进入离线开发' })).toBeNull();
+        expect(screen.queryByRole('link', { name: '新建 SQL 查询' })).toBeNull();
+        expect(screen.queryByRole('link', { name: '进入离线开发' })).toBeNull();
+
+        // All 4 KPI cards & 4 chart panels
+        expect(screen.getByText('97.4%')).toBeTruthy();
         expect(screen.getByText('1,284')).toBeTruthy();
-        expect(screen.getByText('Kestra 同步（管理员）')).toBeTruthy();
+        expect(screen.getByText('4m 28s')).toBeTruthy();
+        expect(screen.getByText('12 / 36')).toBeTruthy();
 
-        const table = screen.getByRole('table', { name: '近 24 小时执行动态列表' });
-        expect(within(table).getByText('ods_order_pay_sync')).toBeTruthy();
-        expect(within(table).getByText('ads_gmv_hourly_agg')).toBeTruthy();
-        expect(within(table).queryByText('dwd_member_profile_df')).toBeNull();
+        expect(screen.getByRole('heading', { name: '任务运行趋势' })).toBeTruthy();
+        expect(screen.getByRole('heading', { name: '任务调度分布' })).toBeTruthy();
+        expect(screen.getByRole('heading', { name: '任务耗时排行（P95）' })).toBeTruthy();
+        expect(screen.getByRole('heading', { name: '数据源使用热度' })).toBeTruthy();
 
-        fireEvent.click(screen.getByRole('tab', { name: /最近执行/ }));
-        expect(within(table).getByText('dwd_member_profile_df')).toBeTruthy();
-
-        fireEvent.click(screen.getByRole('tab', { name: /待关注/ }));
-        fireEvent.click(screen.getByRole('button', { name: '停止 ads_gmv_hourly_agg' }));
-
-        const dialog = await screen.findByRole('dialog');
-        expect(within(dialog).getByText('停止运行中的任务')).toBeTruthy();
-        fireEvent.click(within(dialog).getByRole('button', { name: '确认停止' }));
-
-        await waitFor(() => {
-            expect(stopOperationsExecutionMock).toHaveBeenCalledWith(1, 'exec-run-1');
-            expect(showSuccess).toHaveBeenCalledWith('已停止执行');
-        });
-
-        const recentFlowLink = screen.getByRole('link', { name: /dwd_trade_detail_di/ });
-        expect(recentFlowLink.getAttribute('href')).toBe(
-            '/offline?flowPath=_flows%2Fdwd%2Fdwd_trade_detail_di%2Fflow.yaml',
-        );
-
-        expect(screen.queryByRole('combobox', { name: '切换首页查看分支' })).toBeNull();
-        expect(screen.getByText('main 分支 · 846 个已启用周期调度')).toBeTruthy();
-
-        fireEvent.click(screen.getByRole('button', { name: /近 24h 失败/ }));
-        expect((await screen.findByTestId('location-probe')).textContent).toBe('/operations?status=FAILED&branch=main');
+        expect(screen.getByText('dwd_trade_detail_di')).toBeTruthy();
+        expect(screen.getByText('+24.5%')).toBeTruthy();
+        expect(screen.getByText('prod_order_mysql')).toBeTruthy();
+        expect(screen.getByText('192')).toBeTruthy();
     });
 
-    it('uses global branch selector in header and handles unsynced working-tree branches', async () => {
-        getWorkspaceSummaryMock.mockImplementation(async (_groupId, branch) => {
-            if (branch === 'feature/policy-review') {
-                return buildFullSummary({
-                    offline: {
-                        ...buildFullSummary().offline!,
-                        branch: 'feature/policy-review',
-                        workingTreeBranch: 'feature/policy-review',
-                        availableBranches: ['main', 'feature/policy-review'],
-                        flowCount: 16,
-                        scheduledFlowCount: 5,
-                        dirtyFlowCount: 4,
-                    },
-                    operations: {
-                        available: true,
-                        errorMessage: null,
-                        selectedBranch: 'feature/policy-review',
-                        branchSynced: false,
-                        availableBranches: ['main'],
-                        counts: { total: 0, success: 0, failed: 0, active: 0, stopped: 0 },
-                        attentionExecutions: [],
-                        recentExecutions: [],
+    it('supports range switching, branch switching with unsynced fallback, interactive bars, and chart/table toggles', async () => {
+        getWorkspaceSummaryMock.mockResolvedValue(buildFullSummary());
+        getWorkspaceDashboardMock.mockImplementation(async (_groupId, branch, range) => {
+            if (branch === 'feat/q4-cohort') {
+                return buildFullDashboard({
+                    range: range ?? '14d',
+                    selectedBranch: 'feat/q4-cohort',
+                    branchSynced: false,
+                    dailyTrend: [],
+                    durationRanking: [],
+                    kpi: {
+                        ...buildFullDashboard().kpi,
+                        successRate: null,
+                        successRateDelta: null,
+                        totalExecutions: 0,
+                        p95DurationMs: null,
                     },
                 });
             }
-            return buildFullSummary({
-                offline: {
-                    ...buildFullSummary().offline!,
-                    branch: 'main',
-                    workingTreeBranch: 'feature/policy-review',
-                    availableBranches: ['main', 'feature/policy-review'],
-                    flowCount: 12,
-                    scheduledFlowCount: 8,
-                    dirtyFlowCount: 4,
-                },
-                operations: {
-                    ...buildFullSummary().operations!,
-                    selectedBranch: 'main',
-                    branchSynced: true,
-                    availableBranches: ['main'],
-                },
-            });
+            return buildFullDashboard({ range: range ?? '14d' });
         });
 
         renderDashboard();
 
-        const branchSelect = (await screen.findByRole('combobox', { name: '切换首页查看分支' })) as HTMLSelectElement;
-        expect(branchSelect.value).toBe('main');
-        expect(getWorkspaceSummaryMock).toHaveBeenCalledWith(1, undefined);
-        const offlineCard = screen.getByRole('button', { name: /离线任务与调度/ });
-        expect(within(offlineCard).getByText('12')).toBeTruthy();
-        expect(within(offlineCard).getByText('main 分支 · 8 个已启用周期调度')).toBeTruthy();
-        expect(screen.getByText('开发工作区')).toBeTruthy();
-        expect(screen.getByText('feature/policy-review 工作区有 4 个任务草稿未提交')).toBeTruthy();
+        expect(await screen.findByText('97.4%')).toBeTruthy();
 
-        fireEvent.change(branchSelect, { target: { value: 'feature/policy-review' } });
+        // Click daily bar for 11-24 to update readout
+        fireEvent.click(screen.getByRole('button', { name: /11-24 执行 90 次/ }));
+        expect(screen.getByText(/11-24 · 共 90 次执行/)).toBeTruthy();
+
+        // Click 03:00 hour bar to update Cron readout
+        fireEvent.click(screen.getByRole('button', { name: /03:00 计划触发 3 个任务/ }));
+        expect(screen.getByText(/03:00–04:00 计划触发 3 个任务/)).toBeTruthy();
+
+        // Toggle trend / duration / datasource panels between 图表 and 数据表
+        const trendTablist = screen.getByRole('tablist', { name: '任务运行趋势视图切换' });
+        fireEvent.click(within(trendTablist).getByRole('tab', { name: '数据表' }));
+        expect(screen.getByRole('table', { name: '每日任务执行统计数据表' })).toBeTruthy();
+        fireEvent.click(within(trendTablist).getByRole('tab', { name: '图表' }));
+
+        const rankTablist = screen.getByRole('tablist', { name: '任务耗时视图切换' });
+        fireEvent.click(within(rankTablist).getByRole('tab', { name: '数据表' }));
+        expect(screen.getByRole('table', { name: '任务耗时排行数据表' })).toBeTruthy();
+
+        const dsTablist = screen.getByRole('tablist', { name: '数据源热度视图切换' });
+        fireEvent.click(within(dsTablist).getByRole('tab', { name: '数据表' }));
+        expect(screen.getByRole('table', { name: '数据源使用热度数据表' })).toBeTruthy();
+
+        // Switch range -> 30d & 7d
+        fireEvent.click(screen.getByRole('button', { name: '近 30 天' }));
         await waitFor(() => {
-            expect(getWorkspaceSummaryMock).toHaveBeenCalledWith(1, 'feature/policy-review');
+            expect(getWorkspaceDashboardMock).toHaveBeenCalledWith(1, undefined, '30d');
         });
-        expect(await within(offlineCard).findByText('16')).toBeTruthy();
-        expect(within(offlineCard).getByText('feature/policy-review 分支 · 5 个已启用周期调度')).toBeTruthy();
-        expect(screen.getByText('feature/policy-review 分支尚未启用 Kestra 同步')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: '近 7 天' }));
+        await waitFor(() => {
+            expect(getWorkspaceDashboardMock).toHaveBeenCalledWith(1, undefined, '7d');
+        });
+
+        // Switch branch to unsynced feat/q4-cohort and switch back to main
+        fireEvent.click(screen.getByRole('button', { name: 'feat/q4-cohort' }));
+        expect(await screen.findByText('feat/q4-cohort 分支尚未启用 Kestra 同步')).toBeTruthy();
 
         fireEvent.click(screen.getByRole('button', { name: '切换到 main 分支' }));
         await waitFor(() => {
-            expect(getWorkspaceSummaryMock).toHaveBeenCalledWith(1, 'main');
+            expect(getWorkspaceDashboardMock).toHaveBeenCalledWith(1, 'main', '7d');
         });
     });
 
@@ -454,8 +450,7 @@ describe('Dashboard', () => {
         renderDashboard();
 
         expect(await screen.findByRole('heading', { name: '可查数据源' })).toBeTruthy();
-        expect(screen.queryByText('近 24h 执行动态')).toBeNull();
-        expect(screen.queryByText('继续工作')).toBeNull();
+        expect(screen.queryByRole('heading', { name: '任务运行趋势' })).toBeNull();
 
         const table = screen.getByRole('table', { name: '项目组可查数据源列表' });
         expect(within(table).getByText('prod_order_mysql')).toBeTruthy();
@@ -494,26 +489,39 @@ describe('Dashboard', () => {
         expect(screen.getByRole('link', { name: /用户管理/ }).getAttribute('href')).toBe('/users');
     });
 
-    it('degrades only the operations panel when Kestra is unavailable', async () => {
-        getWorkspaceSummaryMock.mockResolvedValue(
-            buildFullSummary({
-                operations: {
-                    available: false,
-                    errorMessage: '无法获取 Kestra 执行状态，请检查调度服务连接后重试',
-                    selectedBranch: 'main',
-                    branchSynced: false,
-                    availableBranches: [],
-                    counts: { total: 0, success: 0, failed: 0, active: 0, stopped: 0 },
-                    attentionExecutions: [],
-                    recentExecutions: [],
+    it('degrades only execution metrics when Kestra is unavailable while keeping schedule & datasource stats', async () => {
+        getWorkspaceSummaryMock.mockResolvedValue(buildFullSummary());
+        getWorkspaceDashboardMock.mockResolvedValue(
+            buildFullDashboard({
+                operationsAvailable: false,
+                operationsErrorMessage: '无法获取 Kestra 执行统计，请检查调度服务连接后重试',
+                branchSynced: false,
+                dailyTrend: [],
+                durationRanking: [],
+                kpi: {
+                    ...buildFullDashboard().kpi,
+                    successRate: null,
+                    successRateDelta: null,
+                    failedCount: 0,
+                    totalExecutions: 0,
+                    avgDailyExecutions: 0,
+                    activeCount: 0,
+                    p95DurationMs: null,
+                    avgDurationMs: null,
+                    p95DurationDeltaMs: null,
+                    rateSparkline: [],
+                    execSparkline: [],
+                    p95Sparkline: [],
                 },
             }),
         );
 
         renderDashboard();
 
-        expect(await screen.findByText('无法获取 Kestra 执行状态，请检查调度服务连接后重试')).toBeTruthy();
-        expect(screen.getByText('继续工作')).toBeTruthy();
-        expect(screen.getByText('1,284')).toBeTruthy();
+        expect(await screen.findByText('无法获取任务运行趋势')).toBeTruthy();
+        expect(screen.getByText('无法获取 Kestra 执行统计，请检查调度服务连接后重试')).toBeTruthy();
+        expect(screen.getByText('12 / 36')).toBeTruthy();
+        expect(screen.getByText('prod_order_mysql')).toBeTruthy();
+        expect(screen.getByRole('heading', { name: '任务调度分布' })).toBeTruthy();
     });
 });

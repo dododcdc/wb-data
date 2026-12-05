@@ -2,7 +2,11 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { FolderOpen, Shield, Users } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { getWorkspaceSummary } from '../../api/workspace';
+import {
+    getWorkspaceDashboard,
+    getWorkspaceSummary,
+    type DashboardRange,
+} from '../../api/workspace';
 import { Button } from '../../components/ui/button';
 import { StatusPill } from '../../components/ui/list/StatusPill';
 import { useAuthStore } from '../../utils/auth';
@@ -29,12 +33,29 @@ export default function Dashboard() {
         groupId: number | null;
         branch: string | undefined;
     }>({ groupId: null, branch: undefined });
+    const [range, setRange] = useState<DashboardRange>('14d');
     const selectedBranch = branchState.groupId === groupId ? branchState.branch : undefined;
 
     const summaryQuery = useQuery({
         queryKey: ['workspace-summary', groupId, selectedBranch ?? 'default'],
         queryFn: () => getWorkspaceSummary(groupId as number, selectedBranch),
         enabled: groupId != null,
+        placeholderData: (previousData) => (
+            previousData && previousData.groupId === groupId ? previousData : undefined
+        ),
+    });
+
+    const needsDashboard = Boolean(
+        groupId != null
+        && summaryQuery.data
+        && !summaryQuery.data.onboarding
+        && summaryQuery.data.offline,
+    );
+
+    const dashboardQuery = useQuery({
+        queryKey: ['workspace-dashboard', groupId, selectedBranch ?? 'default', range],
+        queryFn: () => getWorkspaceDashboard(groupId as number, selectedBranch, range),
+        enabled: needsDashboard,
         placeholderData: (previousData) => (
             previousData && previousData.groupId === groupId ? previousData : undefined
         ),
@@ -135,14 +156,39 @@ export default function Dashboard() {
         );
     }
 
+    if (dashboardQuery.isLoading && !dashboardQuery.data) {
+        return <DashboardSkeleton />;
+    }
+
+    if (dashboardQuery.isError || !dashboardQuery.data) {
+        const message = dashboardQuery.error instanceof Error
+            ? dashboardQuery.error.message
+            : '读取项目组运行总览失败，请稍后重试。';
+        return (
+            <div className="wb-home-page animate-enter">
+                <section className="wb-section-panel wb-home-error-state" role="alert">
+                    <div>
+                        <h2>工作区首页加载失败</h2>
+                        <p>{message}</p>
+                    </div>
+                    <Button variant="outline" onClick={() => { void dashboardQuery.refetch(); }}>
+                        重试
+                    </Button>
+                </section>
+            </div>
+        );
+    }
+
     return (
         <WorkspaceHome
-            summary={summary}
-            canUseQuery={canUseQuery}
-            canWriteOffline={canWriteOffline}
+            dashboard={dashboardQuery.data}
             onBranchChange={(branch) => setBranchState({ groupId, branch })}
-            onRefresh={() => { void summaryQuery.refetch(); }}
-            isRefreshing={summaryQuery.isFetching}
+            onRangeChange={(nextRange) => setRange(nextRange)}
+            onRefresh={() => {
+                void summaryQuery.refetch();
+                void dashboardQuery.refetch();
+            }}
+            isRefreshing={dashboardQuery.isFetching}
         />
     );
 }

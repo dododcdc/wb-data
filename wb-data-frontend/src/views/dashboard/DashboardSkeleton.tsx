@@ -1,4 +1,5 @@
 import '@/components/loading/RouteSkeletons.css';
+import './Dashboard.css';
 
 export default function DashboardSkeleton() {
     return (
@@ -43,13 +44,29 @@ export default function DashboardSkeleton() {
                             <div className="route-skeleton-workspace-panel-head">
                                 <div className="route-skeleton-block route-skeleton-workspace-label" />
                             </div>
-                            {Array.from({ length: 3 }, (_, rowIndex) => (
+                            {Array.from({ length: 4 }, (_, rowIndex) => (
                                 <div className="route-skeleton-workspace-row" key={rowIndex}>
                                     <div className="route-skeleton-block route-skeleton-workspace-row-main" />
                                 </div>
                             ))}
                         </div>
                     </div>
+                </div>
+
+                <div className="wb-dash-skeleton-bot">
+                    {Array.from({ length: 2 }, (_, panelIndex) => (
+                        <div className="route-skeleton-workspace-panel" key={panelIndex}>
+                            <div className="route-skeleton-workspace-panel-head">
+                                <div className="route-skeleton-block route-skeleton-workspace-label" />
+                            </div>
+                            {Array.from({ length: 4 }, (_, rowIndex) => (
+                                <div className="route-skeleton-workspace-row" key={rowIndex}>
+                                    <div className="route-skeleton-block route-skeleton-workspace-row-main" />
+                                    <div className="route-skeleton-block route-skeleton-workspace-row-pill" />
+                                </div>
+                            ))}
+                        </div>
+                    ))}
                 </div>
             </div>
         </div>

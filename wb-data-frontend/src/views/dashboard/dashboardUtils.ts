@@ -155,3 +155,22 @@ export function rememberSelectedQueryDataSource(dataSourceId: number) {
         // Ignore storage errors (e.g. private browsing).
     }
 }
+
+export function formatSignedDurationDelta(deltaMs: number | null | undefined) {
+    if (deltaMs == null) return null;
+    if (deltaMs === 0) return '0s';
+    const sign = deltaMs > 0 ? '+' : '-';
+    return `${sign}${formatExecutionDuration(Math.abs(deltaMs))}`;
+}
+
+export function formatSignedPercentDelta(delta: number | null | undefined) {
+    if (delta == null) return null;
+    const sign = delta > 0 ? '+' : '';
+    return `${sign}${delta.toFixed(1)}%`;
+}
+
+export function formatDashboardRangeLabel(range: '7d' | '14d' | '30d') {
+    if (range === '7d') return '近 7 天';
+    if (range === '30d') return '近 30 天';
+    return '近 14 天';
+}
