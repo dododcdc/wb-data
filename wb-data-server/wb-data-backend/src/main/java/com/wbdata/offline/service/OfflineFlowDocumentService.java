@@ -182,7 +182,7 @@ public class OfflineFlowDocumentService {
     }
 
     public OfflineFlowDocumentResponse getFlowDocument(Long groupId, String path) {
-        return repoLockManager.withLock(groupId, () -> {
+        return repoLockManager.withBranchReadLock(groupId, () -> {
             try {
                 return enrichOwner(groupId, store.readSnapshot(groupId, path).response());
             } catch (IOException ex) {
@@ -192,7 +192,7 @@ public class OfflineFlowDocumentService {
     }
 
     public VersionSnapshotData getVersionSnapshotData(Long groupId, String path, SnapshotFileAccess fileAccess) {
-        return repoLockManager.withLock(groupId, () -> {
+        return repoLockManager.withBranchReadLock(groupId, () -> {
             try {
                 DocumentSnapshot snapshot = store.readSnapshot(groupId, path, fileAccess);
                 return new VersionSnapshotData(
@@ -206,7 +206,7 @@ public class OfflineFlowDocumentService {
     }
 
     public OfflineFlowDocumentResponse getFlowDocumentSnapshot(Long groupId, String path, SnapshotFileAccess fileAccess) {
-        return repoLockManager.withLock(groupId, () -> {
+        return repoLockManager.withBranchReadLock(groupId, () -> {
             try {
                 return enrichOwner(groupId, store.readSnapshot(groupId, path, fileAccess).response());
             } catch (IOException ex) {
@@ -216,7 +216,7 @@ public class OfflineFlowDocumentService {
     }
 
     public List<String> resolveManagedFilesAtRevision(Long groupId, String path, SnapshotFileAccess fileAccess) {
-        return repoLockManager.withLock(groupId, () -> {
+        return repoLockManager.withBranchReadLock(groupId, () -> {
             try {
                 DocumentSnapshot snapshot = store.readSnapshot(groupId, path, fileAccess);
                 return store.collectManagedFiles(groupId, path, fileAccess, snapshot);
@@ -251,7 +251,7 @@ public class OfflineFlowDocumentService {
     public OfflineFlowDocumentResponse saveFlowDocument(SaveOfflineFlowDocumentRequest request,
                                                         @Nullable Long operatorUserId,
                                                         boolean canManageOthersOwnership) {
-        OfflineFlowDocumentResponse saved = repoLockManager.withLock(
+        OfflineFlowDocumentResponse saved = repoLockManager.withBranchWriteLock(
                 request.groupId(),
                 () -> writer.saveUnlocked(request, operatorUserId, canManageOthersOwnership, groupOwnerService)
         );
@@ -283,12 +283,12 @@ public class OfflineFlowDocumentService {
     public RollbackOfflineFlowResponse rollbackFlowDocument(RollbackOfflineFlowRequest request,
                                                             SnapshotFileAccess revisionAccess,
                                                             DependencyRollbackValidator dependencyValidator) {
-        return repoLockManager.withLock(request.groupId(),
+        return repoLockManager.withBranchWriteLock(request.groupId(),
                 () -> rollback.rollbackUnlocked(request, revisionAccess, dependencyValidator));
     }
 
     public List<String> resolveManagedFiles(Long groupId, String path) {
-        return repoLockManager.withLock(groupId, () -> {
+        return repoLockManager.withBranchReadLock(groupId, () -> {
             try {
                 SnapshotFileAccess workingTree = new WorkingTreeSnapshotFileAccess();
                 DocumentSnapshot snapshot = store.readSnapshot(groupId, path, workingTree);
@@ -300,7 +300,7 @@ public class OfflineFlowDocumentService {
     }
 
     public CompiledFlowDraft compileFlowDraft(DebugDocumentExecutionRequest request) {
-        return repoLockManager.withLock(request.groupId(), () -> writer.compileDraftUnlocked(request));
+        return repoLockManager.withBranchReadLock(request.groupId(), () -> writer.compileDraftUnlocked(request));
     }
 
     private Set<String> extractDefinedParameterNames(FlowParameterBindingResponse binding) {

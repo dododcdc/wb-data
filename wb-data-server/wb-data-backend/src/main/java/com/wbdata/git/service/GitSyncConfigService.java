@@ -366,15 +366,15 @@ public class GitSyncConfigService {
     private void cleanupNamespaceFlows(Long groupId, String branch) {
         String namespace = GitSyncFlowSourceBuilder.buildKestraNamespace(groupId, branch);
         try {
-            Map<String, String> flows = kestraClient.exportNamespaceFlowSources(namespace);
-            if (flows == null || flows.isEmpty()) {
-                return;
+            List<String> flowIds = kestraClient.listNamespaceFlowIds(namespace);
+            if (flowIds == null) {
+                Map<String, String> flows = kestraClient.exportNamespaceFlowSources(namespace);
+                flowIds = (flows == null || flows.isEmpty()) ? List.of() : List.copyOf(flows.keySet());
             }
-            for (String flowId : flows.keySet()) {
-                if (flowId != null && !flowId.isBlank()) {
-                    kestraClient.deleteFlow(namespace, flowId);
-                }
+            if (!flowIds.isEmpty()) {
+                kestraClient.deleteFlowsBatch(namespace, flowIds);
             }
+            kestraClient.deleteNamespaceKv(namespace, "wbdata_synced_sha");
         } catch (ResponseStatusException ex) {
             if (ex.getStatusCode().value() != HttpStatus.NOT_FOUND.value()) {
                 log.warn("清理已停用同步分支的 Kestra Flow 失败: groupId={}, branch={}, namespace={}, reason={}",

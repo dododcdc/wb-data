@@ -352,10 +352,10 @@ class GitSyncConfigServiceTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("xxx1");
 
-        // replaceExisting=true disables xxx1, cleans up its namespace flows, and enables xxx2
+        // replaceExisting=true disables xxx1, cleans up its namespace flows via batch delete + KV clear, and enables xxx2
         String xxx1Ns = GitSyncFlowSourceBuilder.buildKestraNamespace(4L, "xxx1");
         String xxx2Ns = GitSyncFlowSourceBuilder.buildKestraNamespace(4L, "xxx2");
-        when(kestraClient.exportNamespaceFlowSources(xxx1Ns)).thenReturn(Map.of("daily_flow", "id: daily_flow"));
+        when(kestraClient.listNamespaceFlowIds(xxx1Ns)).thenReturn(List.of("daily_flow"));
         doAnswer(inv -> {
             WbGitSyncConfig entity = inv.getArgument(0);
             entity.setId(11L);
@@ -367,7 +367,9 @@ class GitSyncConfigServiceTest {
         assertThat(created.branch()).isEqualTo("xxx2");
         assertThat(created.envCode()).isEqualTo("dev");
         assertThat(xxx1.getEnabled()).isFalse();
-        verify(kestraClient).deleteFlow(xxx1Ns, "daily_flow");
+        verify(kestraClient).listNamespaceFlowIds(xxx1Ns);
+        verify(kestraClient).deleteFlowsBatch(xxx1Ns, List.of("daily_flow"));
+        verify(kestraClient).deleteNamespaceKv(xxx1Ns, "wbdata_synced_sha");
         verify(kestraClient).putNamespaceKv(xxx2Ns, "wbdata_env", "dev");
         verify(mapper).updateById(xxx1);
         verify(mapper).insert(any(WbGitSyncConfig.class));

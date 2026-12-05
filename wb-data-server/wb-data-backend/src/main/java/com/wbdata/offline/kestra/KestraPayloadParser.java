@@ -114,6 +114,29 @@ final class KestraPayloadParser {
         }
     }
 
+    FlowIdSearchPage readFlowIdSearchPage(byte[] payload) {
+        try {
+            JsonNode root = objectMapper.readTree(payload);
+            List<String> ids = new ArrayList<>();
+            JsonNode results = root.path("results");
+            if (results.isArray()) {
+                for (JsonNode item : results) {
+                    String id = readText(item.path("id"));
+                    if (id != null && !id.isBlank()) {
+                        ids.add(id);
+                    }
+                }
+            }
+            long total = root.path("total").asLong(ids.size());
+            return new FlowIdSearchPage(ids, total);
+        } catch (IOException ex) {
+            throw new IllegalStateException("解析 Kestra Flow 列表失败", ex);
+        }
+    }
+
+    record FlowIdSearchPage(List<String> ids, long total) {
+    }
+
     String readFlowSource(byte[] payload) {
         try {
             return readText(objectMapper.readTree(payload).path("source"));

@@ -10,6 +10,7 @@ import com.wbdata.git.dto.GitSyncConfigResponse;
 import com.wbdata.git.service.GitSyncConfigService;
 import com.wbdata.group.mapper.WbProjectGroupMemberMapper;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
+import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
 import com.wbdata.offline.repo.dto.OfflineRepoStatusResponse;
 import com.wbdata.offline.repo.dto.OfflineRepoTreeNodeResponse;
 import com.wbdata.offline.repo.dto.OfflineRepoTreeResponse;
@@ -41,6 +42,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -464,7 +466,14 @@ class WorkspaceSummaryServiceTest {
         ));
 
         when(offlineFlowIndexService.isEnabled()).thenReturn(true);
-        when(offlineFlowIndexService.listGroupFlowMap(1L)).thenReturn(indexedFlows);
+        when(offlineFlowIndexService.summarizeWorkingTreeStats(1L))
+                .thenReturn(new WbOfflineFlowIndexMapper.GroupBranchStats(5L, 2L));
+        when(offlineFlowIndexService.listFlowsByPaths(eq(1L), any())).thenReturn(List.of(
+                indexedFlows.get("_flows/flow.yaml"),
+                indexedFlows.get("_flows/dwd/zeta_job/flow.yaml")
+        ));
+        when(offlineFlowIndexService.listFirstFlows(eq(1L), anyInt()))
+                .thenReturn(List.copyOf(indexedFlows.values()));
         when(offlineRecentFlowService.listRecentFlowPaths(10L, 1L)).thenReturn(List.of(
                 "_flows/deleted_job/flow.yaml",
                 "/_flows/flow.yaml",
@@ -549,10 +558,11 @@ class WorkspaceSummaryServiceTest {
         );
         when(offlineRepoStatusService.listDirtyFlowPaths(1L)).thenReturn(Set.of());
         when(offlineFlowIndexService.isEnabled()).thenReturn(true);
-        when(offlineFlowIndexService.listGroupFlowMap(1L)).thenReturn(Map.of(
-                "_flows/ads/broken_draft/flow.yaml",
-                flowIndexRow("_flows/ads/broken_draft/flow.yaml", OfflineFlowIndexService.PARSE_STATUS_INVALID, true, true, "DAILY")
-        ));
+        WbOfflineFlowIndex brokenDraft = flowIndexRow(
+                "_flows/ads/broken_draft/flow.yaml", OfflineFlowIndexService.PARSE_STATUS_INVALID, true, true, "DAILY");
+        when(offlineFlowIndexService.summarizeWorkingTreeStats(1L))
+                .thenReturn(new WbOfflineFlowIndexMapper.GroupBranchStats(1L, 0L));
+        when(offlineFlowIndexService.listFirstFlows(eq(1L), anyInt())).thenReturn(List.of(brokenDraft));
         when(offlineRecentFlowService.listRecentFlowPaths(10L, 1L)).thenReturn(List.of());
         when(operationsExecutionService.listExecutions(eq(1L), any())).thenReturn(new OperationsExecutionListResponse(
                 List.of("main"), "main", Instant.now().minusSeconds(3600), Instant.now(),

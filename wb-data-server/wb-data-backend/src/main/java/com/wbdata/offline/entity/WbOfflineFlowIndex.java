@@ -20,6 +20,8 @@ public class WbOfflineFlowIndex {
 
     private String flowPath;
 
+    private String parentDir;
+
     private String flowId;
 
     private Long ownerUserId;

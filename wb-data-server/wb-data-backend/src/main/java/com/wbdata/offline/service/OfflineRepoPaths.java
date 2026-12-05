@@ -5,15 +5,21 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import org.springframework.lang.Nullable;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
@@ -111,6 +117,12 @@ final class OfflineRepoPaths {
 
     static void moveDirectory(Path repoPath, Path source, Path target, boolean flow,
                               OfflineKestraFlowFileService mirrors) throws IOException {
+        moveDirectory(repoPath, source, target, flow, mirrors, null);
+    }
+
+    static void moveDirectory(Path repoPath, Path source, Path target, boolean flow,
+                              OfflineKestraFlowFileService mirrors,
+                              @Nullable Set<Path> conflictingMirrors) throws IOException {
         if (!Files.isDirectory(source, NOFOLLOW_LINKS)) {
             throw new IllegalArgumentException("源目录不存在或不是目录");
         }
@@ -148,11 +160,9 @@ final class OfflineRepoPaths {
         Map<Path, FileSnapshot> contents = new LinkedHashMap<>();
         Map<Path, FileSnapshot> mirrorContents = new LinkedHashMap<>();
         Map<Path, TransferMove> transferMoves = new LinkedHashMap<>();
-        List<Path> repoFlows;
-        try (var paths = Files.walk(flowsRoot)) {
-            repoFlows = paths.filter(p -> "flow.yaml".equals(p.getFileName().toString()))
-                    .filter(p -> Files.isRegularFile(p, NOFOLLOW_LINKS)).toList();
-        }
+        Map<Path, Set<Path>> mirrorOwners = conflictingMirrors == null
+                ? collectMirrorOwners(repoPath, flowsRoot, mirrors)
+                : Map.of();
         // Snapshot every file before the first mutation, including mirrors that sync may overwrite.
         for (Path file : sourceFiles) {
             if (!"flow.yaml".equals(file.getFileName().toString())) {
@@ -163,9 +173,13 @@ final class OfflineRepoPaths {
             Path newMirror = mirrors.resolveFlowFile(repoPath, relative(repoPath, movedFile));
             assertNoSymlinks(repoPath, oldMirror);
             assertNoSymlinks(repoPath, newMirror);
-            for (Path other : repoFlows) {
-                Path otherMirror = mirrors.resolveFlowFile(repoPath, relative(repoPath, other));
-                if (!other.equals(file) && (otherMirror.equals(oldMirror) || otherMirror.equals(newMirror))) {
+            if (conflictingMirrors != null) {
+                if (conflictingMirrors.contains(oldMirror) || conflictingMirrors.contains(newMirror)) {
+                    throw new IllegalArgumentException("Kestra mirror 与其他任务冲突");
+                }
+            } else {
+                if (hasForeignMirrorOwner(mirrorOwners, oldMirror, file)
+                        || hasForeignMirrorOwner(mirrorOwners, newMirror, file)) {
                     throw new IllegalArgumentException("Kestra mirror 与其他任务冲突");
                 }
             }
@@ -230,6 +244,71 @@ final class OfflineRepoPaths {
             }
             throw ex;
         }
+    }
+
+    private static Map<Path, Set<Path>> collectMirrorOwners(Path repoPath,
+                                                            Path flowsRoot,
+                                                            OfflineKestraFlowFileService mirrors) throws IOException {
+        Map<Path, Set<Path>> owners = new HashMap<>();
+        try (var paths = Files.walk(flowsRoot)) {
+            for (Path candidate : paths.filter(p -> "flow.yaml".equals(p.getFileName().toString()))
+                    .filter(p -> Files.isRegularFile(p, NOFOLLOW_LINKS)).toList()) {
+                Path mirror = mirrors.resolveFlowFile(repoPath, relative(repoPath, candidate));
+                owners.computeIfAbsent(mirror, ignored -> new HashSet<>(2)).add(candidate);
+            }
+        }
+        return owners;
+    }
+
+    private static boolean hasForeignMirrorOwner(Map<Path, Set<Path>> mirrorOwners, Path mirror, Path selfFlow) {
+        Set<Path> owners = mirrorOwners.get(mirror);
+        if (owners == null || owners.isEmpty()) {
+            return false;
+        }
+        return owners.size() > 1 || !owners.contains(selfFlow);
+    }
+
+    static Set<Path> resolveIndexedConflictingMirrors(Path repoPath,
+                                                      Path source,
+                                                      Path target,
+                                                      OfflineKestraFlowFileService mirrors,
+                                                      Function<List<String>, List<String>> findPathsByFlowIds) throws IOException {
+        List<Path> sourceFiles = inspectTree(source);
+        Set<String> movingRelativePaths = new HashSet<>();
+        List<String> candidateFlowIds = new ArrayList<>();
+        for (Path file : sourceFiles) {
+            if (!"flow.yaml".equals(file.getFileName().toString())) {
+                continue;
+            }
+            Path movedFile = target.resolve(source.relativize(file));
+            movingRelativePaths.add(relative(repoPath, file));
+            Path oldParent = file.getParent();
+            if (oldParent != null && oldParent.getFileName() != null) {
+                candidateFlowIds.add(oldParent.getFileName().toString());
+            }
+            Path newParent = movedFile.getParent();
+            if (newParent != null && newParent.getFileName() != null) {
+                candidateFlowIds.add(newParent.getFileName().toString());
+            }
+        }
+        if (candidateFlowIds.isEmpty()) {
+            return Set.of();
+        }
+        List<String> dbPaths = findPathsByFlowIds.apply(candidateFlowIds);
+        if (dbPaths == null || dbPaths.isEmpty()) {
+            return Set.of();
+        }
+        Set<Path> conflicts = new HashSet<>();
+        for (String dbPath : dbPaths) {
+            if (dbPath == null || dbPath.isBlank()) {
+                continue;
+            }
+            String normalizedDbPath = dbPath.trim().replace('\\', '/').replaceAll("^/+", "");
+            if (!movingRelativePaths.contains(normalizedDbPath)) {
+                conflicts.add(mirrors.resolveFlowFile(repoPath, normalizedDbPath));
+            }
+        }
+        return conflicts;
     }
 
     private static TransferMove prepareTransferMove(Path repoPath, Path flowFile, Path movedFlowFile) throws IOException {

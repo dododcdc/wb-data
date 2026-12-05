@@ -25,6 +25,7 @@ import com.wbdata.workspace.dto.WorkspaceDashboardResponse.ScheduleDistribution;
 import com.wbdata.workspace.dto.WorkspaceDashboardResponse.TaskDurationRankItem;
 import com.wbdata.workspace.dto.WorkspaceSummaryResponse.DataSourceTypeCount;
 import com.wbdata.workspace.service.ScheduleDistributionAggregator.FlowScheduleInput;
+import com.wbdata.workspace.service.ScheduleDistributionAggregator.WeightedFlowScheduleInput;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -214,20 +215,25 @@ public class WorkspaceDashboardService {
                                                         @Nullable String workingTreeBranch) {
         boolean viewingWorkingTree = selectedBranch != null && selectedBranch.equals(workingTreeBranch);
         if (viewingWorkingTree && offlineFlowIndexService != null && offlineFlowIndexService.isEnabled()) {
-            Map<String, WbOfflineFlowIndex> flowMap = offlineFlowIndexService.listGroupFlowMap(groupId);
-            List<FlowScheduleInput> inputs = new ArrayList<>(flowMap.size());
-            for (WbOfflineFlowIndex row : flowMap.values()) {
-                boolean parseOk = OfflineFlowIndexService.PARSE_STATUS_OK.equals(row.getParseStatus());
-                inputs.add(new FlowScheduleInput(
+            var rows = offlineFlowIndexService.summarizeScheduleDistribution(groupId);
+            List<WeightedFlowScheduleInput> inputs = new ArrayList<>(rows.size());
+            for (var row : rows) {
+                boolean parseOk = OfflineFlowIndexService.PARSE_STATUS_OK.equals(row.parseStatus());
+                int weight = row.cnt() == null ? 0 : row.cnt().intValue();
+                inputs.add(new WeightedFlowScheduleInput(
                         parseOk,
-                        Boolean.TRUE.equals(row.getHasSchedule()),
-                        Boolean.TRUE.equals(row.getScheduleEnabled()),
-                        row.getSchedulePeriod(),
-                        row.getScheduleCron()
+                        Boolean.TRUE.equals(row.hasSchedule()),
+                        Boolean.TRUE.equals(row.scheduleEnabled()),
+                        row.schedulePeriod(),
+                        row.scheduleCron(),
+                        weight
                 ));
             }
-            Map<Long, Integer> refs = offlineBranchSummaryService.summarizeWorkingTreeDataSourceRefs(groupId);
-            return new OfflineAnalyticsResult(ScheduleDistributionAggregator.aggregate(inputs), refs);
+            Map<Long, Integer> refs = offlineFlowIndexService.summarizeWorkingTreeDataSourceRefs(groupId);
+            if (refs == null) {
+                refs = offlineBranchSummaryService.summarizeWorkingTreeDataSourceRefs(groupId);
+            }
+            return new OfflineAnalyticsResult(ScheduleDistributionAggregator.aggregateWeighted(inputs), refs);
         }
 
         BranchAnalyticsSnapshot snapshot = offlineBranchSummaryService.summarizeBranchAnalytics(groupId, selectedBranch);

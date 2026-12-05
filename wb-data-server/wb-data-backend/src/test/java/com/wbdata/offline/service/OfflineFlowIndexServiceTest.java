@@ -240,6 +240,41 @@ class OfflineFlowIndexServiceTest {
         assertThat(fixture.flows).extracting(WbOfflineFlowIndex::getBranch).containsOnly("main");
     }
 
+    @Test
+    void reconcileBatchesOverFiveHundredFlowsAndPopulatesParentDir() throws Exception {
+        InMemoryIndexFixture fixture = new InMemoryIndexFixture(tempDir, true);
+        OfflineFlowIndexService indexService = fixture.indexService;
+
+        for (int i = 0; i < 520; i++) {
+            String dir = i < 260 ? "_flows/alpha" : "_flows/beta";
+            fixture.writeFlow(1L, dir + "/task_" + i + "/flow.yaml", scheduledFlow("task_" + i, 1L, ""));
+        }
+
+        indexService.reconcileGroup(1L);
+
+        assertThat(fixture.flows).hasSize(520);
+        assertThat(fixture.flows)
+                .filteredOn(f -> f.getFlowPath().startsWith("_flows/alpha/"))
+                .allMatch(f -> "_flows/alpha".equals(f.getParentDir()));
+        assertThat(fixture.flows)
+                .filteredOn(f -> f.getFlowPath().startsWith("_flows/beta/"))
+                .allMatch(f -> "_flows/beta".equals(f.getParentDir()));
+
+        // Delete beta directory on disk and re-reconcile to exercise batched deleteByIds
+        try (var stream = Files.walk(fixture.repo(1L).resolve("_flows/beta"))) {
+            stream.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ex) {
+                    throw new RuntimeException(ex);
+                }
+            });
+        }
+        indexService.reconcileGroup(1L);
+
+        assertThat(fixture.flows).hasSize(260);
+    }
+
     static String scheduledFlow(String flowId, long groupId, String dependenciesLabel) {
         StringBuilder sb = new StringBuilder();
         sb.append("id: ").append(flowId).append('\n')
@@ -323,6 +358,7 @@ class OfflineFlowIndexServiceTest {
             copy.setId(src.getId());
             copy.setGroupId(src.getGroupId());
             copy.setBranch(src.getBranch());
+            copy.setParentDir(src.getParentDir());
             copy.setFlowPath(src.getFlowPath());
             copy.setFlowId(src.getFlowId());
             copy.setOwnerUserId(src.getOwnerUserId());
@@ -462,6 +498,30 @@ class OfflineFlowIndexServiceTest {
                                     && f.getFlowId() != null)
                             .collect(Collectors.groupingBy(f -> f.getGroupId() + ":" + f.getBranch() + ":" + f.getFlowId(), Collectors.counting()));
                     return counts.values().stream().filter(c -> c > 1).count();
+                }
+            });
+            when(mapper.insertBatch(anyList())).thenAnswer(inv -> {
+                maybeFailWrite();
+                List<WbOfflineFlowIndex> items = inv.getArgument(0);
+                synchronized (InMemoryIndexFixture.this) {
+                    for (WbOfflineFlowIndex entity : items) {
+                        WbOfflineFlowIndex copy = copyFlow(entity);
+                        copy.setId(flowSeq.getAndIncrement());
+                        flows.add(copy);
+                        entity.setId(copy.getId());
+                    }
+                }
+                return items.size();
+            });
+            when(mapper.deleteByIds(anyList())).thenAnswer(inv -> {
+                maybeFailWrite();
+                List<Long> ids = inv.getArgument(0);
+                synchronized (InMemoryIndexFixture.this) {
+                    Set<Long> idSet = new java.util.HashSet<>(ids);
+                    int before = flows.size();
+                    flows.removeIf(f -> idSet.contains(f.getId()));
+                    dependencies.removeIf(d -> idSet.contains(d.getFlowIndexId()));
+                    return before - flows.size();
                 }
             });
             when(mapper.insert(any(WbOfflineFlowIndex.class))).thenAnswer(inv -> {

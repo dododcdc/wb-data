@@ -18,6 +18,15 @@ public class OfflinePublishRecordService {
     private final WbGitSyncConfigMapper syncConfigMapper;
 
     public WbOfflinePublishRecord recordPush(Long groupId, Long pushedBy, String branch, String beforeSha, String afterSha) {
+        return recordPush(groupId, pushedBy, branch, beforeSha, afterSha, false);
+    }
+
+    public WbOfflinePublishRecord recordPush(Long groupId,
+                                             Long pushedBy,
+                                             String branch,
+                                             String beforeSha,
+                                             String afterSha,
+                                             boolean flowsIndexed) {
         WbGitSyncConfig syncConfig = syncConfigMapper.selectOne(new LambdaQueryWrapper<WbGitSyncConfig>()
                 .eq(WbGitSyncConfig::getGroupId, groupId)
                 .eq(WbGitSyncConfig::getBranch, branch));
@@ -33,6 +42,7 @@ public class OfflinePublishRecordService {
         record.setPushedAt(LocalDateTime.now());
         record.setSyncEnabledAtPush(syncEnabled);
         record.setSyncStatus(syncEnabled ? "PENDING" : "NONE");
+        record.setFlowsIndexed(flowsIndexed);
         publishRecordMapper.insert(record);
         return record;
     }
@@ -52,6 +62,7 @@ public class OfflinePublishRecordService {
         record.setAfterSha(afterSha);
         record.setSyncEnabledAtPush(true);
         record.setSyncStatus("UNKNOWN");
+        record.setFlowsIndexed(true);
         publishRecordMapper.insert(record);
     }
 

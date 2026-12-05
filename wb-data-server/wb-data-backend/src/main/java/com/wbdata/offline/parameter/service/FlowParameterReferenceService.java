@@ -164,7 +164,7 @@ public class FlowParameterReferenceService implements ParameterGroupReferencePor
     }
 
     public References scan(Long groupId, String groupCode) {
-        return repoLockManager.withLock(groupId, () -> scanUnlocked(groupId, groupCode));
+        return repoLockManager.withBranchReadLock(groupId, () -> scanUnlocked(groupId, groupCode));
     }
 
     private References scanUnlocked(Long groupId, String groupCode) {

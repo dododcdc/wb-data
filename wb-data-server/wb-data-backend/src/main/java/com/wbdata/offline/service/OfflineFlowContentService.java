@@ -56,7 +56,7 @@ public class OfflineFlowContentService {
     }
 
     public OfflineFlowContentResponse getFlowContent(Long groupId, String path) {
-        return repoLockManager.withLock(groupId, () -> getFlowContentUnlocked(groupId, path));
+        return repoLockManager.withBranchReadLock(groupId, () -> getFlowContentUnlocked(groupId, path));
     }
 
     private OfflineFlowContentResponse getFlowContentUnlocked(Long groupId, String path) {
@@ -70,7 +70,7 @@ public class OfflineFlowContentService {
     }
 
     public OfflineFlowContentResponse saveFlowContent(SaveOfflineFlowRequest request) {
-        return repoLockManager.withLock(request.groupId(), () -> saveFlowContentUnlocked(request));
+        return repoLockManager.withBranchWriteLock(request.groupId(), () -> saveFlowContentUnlocked(request));
     }
 
     private OfflineFlowContentResponse saveFlowContentUnlocked(SaveOfflineFlowRequest request) {
@@ -133,7 +133,7 @@ public class OfflineFlowContentService {
     }
 
     public void deleteFlow(Long groupId, String path) {
-        repoLockManager.withLock(groupId, () -> deleteFlowUnlocked(groupId, path));
+        repoLockManager.withBranchWriteLock(groupId, () -> deleteFlowUnlocked(groupId, path));
     }
 
     private void deleteFlowUnlocked(Long groupId, String path) {
@@ -163,7 +163,7 @@ public class OfflineFlowContentService {
     }
 
     public void moveFlow(Long groupId, String path, String newPath) {
-        repoLockManager.withLock(groupId, () -> moveFlowUnlocked(groupId, path, newPath));
+        repoLockManager.withBranchWriteLock(groupId, () -> moveFlowUnlocked(groupId, path, newPath));
     }
 
     private void moveFlowUnlocked(Long groupId, String path, String newPath) {
@@ -171,7 +171,17 @@ public class OfflineFlowContentService {
         Path flowDir = OfflineRepoPaths.resolveFlowDirectory(repoPath, path);
         Path newFlowDir = OfflineRepoPaths.resolveFlowDirectory(repoPath, newPath);
         try {
-            OfflineRepoPaths.moveDirectory(repoPath, flowDir, newFlowDir, true, kestraFlowFileService);
+            java.util.Set<Path> conflictingMirrors = (offlineFlowIndexService != null
+                    && offlineFlowIndexService.isEnabled()
+                    && offlineFlowIndexService.isGroupBranchIndexed(groupId))
+                    ? OfflineRepoPaths.resolveIndexedConflictingMirrors(
+                            repoPath,
+                            flowDir,
+                            newFlowDir,
+                            kestraFlowFileService,
+                            flowIds -> offlineFlowIndexService.findFlowPathsByFlowIds(groupId, flowIds))
+                    : null;
+            OfflineRepoPaths.moveDirectory(repoPath, flowDir, newFlowDir, true, kestraFlowFileService, conflictingMirrors);
         } catch (IOException ex) {
             throw new IllegalStateException("移动任务失败", ex);
         }

@@ -65,22 +65,7 @@ class OfflineFlowOwnerServiceTest {
         OfflineFlowIndexService indexService = mock(OfflineFlowIndexService.class);
         GroupOwnerService groupOwnerService = mock(GroupOwnerService.class);
 
-        WbOfflineFlowIndex rowA = new WbOfflineFlowIndex();
-        rowA.setGroupId(1L);
-        rowA.setFlowPath("_flows/a/flow.yaml");
-        rowA.setFlowId("a");
-        rowA.setOwnerUserId(10L);
-
-        WbOfflineFlowIndex rowB = new WbOfflineFlowIndex();
-        rowB.setGroupId(1L);
-        rowB.setFlowPath("_flows/b/flow.yaml");
-        rowB.setFlowId("b");
-        rowB.setOwnerUserId(10L);
-
-        when(indexService.listGroupFlowMap(1L)).thenReturn(Map.of(
-                "_flows/a/flow.yaml", rowA,
-                "_flows/b/flow.yaml", rowB
-        ));
+        when(indexService.countFlowsByOwnerInCurrentBranch(1L)).thenReturn(Map.of(10L, 2L));
         when(groupOwnerService.summarizeOwners(1L, Map.of(10L, 2L)))
                 .thenReturn(List.of(new AssetOwnerSummaryResponse(10L, "alice", "Alice", "ACTIVE", 2L)));
 
@@ -119,6 +104,11 @@ class OfflineFlowOwnerServiceTest {
         GroupAuthContext adminCtx = new GroupAuthContext(
                 new AuthSession(99L, "admin", "Admin", "SYSTEM_ADMIN", Instant.now()), 1L, "Alpha");
         when(groupOwnerService.canManageOthersOwnership(1L, 99L)).thenReturn(true);
+        WbOfflineFlowIndex rowB = new WbOfflineFlowIndex();
+        rowB.setGroupId(1L);
+        rowB.setFlowPath("_flows/b/flow.yaml");
+        rowB.setFlowId("b");
+        rowB.setOwnerUserId(10L);
         when(indexService.listFlowsByGroupAndOwner(1L, 10L)).thenReturn(List.of(rowB));
 
         TransferOwnerResponse bulkRes = service.transferFlowOwners(

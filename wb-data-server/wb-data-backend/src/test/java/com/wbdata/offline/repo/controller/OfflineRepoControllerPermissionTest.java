@@ -96,4 +96,29 @@ class OfflineRepoControllerPermissionTest {
         assertThat(((RequireGroupAuth) merge.getParameters()[0].getAnnotations()[0]).value()).isEqualTo(Permission.GROUP_SETTINGS);
         assertThat(((RequireGroupAuth) delete.getParameters()[0].getAnnotations()[0]).value()).isEqualTo(Permission.GROUP_SETTINGS);
     }
+
+    @Test
+    void repoTreeChildrenAndSearch_requireOfflineReadPermission() throws Exception {
+        Method children = OfflineRepoController.class.getMethod(
+                "getRepoTreeChildren",
+                GroupAuthContext.class,
+                String.class,
+                String.class,
+                boolean.class,
+                boolean.class
+        );
+        Method search = OfflineRepoController.class.getMethod(
+                "searchRepoTree",
+                GroupAuthContext.class,
+                String.class,
+                String.class,
+                boolean.class,
+                int.class
+        );
+
+        assertThat(((RequireGroupAuth) children.getParameters()[0].getAnnotations()[0]).value())
+                .isEqualTo(Permission.OFFLINE_READ);
+        assertThat(((RequireGroupAuth) search.getParameters()[0].getAnnotations()[0]).value())
+                .isEqualTo(Permission.OFFLINE_READ);
+    }
 }

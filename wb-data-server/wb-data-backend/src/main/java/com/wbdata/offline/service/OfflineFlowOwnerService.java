@@ -48,15 +48,9 @@ public class OfflineFlowOwnerService {
     }
 
     public List<AssetOwnerSummaryResponse> listFlowOwners(Long groupId) {
-        Map<String, WbOfflineFlowIndex> flows = offlineFlowIndexService.listGroupFlowMap(groupId);
-        if (flows.isEmpty()) {
+        Map<Long, Long> counts = offlineFlowIndexService.countFlowsByOwnerInCurrentBranch(groupId);
+        if (counts.isEmpty()) {
             return List.of();
-        }
-        Map<Long, Long> counts = new LinkedHashMap<>();
-        for (WbOfflineFlowIndex row : flows.values()) {
-            if (row != null && row.getOwnerUserId() != null) {
-                counts.merge(row.getOwnerUserId(), 1L, Long::sum);
-            }
         }
         return groupOwnerService.summarizeOwners(groupId, counts);
     }
@@ -91,7 +85,7 @@ public class OfflineFlowOwnerService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择至少一个有效任务");
         }
 
-        int updatedCount = repoLockManager.withLock(groupId, () -> {
+        int updatedCount = repoLockManager.withBranchWriteLock(groupId, () -> {
             Path repoPath = offlineProperties.resolveRepoPath(groupId);
             List<PendingUpdate> updates = new ArrayList<>(targetPaths.size());
             for (String flowPath : targetPaths) {
@@ -147,7 +141,7 @@ public class OfflineFlowOwnerService {
     private TransferOwnerResponse transferByOwnerUnlockedSafe(Long groupId,
                                                               Long fromOwnerUserId,
                                                               GroupOwnerInfo target) {
-        int updatedCount = repoLockManager.withLock(groupId,
+        int updatedCount = repoLockManager.withBranchWriteLock(groupId,
                 () -> transferByOwnerInCurrentWorkspace(groupId, fromOwnerUserId, target).size());
         return new TransferOwnerResponse(updatedCount, target.userId(), target.effectiveName());
     }

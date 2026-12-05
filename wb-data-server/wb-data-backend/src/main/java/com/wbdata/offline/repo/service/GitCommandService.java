@@ -1,12 +1,11 @@
 package com.wbdata.offline.repo.service;
 
-import com.wbdata.offline.service.OfflineFlowDocumentService;
-import com.wbdata.offline.service.OfflineFlowIndexService;
-
 import com.wbdata.offline.config.OfflineBranchContext;
 import com.wbdata.offline.config.OfflineProperties;
 import com.wbdata.offline.repo.dto.BranchListResponse;
 import com.wbdata.offline.repo.dto.SyncBranchResponse;
+import com.wbdata.offline.service.OfflineFlowDocumentService;
+import com.wbdata.offline.service.OfflineFlowIndexService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
@@ -86,16 +85,108 @@ public class GitCommandService extends GitRepositoryOperations {
     }
 
     public BranchListResponse listBranches(Long groupId) {
-        return repoLockManager.withLock(groupId, () -> branchOperations.listBranches(groupId));
+        return repoLockManager.withBranchReadLock(groupId, () -> branchOperations.listBranches(groupId));
     }
 
     public List<String> listFlowFilesAtRevision(Long groupId, String revision) {
         validateRevision(revision);
-        return repoLockManager.withLock(groupId, () -> runGit(primaryRepoPath(groupId),
+        return repoLockManager.withBranchReadLock(groupId, () -> runGit(primaryRepoPath(groupId),
                         "ls-tree", "-r", "--name-only", revision, "--", ".wb-data/kestra-flows")
                 .lines()
                 .filter(path -> !path.isBlank())
                 .toList());
+    }
+
+    public record FlowDiffResult(Map<String, String> upsertedFlows, Set<String> deletedFlowIds) {
+    }
+
+    /**
+     * 单次批量读取指定 Git 提交下两个修订之间发生变更/删除的 Kestra 发布任务，避免全量 ls-tree + cat-file。
+     */
+    public FlowDiffResult diffFlowFilesBetween(Long groupId, String fromSha, String toSha) {
+        validateRevision(fromSha);
+        validateRevision(toSha);
+        return repoLockManager.withBranchReadLock(
+                groupId, () -> diffFlowFilesBetweenUnlocked(primaryRepoPath(groupId), fromSha, toSha));
+    }
+
+    private FlowDiffResult diffFlowFilesBetweenUnlocked(Path repoPath, String fromSha, String toSha) {
+        byte[] rawDiff = runGitRawStdout(
+                repoPath, "diff", "--raw", "-z", "--no-renames", fromSha, toSha, "--", ".wb-data/kestra-flows");
+        List<GitBlobRef> upsertedRefs = new ArrayList<>();
+        List<GitBlobRef> deletedRefs = new ArrayList<>();
+        parseRawDiffNullSeparated(rawDiff, upsertedRefs, deletedRefs);
+
+        Map<String, String> upsertedFlows = upsertedRefs.isEmpty() ? Map.of() : readBlobsBatch(repoPath, upsertedRefs);
+        Map<String, String> deletedContents = deletedRefs.isEmpty() ? Map.of() : readBlobsBatch(repoPath, deletedRefs);
+        Set<String> deletedIds = new LinkedHashSet<>();
+        for (Map.Entry<String, String> entry : deletedContents.entrySet()) {
+            String flowId = extractTopLevelFlowId(entry.getKey(), entry.getValue());
+            if (flowId != null && !flowId.isBlank()) {
+                deletedIds.add(flowId);
+            }
+        }
+        return new FlowDiffResult(upsertedFlows, Collections.unmodifiableSet(deletedIds));
+    }
+
+    private void parseRawDiffNullSeparated(byte[] output,
+                                           List<GitBlobRef> upsertedRefs,
+                                           List<GitBlobRef> deletedRefs) {
+        List<String> tokens = new ArrayList<>();
+        int start = 0;
+        for (int i = 0; i <= output.length; i++) {
+            if (i < output.length && output[i] != 0) {
+                continue;
+            }
+            if (i > start) {
+                tokens.add(new String(output, start, i - start, StandardCharsets.UTF_8));
+            }
+            start = i + 1;
+        }
+        for (int i = 0; i + 1 < tokens.size(); i += 2) {
+            String meta = tokens.get(i);
+            String path = tokens.get(i + 1);
+            if (!meta.startsWith(":") || !path.startsWith(".wb-data/kestra-flows/")) {
+                continue;
+            }
+            String[] parts = meta.substring(1).trim().split("\\s+");
+            if (parts.length < 5) {
+                continue;
+            }
+            String srcSha = parts[2];
+            String dstSha = parts[3];
+            String status = parts[4];
+            if (!status.isEmpty() && status.charAt(0) == 'D') {
+                if (!isZeroSha(srcSha)) {
+                    deletedRefs.add(new GitBlobRef(path, srcSha));
+                }
+            } else if (!isZeroSha(dstSha)) {
+                upsertedRefs.add(new GitBlobRef(path, dstSha));
+            }
+        }
+    }
+
+    private boolean isZeroSha(String sha) {
+        for (int i = 0; i < sha.length(); i++) {
+            if (sha.charAt(i) != '0') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private String extractTopLevelFlowId(String path, String source) {
+        if (source != null) {
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("(?m)^id:\\s*[\"']?([^\\s\"'#]+)[\"']?\\s*$")
+                    .matcher(source);
+            if (matcher.find()) {
+                return matcher.group(1);
+            }
+        }
+        String fileName = Path.of(path).getFileName().toString();
+        int dot = fileName.lastIndexOf('.');
+        return dot > 0 ? fileName.substring(0, dot) : fileName;
     }
 
     /**
@@ -103,7 +194,7 @@ public class GitCommandService extends GitRepositoryOperations {
      */
     public Map<String, String> readFlowFilesAtRevision(Long groupId, String revision) {
         validateRevision(revision);
-        return repoLockManager.withLock(groupId, () -> readFlowFilesAtRevisionUnlocked(primaryRepoPath(groupId), revision));
+        return repoLockManager.withBranchReadLock(groupId, () -> readFlowFilesAtRevisionUnlocked(primaryRepoPath(groupId), revision));
     }
 
     private Map<String, String> readFlowFilesAtRevisionUnlocked(Path repoPath, String revision) {
@@ -277,7 +368,7 @@ public class GitCommandService extends GitRepositoryOperations {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仓库文件路径不合法");
         }
         String relativePath = normalized.toString().replace('\\', '/');
-        return repoLockManager.withLock(groupId,
+        return repoLockManager.withBranchReadLock(groupId,
                 () -> runGit(primaryRepoPath(groupId), "show", revision + ":" + relativePath));
     }
 
@@ -367,7 +458,7 @@ public class GitCommandService extends GitRepositoryOperations {
      * 提交当前任务 关联文件的改动
      */
     public CommitResult commitCurrentFlow(Long groupId, String flowPath, String commitMessage) {
-        return repoLockManager.withLock(groupId, () -> commitCurrentFlowUnlocked(groupId, flowPath, commitMessage));
+        return repoLockManager.withBranchWriteLock(groupId, () -> commitCurrentFlowUnlocked(groupId, flowPath, commitMessage));
     }
 
     private CommitResult commitCurrentFlowUnlocked(Long groupId, String flowPath, String commitMessage) {
@@ -388,11 +479,11 @@ public class GitCommandService extends GitRepositoryOperations {
     }
 
     public boolean hasFlowChanges(Long groupId, String flowPath) {
-        return repoLockManager.withLock(groupId, () -> hasFlowChangesUnlocked(groupId, flowPath));
+        return repoLockManager.withBranchReadLock(groupId, () -> hasFlowChangesUnlocked(groupId, flowPath));
     }
 
     public boolean hasUnpushedFlowChanges(Long groupId, String flowPath) {
-        return repoLockManager.withLock(groupId, () -> hasUnpushedFlowChangesUnlocked(groupId, flowPath));
+        return repoLockManager.withBranchReadLock(groupId, () -> hasUnpushedFlowChangesUnlocked(groupId, flowPath));
     }
 
     private boolean hasFlowChangesUnlocked(Long groupId, String flowPath) {
@@ -517,7 +608,7 @@ public class GitCommandService extends GitRepositoryOperations {
      * 提交仓库所有改动
      */
     public CommitResult commitRepo(Long groupId, String commitMessage) {
-        return repoLockManager.withLock(groupId, () -> commitRepoUnlocked(groupId, commitMessage));
+        return repoLockManager.withBranchWriteLock(groupId, () -> commitRepoUnlocked(groupId, commitMessage));
     }
 
     private CommitResult commitRepoUnlocked(Long groupId, String commitMessage) {
@@ -986,7 +1077,7 @@ public class GitCommandService extends GitRepositoryOperations {
     }
 
     public String readRemoteBranchSha(Long groupId, String branch) {
-        return repoLockManager.withLock(groupId,
+        return repoLockManager.withBranchReadLock(groupId, branch,
                 () -> readOriginBranchSha(primaryRepoPath(groupId), groupId, branch));
     }
 
@@ -1019,15 +1110,133 @@ public class GitCommandService extends GitRepositoryOperations {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "推送后远端分支校验失败，发布记录未写入");
         }
+        Map<String, String> attributedFlows = extractAttributedFlowPaths(repoPath, groupId, branch, beforeSha, afterSha);
         Long publishRecordId;
         try {
-            publishRecordId = publishHistoryPort.recordPush(groupId, pushedBy, branch, beforeSha, afterSha);
+            publishRecordId = publishHistoryPort.recordPushWithFlows(
+                    groupId, pushedBy, branch, beforeSha, afterSha, attributedFlows);
         } catch (RuntimeException ex) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "推送已成功，但发布记录写入失败，请稍后通过版本历史对账", ex);
         }
         applicationEventPublisher.publishEvent(
                 new GitRepoPushedEvent(publishRecordId, groupId, branch, beforeSha, afterSha));
+    }
+
+    private Map<String, String> extractAttributedFlowPaths(Path repoPath,
+                                                             Long groupId,
+                                                             String branch,
+                                                             @Nullable String beforeSha,
+                                                             String afterSha) {
+        try {
+            String revision = (beforeSha == null || beforeSha.isBlank())
+                    ? afterSha
+                    : beforeSha + ".." + afterSha;
+            String output = runGitLong(
+                    repoPath,
+                    "-c", "core.quotepath=false",
+                    "log", "--full-history", "--topo-order", "-m", "--first-parent", "--name-only",
+                    "--format=__COMMIT__:%H",
+                    revision
+            );
+            return mapLogOutputToFlowAttributions(output, repoPath, groupId, branch, offlineFlowIndexService);
+        } catch (RuntimeException ex) {
+            return Map.of();
+        }
+    }
+
+    static Map<String, String> mapLogOutputToFlowAttributions(String logOutput,
+                                                              Path repoPath,
+                                                              Long groupId,
+                                                              @Nullable String branch,
+                                                              @Nullable OfflineFlowIndexService indexService) {
+        if (logOutput == null || logOutput.isBlank()) {
+            return Map.of();
+        }
+        Map<String, String> flowToSha = new LinkedHashMap<>();
+        Map<String, String> flowIdCache = new java.util.HashMap<>();
+        String currentSha = null;
+        for (String rawLine : logOutput.split("\\R")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            if (line.startsWith("__COMMIT__:")) {
+                currentSha = line.substring("__COMMIT__:".length()).trim();
+                continue;
+            }
+            if (currentSha == null || currentSha.isEmpty()) {
+                continue;
+            }
+            String flowPath = resolveFlowPathForChangedFile(line, repoPath, groupId, branch, indexService, flowIdCache);
+            if (flowPath != null) {
+                flowToSha.putIfAbsent(flowPath, currentSha);
+            }
+        }
+        return flowToSha;
+    }
+
+    @Nullable
+    private static String resolveFlowPathForChangedFile(String changedPath,
+                                                        Path repoPath,
+                                                        Long groupId,
+                                                        @Nullable String branch,
+                                                        @Nullable OfflineFlowIndexService indexService,
+                                                        Map<String, String> flowIdCache) {
+        String normalized = changedPath.replace('\\', '/');
+        if (normalized.startsWith("_flows/")) {
+            if (normalized.endsWith("/flow.yaml") && normalized.length() > "_flows//flow.yaml".length()) {
+                return normalized;
+            }
+            int lastSlash = normalized.lastIndexOf('/');
+            if (lastSlash > "_flows".length()) {
+                String dir = normalized.substring(0, lastSlash);
+                String candidate = dir + "/flow.yaml";
+                if (Files.isRegularFile(repoPath.resolve(candidate))) {
+                    return candidate;
+                }
+            }
+            return null;
+        }
+        if (normalized.startsWith("scripts/")) {
+            String rest = normalized.substring("scripts/".length());
+            int end = rest.lastIndexOf('/');
+            while (end > 0) {
+                String sub = rest.substring(0, end);
+                String candidate = "_flows/" + sub + "/flow.yaml";
+                if (Files.isRegularFile(repoPath.resolve(candidate))) {
+                    return candidate;
+                }
+                end = sub.lastIndexOf('/');
+            }
+            return null;
+        }
+        String flowId = null;
+        if (normalized.startsWith("transfers/")) {
+            String rest = normalized.substring("transfers/".length());
+            int slash = rest.indexOf('/');
+            flowId = slash > 0 ? rest.substring(0, slash) : rest;
+        } else if (normalized.startsWith(".wb-data/kestra-flows/") && normalized.endsWith(".yaml")) {
+            flowId = normalized.substring(".wb-data/kestra-flows/".length(), normalized.length() - ".yaml".length());
+        }
+        if (flowId == null || flowId.isBlank()) {
+            return null;
+        }
+        if (flowIdCache.containsKey(flowId)) {
+            return flowIdCache.get(flowId);
+        }
+        String resolved = null;
+        if (indexService != null && indexService.isEnabled()) {
+            resolved = indexService.findFlowPath(groupId, branch, flowId);
+        }
+        if (resolved == null) {
+            Path direct = repoPath.resolve("_flows").resolve(flowId).resolve("flow.yaml");
+            if (Files.isRegularFile(direct)) {
+                resolved = "_flows/" + flowId + "/flow.yaml";
+            }
+        }
+        flowIdCache.put(flowId, resolved);
+        return resolved;
     }
 
     /** 获取当前 remote URL（不含 token） */

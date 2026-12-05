@@ -75,24 +75,15 @@ public final class GitSyncFlowSourceBuilder {
                     value: "%s"
                     kvType: STRING
                     overwrite: true
-                  - id: sync_flows
-                    type: io.kestra.plugin.git.SyncFlows
+                  - id: sync_incremental
+                    type: io.wbdata.kestra.core.IncrementalGitSync
                     url: "{{ outputs.resolve_git.repositoryUrl }}"
                     branch: "%s"
                     username: "{{ outputs.resolve_git.username }}"
                     password: "{{ outputs.resolve_git.token }}"
                     targetNamespace: %s
-                    gitDirectory: .wb-data/kestra-flows
-                    delete: true
-                  - id: sync_files
-                    type: io.kestra.plugin.git.SyncNamespaceFiles
-                    url: "{{ outputs.resolve_git.repositoryUrl }}"
-                    branch: "%s"
-                    username: "{{ outputs.resolve_git.username }}"
-                    password: "{{ outputs.resolve_git.token }}"
-                    namespace: %s
-                    gitDirectory: .
-                    delete: true
+                    flowsDirectory: .wb-data/kestra-flows
+                    deleteOrphans: true
                   - id: resolve_end
                     type: io.wbdata.kestra.core.GitRemoteRevision
                     url: "{{ outputs.resolve_git.repositoryUrl }}"
@@ -106,6 +97,12 @@ public final class GitSyncFlowSourceBuilder {
                   - id: end_sha
                     type: STRING
                     value: "{{ outputs.resolve_end.sha }}"
+                  - id: sync_mode
+                    type: STRING
+                    value: "{{ outputs.sync_incremental.mode }}"
+                  - id: previous_sha
+                    type: STRING
+                    value: "{{ outputs.sync_incremental.previousSha }}"
                 """.formatted(
                 syncFlowId,
                 groupId,
@@ -118,8 +115,6 @@ public final class GitSyncFlowSourceBuilder {
                 yamlDoubleQuoted(branch),
                 namespace,
                 yamlDoubleQuoted(envCode),
-                yamlDoubleQuoted(branch),
-                namespace,
                 yamlDoubleQuoted(branch),
                 namespace,
                 yamlDoubleQuoted(branch)

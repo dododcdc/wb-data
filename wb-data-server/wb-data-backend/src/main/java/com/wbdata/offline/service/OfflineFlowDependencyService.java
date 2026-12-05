@@ -152,7 +152,7 @@ public class OfflineFlowDependencyService {
         }
         return withDependencyGraphLock(() -> {
             DependencyGraphView graphView = prepareMutationGraphView();
-            return repoLockManager.withLock(request.groupId(), () -> {
+            return repoLockManager.withBranchWriteLock(request.groupId(), () -> {
                 Path repoPath = offlineProperties.resolveRepoPath(request.groupId());
                 Path flowFile = repoPath.resolve(relative);
                 boolean existsOnDisk = Files.exists(flowFile);
@@ -190,7 +190,7 @@ public class OfflineFlowDependencyService {
     private <T> SaveFastPathOutcome<T> trySaveFastPath(SaveOfflineFlowDocumentRequest request,
                                                        Path relative,
                                                        Supplier<T> save) {
-        return repoLockManager.withLock(request.groupId(), () -> {
+        return repoLockManager.withBranchWriteLock(request.groupId(), () -> {
             Path repoPath = offlineProperties.resolveRepoPath(request.groupId());
             Path flowFile = repoPath.resolve(relative);
             if (!Files.exists(flowFile)) {
@@ -424,9 +424,16 @@ public class OfflineFlowDependencyService {
             if (requestedRefs.isEmpty()) {
                 return List.of();
             }
-            Collection<FlowDependencySnapshot> candidates = useIndex()
-                    ? loadIndexedSnapshotsByGroups(groupNames.keySet())
-                    : scanAccessible(accessibleGroups).values();
+            Collection<FlowDependencySnapshot> candidates;
+            if (useIndex()) {
+                List<OfflineFlowDependencyRef> visibleRequestedRefs = requestedRefs.stream()
+                        .filter(ref -> groupNames.containsKey(ref.groupId()))
+                        .filter(ref -> !(ref.groupId().equals(groupId) && ref.flowId().equals(selfFlowId)))
+                        .toList();
+                candidates = loadIndexedSnapshotsByRefs(visibleRequestedRefs).values();
+            } else {
+                candidates = scanAccessible(accessibleGroups).values();
+            }
             return candidates.stream()
                     .filter(snapshot -> !(snapshot.groupId().equals(groupId) && snapshot.flowId().equals(selfFlowId)))
                     .filter(snapshot -> requestedRefs.contains(new OfflineFlowDependencyRef(snapshot.groupId(), snapshot.flowId())))
@@ -436,9 +443,17 @@ public class OfflineFlowDependencyService {
         }
 
         String normalizedKeyword = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
-        Collection<FlowDependencySnapshot> candidates = useIndex()
-                ? loadIndexedSnapshotsByGroups(groupNames.keySet())
-                : scanAccessible(accessibleGroups).values();
+        if (useIndex()) {
+            int sqlLimit = (limit != null && limit > 0) ? Math.min(limit, MAX_CANDIDATE_LIMIT) : MAX_CANDIDATE_LIMIT;
+            List<FlowDependencySnapshot> indexed = offlineFlowIndexService
+                    .searchDependencyCandidates(groupNames.keySet(), groupNames, normalizedKeyword, groupId, selfFlowId, sqlLimit)
+                    .stream()
+                    .map(this::toSnapshot)
+                    .sorted(order)
+                    .toList();
+            return indexed.stream().map(snapshot -> toCandidateResponse(snapshot, groupNames)).toList();
+        }
+        Collection<FlowDependencySnapshot> candidates = scanAccessible(accessibleGroups).values();
         var stream = candidates.stream()
                 .filter(snapshot -> !(snapshot.groupId().equals(groupId) && snapshot.flowId().equals(selfFlowId)))
                 .filter(snapshot -> normalizedKeyword.isEmpty()
@@ -755,7 +770,7 @@ public class OfflineFlowDependencyService {
     }
 
     private List<FlowDependencySnapshot> scanGroup(Long groupId, boolean strict) {
-        return repoLockManager.withLock(groupId, () -> {
+        return repoLockManager.withBranchReadLock(groupId, () -> {
             Path repoPath = offlineProperties.resolveRepoPath(groupId);
             Path flowsDir = repoPath.resolve("_flows");
             if (!Files.isDirectory(flowsDir)) {

@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -148,7 +149,7 @@ abstract class GitRepositoryOperations {
         env.put("GCM_INTERACTIVE", "never");
 
         if (credentials.isEmpty()) {
-            return runGitWithEnv(repoPath, env, args);
+            return runGitWithEnvAndInput(repoPath, env, null, 120L, args);
         }
 
         Path askPassScript = createAskPassScript();
@@ -161,7 +162,7 @@ abstract class GitRepositoryOperations {
             commandArgs[0] = "-c";
             commandArgs[1] = "credential.helper=";
             System.arraycopy(args, 0, commandArgs, 2, args.length);
-            return runGitWithEnv(repoPath, env, commandArgs);
+            return runGitWithEnvAndInput(repoPath, env, null, 120L, commandArgs);
         } finally {
             try {
                 Files.deleteIfExists(askPassScript);
@@ -210,11 +211,19 @@ abstract class GitRepositoryOperations {
         return runGitWithEnv(repoPath, Map.of(), args);
     }
 
+    protected String runGitLong(Path repoPath, String... args) {
+        return runGitWithEnvAndInput(repoPath, Map.of(), null, 120L, args);
+    }
+
     protected String runGitWithEnv(Path repoPath, Map<String, String> env, String... args) {
         return runGitWithEnvAndInput(repoPath, env, null, args);
     }
 
     protected String runGitWithEnvAndInput(Path repoPath, Map<String, String> env, String stdinInput, String... args) {
+        return runGitWithEnvAndInput(repoPath, env, stdinInput, 30L, args);
+    }
+
+    protected String runGitWithEnvAndInput(Path repoPath, Map<String, String> env, String stdinInput, long timeoutSeconds, String... args) {
         List<String> command = new ArrayList<>();
         command.add("git");
         command.add("-C");
@@ -228,16 +237,23 @@ abstract class GitRepositoryOperations {
                 builder.environment().putAll(env);
             }
             Process process = builder.start();
+            CompletableFuture<byte[]> stdoutFuture = CompletableFuture.supplyAsync(() -> {
+                try (var in = process.getInputStream()) {
+                    return in.readAllBytes();
+                } catch (IOException ex) {
+                    return new byte[0];
+                }
+            });
             try (java.io.OutputStream stdin = process.getOutputStream()) {
                 if (stdinInput != null) {
                     stdin.write(stdinInput.getBytes(StandardCharsets.UTF_8));
                 }
             }
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-            if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行超时");
             }
+            String output = new String(stdoutFuture.join(), StandardCharsets.UTF_8).trim();
             if (process.exitValue() != 0) {
                 throw new GitException(sanitizeGitOutput(output, env));
             }

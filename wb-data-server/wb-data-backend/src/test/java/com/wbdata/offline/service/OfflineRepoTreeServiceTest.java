@@ -5,8 +5,12 @@ import com.wbdata.offline.repo.service.RepoLockManager;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.wbdata.offline.config.OfflineProperties;
+import com.wbdata.offline.entity.WbOfflineFlowIndex;
+import com.wbdata.offline.entity.WbOfflineFolderIndex;
 import com.wbdata.offline.entity.WbOfflineRecentFlow;
 import com.wbdata.offline.repo.dto.CreateFolderRequest;
+import com.wbdata.offline.repo.dto.OfflineRepoTreeChildrenResponse;
+import com.wbdata.offline.repo.dto.OfflineRepoTreeSearchResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,6 +28,11 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class OfflineRepoTreeServiceTest {
     @TempDir
@@ -482,5 +491,119 @@ class OfflineRepoTreeServiceTest {
         assertThatThrownBy(() -> service().moveFolder(1L, "_flows/x", "_flows/最近操作"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("最近操作");
+    }
+
+    @Test
+    void listChildrenSupportsLazySubdirRevealChainDirectoriesOnlyAndHasChildren() throws Exception {
+        Path repo = repo();
+        Files.createDirectories(repo.resolve("_flows/ods/deep/task_a"));
+        Files.writeString(repo.resolve("_flows/ods/deep/task_a/flow.yaml"),
+                "id: task_a\nnamespace: g1-main\ntasks: []\n");
+        Files.createDirectories(repo.resolve("_flows/empty_dir"));
+        Files.writeString(repo.resolve("_flows/empty_dir/.gitkeep"), "");
+        Files.createDirectories(repo.resolve("_flows/root_task"));
+        Files.writeString(repo.resolve("_flows/root_task/flow.yaml"),
+                "id: root_task\nnamespace: g1-main\ntasks: []\n");
+
+        OfflineRepoTreeService treeService = service();
+
+        // Root listing (all kinds)
+        OfflineRepoTreeChildrenResponse rootRes = treeService.listChildren(
+                1L, "root", null, "_flows", "_flows/ods/deep/task_a/flow.yaml", false, false);
+        assertThat(rootRes.parentPath()).isEqualTo("_flows");
+        assertThat(rootRes.children()).extracting(n -> n.path() + ":" + n.hasChildren())
+                .containsExactlyInAnyOrder(
+                        "_flows/empty_dir:false",
+                        "_flows/ods:true",
+                        "_flows/root_task/flow.yaml:false"
+                );
+        assertThat(rootRes.childrenByParent().keySet())
+                .containsExactlyInAnyOrder("_flows", "_flows/ods", "_flows/ods/deep");
+        assertThat(rootRes.childrenByParent().get("_flows/ods/deep"))
+                .extracting(n -> n.path())
+                .containsExactly("_flows/ods/deep/task_a/flow.yaml");
+
+        // directoriesOnly=true skips leaf flow dirs when computing children & hasChildren
+        OfflineRepoTreeChildrenResponse dirOnlyRes = treeService.listChildren(
+                1L, "root", null, "_flows", null, true, false);
+        assertThat(dirOnlyRes.children()).extracting(n -> n.path() + ":" + n.hasChildren())
+                .containsExactlyInAnyOrder(
+                        "_flows/empty_dir:false",
+                        "_flows/ods:true"
+                );
+        OfflineRepoTreeChildrenResponse deepDirOnly = treeService.listChildren(
+                1L, "root", null, "_flows/ods", null, true, false);
+        assertThat(deepDirOnly.children()).extracting(n -> n.path() + ":" + n.hasChildren())
+                .containsExactly("_flows/ods/deep:false");
+    }
+
+    @Test
+    void searchTreeIndexedSupportsOwnerFilterAndLimitTruncation() {
+        OfflineProperties properties = properties();
+        OfflineFlowIndexService indexService = mock(OfflineFlowIndexService.class);
+        when(indexService.isEnabled()).thenReturn(true);
+        when(indexService.isFolderIndexReady()).thenReturn(true);
+
+        WbOfflineFolderIndex folder = new WbOfflineFolderIndex();
+        folder.setGroupId(1L);
+        folder.setBranch("main");
+        folder.setFolderPath("_flows/etl");
+        folder.setParentDir("_flows");
+        folder.setName("etl");
+
+        List<WbOfflineFlowIndex> overLimit = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            WbOfflineFlowIndex row = new WbOfflineFlowIndex();
+            row.setGroupId(1L);
+            row.setBranch("main");
+            row.setParentDir("_flows/etl");
+            row.setFlowPath("_flows/etl/job_" + i + "/flow.yaml");
+            row.setFlowId("job_" + i);
+            row.setParseStatus("OK");
+            row.setOwnerUserId(10L);
+            overLimit.add(row);
+        }
+        when(indexService.searchFlowsForTreePreIndexed(1L, "job", 10L, false, 4)).thenReturn(overLimit);
+        when(indexService.searchFlowsForTreePreIndexed(1L, null, null, true, 11)).thenReturn(List.of());
+
+        OfflineRepoTreeService treeService = new OfflineRepoTreeService(
+                properties, new RepoLockManager(), new OfflineKestraFlowFileService(properties),
+                new OfflineRecentFlowService(null), indexService);
+
+        OfflineRepoTreeSearchResponse response = treeService.searchTree(1L, "root", null, "job", "10", false, 3);
+        verify(indexService).ensureGroupIndexed(1L);
+        assertThat(response.truncated()).isTrue();
+        assertThat(response.matchCount()).isEqualTo(3);
+        assertThat(response.root().children()).hasSize(1);
+        assertThat(response.root().children().getFirst().path()).isEqualTo("_flows/etl");
+        assertThat(response.root().children().getFirst().children()).hasSize(3);
+
+        OfflineRepoTreeSearchResponse unassigned = treeService.searchTree(1L, "root", null, null, "UNASSIGNED", false, 10);
+        assertThat(unassigned.truncated()).isFalse();
+        assertThat(unassigned.matchCount()).isZero();
+    }
+
+    @Test
+    void folderMoveUsesIndexedMirrorConflictLookupWhenIndexed() throws Exception {
+        seedFolder();
+        Path conflictingMirror = repo().resolve("flows/task-a.yaml");
+        Files.createDirectories(conflictingMirror.getParent());
+        Files.writeString(conflictingMirror, "id: foreign-id\nnamespace: g1-main\ntasks: []\n");
+
+        OfflineProperties properties = properties();
+        OfflineFlowIndexService indexService = mock(OfflineFlowIndexService.class);
+        when(indexService.isEnabled()).thenReturn(true);
+        when(indexService.isGroupBranchIndexed(1L)).thenReturn(true);
+        when(indexService.findFlowPathsByFlowIds(eq(1L), any()))
+                .thenReturn(List.of("_flows/other/task-a/flow.yaml"));
+
+        OfflineRepoTreeService treeService = new OfflineRepoTreeService(
+                properties, new RepoLockManager(), new OfflineKestraFlowFileService(properties),
+                new OfflineRecentFlowService(null), indexService);
+
+        assertThatThrownBy(() -> treeService.moveFolder(1L, "_flows/source", "_flows/destination"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("mirror");
+        verify(indexService).findFlowPathsByFlowIds(eq(1L), any());
     }
 }

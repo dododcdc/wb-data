@@ -45,7 +45,11 @@ import java.util.zip.ZipInputStream;
 public class KestraHttpClient implements KestraClient {
 
     private static final int FULL_SEARCH_PAGE_SIZE = 100;
+    private static final int FLOW_LIST_PAGE_SIZE = 1000;
+    private static final int DELETE_BATCH_SIZE = 200;
     private static final int MAX_FULL_SEARCH_PAGES = 100;
+    private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration EXPORT_REQUEST_TIMEOUT = Duration.ofSeconds(120);
     private static final int MAX_ZIP_ENTRY_BYTES = 10 * 1024 * 1024;
     private static final int MAX_ZIP_TOTAL_BYTES = 256 * 1024 * 1024;
 
@@ -173,6 +177,118 @@ public class KestraHttpClient implements KestraClient {
         );
         if (!isSuccessful(response.statusCode())) {
             throw toKestraException(response, "写入命名空间环境变量失败");
+        }
+    }
+
+    @Override
+    public void deleteNamespaceKv(String namespace, String key) {
+        if (key == null || key.isBlank()) {
+            return;
+        }
+        ensureCredentialsConfigured();
+        HttpResponse<byte[]> response = send(
+                "DELETE",
+                "/api/v1/" + properties.getTenant() + "/namespaces/" + encode(namespace) + "/kv/" + encode(key),
+                null,
+                null,
+                "application/json"
+        );
+        if (!(response.statusCode() == 200 || response.statusCode() == 204 || response.statusCode() == 404)) {
+            throw toKestraException(response, "删除命名空间 KV 失败");
+        }
+    }
+
+    @Override
+    public List<String> listNamespaceFlowIds(String namespace) {
+        ensureCredentialsConfigured();
+        List<String> allIds = new ArrayList<>();
+        for (int page = 1; page <= MAX_FULL_SEARCH_PAGES; page++) {
+            String path = "/api/v1/" + properties.getTenant()
+                    + "/flows/search?namespace=" + encodeQueryParam(namespace)
+                    + "&page=" + page
+                    + "&size=" + FLOW_LIST_PAGE_SIZE;
+            HttpResponse<byte[]> response = send("GET", path, null, null, "application/json");
+            if (response.statusCode() == 404) {
+                return List.of();
+            }
+            if (!isSuccessful(response.statusCode())) {
+                throw toKestraException(response, "分页查询命名空间任务列表失败");
+            }
+            KestraPayloadParser.FlowIdSearchPage result = payloadParser.readFlowIdSearchPage(response.body());
+            if (result.ids().isEmpty()) {
+                break;
+            }
+            allIds.addAll(result.ids());
+            if (allIds.size() >= result.total() || result.ids().size() < FLOW_LIST_PAGE_SIZE) {
+                break;
+            }
+        }
+        return Collections.unmodifiableList(allIds);
+    }
+
+    @Override
+    public void deleteFlowsBatch(String namespace, java.util.Collection<String> flowIds) {
+        if (flowIds == null || flowIds.isEmpty()) {
+            return;
+        }
+        List<String> validIds = flowIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (validIds.isEmpty()) {
+            return;
+        }
+        ensureCredentialsConfigured();
+        String path = "/api/v1/" + properties.getTenant() + "/flows/delete/by-ids";
+        for (int start = 0; start < validIds.size(); start += DELETE_BATCH_SIZE) {
+            List<String> chunk = validIds.subList(start, Math.min(start + DELETE_BATCH_SIZE, validIds.size()));
+            List<Map<String, String>> payload = chunk.stream()
+                    .map(id -> Map.of("namespace", namespace, "id", id))
+                    .toList();
+            byte[] body;
+            try {
+                body = objectMapper.writeValueAsBytes(payload);
+            } catch (IOException ex) {
+                throw new IllegalStateException("序列化批量删除任务请求失败", ex);
+            }
+            HttpResponse<byte[]> response = send("DELETE", path, body, "application/json", "application/json");
+            if (isSuccessful(response.statusCode())) {
+                continue;
+            }
+            if (response.statusCode() == 404 || response.statusCode() == 405) {
+                deleteFlowsIndividually(namespace, chunk);
+                continue;
+            }
+            throw toKestraException(response, "批量删除任务失败");
+        }
+    }
+
+    private void deleteFlowsIndividually(String namespace, List<String> chunk) {
+        int threads = Math.min(8, Math.max(1, chunk.size()));
+        if (threads == 1) {
+            deleteFlow(namespace, chunk.getFirst());
+            return;
+        }
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            List<java.util.concurrent.Future<?>> futures = new ArrayList<>(chunk.size());
+            for (String flowId : chunk) {
+                futures.add(pool.submit(() -> deleteFlow(namespace, flowId)));
+            }
+            for (java.util.concurrent.Future<?> future : futures) {
+                future.get();
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("删除命名空间任务被中断", ex);
+        } catch (java.util.concurrent.ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IllegalStateException("批量回退删除任务失败", cause);
+        } finally {
+            pool.shutdownNow();
         }
     }
 
@@ -326,7 +442,8 @@ public class KestraHttpClient implements KestraClient {
                 "/api/v1/" + properties.getTenant() + "/flows/export/by-query?namespace=" + encodeQueryParam(namespace),
                 null,
                 null,
-                "*/*"
+                "*/*",
+                EXPORT_REQUEST_TIMEOUT
         );
         if (!isSuccessful(response.statusCode())) {
             throw toKestraException(response, "批量导出命名空间任务失败");
@@ -508,10 +625,19 @@ public class KestraHttpClient implements KestraClient {
                                       byte[] body,
                                       String contentType,
                                       String accept) {
+        return send(method, path, body, contentType, accept, DEFAULT_REQUEST_TIMEOUT);
+    }
+
+    private HttpResponse<byte[]> send(String method,
+                                      String path,
+                                      byte[] body,
+                                      String contentType,
+                                      String accept,
+                                      Duration timeout) {
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder()
                     .uri(URI.create(properties.getBaseUrl().replaceAll("/$", "") + path))
-                    .timeout(Duration.ofSeconds(30))
+                    .timeout(timeout)
                     .header("Authorization", basicAuthorization())
                     .header("Accept", accept);
             if (contentType != null) {

@@ -22,7 +22,9 @@ import com.wbdata.offline.repo.dto.DeleteBranchRequest;
 import com.wbdata.offline.repo.dto.MergeBranchRequest;
 import com.wbdata.offline.dto.OfflineFlowCommitStatusResponse;
 import com.wbdata.offline.repo.dto.OfflineRepoStatusResponse;
+import com.wbdata.offline.repo.dto.OfflineRepoTreeChildrenResponse;
 import com.wbdata.offline.repo.dto.OfflineRepoTreeResponse;
+import com.wbdata.offline.repo.dto.OfflineRepoTreeSearchResponse;
 import com.wbdata.offline.repo.dto.PushCurrentFlowRequest;
 import com.wbdata.offline.repo.dto.PushRequest;
 import com.wbdata.offline.repo.dto.PushResponse;
@@ -85,6 +87,48 @@ public class OfflineRepoController {
     public Result<OfflineRepoTreeResponse> getRepoTree(@RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context) {
         Long userId = context.user() != null ? context.user().id() : null;
         return Result.success(offlineRepoTreeService.getRepoTree(context.groupId(), context.groupName(), userId));
+    }
+
+    @Operation(summary = "按目录懒加载离线仓库直接子节点")
+    @GetMapping("/repo/tree/children")
+    public Result<OfflineRepoTreeChildrenResponse> getRepoTreeChildren(
+            @RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context,
+            @RequestParam(defaultValue = "_flows") String parentPath,
+            @RequestParam(required = false) String revealPath,
+            @RequestParam(defaultValue = "false") boolean directoriesOnly,
+            @RequestParam(defaultValue = "false") boolean includeRecent
+    ) {
+        Long userId = context.user() != null ? context.user().id() : null;
+        return Result.success(offlineRepoTreeService.listChildren(
+                context.groupId(),
+                context.groupName(),
+                userId,
+                parentPath,
+                revealPath,
+                directoriesOnly,
+                includeRecent
+        ));
+    }
+
+    @Operation(summary = "在服务端搜索离线仓库目录树")
+    @GetMapping("/repo/tree/search")
+    public Result<OfflineRepoTreeSearchResponse> searchRepoTree(
+            @RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String ownerFilter,
+            @RequestParam(defaultValue = "false") boolean directoriesOnly,
+            @RequestParam(defaultValue = "200") int limit
+    ) {
+        Long userId = context.user() != null ? context.user().id() : null;
+        return Result.success(offlineRepoTreeService.searchTree(
+                context.groupId(),
+                context.groupName(),
+                userId,
+                keyword,
+                ownerFilter,
+                directoriesOnly,
+                limit
+        ));
     }
 
     @Operation(summary = "获取远程仓库关联状态")

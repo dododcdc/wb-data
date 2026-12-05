@@ -432,6 +432,18 @@ class OfflineExecutionServiceBranchTest {
                     }
                 });
             }
+
+            @Override
+            public <T> T withBranchReadLock(Long groupId, String branch, java.util.function.Supplier<T> action) {
+                return super.withBranchReadLock(groupId, branch, () -> {
+                    lockActive.set(true);
+                    try {
+                        return action.get();
+                    } finally {
+                        lockActive.set(false);
+                    }
+                });
+            }
         };
 
         KestraClient kestraClient = Mockito.mock(KestraClient.class);

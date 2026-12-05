@@ -36,6 +36,8 @@ public class WbOfflinePublishRecord {
 
     private String syncMessage;
 
+    private Boolean flowsIndexed;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;

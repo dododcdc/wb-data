@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +30,7 @@ import java.util.Set;
 public class GitSyncExecutionReconciliationService {
 
     private static final Set<String> TERMINAL_STATES = Set.of("SUCCESS", "FAILED", "KILLED", "CANCELLED", "WARNING");
+    static final int INCREMENTAL_VERIFY_THRESHOLD = 200;
 
     private final WbGitSyncConfigMapper syncConfigMapper;
     private final WbOfflinePublishRecordMapper publishRecordMapper;
@@ -109,7 +111,7 @@ public class GitSyncExecutionReconciliationService {
 
         boolean confirmed = "SUCCESS".equals(execution.status()) && hasMatchingRevisionOutputs(execution)
                 && !hasIdentifierCollision(config)
-                && verifyDeployedSources(config, execution.outputs().get("end_sha"));
+                && verifyDeployedSources(config, execution);
         config.setLastEvidenceAt(evidenceAt);
         if (confirmed) {
             config.setLastDeployedSha(execution.outputs().get("end_sha"));
@@ -148,9 +150,30 @@ public class GitSyncExecutionReconciliationService {
                                 config.getGroupId(), other.getBranch())));
     }
 
-    private boolean verifyDeployedSources(WbGitSyncConfig config, String revision) {
+    private boolean verifyDeployedSources(WbGitSyncConfig config, KestraExecutionSnapshot execution) {
+        String revision = execution.outputs().get("end_sha");
+        String syncMode = execution.outputs().get("sync_mode");
         try {
             String namespace = GitSyncFlowSourceBuilder.buildKestraNamespace(config.getGroupId(), config.getBranch());
+            String lastDeployedSha = config.getLastDeployedSha();
+            boolean previouslyConfirmed = "CONFIRMED".equals(config.getDeploymentEvidence())
+                    && lastDeployedSha != null && !lastDeployedSha.isBlank();
+
+            if ("NOOP".equals(syncMode) && previouslyConfirmed && lastDeployedSha.equals(revision)) {
+                return true;
+            }
+
+            if (previouslyConfirmed && !lastDeployedSha.equals(revision)) {
+                GitCommandService.FlowDiffResult diff = gitCommandService.diffFlowFilesBetween(
+                        config.getGroupId(), lastDeployedSha, revision);
+                if (diff != null) {
+                    int totalChanges = diff.upsertedFlows().size() + diff.deletedFlowIds().size();
+                    if (totalChanges <= INCREMENTAL_VERIFY_THRESHOLD) {
+                        return verifyIncrementalDiff(namespace, diff);
+                    }
+                }
+            }
+
             Map<String, String> expectedByPath = gitCommandService.readFlowFilesAtRevision(config.getGroupId(), revision);
             if (expectedByPath == null || expectedByPath.isEmpty()) {
                 return true;
@@ -169,6 +192,34 @@ public class GitSyncExecutionReconciliationService {
                     config.getGroupId(), config.getBranch(), revision, ex.getMessage());
             return false;
         }
+    }
+
+    private boolean verifyIncrementalDiff(String namespace, GitCommandService.FlowDiffResult diff) {
+        Set<String> upsertedIds = new HashSet<>();
+        for (String expected : diff.upsertedFlows().values()) {
+            String flowId = flowInspector.parseIdentity(expected).flowId();
+            upsertedIds.add(flowId);
+            String actual = kestraClient.getFlowSource(namespace, flowId);
+            if (actual == null || !normalizeNamespace(expected, namespace).equals(normalizeNamespace(actual, namespace))) {
+                return false;
+            }
+        }
+        for (String deletedFlowId : diff.deletedFlowIds()) {
+            if (upsertedIds.contains(deletedFlowId)) {
+                continue;
+            }
+            try {
+                String actual = kestraClient.getFlowSource(namespace, deletedFlowId);
+                if (actual != null) {
+                    return false;
+                }
+            } catch (org.springframework.web.server.ResponseStatusException ex) {
+                if (ex.getStatusCode().value() != org.springframework.http.HttpStatus.NOT_FOUND.value()) {
+                    throw ex;
+                }
+            }
+        }
+        return true;
     }
 
     private String normalizeNamespace(String source, String namespace) {

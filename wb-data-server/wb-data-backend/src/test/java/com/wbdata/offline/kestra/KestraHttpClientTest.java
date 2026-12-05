@@ -401,6 +401,7 @@ class KestraHttpClientTest {
 
         HttpRequest request = requestCaptor.getValue();
         assertThat(request.method()).isEqualTo("GET");
+        assertThat(request.timeout()).contains(java.time.Duration.ofSeconds(120));
         assertThat(request.uri()).isEqualTo(
                 URI.create("http://localhost:8090/api/v1/main/flows/export/by-query?namespace=g4-main"));
         assertThat(flows).containsExactlyInAnyOrderEntriesOf(Map.of(
@@ -408,6 +409,64 @@ class KestraHttpClientTest {
                 "hourly", "id: hourly\nnamespace: g4-main\ntasks: []\n"
         ));
         assertThat(client.exportNamespaceFlowSources("g4-empty")).isEmpty();
+    }
+
+    @Test
+    void deleteNamespaceKv_sendsDeleteAndIgnores404() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        ArgumentCaptor<HttpRequest> requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        when(httpClient.send(requestCaptor.capture(), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(404, ""));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        client.deleteNamespaceKv("g4-main", "wbdata_synced_sha");
+
+        HttpRequest request = requestCaptor.getValue();
+        assertThat(request.method()).isEqualTo("DELETE");
+        assertThat(request.uri()).isEqualTo(
+                URI.create("http://localhost:8090/api/v1/main/namespaces/g4-main/kv/wbdata_synced_sha"));
+    }
+
+    @Test
+    void listNamespaceFlowIds_collectsPagedSearchResultsWithoutFullExport() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        ArgumentCaptor<HttpRequest> requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        StringBuilder page1Ids = new StringBuilder();
+        for (int i = 0; i < 1000; i++) {
+            if (i > 0) page1Ids.append(',');
+            page1Ids.append("{\"id\":\"f_").append(i).append("\"}");
+        }
+        when(httpClient.send(requestCaptor.capture(), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(200, "{\"results\":[" + page1Ids + "],\"total\":1001}"))
+                .thenReturn(response(200, "{\"results\":[{\"id\":\"f_1000\"}],\"total\":1001}"));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        List<String> ids = client.listNamespaceFlowIds("g4-main");
+
+        assertThat(ids).hasSize(1001);
+        assertThat(ids.getFirst()).isEqualTo("f_0");
+        assertThat(ids.getLast()).isEqualTo("f_1000");
+        assertThat(requestCaptor.getAllValues()).hasSize(2);
+    }
+
+    @Test
+    void deleteFlowsBatch_usesBatchEndpointAndFallsBackOn405() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        ArgumentCaptor<HttpRequest> requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        when(httpClient.send(requestCaptor.capture(), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(200, "[]"))
+                .thenReturn(response(405, "Method Not Allowed"))
+                .thenReturn(response(204, ""));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        client.deleteFlowsBatch("g4-main", List.of("a", "b"));
+        assertThat(requestCaptor.getValue().method()).isEqualTo("DELETE");
+        assertThat(requestCaptor.getValue().uri()).isEqualTo(
+                URI.create("http://localhost:8090/api/v1/main/flows/delete/by-ids"));
+
+        client.deleteFlowsBatch("g4-main", List.of("fallback_flow"));
+        assertThat(requestCaptor.getAllValues().getLast().uri()).isEqualTo(
+                URI.create("http://localhost:8090/api/v1/main/flows/g4-main/fallback_flow"));
     }
 
     private OfflineKestraProperties properties() {

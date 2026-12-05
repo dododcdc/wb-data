@@ -209,6 +209,79 @@ class GitSyncExecutionReconciliationServiceTest {
         assertThat(config.getDeploymentEvidence()).isEqualTo("CONFIRMED");
     }
 
+    @Test
+    void skipsFullExportWhenSyncModeIsNoopAtAlreadyConfirmedRevision() {
+        WbGitSyncConfig config = config();
+        config.setDeploymentEvidence("CONFIRMED");
+        config.setLastDeployedSha(SHA);
+
+        service.reconcileExecution(config, execution("SUCCESS", Map.of(
+                "start_sha", SHA,
+                "end_sha", SHA,
+                "sync_mode", "NOOP"
+        )));
+
+        assertThat(config.getDeploymentEvidence()).isEqualTo("CONFIRMED");
+        assertThat(config.getLastDeployedSha()).isEqualTo(SHA);
+        verify(gitCommandService, never()).readFlowFilesAtRevision(Mockito.anyLong(), Mockito.anyString());
+        verify(gitCommandService, never()).diffFlowFilesBetween(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString());
+        verify(kestraClient, never()).exportNamespaceFlowSources(Mockito.anyString());
+    }
+
+    @Test
+    void verifiesSmallIncrementalDiffViaGetFlowSourceWithoutFullExport() {
+        String prevSha = "1111111111111111111111111111111111111111";
+        WbGitSyncConfig config = config();
+        config.setDeploymentEvidence("CONFIRMED");
+        config.setLastDeployedSha(prevSha);
+
+        when(gitCommandService.diffFlowFilesBetween(4L, prevSha, SHA))
+                .thenReturn(new GitCommandService.FlowDiffResult(
+                        Map.of(".wb-data/kestra-flows/daily.yaml", flowSource("pg-4")),
+                        java.util.Set.of("old_flow")
+                ));
+        when(kestraClient.getFlowSource("g4-main", "daily")).thenReturn(flowSource("g4-main"));
+        when(kestraClient.getFlowSource("g4-main", "old_flow")).thenReturn(null);
+
+        service.reconcileExecution(config, execution("SUCCESS", Map.of(
+                "start_sha", SHA,
+                "end_sha", SHA,
+                "sync_mode", "INCREMENTAL"
+        )));
+
+        assertThat(config.getDeploymentEvidence()).isEqualTo("CONFIRMED");
+        assertThat(config.getLastDeployedSha()).isEqualTo(SHA);
+        verify(kestraClient, never()).exportNamespaceFlowSources(Mockito.anyString());
+        verify(gitCommandService, never()).readFlowFilesAtRevision(Mockito.anyLong(), Mockito.anyString());
+        verify(kestraClient).getFlowSource("g4-main", "daily");
+        verify(kestraClient).getFlowSource("g4-main", "old_flow");
+    }
+
+    @Test
+    void fallsBackToFullExportWhenIncrementalDiffExceedsThreshold() {
+        String prevSha = "1111111111111111111111111111111111111111";
+        WbGitSyncConfig config = config();
+        config.setDeploymentEvidence("CONFIRMED");
+        config.setLastDeployedSha(prevSha);
+
+        Map<String, String> tooManyChanges = new java.util.LinkedHashMap<>();
+        for (int i = 0; i <= GitSyncExecutionReconciliationService.INCREMENTAL_VERIFY_THRESHOLD; i++) {
+            tooManyChanges.put(".wb-data/kestra-flows/job_" + i + ".yaml", "id: job_" + i + "\nnamespace: pg-4\ntasks: []\n");
+        }
+        when(gitCommandService.diffFlowFilesBetween(4L, prevSha, SHA))
+                .thenReturn(new GitCommandService.FlowDiffResult(tooManyChanges, java.util.Set.of()));
+        when(gitCommandService.readFlowFilesAtRevision(4L, SHA))
+                .thenReturn(Map.of(".wb-data/kestra-flows/daily.yaml", flowSource("pg-4")));
+        when(kestraClient.exportNamespaceFlowSources("g4-main"))
+                .thenReturn(Map.of("daily", flowSource("g4-main")));
+
+        service.reconcileExecution(config, execution("SUCCESS", Map.of("start_sha", SHA, "end_sha", SHA)));
+
+        assertThat(config.getDeploymentEvidence()).isEqualTo("CONFIRMED");
+        verify(kestraClient).exportNamespaceFlowSources("g4-main");
+        verify(gitCommandService).readFlowFilesAtRevision(4L, SHA);
+    }
+
     private WbGitSyncConfig config() {
         WbGitSyncConfig config = new WbGitSyncConfig();
         config.setId(7L);

@@ -6,7 +6,7 @@ import com.wbdata.auth.enums.SystemRole;
 import com.wbdata.auth.service.AuthSession;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.mapper.DataSourceMapper;
-import com.wbdata.offline.entity.WbOfflineFlowIndex;
+import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
 import com.wbdata.offline.repo.dto.OfflineRepoStatusResponse;
 import com.wbdata.offline.repo.service.OfflineRepoStatusService;
 import com.wbdata.offline.service.OfflineBranchSummaryService;
@@ -94,14 +94,10 @@ class WorkspaceDashboardServiceTest {
                         )
                 ));
         when(offlineFlowIndexService.isEnabled()).thenReturn(true);
-        WbOfflineFlowIndex flow = new WbOfflineFlowIndex();
-        flow.setParseStatus("OK");
-        flow.setHasSchedule(true);
-        flow.setScheduleEnabled(true);
-        flow.setSchedulePeriod("DAILY");
-        flow.setScheduleCron("0 2 * * *");
-        when(offlineFlowIndexService.listGroupFlowMap(1L)).thenReturn(Map.of("_flows/ods/flow.yaml", flow));
-        when(offlineBranchSummaryService.summarizeWorkingTreeDataSourceRefs(1L)).thenReturn(Map.of(101L, 5, 102L, 2));
+        when(offlineFlowIndexService.summarizeScheduleDistribution(1L)).thenReturn(List.of(
+                new WbOfflineFlowIndexMapper.ScheduleDistRow("OK", true, true, "DAILY", "0 2 * * *", 1L)
+        ));
+        when(offlineFlowIndexService.summarizeWorkingTreeDataSourceRefs(1L)).thenReturn(Map.of(101L, 5, 102L, 2));
 
         DataSource ds1 = dataSource(101L, "prod_order_mysql", "MYSQL", "ENABLED");
         DataSource ds2 = dataSource(102L, "dwh_hive_prod", "HIVE", "ENABLED");

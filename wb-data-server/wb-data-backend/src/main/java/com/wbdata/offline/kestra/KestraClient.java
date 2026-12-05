@@ -13,6 +13,24 @@ public interface KestraClient {
     default void putNamespaceKv(String namespace, String key, String value) {
     }
 
+    default void deleteNamespaceKv(String namespace, String key) {
+    }
+
+    default java.util.List<String> listNamespaceFlowIds(String namespace) {
+        return null;
+    }
+
+    default void deleteFlowsBatch(String namespace, java.util.Collection<String> flowIds) {
+        if (flowIds == null || flowIds.isEmpty()) {
+            return;
+        }
+        for (String flowId : flowIds) {
+            if (flowId != null && !flowId.isBlank()) {
+                deleteFlow(namespace, flowId);
+            }
+        }
+    }
+
     default KestraExecutionSnapshot createExecution(String namespace, String flowId) {
         return createExecution(namespace, flowId, java.util.Map.of());
     }

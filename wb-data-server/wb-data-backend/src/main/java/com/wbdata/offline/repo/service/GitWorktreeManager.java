@@ -101,7 +101,7 @@ public class GitWorktreeManager extends GitRepositoryOperations {
             }
 
             if (localBranchExists(primaryRepo, normalizedBranch)) {
-                runGit(primaryRepo, "worktree", "add", worktreeDir.toString(), normalizedBranch);
+                runGitLong(primaryRepo, "worktree", "add", worktreeDir.toString(), normalizedBranch);
                 return worktreeDir;
             }
 
@@ -117,7 +117,7 @@ public class GitWorktreeManager extends GitRepositoryOperations {
             }
 
             if (remoteBranchExists(primaryRepo, normalizedBranch)) {
-                runGit(primaryRepo, "worktree", "add", "--track", "-b", normalizedBranch,
+                runGitLong(primaryRepo, "worktree", "add", "--track", "-b", normalizedBranch,
                         worktreeDir.toString(), "origin/" + normalizedBranch);
                 return worktreeDir;
             }
@@ -147,7 +147,7 @@ public class GitWorktreeManager extends GitRepositoryOperations {
         } catch (IOException ex) {
             throw new IllegalStateException("创建分支工作区目录失败: " + worktreeDir, ex);
         }
-        runGit(primaryRepo, "worktree", "add", "-b", newBranch, worktreeDir.toString(), baseRef);
+        runGitLong(primaryRepo, "worktree", "add", "-b", newBranch, worktreeDir.toString(), baseRef);
         return worktreeDir;
     }
 

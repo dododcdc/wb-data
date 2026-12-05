@@ -157,7 +157,7 @@ class GitBranchOperations extends GitRepositoryOperations {
         ensureClean(targetWorktree);
 
         try {
-            runGit(targetWorktree, "merge", "--no-edit", sourceRef);
+            runGitLong(targetWorktree, "merge", "--no-edit", sourceRef);
             return new MergeResult(target, targetWorktree);
         } catch (GitException ex) {
             try {
@@ -184,7 +184,7 @@ class GitBranchOperations extends GitRepositoryOperations {
         String mainRef = resolveMainSyncSourceRef(primaryRepo, groupId);
         String beforeHead = tryRevParse(targetWorktree, "HEAD");
         try {
-            runGit(targetWorktree, "merge", "--no-edit", mainRef);
+            runGitLong(targetWorktree, "merge", "--no-edit", mainRef);
         } catch (GitException ex) {
             try {
                 runGit(targetWorktree, "merge", "--abort");

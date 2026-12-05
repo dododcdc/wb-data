@@ -4,16 +4,20 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.wbdata.git.entity.WbGitSyncConfig;
 import com.wbdata.git.entity.WbOfflinePublishRecord;
 import com.wbdata.git.mapper.WbGitSyncConfigMapper;
+import com.wbdata.git.mapper.WbOfflinePublishFlowMapper;
 import com.wbdata.git.mapper.WbOfflinePublishRecordMapper;
 import com.wbdata.offline.repo.service.OfflinePublishHistoryPort;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class GitOfflinePublishHistoryAdapterTest {
@@ -58,5 +62,57 @@ class GitOfflinePublishHistoryAdapterTest {
         assertThat(history.records())
                 .containsExactly(new OfflinePublishHistoryPort.PublishEntry(
                         11L, "sha1", "sha2", pushedAt, "SUCCESS"));
+    }
+
+    @Test
+    void recordPushWithFlowsAndLoadFlowPublishHistoryUsePublishFlowMapper() {
+        WbOfflinePublishFlowMapper flowMapper = mock(WbOfflinePublishFlowMapper.class);
+        adapter.setPublishFlowMapper(flowMapper);
+
+        WbOfflinePublishRecord record = new WbOfflinePublishRecord();
+        record.setId(99L);
+        when(publishRecordService.recordPush(4L, 9L, "main", "sha1", "sha2", true)).thenReturn(record);
+
+        Long id = adapter.recordPushWithFlows(
+                4L, 9L, "main", "sha1", "sha2",
+                Map.of("_flows/a/flow.yaml", "sha2"));
+
+        assertThat(id).isEqualTo(99L);
+        verify(flowMapper).insertBatchIgnore(anyList());
+
+        WbGitSyncConfig syncConfig = new WbGitSyncConfig();
+        syncConfig.setDeploymentEvidence("CONFIRMED");
+        syncConfig.setLastDeployedSha("sha2");
+        when(syncConfigMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(syncConfig);
+
+        LocalDateTime pushedAt = LocalDateTime.of(2026, 11, 22, 10, 0);
+        when(publishRecordMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+
+        WbOfflinePublishFlowMapper.PublishedFlowRow row = new WbOfflinePublishFlowMapper.PublishedFlowRow(
+                99L, "sha1", "sha2", pushedAt, "SUCCESS", "sha2");
+        when(flowMapper.findPublishedFlows(4L, "main", "_flows/a/flow.yaml")).thenReturn(List.of(row));
+
+        OfflinePublishHistoryPort.FlowPublishHistory flowHistory =
+                adapter.loadFlowPublishHistory(4L, "main", "_flows/a/flow.yaml");
+
+        assertThat(flowHistory).isNotNull();
+        assertThat(flowHistory.unindexedRecords()).isEmpty();
+        assertThat(flowHistory.records()).containsExactly(
+                new OfflinePublishHistoryPort.FlowPublishEntry(
+                        99L, "sha1", "sha2", pushedAt, "SUCCESS", "sha2"));
+
+        WbOfflinePublishRecord legacy = new WbOfflinePublishRecord();
+        legacy.setId(77L);
+        legacy.setBeforeSha("sha0");
+        legacy.setAfterSha("sha1");
+        legacy.setPushedAt(pushedAt.minusHours(1));
+        legacy.setSyncStatus("SUCCESS");
+        legacy.setFlowsIndexed(false);
+        when(publishRecordMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(legacy));
+
+        OfflinePublishHistoryPort.FlowPublishHistory withLegacy =
+                adapter.loadFlowPublishHistory(4L, "main", "_flows/a/flow.yaml");
+        assertThat(withLegacy.unindexedRecords()).containsExactly(
+                new OfflinePublishHistoryPort.PublishEntry(77L, "sha0", "sha1", pushedAt.minusHours(1), "SUCCESS"));
     }
 }

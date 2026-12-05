@@ -82,7 +82,7 @@ public class OfflineExecutionService {
                                                          Long requestedBy) {
         String snapshotId = yamlSupport.readLabel(
                 request.content(), ExecutionParameterSnapshotRegistry.LABEL_KEY);
-        LocalDebugContext localContext = repoLockManager.withLock(request.groupId(), () -> new LocalDebugContext(
+        LocalDebugContext localContext = repoLockManager.withBranchReadLock(request.groupId(), () -> new LocalDebugContext(
                 readCurrentBranchUnlocked(request.groupId()),
                 snapshotId != null ? null : readParameterSnapshotFromRepoUnlocked(request)
         ));
@@ -460,7 +460,7 @@ public class OfflineExecutionService {
                 .toList();
         Map<String, String> diskContents = diskFilesToRead.isEmpty()
                 ? Collections.emptyMap()
-                : repoLockManager.withLock(groupId, () -> readNamespaceFilesUnlocked(groupId, diskFilesToRead));
+                : repoLockManager.withBranchReadLock(groupId, () -> readNamespaceFilesUnlocked(groupId, diskFilesToRead));
 
         for (String file : namespaceFiles) {
             String content = namespaceFileOverrides.containsKey(file)
@@ -599,7 +599,7 @@ public class OfflineExecutionService {
     }
 
     private String readCurrentBranch(Long groupId) {
-        return repoLockManager.withLock(groupId, () -> readCurrentBranchUnlocked(groupId));
+        return repoLockManager.withBranchReadLock(groupId, () -> readCurrentBranchUnlocked(groupId));
     }
 
     private String readCurrentBranchUnlocked(Long groupId) {

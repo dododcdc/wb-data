@@ -98,6 +98,27 @@ class OfflineRepoStatusServiceTest {
         assertThat(detached.hasUpstream()).isFalse();
     }
 
+    @Test
+    void handlesLargePorcelainOutputWithoutPipeDeadlock() throws Exception {
+        OfflineProperties properties = properties();
+        Path repo = properties.resolveRepoPath(3L);
+        initRepo(repo);
+        write(repo, "_flows/base/flow.yaml", "id: base\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "init");
+
+        // Create >160KB of untracked path entries in git status output (exceeds typical 64KB OS pipe buffer)
+        for (int i = 0; i < 2500; i++) {
+            write(repo, String.format("_flows/bulk_dir_%04d_with_a_reasonably_long_segment_name/flow.yaml", i), "id: f" + i + "\n");
+        }
+
+        OfflineRepoStatusService service = new OfflineRepoStatusService(properties);
+        OfflineRepoStatusResponse status = service.getRepoStatus(3L);
+
+        assertThat(status.dirty()).isTrue();
+        assertThat(service.listDirtyFlowPaths(3L)).hasSize(2500);
+    }
+
     private OfflineProperties properties() {
         OfflineProperties properties = new OfflineProperties();
         properties.setRepoBaseDir(tempDir.toString());

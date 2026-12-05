@@ -387,24 +387,31 @@ public class WorkspaceSummaryService {
     private WorkingTreeFlowStats loadWorkingTreeFlowStatsFromIndex(Long groupId,
                                                                    Long userId,
                                                                    Set<String> dirtyFlowPaths) {
-        Map<String, WbOfflineFlowIndex> indexedFlows = offlineFlowIndexService.listGroupFlowMap(groupId);
-        if (indexedFlows == null || indexedFlows.isEmpty()) {
+        var stats = offlineFlowIndexService.summarizeWorkingTreeStats(groupId);
+        int flowCount = stats != null && stats.totalFlows() != null ? stats.totalFlows().intValue() : 0;
+        if (flowCount <= 0) {
             return new WorkingTreeFlowStats(0, 0, List.of());
         }
-
-        int flowCount = indexedFlows.size();
-        int scheduledFlowCount = 0;
-        for (WbOfflineFlowIndex row : indexedFlows.values()) {
-            if (OfflineFlowIndexService.PARSE_STATUS_OK.equals(row.getParseStatus())
-                    && Boolean.TRUE.equals(row.getHasSchedule())
-                    && Boolean.TRUE.equals(row.getScheduleEnabled())) {
-                scheduledFlowCount++;
-            }
-        }
+        int scheduledFlowCount = stats.scheduledFlows() != null ? stats.scheduledFlows().intValue() : 0;
 
         List<String> recentFlowPaths = offlineRecentFlowService != null
                 ? offlineRecentFlowService.listRecentFlowPaths(userId, groupId)
                 : List.of();
+        Map<String, WbOfflineFlowIndex> indexedFlows = new LinkedHashMap<>();
+        if (recentFlowPaths != null && !recentFlowPaths.isEmpty()) {
+            for (WbOfflineFlowIndex row : offlineFlowIndexService.listFlowsByPaths(groupId, recentFlowPaths)) {
+                if (row != null && row.getFlowPath() != null) {
+                    indexedFlows.put(normalizeFlowPath(row.getFlowPath()), row);
+                }
+            }
+        }
+        if (indexedFlows.size() < MAX_RECENT_FLOWS) {
+            for (WbOfflineFlowIndex row : offlineFlowIndexService.listFirstFlows(groupId, MAX_RECENT_FLOWS * 4)) {
+                if (row != null && row.getFlowPath() != null) {
+                    indexedFlows.putIfAbsent(normalizeFlowPath(row.getFlowPath()), row);
+                }
+            }
+        }
         List<RecentFlowItem> recentFlows = buildRecentFlowsFromIndex(indexedFlows, recentFlowPaths, dirtyFlowPaths);
         return new WorkingTreeFlowStats(flowCount, scheduledFlowCount, recentFlows);
     }

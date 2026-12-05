@@ -764,11 +764,54 @@ class GitCommandServiceTest {
         assertThat(service.readFlowFilesAtRevision(1L, shaEmpty)).isEmpty();
     }
 
+    @Test
+    void diffFlowFilesBetweenReadsOnlyChangedAndDeletedKestraFlows() throws Exception {
+        OfflineProperties properties = new OfflineProperties();
+        properties.setRepoBaseDir(tempDir.toString());
+        properties.setRepoDirPrefix("wb-data-");
+        GitCommandService service = new GitCommandService(
+                properties, Mockito.mock(OfflineGitRemotePort.class),
+                Mockito.mock(OfflineFlowDocumentService.class), publishRecordService(), new RepoLockManager());
+        Path repo = properties.resolveRepoPath(1L);
+        initRepo(repo);
+
+        write(repo, ".wb-data/kestra-flows/stay.yaml", "id: stay\nnamespace: pg-1\ntasks: []\n");
+        write(repo, ".wb-data/kestra-flows/upd.yaml", "id: upd\nnamespace: pg-1\ntasks: []\n");
+        write(repo, ".wb-data/kestra-flows/deleted.yaml", "id: deleted_flow\nnamespace: pg-1\ntasks: []\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "v1");
+        String sha1 = git(repo, "rev-parse", "HEAD");
+
+        write(repo, ".wb-data/kestra-flows/upd.yaml", "id: upd\nnamespace: pg-1\ndescription: v2\ntasks: []\n");
+        write(repo, ".wb-data/kestra-flows/added.yaml", "id: added_flow\nnamespace: pg-1\ntasks: []\n");
+        git(repo, "rm", ".wb-data/kestra-flows/deleted.yaml");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "v2");
+        String sha2 = git(repo, "rev-parse", "HEAD");
+
+        GitCommandService.FlowDiffResult diff = service.diffFlowFilesBetween(1L, sha1, sha2);
+
+        assertThat(diff.upsertedFlows()).containsOnlyKeys(
+                ".wb-data/kestra-flows/upd.yaml",
+                ".wb-data/kestra-flows/added.yaml"
+        );
+        assertThat(diff.upsertedFlows().get(".wb-data/kestra-flows/upd.yaml")).contains("description: v2");
+        assertThat(diff.deletedFlowIds()).containsExactly("deleted_flow");
+    }
+
     private static OfflinePublishHistoryPort publishRecordService() {
         OfflinePublishHistoryPort port = Mockito.mock(OfflinePublishHistoryPort.class);
         when(port.recordPush(
                 Mockito.anyLong(), Mockito.nullable(Long.class), Mockito.anyString(), Mockito.any(), Mockito.anyString()))
                 .thenReturn(99L);
+        when(port.recordPushWithFlows(
+                Mockito.anyLong(),
+                Mockito.nullable(Long.class),
+                Mockito.anyString(),
+                Mockito.nullable(String.class),
+                Mockito.anyString(),
+                Mockito.anyMap()))
+                .thenCallRealMethod();
         return port;
     }
 

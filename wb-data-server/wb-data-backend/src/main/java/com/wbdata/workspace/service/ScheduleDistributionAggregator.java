@@ -27,11 +27,35 @@ public final class ScheduleDistributionAggregator {
     ) {
     }
 
+    public record WeightedFlowScheduleInput(
+            boolean parseOk,
+            boolean hasSchedule,
+            boolean enabled,
+            String period,
+            String cron,
+            int weight
+    ) {
+    }
+
     public static ScheduleDistribution aggregate(List<FlowScheduleInput> inputs) {
         if (inputs == null || inputs.isEmpty()) {
             return empty();
         }
-        int totalFlowCount = inputs.size();
+        List<WeightedFlowScheduleInput> weighted = new ArrayList<>(inputs.size());
+        for (FlowScheduleInput input : inputs) {
+            if (input != null) {
+                weighted.add(new WeightedFlowScheduleInput(
+                        input.parseOk(), input.hasSchedule(), input.enabled(), input.period(), input.cron(), 1));
+            }
+        }
+        return aggregateWeighted(weighted);
+    }
+
+    public static ScheduleDistribution aggregateWeighted(List<WeightedFlowScheduleInput> inputs) {
+        if (inputs == null || inputs.isEmpty()) {
+            return empty();
+        }
+        int totalFlowCount = 0;
         int scheduledFlowCount = 0;
         int daily = 0;
         int hourly = 0;
@@ -40,20 +64,25 @@ public final class ScheduleDistributionAggregator {
         int manual = 0;
         int[] hourlyCounts = new int[24];
 
-        for (FlowScheduleInput input : inputs) {
-            if (input == null || !input.parseOk() || !input.hasSchedule() || !input.enabled()) {
-                manual++;
+        for (WeightedFlowScheduleInput input : inputs) {
+            if (input == null || input.weight() <= 0) {
                 continue;
             }
-            scheduledFlowCount++;
+            int w = input.weight();
+            totalFlowCount += w;
+            if (!input.parseOk() || !input.hasSchedule() || !input.enabled()) {
+                manual += w;
+                continue;
+            }
+            scheduledFlowCount += w;
             String period = input.period() == null ? "" : input.period().trim().toUpperCase(Locale.ROOT);
             switch (period) {
-                case "DAILY" -> daily++;
-                case "HOURLY" -> hourly++;
-                case "WEEKLY" -> weekly++;
-                default -> other++;
+                case "DAILY" -> daily += w;
+                case "HOURLY" -> hourly += w;
+                case "WEEKLY" -> weekly += w;
+                default -> other += w;
             }
-            addCronHours(input.cron(), hourlyCounts);
+            addCronHours(input.cron(), hourlyCounts, w);
         }
 
         int peakCount = 0;
@@ -93,7 +122,7 @@ public final class ScheduleDistributionAggregator {
         );
     }
 
-    private static void addCronHours(String cron, int[] hourlyCounts) {
+    private static void addCronHours(String cron, int[] hourlyCounts, int weight) {
         if (cron == null || cron.isBlank()) {
             return;
         }
@@ -104,14 +133,14 @@ public final class ScheduleDistributionAggregator {
         String hourField = parts[1].trim();
         Integer singleHour = parseHourInt(hourField);
         if (singleHour != null) {
-            hourlyCounts[singleHour]++;
+            hourlyCounts[singleHour] += weight;
             return;
         }
         Optional<Set<Integer>> hours = HourlyCronHours.parseHourField(hourField);
         if (hours.isPresent()) {
             for (Integer hour : hours.get()) {
                 if (hour != null && hour >= 0 && hour <= 23) {
-                    hourlyCounts[hour]++;
+                    hourlyCounts[hour] += weight;
                 }
             }
         }

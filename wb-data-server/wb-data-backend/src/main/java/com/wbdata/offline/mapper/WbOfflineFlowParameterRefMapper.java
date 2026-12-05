@@ -3,6 +3,7 @@ package com.wbdata.offline.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.wbdata.offline.entity.WbOfflineFlowParameterRef;
 import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -15,6 +16,30 @@ public interface WbOfflineFlowParameterRefMapper extends BaseMapper<WbOfflineFlo
 
     @Delete("DELETE FROM wb_offline_flow_parameter_ref WHERE flow_index_id = #{flowIndexId}")
     int deleteByFlowIndexId(@Param("flowIndexId") Long flowIndexId);
+
+    @Delete("""
+            <script>
+            DELETE FROM wb_offline_flow_parameter_ref
+            WHERE flow_index_id IN
+            <foreach collection="flowIndexIds" item="fid" open="(" separator="," close=")">
+                #{fid}
+            </foreach>
+            </script>
+            """)
+    int deleteByFlowIndexIds(@Param("flowIndexIds") List<Long> flowIndexIds);
+
+    @Insert("""
+            <script>
+            INSERT INTO wb_offline_flow_parameter_ref
+                (flow_index_id, flow_group_id, flow_path, branch, param_scope, source_group_id, param_group_code, bound_version)
+            VALUES
+            <foreach collection="items" item="item" separator=",">
+                (#{item.flowIndexId}, #{item.flowGroupId}, #{item.flowPath}, #{item.branch},
+                 #{item.paramScope}, #{item.sourceGroupId}, #{item.paramGroupCode}, #{item.boundVersion})
+            </foreach>
+            </script>
+            """)
+    int insertBatch(@Param("items") List<WbOfflineFlowParameterRef> items);
 
     @Update("""
             UPDATE wb_offline_flow_parameter_ref

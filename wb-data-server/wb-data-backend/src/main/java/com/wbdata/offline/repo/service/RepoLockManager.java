@@ -1,44 +1,163 @@
 package com.wbdata.offline.repo.service;
 
+import com.wbdata.offline.config.OfflineBranchContext;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 
 /**
  * 离线仓库并发锁管理器：
- * - 项目组级 {@code withLock(groupId, ...)} 彼此隔离，互不阻塞读写与 Git 操作；
- * - 依赖拓扑变更互斥锁 {@code withGraphLock(...)} 仅用于新建、依赖/频率契约变更、删任务、删目录和回滚等慢路径；
- * - 强制保持「先 dependencyMutationLock、再 groupLock(groupId)」的固定加锁顺序以防止死锁。
+ * - 依赖拓扑变更互斥锁 {@code withGraphLock(...)} 用于全局依赖校验、删任务、删目录与回滚等慢路径；
+ * - 项目组级写锁 {@code withLock(groupId, ...)} 用于切分支/建分支/合并/推送等仓库级结构变更；
+ * - 分支级读写锁 {@code withBranchReadLock} / {@code withBranchWriteLock} 仅持有项目组读锁 + (groupId, branch) 读写锁，
+ *   支持同分支并发读、同组多分支并发写，彼此隔离不阻塞；
+ * - 强制保持「dependencyMutationLock -> groupLock -> branchLock」的固定加锁顺序，且禁止读锁升级写锁以防死锁。
  */
 @Component
 public class RepoLockManager {
 
-    private final ConcurrentHashMap<Long, ReentrantLock> locks = new ConcurrentHashMap<>();
+    private record GroupBranchKey(Long groupId, String branch) {
+    }
+
+    private final ConcurrentHashMap<Long, ReentrantReadWriteLock> groupLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<GroupBranchKey, ReentrantReadWriteLock> branchLocks = new ConcurrentHashMap<>();
     private final ReentrantLock dependencyMutationLock = new ReentrantLock(true);
-    private final ThreadLocal<Integer> groupLockDepth = ThreadLocal.withInitial(() -> 0);
+    private final ThreadLocal<Integer> groupOrBranchDepth = ThreadLocal.withInitial(() -> 0);
+    private final ThreadLocal<Integer> groupReadOnlyDepth = ThreadLocal.withInitial(() -> 0);
+    private final ThreadLocal<Integer> branchReadOnlyDepth = ThreadLocal.withInitial(() -> 0);
 
     public <T> T withLock(Long groupId, Supplier<T> action) {
-        ReentrantLock lock = locks.computeIfAbsent(groupId, ignored -> new ReentrantLock());
-        lock.lock();
-        int previousDepth = groupLockDepth.get();
-        groupLockDepth.set(previousDepth + 1);
+        if (groupReadOnlyDepth.get() > 0) {
+            throw new IllegalStateException("禁止在项目组只读锁内升级为项目组写锁");
+        }
+        ReentrantReadWriteLock groupLock = groupLocks.computeIfAbsent(groupId, ignored -> new ReentrantReadWriteLock());
+        groupLock.writeLock().lock();
+        int previousDepth = groupOrBranchDepth.get();
+        groupOrBranchDepth.set(previousDepth + 1);
         try {
             return action.get();
         } finally {
-            if (previousDepth == 0) {
-                groupLockDepth.remove();
-            } else {
-                groupLockDepth.set(previousDepth);
-            }
-            lock.unlock();
+            restoreDepth(groupOrBranchDepth, previousDepth);
+            groupLock.writeLock().unlock();
         }
+    }
+
+    public void withLock(Long groupId, Runnable action) {
+        withLock(groupId, () -> {
+            action.run();
+            return null;
+        });
+    }
+
+    public <T> T withBranchReadLock(Long groupId, Supplier<T> action) {
+        return withBranchReadLock(groupId, resolveBranch(groupId), action);
+    }
+
+    public void withBranchReadLock(Long groupId, Runnable action) {
+        withBranchReadLock(groupId, resolveBranch(groupId), action);
+    }
+
+    public <T> T withBranchReadLock(Long groupId, @Nullable String branch, Supplier<T> action) {
+        String normalizedBranch = normalizeBranch(branch);
+        ReentrantReadWriteLock groupLock = groupLocks.computeIfAbsent(groupId, ignored -> new ReentrantReadWriteLock());
+        ReentrantReadWriteLock branchLock = branchLocks.computeIfAbsent(
+                new GroupBranchKey(groupId, normalizedBranch), ignored -> new ReentrantReadWriteLock());
+
+        boolean groupReadOnly = !groupLock.isWriteLockedByCurrentThread();
+        groupLock.readLock().lock();
+        int prevDepth = groupOrBranchDepth.get();
+        int prevGroupRead = groupReadOnlyDepth.get();
+        groupOrBranchDepth.set(prevDepth + 1);
+        if (groupReadOnly) {
+            groupReadOnlyDepth.set(prevGroupRead + 1);
+        }
+        try {
+            boolean branchReadOnly = !branchLock.isWriteLockedByCurrentThread();
+            branchLock.readLock().lock();
+            int prevBranchRead = branchReadOnlyDepth.get();
+            if (branchReadOnly) {
+                branchReadOnlyDepth.set(prevBranchRead + 1);
+            }
+            try {
+                return action.get();
+            } finally {
+                if (branchReadOnly) {
+                    restoreDepth(branchReadOnlyDepth, prevBranchRead);
+                }
+                branchLock.readLock().unlock();
+            }
+        } finally {
+            if (groupReadOnly) {
+                restoreDepth(groupReadOnlyDepth, prevGroupRead);
+            }
+            restoreDepth(groupOrBranchDepth, prevDepth);
+            groupLock.readLock().unlock();
+        }
+    }
+
+    public void withBranchReadLock(Long groupId, @Nullable String branch, Runnable action) {
+        withBranchReadLock(groupId, branch, () -> {
+            action.run();
+            return null;
+        });
+    }
+
+    public <T> T withBranchWriteLock(Long groupId, Supplier<T> action) {
+        return withBranchWriteLock(groupId, resolveBranch(groupId), action);
+    }
+
+    public void withBranchWriteLock(Long groupId, Runnable action) {
+        withBranchWriteLock(groupId, resolveBranch(groupId), action);
+    }
+
+    public <T> T withBranchWriteLock(Long groupId, @Nullable String branch, Supplier<T> action) {
+        String normalizedBranch = normalizeBranch(branch);
+        ReentrantReadWriteLock groupLock = groupLocks.computeIfAbsent(groupId, ignored -> new ReentrantReadWriteLock());
+        ReentrantReadWriteLock branchLock = branchLocks.computeIfAbsent(
+                new GroupBranchKey(groupId, normalizedBranch), ignored -> new ReentrantReadWriteLock());
+
+        if (branchReadOnlyDepth.get() > 0 && !branchLock.isWriteLockedByCurrentThread()) {
+            throw new IllegalStateException("禁止在分支只读锁内升级为分支写锁");
+        }
+
+        boolean groupReadOnly = !groupLock.isWriteLockedByCurrentThread();
+        groupLock.readLock().lock();
+        int prevDepth = groupOrBranchDepth.get();
+        int prevGroupRead = groupReadOnlyDepth.get();
+        groupOrBranchDepth.set(prevDepth + 1);
+        if (groupReadOnly) {
+            groupReadOnlyDepth.set(prevGroupRead + 1);
+        }
+        try {
+            branchLock.writeLock().lock();
+            try {
+                return action.get();
+            } finally {
+                branchLock.writeLock().unlock();
+            }
+        } finally {
+            if (groupReadOnly) {
+                restoreDepth(groupReadOnlyDepth, prevGroupRead);
+            }
+            restoreDepth(groupOrBranchDepth, prevDepth);
+            groupLock.readLock().unlock();
+        }
+    }
+
+    public void withBranchWriteLock(Long groupId, @Nullable String branch, Runnable action) {
+        withBranchWriteLock(groupId, branch, () -> {
+            action.run();
+            return null;
+        });
     }
 
     /** Serializes dependency topology mutations (graph validation + write) while keeping reads and other groups unblocked. */
     public <T> T withGraphLock(Supplier<T> action) {
-        if (groupLockDepth.get() > 0 && !dependencyMutationLock.isHeldByCurrentThread()) {
+        if (groupOrBranchDepth.get() > 0 && !dependencyMutationLock.isHeldByCurrentThread()) {
             throw new IllegalStateException("必须在获取项目组锁之前获取依赖图锁");
         }
         dependencyMutationLock.lock();
@@ -49,10 +168,23 @@ public class RepoLockManager {
         }
     }
 
-    public void withLock(Long groupId, Runnable action) {
-        withLock(groupId, () -> {
-            action.run();
-            return null;
-        });
+    private static String resolveBranch(Long groupId) {
+        return normalizeBranch(OfflineBranchContext.currentBranch(groupId));
+    }
+
+    private static String normalizeBranch(@Nullable String branch) {
+        if (branch == null) {
+            return OfflineBranchContext.MAIN_BRANCH;
+        }
+        String trimmed = branch.trim();
+        return trimmed.isEmpty() ? OfflineBranchContext.MAIN_BRANCH : trimmed;
+    }
+
+    private static void restoreDepth(ThreadLocal<Integer> holder, int previousDepth) {
+        if (previousDepth == 0) {
+            holder.remove();
+        } else {
+            holder.set(previousDepth);
+        }
     }
 }

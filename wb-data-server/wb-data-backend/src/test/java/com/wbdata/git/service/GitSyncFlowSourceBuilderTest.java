@@ -66,22 +66,25 @@ class GitSyncFlowSourceBuilderTest {
                 .contains("type: io.kestra.plugin.core.kv.Set")
                 .contains("key: wbdata_env")
                 .contains("value: \"dev\"")
-                .contains("type: io.kestra.plugin.git.SyncFlows")
-                .contains("type: io.kestra.plugin.git.SyncNamespaceFiles")
-                .containsSubsequence("resolve_git", "resolve_start", "sync_env_kv", "sync_flows", "sync_files", "resolve_end", "start_sha", "end_sha")
+                .contains("type: io.wbdata.kestra.core.IncrementalGitSync")
+                .containsSubsequence(
+                        "resolve_git", "resolve_start", "sync_env_kv", "sync_incremental",
+                        "resolve_end", "start_sha", "end_sha", "sync_mode", "previous_sha")
                 .contains("url: \"{{ outputs.resolve_git.repositoryUrl }}\"")
                 .contains("username: \"{{ outputs.resolve_git.username }}\"")
                 .contains("password: \"{{ outputs.resolve_git.token }}\"")
                 .contains("value: \"{{ outputs.resolve_start.sha }}\"")
                 .contains("value: \"{{ outputs.resolve_end.sha }}\"")
+                .contains("value: \"{{ outputs.sync_incremental.mode }}\"")
+                .contains("value: \"{{ outputs.sync_incremental.previousSha }}\"")
                 .contains("branch: \"feature/policy-review\"")
                 .contains("targetNamespace: " + expectedNamespace)
                 .contains("namespace: " + expectedNamespace)
-                .contains("gitDirectory: .wb-data/kestra-flows")
-                .contains("gitDirectory: .\n    delete: true")
+                .contains("flowsDirectory: .wb-data/kestra-flows")
+                .contains("deleteOrphans: true")
                 .contains("cron: \"*/5 * * * *\"")
                 .contains("disabled: false")
-                .doesNotContain("inputs:", "git_username", "git_token");
+                .doesNotContain("inputs:", "git_username", "git_token", "io.kestra.plugin.git.SyncFlows", "io.kestra.plugin.git.SyncNamespaceFiles");
     }
 
     @Test

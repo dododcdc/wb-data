@@ -88,7 +88,7 @@ public class OfflineBranchSummaryService {
     }
 
     public List<String> listAvailableBranches(Long groupId) {
-        return repoLockManager.withLock(groupId, () -> listAvailableBranchesUnlocked(groupId));
+        return repoLockManager.withBranchReadLock(groupId, () -> listAvailableBranchesUnlocked(groupId));
     }
 
     public BranchSnapshotSummary summarizeBranch(Long groupId, String branch) {
@@ -96,7 +96,7 @@ public class OfflineBranchSummaryService {
             return notFound(branch);
         }
         String normalizedBranch = branch.trim();
-        return repoLockManager.withLock(groupId, () -> summarizeBranchUnlocked(groupId, normalizedBranch));
+        return repoLockManager.withBranchReadLock(groupId, normalizedBranch, () -> summarizeBranchUnlocked(groupId, normalizedBranch));
     }
 
     public BranchAnalyticsSnapshot summarizeBranchAnalytics(Long groupId, String branch) {
@@ -104,7 +104,7 @@ public class OfflineBranchSummaryService {
             return notFoundAnalytics();
         }
         String normalizedBranch = branch.trim();
-        return repoLockManager.withLock(groupId, () -> summarizeBranchAnalyticsUnlocked(groupId, normalizedBranch));
+        return repoLockManager.withBranchReadLock(groupId, normalizedBranch, () -> summarizeBranchAnalyticsUnlocked(groupId, normalizedBranch));
     }
 
     public Map<Long, Integer> summarizeWorkingTreeDataSourceRefs(Long groupId) {
@@ -115,7 +115,7 @@ public class OfflineBranchSummaryService {
         if (cached != null) {
             return cached;
         }
-        Map<Long, Integer> computed = repoLockManager.withLock(groupId, () -> scanWorkingTreeDataSourceRefsUnlocked(groupId));
+        Map<Long, Integer> computed = repoLockManager.withBranchReadLock(groupId, () -> scanWorkingTreeDataSourceRefsUnlocked(groupId));
         workingTreeRefCache.put(groupId, computed);
         return computed;
     }
@@ -576,11 +576,18 @@ public class OfflineBranchSummaryService {
             Process process = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .start();
+            CompletableFuture<byte[]> stdoutFuture = CompletableFuture.supplyAsync(() -> {
+                try (var in = process.getInputStream()) {
+                    return in.readAllBytes();
+                } catch (IOException ex) {
+                    return new byte[0];
+                }
+            });
             if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 throw new IllegalStateException("执行 git 命令超时: " + String.join(" ", command));
             }
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            String output = new String(stdoutFuture.join(), StandardCharsets.UTF_8).trim();
             return process.exitValue() == 0 ? output : null;
         } catch (IOException ex) {
             throw new IllegalStateException("执行 git 命令失败", ex);

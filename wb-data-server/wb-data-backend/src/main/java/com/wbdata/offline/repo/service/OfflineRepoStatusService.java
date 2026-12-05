@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -177,12 +178,19 @@ public class OfflineRepoStatusService {
             Process process = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .start();
-            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            CompletableFuture<byte[]> stdoutFuture = CompletableFuture.supplyAsync(() -> {
+                try (var in = process.getInputStream()) {
+                    return in.readAllBytes();
+                } catch (IOException ex) {
+                    return new byte[0];
+                }
+            });
+            if (!process.waitFor(30, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 throw new IllegalStateException("执行 git 命令超时: " + String.join(" ", command));
             }
 
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            String output = new String(stdoutFuture.join(), StandardCharsets.UTF_8);
             if (process.exitValue() != 0) {
                 throw new IllegalStateException("执行 git 命令失败: " + output.trim());
             }

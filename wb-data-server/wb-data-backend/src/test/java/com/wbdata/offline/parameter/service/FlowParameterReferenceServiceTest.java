@@ -85,7 +85,7 @@ class FlowParameterReferenceServiceTest {
 
         assertThat(references.totalCount()).isEqualTo(1);
         assertThat(references.sampleFlows()).containsExactly("_flows/valid_flow");
-        verify(lockManager).withLock(eq(1L), Mockito.<java.util.function.Supplier<?>>any());
+        verify(lockManager).withBranchReadLock(eq(1L), Mockito.<java.util.function.Supplier<?>>any());
     }
 
     @Test
