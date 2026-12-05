@@ -1,0 +1,84 @@
+.brand-logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    line-height: 1;
+    user-select: none;
+}
+
+.brand-logo--sm {
+    gap: 8px;
+}
+
+.brand-logo--lg {
+    gap: 12px;
+}
+
+.brand-mark {
+    --brand-mark-bg: var(--color-text-primary);
+    --brand-mark-fg: var(--color-bg-primary);
+    --brand-mark-accent: var(--color-brand);
+    --brand-mark-frame: transparent;
+
+    display: block;
+    flex-shrink: 0;
+    border-radius: 7px;
+    transition: box-shadow var(--transition-fast);
+}
+
+.dark .brand-mark {
+    --brand-mark-bg: #2A2623;
+    --brand-mark-fg: #EDE9E3;
+    --brand-mark-accent: #E8936F;
+    --brand-mark-frame: rgba(237, 233, 227, 0.14);
+}
+
+.brand-mark-bg {
+    fill: var(--brand-mark-bg);
+}
+
+.brand-mark-frame {
+    stroke: var(--brand-mark-frame);
+    stroke-width: 1;
+}
+
+.brand-mark-stroke {
+    stroke: var(--brand-mark-fg);
+}
+
+.brand-mark-node {
+    fill: var(--brand-mark-accent);
+    transition: transform var(--transition-fast), filter var(--transition-fast);
+    transform-box: fill-box;
+    transform-origin: center;
+}
+
+.brand-wordmark {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.24em;
+    font-family: var(--font-serif);
+    font-size: 1.125rem;
+    line-height: 1;
+    color: var(--color-text-primary);
+    white-space: nowrap;
+    transform: translateY(0.5px);
+}
+
+.brand-logo--sm .brand-wordmark {
+    font-size: 1rem;
+}
+
+.brand-logo--lg .brand-wordmark {
+    font-size: 1.35rem;
+}
+
+.brand-wordmark-wb {
+    font-weight: 700;
+    letter-spacing: 0.01em;
+}
+
+.brand-wordmark-data {
+    font-weight: 500;
+    letter-spacing: -0.015em;
+}

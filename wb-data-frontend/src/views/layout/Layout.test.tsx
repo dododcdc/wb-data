@@ -10,6 +10,7 @@ import { useAuthStore } from '../../utils/auth';
 import { logout, selectGroupContext } from '../../api/auth';
 import { getOfflineRepoStatus, listBranches, switchBranch } from '../../api/offline';
 import {
+    loadDashboardModule,
     loadGroupSettingsModule,
     loadOfflineWorkbenchModule,
 } from '../../router/routeModules';
@@ -151,6 +152,20 @@ describe('Layout', () => {
             </QueryClientProvider>,
         );
     }
+
+    it('renders the brand mark as a home link without a heading and prefetches dashboard on intent', () => {
+        renderOfflineLayout();
+
+        const brandLink = screen.getByRole('link', { name: 'WB Data 首页' });
+        expect(brandLink.getAttribute('href')).toBe('/');
+        expect(screen.queryByRole('heading', { level: 2, name: 'WB Data' })).toBeNull();
+
+        fireEvent.mouseEnter(brandLink);
+        expect(loadDashboardModule).toHaveBeenCalledTimes(1);
+
+        fireEvent.focus(brandLink);
+        expect(loadDashboardModule).toHaveBeenCalledTimes(2);
+    });
 
     it('keeps the navbar context focused on project group switching', async () => {
         renderOfflineLayout();

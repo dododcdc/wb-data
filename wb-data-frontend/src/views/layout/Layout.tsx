@@ -1,4 +1,4 @@
-import { Outlet, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Outlet, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
@@ -34,6 +34,7 @@ import { useDelayedBusy } from '../../hooks/useDelayedBusy';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
 import { OperationFeedback } from '../../components/OperationFeedback';
 import { loadSqlEditorModule } from '../../components/sql-editor/sqlEditorModule';
+import { BrandLogo } from '../../components/BrandLogo';
 import './Layout.css';
 import { TooltipProvider } from '../../components/ui/tooltip';
 
@@ -391,10 +392,15 @@ export default function Layout() {
             <header className="global-navbar">
                 <TopProgressBar visible={showRouteProgress} settling={routeProgressSettling} />
                 <div className="navbar-left">
-                    <div className="logo-section">
-                        <Layers size={20} className="logo-icon" />
-                        <h2>WB Data</h2>
-                    </div>
+                    <Link
+                        to="/"
+                        className="brand-link"
+                        aria-label="WB Data 首页"
+                        {...bindNavIntent('/')}
+                    >
+                        <BrandLogo size="md" />
+                    </Link>
+                    <span className="navbar-brand-divider" aria-hidden="true" />
                     <nav className="nav-menu">
                         {navItems.map((item) =>
                             item.kind === 'link' ? (

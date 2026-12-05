@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 
 import { login } from '@/api/auth';
+import { BrandLogo } from '@/components/BrandLogo';
 import { useAuthStore } from '@/utils/auth';
 import { getErrorMessage } from '@/utils/error';
 import './Login.css';
@@ -81,6 +82,7 @@ export default function Login() {
             <div className="login-pedestal">
                     <div className="login-card">
                         <header className="login-header">
+                            <BrandLogo variant="mark" size="lg" className="login-brand-mark" />
                             <h1 id="login-heading" className="login-title">
                                 登录 WB Data
                             </h1>
