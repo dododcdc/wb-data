@@ -8,6 +8,7 @@ import {
     GitCommitHorizontal,
     History,
     RotateCcw,
+    Search,
     Tag,
     X,
 } from 'lucide-react';
@@ -76,8 +77,11 @@ export function OfflineVersionHistoryDrawer({
     onRollback,
 }: OfflineVersionHistoryDrawerProps) {
     const [onlineOnly, setOnlineOnly] = useState(false);
+    const [searchInput, setSearchInput] = useState('');
+    const [keyword, setKeyword] = useState('');
     const [selectedVersions, setSelectedVersions] = useState<VersionSelection[]>([]);
     const [page, setPage] = useState(1);
+    const [pageJumpInput, setPageJumpInput] = useState('');
     const [data, setData] = useState<OfflineFlowVersionHistoryResponse | null>(null);
     const [cachedDevItem, setCachedDevItem] = useState<OfflineFlowVersionItem | null>(null);
     const [loading, setLoading] = useState(false);
@@ -87,8 +91,11 @@ export function OfflineVersionHistoryDrawer({
     // Reset drawer state when switching tasks
     useEffect(() => {
         setOnlineOnly(false);
+        setSearchInput('');
+        setKeyword('');
         setSelectedVersions([]);
         setPage(1);
+        setPageJumpInput('');
         setData(null);
         setCachedDevItem(null);
         setError(null);
@@ -98,10 +105,31 @@ export function OfflineVersionHistoryDrawer({
     useEffect(() => {
         if (!open) {
             setSelectedVersions([]);
+            setSearchInput('');
+            setKeyword('');
+            setPage(1);
+            setPageJumpInput('');
             setCachedDevItem(null);
             setError(null);
         }
     }, [open]);
+
+    useEffect(() => {
+        if (!open) return;
+        const trimmed = searchInput.trim();
+        if (trimmed === keyword) return;
+        const timer = window.setTimeout(() => {
+            setKeyword(trimmed);
+            setPage(1);
+        }, 250);
+        return () => window.clearTimeout(timer);
+    }, [keyword, open, searchInput]);
+
+    const applySearchImmediately = (nextRaw: string) => {
+        setSearchInput(nextRaw);
+        setKeyword(nextRaw.trim());
+        setPage(1);
+    };
 
     const load = useCallback(async () => {
         if (!open) return;
@@ -109,7 +137,12 @@ export function OfflineVersionHistoryDrawer({
         setLoading(true);
         setError(null);
         try {
-            const response = await getOfflineFlowVersions(groupId, path, { onlineOnly, page, size: PAGE_SIZE });
+            const response = await getOfflineFlowVersions(groupId, path, {
+                onlineOnly,
+                ...(keyword ? { keyword } : {}),
+                page,
+                size: PAGE_SIZE,
+            });
             if (seq === requestSeqRef.current) {
                 setData(response);
                 const liveDevItem = response.items.find((item) => item.kind === 'DEVELOPMENT');
@@ -126,7 +159,7 @@ export function OfflineVersionHistoryDrawer({
                 setLoading(false);
             }
         }
-    }, [groupId, path, onlineOnly, page, open]);
+    }, [groupId, keyword, onlineOnly, open, page, path]);
 
     useEffect(() => {
         void load();
@@ -135,6 +168,14 @@ export function OfflineVersionHistoryDrawer({
     const totalPages = data ? Math.max(1, Math.ceil(data.total / data.size)) : 1;
 
     const currentOnline = useMemo<VersionSelection | null>(() => {
+        const backendCurrentOnline = data?.currentOnline;
+        if (backendCurrentOnline) {
+            const publication = backendCurrentOnline.publications.find((candidate) => candidate.currentOnline)
+                ?? backendCurrentOnline.publications[0];
+            if (publication) {
+                return buildPublicationVersionSelection(backendCurrentOnline, publication, -1);
+            }
+        }
         const items = data?.items ?? [];
         for (let idx = 0; idx < items.length; idx += 1) {
             const item = items[idx];
@@ -145,6 +186,14 @@ export function OfflineVersionHistoryDrawer({
         }
         return null;
     }, [data, page]);
+
+    const handlePageJump = () => {
+        const parsed = Number.parseInt(pageJumpInput.trim(), 10);
+        if (!Number.isFinite(parsed) || Number.isNaN(parsed)) return;
+        const targetPage = Math.min(totalPages, Math.max(1, parsed));
+        setPage(targetPage);
+        setPageJumpInput('');
+    };
 
     const worktreeSelection = useMemo(() => {
         const devItem = data?.items.find((item) => item.kind === 'DEVELOPMENT') ?? cachedDevItem ?? undefined;
@@ -228,6 +277,36 @@ export function OfflineVersionHistoryDrawer({
                     </div>
                 </div>
 
+                <div className="offline-version-history-search-row">
+                    <div className="offline-version-history-search-wrap">
+                        <Search size={13} className="offline-version-history-search-icon" aria-hidden="true" />
+                        <input
+                            type="text"
+                            value={searchInput}
+                            onChange={(event) => setSearchInput(event.target.value)}
+                            onKeyDown={(event) => {
+                                if (event.key === 'Enter') {
+                                    event.preventDefault();
+                                    applySearchImmediately(searchInput);
+                                }
+                            }}
+                            placeholder="搜索提交说明、版本号（SHA）、作者或线上版本…"
+                            aria-label="搜索历史版本"
+                            className="offline-version-history-search-input"
+                        />
+                        {searchInput ? (
+                            <button
+                                type="button"
+                                className="offline-version-history-search-clear"
+                                aria-label="清空搜索"
+                                onClick={() => applySearchImmediately('')}
+                            >
+                                <X size={12} aria-hidden="true" />
+                            </button>
+                        ) : null}
+                    </div>
+                </div>
+
                 {error ? (
                     <div className="offline-version-history-error" role="alert">
                         <div className="offline-version-history-error-body">
@@ -254,12 +333,16 @@ export function OfflineVersionHistoryDrawer({
                         <div className="offline-version-empty">
                             <GitCommitHorizontal size={24} className="offline-version-empty-icon" aria-hidden="true" />
                             <p className="offline-version-empty-title">
-                                {onlineOnly ? '暂无线上发布版本' : '暂无 Git 提交记录'}
+                                {keyword
+                                    ? '未找到匹配的历史版本'
+                                    : (onlineOnly ? '暂无线上发布版本' : '暂无 Git 提交记录')}
                             </p>
                             <p className="offline-version-empty-hint">
-                                {onlineOnly
-                                    ? '取消“只看线上版本”可查看本地提交和工作区草稿'
-                                    : '完成首次保存并提交后，可在此对比历史演进差异'}
+                                {keyword
+                                    ? '尝试更换提交说明、版本号、作者或清空搜索条件'
+                                    : (onlineOnly
+                                        ? '取消“只看线上版本”可查看本地提交和工作区草稿'
+                                        : '完成首次保存并提交后，可在此对比历史演进差异')}
                             </p>
                         </div>
                     ) : null}
@@ -354,6 +437,33 @@ export function OfflineVersionHistoryDrawer({
                             <Button type="button" variant="outline" size="xs" disabled={page >= totalPages || loading} onClick={() => setPage((p) => p + 1)}>
                                 下一页
                             </Button>
+                            <form
+                                className="offline-version-page-jump"
+                                onSubmit={(event) => {
+                                    event.preventDefault();
+                                    handlePageJump();
+                                }}
+                            >
+                                <span>跳至</span>
+                                <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={pageJumpInput}
+                                    onChange={(event) => setPageJumpInput(event.target.value)}
+                                    aria-label="跳转页码"
+                                    placeholder={String(page)}
+                                    disabled={loading}
+                                    className="offline-version-page-jump-input"
+                                />
+                                <Button
+                                    type="submit"
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={loading || !pageJumpInput.trim()}
+                                >
+                                    跳转
+                                </Button>
+                            </form>
                         </div>
                     ) : null}
                 </div>
@@ -480,17 +590,12 @@ function VersionRow({
 
                 {item.publications.length ? (
                     <div className="offline-version-badges">
-                        {item.publications.map((publication) => {
-                            const publicationSelection = buildPublicationVersionSelection(item, publication, orderIndex);
-                            return (
-                                <PublicationBadge
-                                    key={publication.publishRecordId}
-                                    publication={publication}
-                                    selected={isSelected(publicationSelection)}
-                                    onSelect={() => onToggle(publicationSelection)}
-                                />
-                            );
-                        })}
+                        {item.publications.map((publication) => (
+                            <PublicationBadge
+                                key={publication.publishRecordId}
+                                publication={publication}
+                            />
+                        ))}
                     </div>
                 ) : null}
             </div>
@@ -498,27 +603,45 @@ function VersionRow({
     );
 }
 
+function formatPublicationStatus(status?: string | null): { label: string; tone: 'failed' | 'muted' } | null {
+    switch (status) {
+        case undefined:
+        case null:
+        case '':
+        case 'SUCCESS':
+            return null;
+        case 'FAILED':
+            return { label: '同步失败', tone: 'failed' };
+        case 'RUNNING':
+            return { label: '同步中', tone: 'muted' };
+        case 'PENDING':
+            return { label: '待同步', tone: 'muted' };
+        case 'UNKNOWN':
+            return { label: '未确认', tone: 'muted' };
+        default:
+            return { label: status, tone: 'muted' };
+    }
+}
+
 function PublicationBadge({
     publication,
-    selected,
-    onSelect,
 }: {
     publication: OfflineFlowPublicationItem;
-    selected: boolean;
-    onSelect: () => void;
 }) {
-    const failed = publication.status !== 'SUCCESS';
+    const statusInfo = formatPublicationStatus(publication.status);
+    const isFailed = statusInfo?.tone === 'failed';
     return (
-        <button
-            type="button"
-            className={`offline-publication-badge ${publication.currentOnline ? 'is-current' : ''} ${failed ? 'is-failed' : ''} ${selected ? 'is-selected' : ''}`}
-            aria-pressed={selected}
-            onClick={onSelect}
+        <span
+            className={`offline-publication-badge ${publication.currentOnline ? 'is-current' : ''} ${isFailed ? 'is-failed' : ''}`}
         >
             <Tag size={11} aria-hidden="true" />
             <span>线上 v{publication.onlineVersion}</span>
             {publication.currentOnline ? <span className="offline-publication-tag">当前线上</span> : null}
-            {failed ? <span className="offline-publication-tag is-failed">{publication.status}</span> : null}
-        </button>
+            {statusInfo ? (
+                <span className={`offline-publication-tag ${isFailed ? 'is-failed' : 'is-muted'}`}>
+                    {statusInfo.label}
+                </span>
+            ) : null}
+        </span>
     );
 }

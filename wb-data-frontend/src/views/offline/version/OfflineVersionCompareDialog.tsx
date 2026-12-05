@@ -38,11 +38,16 @@ import './OfflineVersionCompareDialog.css';
 export type { VersionSelection };
 
 const VERSION_LIST_PAGE_SIZE = 50;
+const MAX_VERSION_CACHE_ENTRIES = 20;
 
 interface CachedVersionList {
     items: OfflineFlowVersionItem[];
     total: number;
     page: number;
+}
+
+function makeVersionCacheKey(onlineOnly: boolean, keyword: string): string {
+    return `${onlineOnly}:${keyword.trim()}`;
 }
 
 interface OfflineVersionCompareDialogProps {
@@ -115,6 +120,7 @@ export function OfflineVersionCompareDialog({
         target: false,
     });
     const [versionOnlineOnly, setVersionOnlineOnly] = useState(false);
+    const [versionKeyword, setVersionKeyword] = useState('');
     const [versionItems, setVersionItems] = useState<OfflineFlowVersionItem[]>([]);
     const [versionTotal, setVersionTotal] = useState(0);
     const [versionPage, setVersionPage] = useState(1);
@@ -122,7 +128,7 @@ export function OfflineVersionCompareDialog({
     const [versionLoadingMore, setVersionLoadingMore] = useState(false);
     const [versionError, setVersionError] = useState<string | null>(null);
     const snapshotCacheRef = useRef<Map<string, OfflineFlowVersionSnapshot>>(new Map());
-    const versionCacheRef = useRef<Map<boolean, CachedVersionList>>(new Map());
+    const versionCacheRef = useRef<Map<string, CachedVersionList>>(new Map());
     const versionListSeqRef = useRef(0);
     const focusSeqRef = useRef(0);
     const requestSeqRef = useRef(0);
@@ -159,6 +165,7 @@ export function OfflineVersionCompareDialog({
         setFocusNodeRequest(null);
         setOpenSelectors({ base: false, target: false });
         setVersionOnlineOnly(false);
+        setVersionKeyword('');
         setVersionItems([]);
         setVersionTotal(0);
         setVersionPage(1);
@@ -187,6 +194,7 @@ export function OfflineVersionCompareDialog({
             setFocusNodeRequest(null);
             setOpenSelectors({ base: false, target: false });
             setVersionOnlineOnly(false);
+            setVersionKeyword('');
             setVersionItems([]);
             setVersionTotal(0);
             setVersionPage(1);
@@ -198,11 +206,25 @@ export function OfflineVersionCompareDialog({
         }
     }, [base, open, target]);
 
+    const writeVersionCache = useCallback((cacheKey: string, entry: CachedVersionList) => {
+        const cache = versionCacheRef.current;
+        cache.delete(cacheKey);
+        cache.set(cacheKey, entry);
+        while (cache.size > MAX_VERSION_CACHE_ENTRIES) {
+            const oldestKey = cache.keys().next().value;
+            if (oldestKey === undefined) break;
+            cache.delete(oldestKey);
+        }
+    }, []);
+
     const fetchVersionList = useCallback(async (
         onlineOnly: boolean,
+        keyword: string,
         page: number,
         append: boolean,
     ) => {
+        const normalizedKeyword = keyword.trim();
+        const cacheKey = makeVersionCacheKey(onlineOnly, normalizedKeyword);
         const seq = ++versionListSeqRef.current;
         if (append) {
             setVersionLoadingMore(true);
@@ -213,11 +235,12 @@ export function OfflineVersionCompareDialog({
         try {
             const response = await getOfflineFlowVersions(groupId, path, {
                 onlineOnly,
+                ...(normalizedKeyword ? { keyword: normalizedKeyword } : {}),
                 page,
                 size: VERSION_LIST_PAGE_SIZE,
             });
             if (seq !== versionListSeqRef.current) return;
-            const prevItems = append ? (versionCacheRef.current.get(onlineOnly)?.items ?? []) : [];
+            const prevItems = append ? (versionCacheRef.current.get(cacheKey)?.items ?? []) : [];
             const seenRevisions = new Set(prevItems.map((item) => item.revision));
             const nextItems = append
                 ? [...prevItems, ...response.items.filter((item) => !seenRevisions.has(item.revision))]
@@ -227,7 +250,7 @@ export function OfflineVersionCompareDialog({
                 total: response.total,
                 page,
             };
-            versionCacheRef.current.set(onlineOnly, entry);
+            writeVersionCache(cacheKey, entry);
             setVersionItems(entry.items);
             setVersionTotal(entry.total);
             setVersionPage(entry.page);
@@ -243,45 +266,66 @@ export function OfflineVersionCompareDialog({
                 setVersionLoadingMore(false);
             }
         }
-    }, [groupId, path]);
+    }, [groupId, path, writeVersionCache]);
+
+    const applyCachedVersionList = useCallback((cached: CachedVersionList) => {
+        versionListSeqRef.current += 1;
+        setVersionItems(cached.items);
+        setVersionTotal(cached.total);
+        setVersionPage(cached.page);
+        setVersionLoading(false);
+        setVersionLoadingMore(false);
+        setVersionError(null);
+    }, []);
 
     const ensureVersionListLoaded = useCallback(() => {
-        const cached = versionCacheRef.current.get(versionOnlineOnly);
+        const cached = versionCacheRef.current.get(makeVersionCacheKey(versionOnlineOnly, versionKeyword));
         if (cached) {
-            setVersionItems(cached.items);
-            setVersionTotal(cached.total);
-            setVersionPage(cached.page);
-            setVersionError(null);
+            applyCachedVersionList(cached);
             return;
         }
         if (versionLoading) return;
-        void fetchVersionList(versionOnlineOnly, 1, false);
-    }, [fetchVersionList, versionLoading, versionOnlineOnly]);
+        void fetchVersionList(versionOnlineOnly, versionKeyword, 1, false);
+    }, [applyCachedVersionList, fetchVersionList, versionKeyword, versionLoading, versionOnlineOnly]);
 
     const handleToggleVersionOnlineOnly = (nextOnlineOnly: boolean) => {
         setVersionOnlineOnly(nextOnlineOnly);
-        const cached = versionCacheRef.current.get(nextOnlineOnly);
+        const cached = versionCacheRef.current.get(makeVersionCacheKey(nextOnlineOnly, versionKeyword));
         if (cached) {
-            setVersionItems(cached.items);
-            setVersionTotal(cached.total);
-            setVersionPage(cached.page);
-            setVersionError(null);
+            applyCachedVersionList(cached);
             return;
         }
         setVersionItems([]);
         setVersionTotal(0);
         setVersionPage(1);
-        void fetchVersionList(nextOnlineOnly, 1, false);
+        void fetchVersionList(nextOnlineOnly, versionKeyword, 1, false);
     };
 
+    const handleVersionKeywordChange = useCallback((nextKeyword: string) => {
+        const trimmed = nextKeyword.trim();
+        if (trimmed === versionKeyword) return;
+        setVersionKeyword(trimmed);
+        const cached = versionCacheRef.current.get(makeVersionCacheKey(versionOnlineOnly, trimmed));
+        if (cached) {
+            applyCachedVersionList(cached);
+            return;
+        }
+        void fetchVersionList(versionOnlineOnly, trimmed, 1, false);
+    }, [applyCachedVersionList, fetchVersionList, versionKeyword, versionOnlineOnly]);
+
+    const loadedCommitCount = useMemo(
+        () => versionItems.filter((item) => item.kind === 'COMMIT').length,
+        [versionItems],
+    );
+
     const handleLoadMoreVersions = () => {
-        if (versionLoadingMore || versionItems.length >= versionTotal) return;
-        void fetchVersionList(versionOnlineOnly, versionPage + 1, true);
+        if (versionLoadingMore || loadedCommitCount >= versionTotal) return;
+        void fetchVersionList(versionOnlineOnly, versionKeyword, versionPage + 1, true);
     };
 
     const handleRetryVersions = () => {
-        versionCacheRef.current.delete(versionOnlineOnly);
-        void fetchVersionList(versionOnlineOnly, 1, false);
+        versionCacheRef.current.delete(makeVersionCacheKey(versionOnlineOnly, versionKeyword));
+        void fetchVersionList(versionOnlineOnly, versionKeyword, 1, false);
     };
 
     const handleSelectSideVersion = (side: 'base' | 'target', selection: VersionSelection) => {
@@ -460,7 +504,7 @@ export function OfflineVersionCompareDialog({
     const totalSemanticChanges = useMemo(() => (diff ? countTotalSemanticChanges(diff) : 0), [diff]);
 
     const hasOpenSelector = openSelectors.base || openSelectors.target;
-    const hasMoreVersions = versionItems.length < versionTotal;
+    const hasMoreVersions = loadedCommitCount < versionTotal;
 
     return (
         <TooltipProvider delayDuration={150}>
@@ -503,6 +547,8 @@ export function OfflineVersionCompareDialog({
                             peerValue={activePair.target}
                             items={versionItems}
                             onlineOnly={versionOnlineOnly}
+                            keyword={versionKeyword}
+                            total={versionTotal}
                             loading={versionLoading}
                             loadingMore={versionLoadingMore}
                             error={versionError}
@@ -511,6 +557,7 @@ export function OfflineVersionCompareDialog({
                             onRequestOpen={ensureVersionListLoaded}
                             onOpenChange={(nextOpen) => setOpenSelectors((curr) => ({ ...curr, base: nextOpen }))}
                             onToggleOnlineOnly={handleToggleVersionOnlineOnly}
+                            onKeywordChange={handleVersionKeywordChange}
                             onLoadMore={handleLoadMoreVersions}
                             onRetry={handleRetryVersions}
                             onSelect={(selection) => handleSelectSideVersion('base', selection)}
@@ -538,6 +585,8 @@ export function OfflineVersionCompareDialog({
                             peerValue={activePair.base}
                             items={versionItems}
                             onlineOnly={versionOnlineOnly}
+                            keyword={versionKeyword}
+                            total={versionTotal}
                             loading={versionLoading}
                             loadingMore={versionLoadingMore}
                             error={versionError}
@@ -546,6 +595,7 @@ export function OfflineVersionCompareDialog({
                             onRequestOpen={ensureVersionListLoaded}
                             onOpenChange={(nextOpen) => setOpenSelectors((curr) => ({ ...curr, target: nextOpen }))}
                             onToggleOnlineOnly={handleToggleVersionOnlineOnly}
+                            onKeywordChange={handleVersionKeywordChange}
                             onLoadMore={handleLoadMoreVersions}
                             onRetry={handleRetryVersions}
                             onSelect={(selection) => handleSelectSideVersion('target', selection)}

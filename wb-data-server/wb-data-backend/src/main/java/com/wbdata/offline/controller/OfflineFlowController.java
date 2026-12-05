@@ -123,9 +123,10 @@ public class OfflineFlowController {
             @RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context,
             @RequestParam String path,
             @RequestParam(defaultValue = "false") boolean onlineOnly,
+            @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "50") int size) {
-        return Result.success(offlineFlowVersionService.getVersions(context.groupId(), path, onlineOnly, page, size));
+        return Result.success(offlineFlowVersionService.getVersions(context.groupId(), path, onlineOnly, keyword, page, size));
     }
 
     @Operation(summary = "读取任务版本快照")

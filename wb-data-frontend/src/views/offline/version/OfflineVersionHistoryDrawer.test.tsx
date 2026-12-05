@@ -92,25 +92,65 @@ describe('OfflineVersionHistoryDrawer', () => {
         expect(screen.queryByText('开发版本（工作区）')).toBeNull();
     });
 
-    it('distinguishes a publication selection from its commit selection', async () => {
-        vi.mocked(getOfflineFlowVersions).mockImplementation((_groupId, _path, options) =>
-            Promise.resolve(response(options?.onlineOnly ?? false)));
+    it('renders publication badges as display-only with localized statuses and selects versions via checkboxes', async () => {
+        vi.mocked(getOfflineFlowVersions).mockImplementation((_groupId, _path, options) => {
+            const base = response(options?.onlineOnly ?? false);
+            return Promise.resolve({
+                ...base,
+                items: base.items.map((item) => {
+                    if (item.revision === 'aaaaaaaa4444') {
+                        return {
+                            ...item,
+                            publications: [
+                                {
+                                    ...item.publications[0],
+                                    status: 'UNKNOWN',
+                                },
+                                {
+                                    publishRecordId: 3,
+                                    onlineVersion: 3,
+                                    afterSha: 'aaaaaaaa4444',
+                                    pushedAt: '2026-11-09T01:01:00Z',
+                                    status: 'FAILED',
+                                    currentOnline: false,
+                                },
+                            ],
+                        };
+                    }
+                    return item;
+                }),
+            });
+        });
 
         render(<OfflineVersionHistoryDrawer groupId={4} path="_flows/example/flow.yaml" open onOpenChange={vi.fn()} onCompare={vi.fn()} />);
 
-        const publication = await screen.findByRole('button', { name: /线上 v2/ });
-        const commit = screen.getByRole('checkbox', { name: '选择提交 ccccccc' }) as HTMLInputElement;
-        fireEvent.click(publication);
+        const badgeText = await screen.findByText('线上 v2');
+        expect(badgeText.closest('button')).toBeNull();
 
-        expect(publication.getAttribute('aria-pressed')).toBe('true');
-        expect(commit.checked).toBe(false);
+        const unknownTag = screen.getByText('未确认');
+        expect(unknownTag.className).toContain('is-muted');
+        expect(unknownTag.closest('.offline-publication-badge')?.className).not.toContain('is-failed');
+
+        const failedTag = screen.getByText('同步失败');
+        expect(failedTag.className).toContain('is-failed');
+        expect(failedTag.closest('.offline-publication-badge')?.className).toContain('is-failed');
+
+        fireEvent.click(badgeText);
+        expect(screen.getByText('选择两个版本进行对比')).toBeTruthy();
+
+        const commitTwo = screen.getByRole('checkbox', { name: '选择提交 ccccccc' }) as HTMLInputElement;
+        const commitOne = screen.getByRole('checkbox', { name: '选择提交 aaaaaaa' }) as HTMLInputElement;
+        fireEvent.click(commitTwo);
+        expect(commitTwo.checked).toBe(true);
         expect(screen.getByText('已选 1/2 个版本')).toBeTruthy();
 
-        fireEvent.click(commit);
+        fireEvent.click(commitOne);
+        expect(commitOne.checked).toBe(true);
         expect((screen.getByRole('button', { name: '对比所选' }) as HTMLButtonElement).disabled).toBe(false);
-        expect(screen.getByText(/同一提交（内容一致）/)).toBeTruthy();
 
         fireEvent.click(screen.getByRole('button', { name: '清空' }));
+        expect(commitTwo.checked).toBe(false);
+        expect(commitOne.checked).toBe(false);
         expect(screen.getByText('选择两个版本进行对比')).toBeTruthy();
     });
 
@@ -190,6 +230,153 @@ describe('OfflineVersionHistoryDrawer', () => {
         expect(onRollback.mock.calls[0][0]).toMatchObject({
             revision: 'aaaaaaaa4444',
             message: '第一次提交',
+        });
+    });
+
+    it('supports debounced server search, immediate enter/clear, page jump, and cross-page currentOnline', async () => {
+        const onCompare = vi.fn();
+        const remoteOnlineItem = {
+            revision: 'eeee55556666',
+            kind: 'COMMIT' as const,
+            message: '早期线上版本',
+            authorName: '王五',
+            committedAt: '2026-10-01T01:00:00Z',
+            dirty: false,
+            publications: [{
+                publishRecordId: 99,
+                onlineVersion: 1,
+                afterSha: 'eeee55556666',
+                pushedAt: '2026-10-01T01:01:00Z',
+                status: 'SUCCESS',
+                currentOnline: true,
+            }],
+        };
+
+        vi.mocked(getOfflineFlowVersions).mockImplementation((_groupId, _path, options) => {
+            if (options?.keyword === 'marker') {
+                return Promise.resolve({
+                    branch: 'main',
+                    total: 1,
+                    page: 1,
+                    size: 50,
+                    currentOnline: remoteOnlineItem,
+                    items: [{
+                        revision: 'bbbb77778888',
+                        kind: 'COMMIT' as const,
+                        message: 'hit marker commit',
+                        authorName: '赵六',
+                        committedAt: '2026-10-15T01:00:00Z',
+                        dirty: false,
+                        publications: [],
+                    }],
+                });
+            }
+            if (options?.keyword === 'immediate') {
+                return Promise.resolve({
+                    branch: 'main',
+                    total: 0,
+                    page: 1,
+                    size: 50,
+                    currentOnline: remoteOnlineItem,
+                    items: [],
+                });
+            }
+            return Promise.resolve({
+                branch: 'main',
+                total: 250,
+                page: options?.page ?? 1,
+                size: 50,
+                currentOnline: remoteOnlineItem,
+                items: [
+                    ...(options?.page === 1 ? [{
+                        revision: 'WORKTREE',
+                        kind: 'DEVELOPMENT' as const,
+                        message: null,
+                        authorName: null,
+                        committedAt: null,
+                        dirty: false,
+                        publications: [],
+                    }] : []),
+                    {
+                        revision: `commit-page-${options?.page ?? 1}`,
+                        kind: 'COMMIT' as const,
+                        message: `第 ${options?.page ?? 1} 页提交`,
+                        authorName: '张三',
+                        committedAt: '2026-11-08T01:00:00Z',
+                        dirty: false,
+                        publications: [],
+                    },
+                ],
+            });
+        });
+
+        render(<OfflineVersionHistoryDrawer groupId={4} path="_flows/example/flow.yaml" open onOpenChange={vi.fn()} onCompare={onCompare} />);
+
+        expect(await screen.findByText('第 1 页提交')).toBeTruthy();
+
+        // Cross-page currentOnline button remains available even though currentOnline is not in page 1 items
+        const compareOnlineBtn = screen.getByRole('button', { name: '与当前线上对比' });
+        fireEvent.click(compareOnlineBtn);
+        expect(onCompare).toHaveBeenCalledTimes(1);
+        expect(onCompare.mock.calls[0][0]).toMatchObject({
+            revision: 'eeee55556666',
+            onlineVersion: 1,
+            currentOnline: true,
+        });
+
+        // Page jump: ignores invalid input, clamps out-of-range page numbers, and jumps cleanly
+        const jumpInput = screen.getByRole('textbox', { name: '跳转页码' }) as HTMLInputElement;
+        const jumpButton = screen.getByRole('button', { name: '跳转' });
+        fireEvent.change(jumpInput, { target: { value: 'abc' } });
+        fireEvent.click(jumpButton);
+        expect(screen.getByText('第 1 / 5 页')).toBeTruthy();
+
+        fireEvent.change(jumpInput, { target: { value: '99' } });
+        fireEvent.click(jumpButton);
+        await waitFor(() => {
+            expect(getOfflineFlowVersions).toHaveBeenLastCalledWith(4, '_flows/example/flow.yaml', {
+                onlineOnly: false,
+                page: 5,
+                size: 50,
+            });
+        });
+        expect(await screen.findByText('第 5 页提交')).toBeTruthy();
+        expect(screen.getByText('第 5 / 5 页')).toBeTruthy();
+
+        // Debounced server search resets page to 1 and includes keyword
+        const searchInput = screen.getByRole('textbox', { name: '搜索历史版本' });
+        fireEvent.change(searchInput, { target: { value: 'marker' } });
+        await waitFor(() => {
+            expect(getOfflineFlowVersions).toHaveBeenLastCalledWith(4, '_flows/example/flow.yaml', {
+                onlineOnly: false,
+                keyword: 'marker',
+                page: 1,
+                size: 50,
+            });
+        }, { timeout: 1000 });
+        expect(await screen.findByText('hit marker commit')).toBeTruthy();
+
+        // Pressing Enter submits immediately without waiting for debounce
+        fireEvent.change(searchInput, { target: { value: 'immediate' } });
+        fireEvent.keyDown(searchInput, { key: 'Enter' });
+        await waitFor(() => {
+            expect(getOfflineFlowVersions).toHaveBeenLastCalledWith(4, '_flows/example/flow.yaml', {
+                onlineOnly: false,
+                keyword: 'immediate',
+                page: 1,
+                size: 50,
+            });
+        });
+        expect(await screen.findByText('未找到匹配的历史版本')).toBeTruthy();
+
+        // Clear button clears keyword immediately and fetches page 1 without keyword
+        fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
+        await waitFor(() => {
+            expect(getOfflineFlowVersions).toHaveBeenLastCalledWith(4, '_flows/example/flow.yaml', {
+                onlineOnly: false,
+                page: 1,
+                size: 50,
+            });
         });
     });
 });

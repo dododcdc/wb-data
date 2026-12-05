@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { Check, ChevronDown, RotateCcw, Search, X } from 'lucide-react';
 import type { OfflineFlowVersionItem } from '../../../api/offline';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../../components/ui/tooltip';
@@ -23,6 +24,8 @@ interface CompareVersionSelectorProps {
     peerValue: VersionSelection;
     items: OfflineFlowVersionItem[];
     onlineOnly: boolean;
+    keyword: string;
+    total: number;
     loading: boolean;
     loadingMore: boolean;
     error: string | null;
@@ -32,10 +35,13 @@ interface CompareVersionSelectorProps {
     onRequestOpen: () => void;
     onOpenChange?: (open: boolean) => void;
     onToggleOnlineOnly: (onlineOnly: boolean) => void;
+    onKeywordChange: (keyword: string) => void;
     onLoadMore: () => void;
     onRetry: () => void;
     onSelect: (selection: VersionSelection) => void;
 }
+
+const VIRTUALIZE_THRESHOLD = 60;
 
 export function CompareVersionSelector({
     roleLabel,
@@ -44,6 +50,8 @@ export function CompareVersionSelector({
     peerValue,
     items,
     onlineOnly,
+    keyword,
+    total,
     loading,
     loadingMore,
     error,
@@ -53,14 +61,16 @@ export function CompareVersionSelector({
     onRequestOpen,
     onOpenChange,
     onToggleOnlineOnly,
+    onKeywordChange,
     onLoadMore,
     onRetry,
     onSelect,
 }: CompareVersionSelectorProps) {
     const [open, setOpen] = useState(false);
-    const [query, setQuery] = useState('');
+    const [query, setQuery] = useState(keyword);
     const triggerRef = useRef<HTMLButtonElement | null>(null);
     const searchInputRef = useRef<HTMLInputElement | null>(null);
+    const listRef = useRef<HTMLDivElement | null>(null);
 
     const revTag = formatRevisionTag(value.revision);
     const shortLabel = formatVersionShortLabel(value);
@@ -74,9 +84,13 @@ export function CompareVersionSelector({
         setOpen(nextOpen);
         onOpenChange?.(nextOpen);
         if (nextOpen) {
+            setQuery(keyword);
             onRequestOpen();
         } else {
             setQuery('');
+            if (keyword !== '') {
+                onKeywordChange('');
+            }
         }
     };
 
@@ -88,29 +102,77 @@ export function CompareVersionSelector({
         return () => window.cancelAnimationFrame(raf);
     }, [open]);
 
+    useEffect(() => {
+        if (!open) return;
+        const trimmed = query.trim();
+        if (trimmed === keyword) return;
+        const timer = window.setTimeout(() => {
+            onKeywordChange(trimmed);
+        }, 250);
+        return () => window.clearTimeout(timer);
+    }, [keyword, onKeywordChange, open, query]);
+
+    useEffect(() => {
+        if (listRef.current) {
+            listRef.current.scrollTop = 0;
+        }
+    }, [keyword, onlineOnly]);
+
     const options = useMemo(() => {
-        const normalizedQuery = query.trim().toLowerCase();
-        const mapped = items.map((item, index) => {
+        return items.map((item, index) => {
             const selection = item.kind === 'DEVELOPMENT'
                 ? buildWorktreeVersionSelection(item)
                 : buildCommitVersionSelection(item, index);
             return { item, selection };
         });
-        if (!normalizedQuery) return mapped;
+    }, [items]);
 
-        return mapped.filter(({ item, selection }) => {
-            const haystackParts = [
-                selection.revision,
-                formatRevisionTag(selection.revision),
-                item.message ?? '',
-                item.authorName ?? '',
-                item.kind === 'DEVELOPMENT' ? '当前工作区 开发版本 工作区' : '',
-                item.dirty ? '未提交修改' : '',
-                ...item.publications.map((pub) => `v${pub.onlineVersion} 线上 v${pub.onlineVersion}${pub.currentOnline ? ' 当前线上' : ''}`),
-            ];
-            return haystackParts.join(' ').toLowerCase().includes(normalizedQuery);
-        });
-    }, [items, query]);
+    const loadedCommitCount = useMemo(
+        () => items.filter((item) => item.kind === 'COMMIT').length,
+        [items],
+    );
+
+    const shouldVirtualize = options.length > VIRTUALIZE_THRESHOLD;
+
+    const getScrollElement = useCallback(() => listRef.current, []);
+    const estimateSize = useCallback(() => 56, []);
+    const measureElement = useCallback((element: Element) => element.getBoundingClientRect().height || 56, []);
+    const observeElementRect = useCallback(
+        (instance: { scrollElement: HTMLElement | null }, cb: (rect: { width: number; height: number }) => void) => {
+            const element = instance.scrollElement;
+            if (!element) return;
+            const notify = () => {
+                const rect = element.getBoundingClientRect();
+                if (rect.width > 0 && rect.height > 0) {
+                    cb({ width: rect.width, height: rect.height });
+                }
+            };
+            notify();
+            if (typeof ResizeObserver === 'undefined') return;
+            const observer = new ResizeObserver((entries) => {
+                const entry = entries[0];
+                const rect = entry?.contentRect;
+                if (rect && rect.width > 0 && rect.height > 0) {
+                    cb({ width: rect.width, height: rect.height });
+                } else {
+                    notify();
+                }
+            });
+            observer.observe(element);
+            return () => observer.disconnect();
+        },
+        [],
+    );
+
+    const virtualizer = useVirtualizer({
+        count: shouldVirtualize ? options.length : 0,
+        getScrollElement,
+        estimateSize,
+        measureElement,
+        observeElementRect,
+        overscan: 6,
+        initialRect: { width: 340, height: 320 },
+    });
 
     return (
         <PopoverPrimitive.Root open={open} onOpenChange={handleOpenChange}>
@@ -166,6 +228,12 @@ export function CompareVersionSelector({
                                     type="text"
                                     value={query}
                                     onChange={(event) => setQuery(event.target.value)}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter') {
+                                            event.preventDefault();
+                                            onKeywordChange(query.trim());
+                                        }
+                                    }}
                                     placeholder="筛选版本号、说明或作者…"
                                     aria-label={`筛选${roleLabel}版本`}
                                     className="offline-version-picker-search"
@@ -175,7 +243,12 @@ export function CompareVersionSelector({
                                         type="button"
                                         className="offline-version-picker-clear"
                                         aria-label="清空筛选"
-                                        onClick={() => setQuery('')}
+                                        onClick={() => {
+                                            setQuery('');
+                                            if (keyword !== '') {
+                                                onKeywordChange('');
+                                            }
+                                        }}
                                     >
                                         <X size={12} aria-hidden="true" />
                                     </button>
@@ -201,7 +274,18 @@ export function CompareVersionSelector({
                             </div>
                         </div>
 
-                        <div className="offline-version-picker-list" role="listbox" aria-label={`${roleLabel}可选版本`}>
+                        {loading && items.length > 0 ? (
+                            <div className="offline-version-picker-filtering" role="status">
+                                正在筛选…
+                            </div>
+                        ) : null}
+
+                        <div
+                            ref={listRef}
+                            className={`offline-version-picker-list ${loading && items.length > 0 ? 'is-filtering' : ''}`}
+                            role="listbox"
+                            aria-label={`${roleLabel}可选版本`}
+                        >
                             {loading && items.length === 0 ? (
                                 <div className="offline-version-picker-state">正在加载可选版本…</div>
                             ) : error && items.length === 0 ? (
@@ -218,7 +302,39 @@ export function CompareVersionSelector({
                                 </div>
                             ) : options.length === 0 ? (
                                 <div className="offline-version-picker-state">
-                                    {query.trim() ? '未匹配到符合条件的版本' : '暂无可选版本'}
+                                    {keyword || query.trim() ? '未匹配到符合条件的版本' : '暂无可选版本'}
+                                </div>
+                            ) : shouldVirtualize ? (
+                                <div
+                                    className="offline-version-picker-virtual-track"
+                                    style={{ height: virtualizer.getTotalSize() }}
+                                >
+                                    {virtualizer.getVirtualItems().map((virtualRow) => {
+                                        const { item, selection } = options[virtualRow.index];
+                                        return (
+                                            <div
+                                                key={`${item.kind}:${item.revision}`}
+                                                ref={virtualizer.measureElement}
+                                                data-index={virtualRow.index}
+                                                className="offline-version-picker-virtual-item"
+                                                style={{ transform: `translateY(${virtualRow.start}px)` }}
+                                            >
+                                                <VersionPickerOptionRow
+                                                    item={item}
+                                                    selection={selection}
+                                                    isCurrent={selection.revision === value.revision}
+                                                    isPeer={selection.revision === peerValue.revision}
+                                                    hasTopDivider={virtualRow.index > 0 && options[virtualRow.index - 1].item.kind === 'DEVELOPMENT'}
+                                                    peerBadgeLabel={peerBadgeLabel}
+                                                    peerRoleName={peerRoleName}
+                                                    onSelect={() => {
+                                                        onSelect(selection);
+                                                        handleOpenChange(false);
+                                                    }}
+                                                />
+                                            </div>
+                                        );
+                                    })}
                                 </div>
                             ) : (
                                 options.map(({ item, selection }, idx) => (
@@ -248,7 +364,9 @@ export function CompareVersionSelector({
                                     disabled={loadingMore}
                                     onClick={onLoadMore}
                                 >
-                                    {loadingMore ? '正在加载更多…' : '加载更多历史版本'}
+                                    {loadingMore
+                                        ? '正在加载更多…'
+                                        : `加载更多历史版本（已加载 ${loadedCommitCount} / ${total}）`}
                                 </button>
                             </div>
                         ) : null}

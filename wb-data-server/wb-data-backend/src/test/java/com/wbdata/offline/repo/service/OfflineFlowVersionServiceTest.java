@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
@@ -96,6 +97,173 @@ class OfflineFlowVersionServiceTest {
         assertThat(publication(afterUnrelatedPushes, shas.get(9)).onlineVersion()).isEqualTo(3);
         assertThat(afterUnrelatedPushes.items()).extracting(OfflineFlowVersionItem::revision)
                 .containsExactly(shas.get(9), shas.get(8), shas.get(3));
+    }
+
+    @Test
+    void usesIndexedFlowPublishHistoryAndBackfillsLegacyUnindexedRecords() throws Exception {
+        OfflineProperties properties = new OfflineProperties();
+        properties.setRepoBaseDir(tempDir.toString());
+        properties.setRepoDirPrefix("wb-data-");
+        OfflineFlowDocumentService flowDocumentService = Mockito.mock(OfflineFlowDocumentService.class);
+        when(flowDocumentService.resolveManagedFiles(4L, FLOW_PATH))
+                .thenReturn(List.of(FLOW_PATH, "scripts/example/node.sql"));
+        OfflinePublishHistoryPort publishHistoryPort = Mockito.mock(OfflinePublishHistoryPort.class);
+        OfflineFlowVersionService service = new OfflineFlowVersionService(
+                properties, flowDocumentService, publishHistoryPort, new RepoLockManager());
+
+        Path repo = properties.resolveRepoPath(4L);
+        initRepo(repo);
+        write(repo, FLOW_PATH, "id: example\nnamespace: pg-4\ntasks: []\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "c1");
+        String sha1 = git(repo, "rev-parse", "HEAD");
+        write(repo, "scripts/example/node.sql", "select 1;\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "c2");
+        String sha2 = git(repo, "rev-parse", "HEAD");
+
+        var deploymentState = new OfflinePublishHistoryPort.SyncDeploymentState("CONFIRMED", sha2);
+        var unindexed = publish(10L, null, sha1, 1);
+        var indexedEntry = new OfflinePublishHistoryPort.FlowPublishEntry(
+                10L, null, sha1, unindexed.pushedAt(), "SUCCESS", sha1);
+        var indexedEntry2 = new OfflinePublishHistoryPort.FlowPublishEntry(
+                11L, sha1, sha2, unindexed.pushedAt().plusDays(1), "SUCCESS", sha2);
+
+        when(publishHistoryPort.loadFlowPublishHistory(4L, "main", FLOW_PATH))
+                .thenReturn(new OfflinePublishHistoryPort.FlowPublishHistory(deploymentState, List.of(), List.of(unindexed)))
+                .thenReturn(new OfflinePublishHistoryPort.FlowPublishHistory(deploymentState, List.of(indexedEntry, indexedEntry2), List.of()));
+
+        OfflineFlowVersionHistoryResponse response = service.getVersions(4L, FLOW_PATH, true, 1, 50);
+
+        Mockito.verify(publishHistoryPort).recordPublishFlows(10L, 4L, "main", Map.of(FLOW_PATH, sha1));
+        Mockito.verify(publishHistoryPort, Mockito.never()).loadBranchPublishHistory(4L, "main");
+        assertThat(response.total()).isEqualTo(2);
+        assertThat(response.items()).extracting(OfflineFlowVersionItem::revision)
+                .containsExactly(sha2, sha1);
+        assertThat(publication(response, sha2).currentOnline()).isTrue();
+    }
+
+    @Test
+    void paginatesSearchesCachesAndResolvesCurrentOnlineAcrossPages() throws Exception {
+        OfflineProperties properties = new OfflineProperties();
+        properties.setRepoBaseDir(tempDir.toString());
+        properties.setRepoDirPrefix("wb-data-");
+        OfflineFlowDocumentService flowDocumentService = Mockito.mock(OfflineFlowDocumentService.class);
+        when(flowDocumentService.resolveManagedFiles(4L, FLOW_PATH))
+                .thenReturn(List.of(FLOW_PATH, "scripts/example/node.sql"));
+        OfflinePublishHistoryPort publishHistoryPort = Mockito.mock(OfflinePublishHistoryPort.class);
+        OfflineFlowVersionService service = Mockito.spy(new OfflineFlowVersionService(
+                properties, flowDocumentService, publishHistoryPort, new RepoLockManager()));
+
+        Path repo = properties.resolveRepoPath(4L);
+        initRepo(repo);
+
+        List<String> shas = new ArrayList<>();
+        for (int index = 1; index <= 65; index++) {
+            String author = index % 3 == 0 ? "Alice" : "Bob";
+            String message = index == 10
+                    ? "fix: special-marker-ten"
+                    : "task commit #" + index;
+            write(repo, FLOW_PATH, "id: example\nnamespace: pg-4\ntasks: []\n# c" + index + "\n");
+            git(repo, "add", "-A");
+            git(repo, "-c", "user.name=" + author, "-c", "user.email=" + author.toLowerCase() + "@example.com",
+                    "commit", "-m", message);
+            shas.add(git(repo, "rev-parse", "HEAD"));
+        }
+        String onlineShaOnPageTwo = shas.get(4);
+        var deploymentState = new OfflinePublishHistoryPort.SyncDeploymentState("CONFIRMED", onlineShaOnPageTwo);
+        var publishedEntry = new OfflinePublishHistoryPort.FlowPublishEntry(
+                100L, null, onlineShaOnPageTwo, LocalDateTime.of(2026, 2, 1, 10, 0), "SUCCESS", onlineShaOnPageTwo);
+        when(publishHistoryPort.loadFlowPublishHistory(4L, "main", FLOW_PATH))
+                .thenAnswer(ignored -> new OfflinePublishHistoryPort.FlowPublishHistory(
+                        deploymentState, List.of(publishedEntry), List.of()));
+
+        OfflineFlowVersionHistoryResponse page1 = service.getVersions(4L, FLOW_PATH, false, 1, 50);
+        assertThat(page1.total()).isEqualTo(65);
+        assertThat(page1.items()).hasSize(51);
+        assertThat(page1.items().getFirst().kind()).isEqualTo("DEVELOPMENT");
+        assertThat(page1.currentOnline()).isNotNull();
+        assertThat(page1.currentOnline().revision()).isEqualTo(onlineShaOnPageTwo);
+        assertThat(page1.currentOnline().publications()).singleElement()
+                .satisfies(pub -> {
+                    assertThat(pub.onlineVersion()).isEqualTo(1);
+                    assertThat(pub.currentOnline()).isTrue();
+                });
+
+        OfflineFlowVersionHistoryResponse page2 = service.getVersions(4L, FLOW_PATH, false, 2, 50);
+        assertThat(page2.total()).isEqualTo(65);
+        assertThat(page2.items()).hasSize(15);
+        assertThat(page2.currentOnline()).isNotNull();
+        assertThat(page2.currentOnline().revision()).isEqualTo(onlineShaOnPageTwo);
+
+        OfflineFlowVersionHistoryResponse bySha = service.getVersions(
+                4L, FLOW_PATH, false, shas.get(20).substring(0, 8), 1, 50);
+        assertThat(bySha.total()).isEqualTo(1);
+        assertThat(bySha.items()).extracting(OfflineFlowVersionItem::revision).containsExactly(shas.get(20));
+
+        OfflineFlowVersionHistoryResponse byMessage = service.getVersions(4L, FLOW_PATH, false, "special-marker-ten", 1, 50);
+        assertThat(byMessage.total()).isEqualTo(1);
+        assertThat(byMessage.items()).extracting(OfflineFlowVersionItem::revision).containsExactly(shas.get(9));
+
+        OfflineFlowVersionHistoryResponse byAuthor = service.getVersions(4L, FLOW_PATH, false, "alice", 1, 50);
+        assertThat(byAuthor.total()).isEqualTo(21);
+        assertThat(byAuthor.items()).allMatch(item -> "Alice".equals(item.authorName()));
+
+        OfflineFlowVersionHistoryResponse byOnlineTag = service.getVersions(4L, FLOW_PATH, false, "v1", 1, 50);
+        assertThat(byOnlineTag.total()).isEqualTo(1);
+        assertThat(byOnlineTag.items()).extracting(OfflineFlowVersionItem::revision).containsExactly(onlineShaOnPageTwo);
+
+        OfflineFlowVersionHistoryResponse byCurrentOnline = service.getVersions(4L, FLOW_PATH, false, "当前线上", 1, 50);
+        assertThat(byCurrentOnline.total()).isEqualTo(1);
+        assertThat(byCurrentOnline.items()).extracting(OfflineFlowVersionItem::revision).containsExactly(onlineShaOnPageTwo);
+
+        Mockito.verify(service, Mockito.times(1))
+                .readCommits(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.eq(false));
+
+        write(repo, FLOW_PATH, "id: example\nnamespace: pg-4\ntasks: []\n# c66\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "task commit #66");
+        String newestSha = git(repo, "rev-parse", "HEAD");
+
+        OfflineFlowVersionHistoryResponse refreshed = service.getVersions(4L, FLOW_PATH, false, 1, 50);
+        assertThat(refreshed.total()).isEqualTo(66);
+        assertThat(refreshed.items().get(1).revision()).isEqualTo(newestSha);
+        Mockito.verify(service, Mockito.times(2))
+                .readCommits(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.eq(false));
+    }
+
+    @Test
+    void returnsEmptySafelyForUnbornRepoAndOnlineOnlyWithoutPublications() throws Exception {
+        OfflineProperties properties = new OfflineProperties();
+        properties.setRepoBaseDir(tempDir.toString());
+        properties.setRepoDirPrefix("wb-data-");
+        OfflineFlowDocumentService flowDocumentService = Mockito.mock(OfflineFlowDocumentService.class);
+        when(flowDocumentService.resolveManagedFiles(4L, FLOW_PATH)).thenReturn(List.of(FLOW_PATH));
+        OfflinePublishHistoryPort publishHistoryPort = Mockito.mock(OfflinePublishHistoryPort.class);
+        when(publishHistoryPort.loadFlowPublishHistory(4L, "main", FLOW_PATH))
+                .thenReturn(new OfflinePublishHistoryPort.FlowPublishHistory(null, List.of(), List.of()));
+        OfflineFlowVersionService service = Mockito.spy(new OfflineFlowVersionService(
+                properties, flowDocumentService, publishHistoryPort, new RepoLockManager()));
+
+        Path repo = properties.resolveRepoPath(4L);
+        initRepo(repo);
+
+        OfflineFlowVersionHistoryResponse unborn = service.getVersions(4L, FLOW_PATH, false, 1, 50);
+        assertThat(unborn.total()).isZero();
+        assertThat(unborn.items()).extracting(OfflineFlowVersionItem::revision).containsExactly("WORKTREE");
+        assertThat(unborn.currentOnline()).isNull();
+
+        write(repo, FLOW_PATH, "id: example\nnamespace: pg-4\ntasks: []\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "c1");
+
+        OfflineFlowVersionHistoryResponse onlineEmpty = service.getVersions(4L, FLOW_PATH, true, 1, 50);
+        assertThat(onlineEmpty.total()).isZero();
+        assertThat(onlineEmpty.items()).isEmpty();
+        assertThat(onlineEmpty.currentOnline()).isNull();
+
+        Mockito.verify(service, Mockito.never())
+                .readCommits(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.eq(false));
     }
 
     private OfflinePublishHistoryPort.PublishEntry publish(Long id, String beforeSha, String afterSha, int day) {

@@ -31,6 +31,7 @@ export interface OfflineFlowVersionHistoryResponse {
     total: number;
     page: number;
     size: number;
+    currentOnline?: OfflineFlowVersionItem | null;
 }
 
 export interface OfflineFlowFileSnapshot {
@@ -235,7 +236,7 @@ export const getOfflineFlowDocument = (groupId: number, path: string) => {
 export const getOfflineFlowVersions = (
     groupId: number,
     path: string,
-    options: { onlineOnly?: boolean; page?: number; size?: number } = {},
+    options: { onlineOnly?: boolean; keyword?: string; page?: number; size?: number } = {},
 ) => {
     const params = new URLSearchParams({
         path,
@@ -243,6 +244,10 @@ export const getOfflineFlowVersions = (
         page: String(options.page ?? 1),
         size: String(options.size ?? 50),
     });
+    const trimmedKeyword = options.keyword?.trim();
+    if (trimmedKeyword) {
+        params.set('keyword', trimmedKeyword);
+    }
     return request.get<unknown, OfflineFlowVersionHistoryResponse>(
         `${offlinePath(groupId, '/flows/versions')}?${params.toString()}`,
     );

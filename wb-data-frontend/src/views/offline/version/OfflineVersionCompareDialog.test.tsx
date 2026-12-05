@@ -518,4 +518,128 @@ describe('OfflineVersionCompareDialog', () => {
             revision: 'aaaa11112222',
         }));
     });
+
+    it('queries server on picker search, fixes WORKTREE hasMore count, and virtualizes large lists', async () => {
+        vi.mocked(getOfflineFlowVersions).mockClear();
+        vi.mocked(getOfflineFlowSnapshot).mockImplementation((_groupId, _path, rev) => Promise.resolve({
+            revision: rev,
+            document: { stages: [], edges: [], layout: {} } as never,
+            files: [],
+            nodeMetadata: {},
+        }));
+
+        const makeCommit = (idx: number) => ({
+            revision: `sha${String(idx).padStart(4, '0')}ffff`,
+            kind: 'COMMIT' as const,
+            message: `历史提交 #${idx}`,
+            authorName: 'alice',
+            committedAt: '2026-11-08T01:00:00Z',
+            dirty: false,
+            publications: [],
+        });
+
+        const page1Commits = Array.from({ length: 50 }, (_, idx) => makeCommit(idx + 1));
+        const page2Commits = Array.from({ length: 15 }, (_, idx) => makeCommit(idx + 51));
+        const page1WithWorktree = [
+            {
+                revision: 'WORKTREE',
+                kind: 'DEVELOPMENT' as const,
+                message: null,
+                authorName: null,
+                committedAt: null,
+                dirty: true,
+                publications: [],
+            },
+            ...page1Commits,
+        ];
+
+        vi.mocked(getOfflineFlowVersions).mockImplementation((_groupId, _path, options) => {
+            if (options?.keyword === 'deep3000') {
+                return Promise.resolve({
+                    branch: 'main',
+                    total: 1,
+                    page: 1,
+                    size: 50,
+                    items: [{
+                        revision: '3000deadbeef',
+                        kind: 'COMMIT' as const,
+                        message: '第 3000 次提交 deep3000',
+                        authorName: 'bob',
+                        committedAt: '2026-10-01T01:00:00Z',
+                        dirty: false,
+                        publications: [],
+                    }],
+                });
+            }
+            if ((options?.page ?? 1) === 1) {
+                return Promise.resolve({
+                    branch: 'main',
+                    total: 65,
+                    page: 1,
+                    size: 50,
+                    items: page1WithWorktree,
+                });
+            }
+            return Promise.resolve({
+                branch: 'main',
+                total: 65,
+                page: 2,
+                size: 50,
+                items: page2Commits,
+            });
+        });
+
+        render(
+            <OfflineVersionCompareDialog
+                groupId={4}
+                path="_flows/example/flow.yaml"
+                base={{ revision: 'sha0001ffff', kind: 'COMMIT', label: '历史提交 #1' }}
+                target={{ revision: 'WORKTREE', kind: 'DEVELOPMENT', label: '开发版本' }}
+                open
+                onOpenChange={vi.fn()}
+            />,
+        );
+
+        await screen.findAllByRole('button', { name: /节点/ });
+
+        fireEvent.click(screen.getByRole('button', { name: /选择基准版本/ }));
+        const loadMoreBtn = await screen.findByRole('button', { name: /加载更多历史版本/ });
+        expect(loadMoreBtn.textContent).toContain('50 / 65');
+
+        // Load page 2 -> total rendered items becomes 66 (> 60), triggering @tanstack/react-virtual
+        fireEvent.click(loadMoreBtn);
+        await waitFor(() => {
+            expect(getOfflineFlowVersions).toHaveBeenCalledWith(4, '_flows/example/flow.yaml', {
+                onlineOnly: false,
+                page: 2,
+                size: 50,
+            });
+        });
+        await waitFor(() => {
+            expect(screen.queryByRole('button', { name: /加载更多历史版本/ })).toBeNull();
+        });
+        expect(document.querySelector('.offline-version-picker-virtual-track')).toBeTruthy();
+        const renderedOptions = screen.getAllByRole('option');
+        expect(renderedOptions.length).toBeGreaterThan(0);
+        expect(renderedOptions.length).toBeLessThan(66);
+
+        // Server-side search finds commit #3000 without needing 60 load-more clicks
+        const searchInput = screen.getByRole('textbox', { name: '筛选基准版本' });
+        fireEvent.change(searchInput, { target: { value: 'deep3000' } });
+        await waitFor(() => {
+            expect(getOfflineFlowVersions).toHaveBeenCalledWith(4, '_flows/example/flow.yaml', {
+                onlineOnly: false,
+                keyword: 'deep3000',
+                page: 1,
+                size: 50,
+            });
+        }, { timeout: 1000 });
+        expect(await screen.findByRole('option', { name: /第 3000 次提交 deep3000/ })).toBeTruthy();
+
+        // Clear search restores cached full list without firing a duplicate initial request
+        const callCountAfterSearch = vi.mocked(getOfflineFlowVersions).mock.calls.length;
+        fireEvent.click(screen.getByRole('button', { name: '清空筛选' }));
+        expect(await screen.findByRole('option', { name: /当前工作区/ })).toBeTruthy();
+        expect(vi.mocked(getOfflineFlowVersions).mock.calls.length).toBe(callCountAfterSearch);
+    });
 });
