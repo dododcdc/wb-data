@@ -338,9 +338,80 @@ export function isExpressionClauseContext(textBeforeCursor: string): boolean {
     ) || /\b(GROUP\s+BY|ORDER\s+BY|DISTRIBUTE\s+BY|CLUSTER\s+BY|SORT\s+BY)\s+(?:[a-zA-Z0-9_$,\s]*,\s*)?[a-zA-Z0-9_$]*$/i.test(maskedBefore);
 }
 
+const CREATE_MODIFIERS_PATTERN = '(?:OR\\s+REPLACE\\s+)?(?:(?:EXTERNAL|TEMPORARY|TEMP|GLOBAL\\s+TEMPORARY|LOCAL\\s+TEMPORARY)\\s+)*';
+const DROP_MODIFIERS_PATTERN = '(?:(?:TEMPORARY|TEMP)\\s+)*';
+const RELATION_OBJECT_PATTERN = '(?:TABLE|VIEW|MATERIALIZED\\s+VIEW)';
+const DDL_OBJECT_PATTERN = '(?:TABLE|VIEW|MATERIALIZED\\s+VIEW|DATABASE|SCHEMA)';
+
+const CREATE_IF_NOT_REGEX = new RegExp(
+    `\\bCREATE\\s+${CREATE_MODIFIERS_PATTERN}${DDL_OBJECT_PATTERN}\\s+IF\\s+NOT\\s+[a-zA-Z0-9_$]*$`,
+    'i',
+);
+const CREATE_IF_REGEX = new RegExp(
+    `\\bCREATE\\s+${CREATE_MODIFIERS_PATTERN}${DDL_OBJECT_PATTERN}\\s+IF\\s+[a-zA-Z0-9_$]*$`,
+    'i',
+);
+const CREATE_START_REGEX = new RegExp(
+    `\\bCREATE\\s+${CREATE_MODIFIERS_PATTERN}${DDL_OBJECT_PATTERN}\\s+[a-zA-Z0-9_$]*$`,
+    'i',
+);
+const DROP_IF_REGEX = new RegExp(
+    `\\bDROP\\s+${DROP_MODIFIERS_PATTERN}${DDL_OBJECT_PATTERN}\\s+IF\\s+[a-zA-Z0-9_$]*$`,
+    'i',
+);
+const DROP_START_REGEX = new RegExp(
+    `\\bDROP\\s+${DROP_MODIFIERS_PATTERN}${DDL_OBJECT_PATTERN}\\s+[a-zA-Z0-9_$]*$`,
+    'i',
+);
+const CREATE_RELATION_TARGET_REGEX = new RegExp(
+    `\\bCREATE\\s+${CREATE_MODIFIERS_PATTERN}${RELATION_OBJECT_PATTERN}\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?[a-zA-Z0-9_$]*$`,
+    'i',
+);
+const DROP_RELATION_TARGET_REGEX = new RegExp(
+    `\\bDROP\\s+${DROP_MODIFIERS_PATTERN}${RELATION_OBJECT_PATTERN}\\s+(?:IF\\s+EXISTS\\s+)?[a-zA-Z0-9_$]*$`,
+    'i',
+);
+
+export function getDdlClauseKeywords(textBeforeCursor: string): string[] {
+    const maskedBefore = maskCommentsAndStrings(textBeforeCursor);
+    if (CREATE_IF_NOT_REGEX.test(maskedBefore)) {
+        return ['EXISTS'];
+    }
+    if (CREATE_IF_REGEX.test(maskedBefore)) {
+        return ['NOT EXISTS', 'NOT'];
+    }
+    if (CREATE_START_REGEX.test(maskedBefore)) {
+        return ['IF NOT EXISTS', 'IF'];
+    }
+    if (DROP_IF_REGEX.test(maskedBefore)) {
+        return ['EXISTS'];
+    }
+    if (DROP_START_REGEX.test(maskedBefore)) {
+        return ['IF EXISTS', 'IF'];
+    }
+    return [];
+}
+
+export function isDdlExistenceContinuation(textBeforeCursor: string): boolean {
+    const maskedBefore = maskCommentsAndStrings(textBeforeCursor);
+    return (
+        CREATE_IF_NOT_REGEX.test(maskedBefore)
+        || CREATE_IF_REGEX.test(maskedBefore)
+        || DROP_IF_REGEX.test(maskedBefore)
+    );
+}
+
+export function isCreateRelationContext(textBeforeCursor: string): boolean {
+    const maskedBefore = maskCommentsAndStrings(textBeforeCursor);
+    return CREATE_RELATION_TARGET_REGEX.test(maskedBefore);
+}
+
 export function isRelationContext(textBeforeCursor: string): boolean {
     const maskedBefore = maskCommentsAndStrings(textBeforeCursor);
-    if (/\b(?:FROM|JOIN|INTO(?:\s+TABLE)?|OVERWRITE\s+TABLE|UPDATE|TABLE|DESCRIBE(?:\s+FORMATTED)?|DESC|TRUNCATE)\s+[a-zA-Z0-9_$]*$/i.test(maskedBefore)) {
+    if (
+        /\b(?:FROM|JOIN|INTO(?:\s+TABLE)?|OVERWRITE\s+TABLE|UPDATE|TABLE|DESCRIBE(?:\s+FORMATTED)?|DESC|TRUNCATE)\s+[a-zA-Z0-9_$]*$/i.test(maskedBefore)
+        || DROP_RELATION_TARGET_REGEX.test(maskedBefore)
+    ) {
         return true;
     }
     // 处理 FROM table1, [table2] 逗号连接场景
@@ -356,5 +427,5 @@ export function isRelationContext(textBeforeCursor: string): boolean {
 
 export function isDatabaseContext(textBeforeCursor: string): boolean {
     const maskedBefore = maskCommentsAndStrings(textBeforeCursor);
-    return /\b(?:USE|DATABASE|SCHEMA|SHOW\s+TABLES\s+(?:IN|FROM))\s+[a-zA-Z0-9_$]*$/i.test(maskedBefore);
+    return /\b(?:(?:USE|DATABASE|SCHEMA|SHOW\s+TABLES\s+(?:IN|FROM))\s+|(?:CREATE|DROP)\s+(?:DATABASE|SCHEMA)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?)[a-zA-Z0-9_$]*$/i.test(maskedBefore);
 }

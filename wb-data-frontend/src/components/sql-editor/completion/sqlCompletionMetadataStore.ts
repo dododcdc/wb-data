@@ -70,6 +70,7 @@ export interface SqlCompletionMetadataStore {
     seedDatabases: (scopeKey: string, databases: string[]) => void;
     seedColumns: (scopeKey: string, databaseName: string, tableName: string, columns: ColumnMetadata[]) => void;
     seedDialect: (scopeKey: string, dialect: DialectMetadata) => void;
+    invalidateScope: (scopeKey: string) => void;
     clear: () => void;
 }
 
@@ -85,6 +86,11 @@ export function createSqlCompletionMetadataStore(): SqlCompletionMetadataStore {
     const inflightTableSearch = new Map<string, Promise<TableSummary[]>>();
     const inflightColumns = new Map<string, Promise<ColumnMetadata[] | null>>();
     const inflightDialect = new Map<string, Promise<DialectMetadata | null>>();
+
+    let globalGeneration = 0;
+    const scopeGenerations = new Map<string, number>();
+
+    const getGeneration = (scopeKey: string) => `${globalGeneration}:${scopeGenerations.get(scopeKey) ?? 0}`;
 
     const isFresh = (expiresAt: number) => Date.now() < expiresAt;
 
@@ -146,17 +152,22 @@ export function createSqlCompletionMetadataStore(): SqlCompletionMetadataStore {
         const inflight = inflightDatabases.get(scopeKey);
         if (inflight) return inflight;
 
+        const generation = getGeneration(scopeKey);
         const promise = client
             .getDatabases()
             .then((dbs) => {
-                databasesCache.set(scopeKey, {
-                    data: dbs,
-                    expiresAt: Date.now() + DATABASES_TTL_MS,
-                });
+                if (getGeneration(scopeKey) === generation) {
+                    databasesCache.set(scopeKey, {
+                        data: dbs,
+                        expiresAt: Date.now() + DATABASES_TTL_MS,
+                    });
+                }
                 return dbs;
             })
             .finally(() => {
-                inflightDatabases.delete(scopeKey);
+                if (inflightDatabases.get(scopeKey) === promise) {
+                    inflightDatabases.delete(scopeKey);
+                }
             });
 
         inflightDatabases.set(scopeKey, promise);
@@ -177,6 +188,7 @@ export function createSqlCompletionMetadataStore(): SqlCompletionMetadataStore {
         const inflight = inflightTables.get(key);
         if (inflight) return inflight;
 
+        const generation = getGeneration(scopeKey);
         const promise = client
             .getTables(databaseName, undefined, COMPLETION_TABLE_FETCH_SIZE)
             .then((page) => {
@@ -185,11 +197,15 @@ export function createSqlCompletionMetadataStore(): SqlCompletionMetadataStore {
                     total: page.total ?? (page.data?.length ?? 0),
                     expiresAt: Date.now() + TABLES_TTL_MS,
                 };
-                tablesCache.set(key, entry);
+                if (getGeneration(scopeKey) === generation) {
+                    tablesCache.set(key, entry);
+                }
                 return entry;
             })
             .finally(() => {
-                inflightTables.delete(key);
+                if (inflightTables.get(key) === promise) {
+                    inflightTables.delete(key);
+                }
             });
 
         inflightTables.set(key, promise);
@@ -218,20 +234,26 @@ export function createSqlCompletionMetadataStore(): SqlCompletionMetadataStore {
 
         let searchPromise = inflightTableSearch.get(searchKey);
         if (!searchPromise) {
-            searchPromise = client
+            const generation = getGeneration(scopeKey);
+            const createdPromise = client
                 .getTables(databaseName, trimmedKeyword, COMPLETION_TABLE_FETCH_SIZE)
                 .then((page) => {
                     const matched = page.data ?? [];
-                    tableSearchCache.set(searchKey, {
-                        data: matched,
-                        expiresAt: Date.now() + TABLE_KEYWORD_TTL_MS,
-                    });
+                    if (getGeneration(scopeKey) === generation) {
+                        tableSearchCache.set(searchKey, {
+                            data: matched,
+                            expiresAt: Date.now() + TABLE_KEYWORD_TTL_MS,
+                        });
+                    }
                     return matched;
                 })
                 .catch(() => [])
                 .finally(() => {
-                    inflightTableSearch.delete(searchKey);
+                    if (inflightTableSearch.get(searchKey) === createdPromise) {
+                        inflightTableSearch.delete(searchKey);
+                    }
                 });
+            searchPromise = createdPromise;
             inflightTableSearch.set(searchKey, searchPromise);
         }
 
@@ -253,18 +275,23 @@ export function createSqlCompletionMetadataStore(): SqlCompletionMetadataStore {
         const inflight = inflightColumns.get(key);
         if (inflight) return inflight;
 
+        const generation = getGeneration(scopeKey);
         const promise = client
             .getColumns(databaseName, tableName)
             .then((cols) => {
-                columnsCache.set(key, {
-                    data: cols,
-                    expiresAt: Date.now() + COLUMNS_TTL_MS,
-                });
+                if (getGeneration(scopeKey) === generation) {
+                    columnsCache.set(key, {
+                        data: cols,
+                        expiresAt: Date.now() + COLUMNS_TTL_MS,
+                    });
+                }
                 return cols;
             })
             .catch(() => null)
             .finally(() => {
-                inflightColumns.delete(key);
+                if (inflightColumns.get(key) === promise) {
+                    inflightColumns.delete(key);
+                }
             });
 
         inflightColumns.set(key, promise);
@@ -300,7 +327,31 @@ export function createSqlCompletionMetadataStore(): SqlCompletionMetadataStore {
         return promise;
     };
 
+    const deleteByPrefix = <V>(map: Map<string, V>, prefix: string) => {
+        for (const key of Array.from(map.keys())) {
+            if (key.startsWith(prefix)) {
+                map.delete(key);
+            }
+        }
+    };
+
+    const invalidateScope = (scopeKey: string) => {
+        if (!scopeKey) return;
+        scopeGenerations.set(scopeKey, (scopeGenerations.get(scopeKey) ?? 0) + 1);
+        databasesCache.delete(scopeKey);
+        inflightDatabases.delete(scopeKey);
+        const prefix = `${scopeKey}::`;
+        deleteByPrefix(tablesCache, prefix);
+        deleteByPrefix(tableSearchCache, prefix);
+        deleteByPrefix(columnsCache, prefix);
+        deleteByPrefix(inflightTables, prefix);
+        deleteByPrefix(inflightTableSearch, prefix);
+        deleteByPrefix(inflightColumns, prefix);
+    };
+
     const clear = () => {
+        globalGeneration += 1;
+        scopeGenerations.clear();
         databasesCache.clear();
         tablesCache.clear();
         tableSearchCache.clear();
@@ -325,6 +376,7 @@ export function createSqlCompletionMetadataStore(): SqlCompletionMetadataStore {
         seedDatabases,
         seedColumns,
         seedDialect,
+        invalidateScope,
         clear,
     };
 }

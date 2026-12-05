@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
     getCurrentStatement,
     getCursorLexState,
+    getDdlClauseKeywords,
+    isCreateRelationContext,
     isDatabaseContext,
+    isDdlExistenceContinuation,
     isExpressionClauseContext,
     isRelationContext,
     isSelectListContext,
@@ -104,5 +107,32 @@ describe('sqlContextParser', () => {
 
         expect(isDatabaseContext('USE ')).toBe(true);
         expect(isDatabaseContext('SHOW TABLES IN ')).toBe(true);
+        expect(isDatabaseContext('CREATE DATABASE IF NOT EXISTS ')).toBe(true);
+        expect(isDatabaseContext('DROP SCHEMA IF EXISTS ')).toBe(true);
+        expect(isRelationContext('DROP TABLE IF EXISTS ')).toBe(true);
+        expect(isRelationContext('DROP VIEW i')).toBe(true);
+    });
+
+    it('detects DDL existence-guard keywords and CREATE relation contexts', () => {
+        expect(getDdlClauseKeywords('CREATE TABLE i')).toEqual(['IF NOT EXISTS', 'IF']);
+        expect(getDdlClauseKeywords('CREATE EXTERNAL TABLE i')).toEqual(['IF NOT EXISTS', 'IF']);
+        expect(getDdlClauseKeywords('CREATE OR REPLACE VIEW i')).toEqual(['IF NOT EXISTS', 'IF']);
+        expect(getDdlClauseKeywords('CREATE DATABASE i')).toEqual(['IF NOT EXISTS', 'IF']);
+        expect(getDdlClauseKeywords('CREATE TABLE IF n')).toEqual(['NOT EXISTS', 'NOT']);
+        expect(getDdlClauseKeywords('CREATE TABLE IF NOT e')).toEqual(['EXISTS']);
+        expect(getDdlClauseKeywords('CREATE TABLE IF NOT EXISTS ')).toEqual([]);
+        expect(getDdlClauseKeywords('DROP TABLE i')).toEqual(['IF EXISTS', 'IF']);
+        expect(getDdlClauseKeywords('DROP DATABASE i')).toEqual(['IF EXISTS', 'IF']);
+        expect(getDdlClauseKeywords('DROP TABLE IF e')).toEqual(['EXISTS']);
+
+        expect(isDdlExistenceContinuation('CREATE TABLE IF ')).toBe(true);
+        expect(isDdlExistenceContinuation('CREATE TABLE IF n')).toBe(true);
+        expect(isDdlExistenceContinuation('CREATE TABLE IF NOT e')).toBe(true);
+        expect(isDdlExistenceContinuation('DROP TABLE IF e')).toBe(true);
+        expect(isDdlExistenceContinuation('CREATE TABLE i')).toBe(false);
+
+        expect(isCreateRelationContext('CREATE TABLE i')).toBe(true);
+        expect(isCreateRelationContext('CREATE EXTERNAL TABLE IF NOT EXISTS ')).toBe(true);
+        expect(isCreateRelationContext('CREATE DATABASE i')).toBe(false);
     });
 });

@@ -86,7 +86,10 @@ export function NodeEditorDialog({
 }: NodeEditorDialogProps) {
     const latestContentRef = useRef(content);
     const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
-    const completionProviderRef = useRef<Monaco.IDisposable | null>(null);
+    const [mountedSqlEditor, setMountedSqlEditor] = useState<{
+        editor: Monaco.editor.IStandaloneCodeEditor;
+        monaco: typeof Monaco;
+    } | null>(null);
     const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null);
     const [paramMenuOpen, setParamMenuOpen] = useState(false);
     const paramMenuRef = useRef<HTMLDivElement | null>(null);
@@ -198,35 +201,38 @@ export function NodeEditorDialog({
     }, [open, activeNode?.taskId]);
 
     useEffect(() => {
-        if (!open || readOnly || !isSqlNode) {
-            completionProviderRef.current?.dispose();
-            completionProviderRef.current = null;
+        if (!open || !isSqlNode) {
+            setMountedSqlEditor(null);
         }
-    }, [isSqlNode, open, readOnly]);
+    }, [isSqlNode, open]);
 
     useEffect(() => {
+        if (!open || readOnly || !isSqlNode || !mountedSqlEditor) {
+            return;
+        }
+        const completionDisposable = registerSqlCompletionProvider(
+            mountedSqlEditor.monaco,
+            mountedSqlEditor.editor,
+        );
         return () => {
-            completionProviderRef.current?.dispose();
-            completionProviderRef.current = null;
+            completionDisposable.dispose();
         };
-    }, []);
+    }, [isSqlNode, mountedSqlEditor, open, readOnly, registerSqlCompletionProvider]);
 
     /**
      * onMount for shared SqlEditor (SQL-family nodes).
      * The shared core handles theme + format action automatically;
-     * here we register scene-owned SQL completion and focus the editor.
+     * here we capture the mounted editor instance so SQL completion is managed
+     * in a paired effect (StrictMode / HMR safe) and focus the editor.
      */
     const handleSqlEditorMount = useCallback((
         editor: Monaco.editor.IStandaloneCodeEditor,
         monaco: typeof Monaco,
     ) => {
         editorRef.current = editor;
-        completionProviderRef.current?.dispose();
-        completionProviderRef.current = !readOnly
-            ? registerSqlCompletionProvider(monaco, editor)
-            : null;
+        setMountedSqlEditor({ editor, monaco });
         editor.focus();
-    }, [readOnly, registerSqlCompletionProvider]);
+    }, []);
 
     /**
      * onMount for Shell nodes (raw Monaco Editor without shared SQL core).

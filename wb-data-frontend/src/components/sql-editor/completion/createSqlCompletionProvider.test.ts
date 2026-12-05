@@ -247,4 +247,92 @@ describe('registerSqlCompletionProvider', () => {
         expect(having?.sortText?.startsWith('45')).toBe(true);
         expect(where?.sortText?.startsWith('70')).toBe(true);
     });
+
+    it('suggests IF / IF NOT EXISTS / NOT / EXISTS in CREATE and DROP DDL contexts without leaking noisy relation keywords', async () => {
+        const { monaco, getProvider } = createFakeMonaco();
+        const snapshot = createBaseSnapshot({
+            dialect: 'hive',
+            analyzeCompletion: vi.fn(async (sql) => {
+                if (sql.startsWith('SELECT * FROM')) {
+                    return { entityTypes: ['table', 'view'], keywords: ['UNIQUEJOIN', 'LATERAL'] };
+                }
+                return { entityTypes: [], keywords: [] };
+            }),
+        });
+        registerSqlCompletionProvider(monaco, () => snapshot);
+        const provider = getProvider();
+
+        const createTableI = await provider.provide('CREATE TABLE i', 1, 15);
+        expect(createTableI.map((item) => item.label)).toEqual(expect.arrayContaining(['IF', 'IF NOT EXISTS', 'app', 'ods']));
+        expect(createTableI.some((item) => item.label === 'users')).toBe(false);
+        expect(createTableI.find((item) => item.label === 'IF')?.sortText?.startsWith('02')).toBe(true);
+
+        const createExternalTableI = await provider.provide('CREATE EXTERNAL TABLE i', 1, 24);
+        expect(createExternalTableI.map((item) => item.label)).toEqual(expect.arrayContaining(['IF', 'IF NOT EXISTS']));
+
+        const createTableIfN = await provider.provide('CREATE TABLE IF n', 1, 18);
+        expect(createTableIfN.map((item) => item.label)).toEqual(['NOT EXISTS', 'NOT']);
+
+        const createTableIfNotE = await provider.provide('CREATE TABLE IF NOT e', 1, 22);
+        expect(createTableIfNotE.map((item) => item.label)).toEqual(['EXISTS']);
+
+        const afterIfNotExists = await provider.provide('CREATE TABLE IF NOT EXISTS ', 1, 28);
+        expect(afterIfNotExists.map((item) => item.label)).toEqual(['app', 'ods']);
+
+        const dropTableI = await provider.provide('DROP TABLE i', 1, 13);
+        expect(dropTableI.map((item) => item.label)).toEqual(expect.arrayContaining(['IF', 'IF EXISTS', 'app', 'ods', 'users', 'orders']));
+
+        const dropTableIfExists = await provider.provide('DROP TABLE IF EXISTS ', 1, 22);
+        expect(dropTableIfExists.map((item) => item.label)).toEqual(expect.arrayContaining(['app', 'ods', 'users', 'orders']));
+
+        const createDbI = await provider.provide('CREATE DATABASE i', 1, 18);
+        expect(createDbI.map((item) => item.label)).toEqual(['IF NOT EXISTS', 'IF', 'app', 'ods']);
+        expect(createDbI.find((item) => item.label === 'IF')?.sortText?.startsWith('02')).toBe(true);
+
+        const dropDbI = await provider.provide('DROP DATABASE i', 1, 16);
+        expect(dropDbI.map((item) => item.label)).toEqual(['IF EXISTS', 'IF', 'app', 'ods']);
+
+        const selectFrom = await provider.provide('SELECT * FROM ', 1, 15);
+        expect(selectFrom.some((item) => item.label === 'UNIQUEJOIN' || item.label === 'LATERAL')).toBe(false);
+        expect(selectFrom.map((item) => item.label)).toContain('users');
+    });
+
+    it('suggests all matching tables in target database even after an unterminated CREATE TABLE statement above', async () => {
+        const { monaco, getProvider } = createFakeMonaco();
+        const snapshot = createBaseSnapshot({
+            dialect: 'hive',
+            activeDb: 'default',
+            databases: ['default', 'dm_crm'],
+            tables: [],
+            loadTablesForDatabase: vi.fn(async (db: string) => {
+                if (db === 'dm_crm') {
+                    return [
+                        { name: 'dm_store_product_sales_d', type: 'TABLE', remarks: '' },
+                        { name: 'dwd_article_code_all_d', type: 'TABLE', remarks: '' },
+                        { name: 'dwd_series_code_all_d', type: 'TABLE', remarks: '' },
+                    ];
+                }
+                return [];
+            }),
+        });
+        registerSqlCompletionProvider(monaco, () => snapshot);
+        const provider = getProvider();
+
+        const editorSql = [
+            'CREATE TABLE if NOT EXISTS dm_crm.dwd_article_code_all_d',
+            '(',
+            "  id string COMMENT 'id'",
+            ') PARTITIONED by (dayno int )',
+            'stored as orc',
+            '',
+            'select * from dm_crm.dwd',
+        ].join('\n');
+
+        const suggestions = await provider.provide(editorSql, 7, 'select * from dm_crm.dwd'.length + 1);
+        expect(suggestions.map((item) => item.label)).toEqual([
+            'dm_store_product_sales_d',
+            'dwd_article_code_all_d',
+            'dwd_series_code_all_d',
+        ]);
+    });
 });

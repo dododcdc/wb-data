@@ -31,6 +31,7 @@ export const FALLBACK_SQL_KEYWORDS = [
     'OR',
     'NOT',
     'IN',
+    'IF',
     'EXISTS',
     'CASE',
     'WHEN',

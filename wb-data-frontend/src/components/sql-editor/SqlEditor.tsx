@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
 import { loadSqlEditorModule } from './sqlEditorModule';
 import { defaultSqlEditorOptions } from './sqlEditorOptions';
@@ -28,39 +28,50 @@ export function SqlEditor({
     formatOptions,
     onMount,
 }: SqlEditorProps) {
-    const disposeRef = useRef<(() => void) | null>(null);
     const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
     const monacoRef = useRef<typeof Monaco | null>(null);
     const formatOptionsRef = useRef<SqlFormatOptions | undefined>(formatOptions);
+    const onMountRef = useRef(onMount);
+    const [mountedEditor, setMountedEditor] = useState<{
+        editor: Monaco.editor.IStandaloneCodeEditor;
+        monaco: typeof Monaco;
+    } | null>(null);
 
     useEffect(() => {
         formatOptionsRef.current = formatOptions;
     }, [formatOptions]);
 
     useEffect(() => {
-        return () => {
-            disposeRef.current?.();
-        };
-    }, []);
+        onMountRef.current = onMount;
+    }, [onMount]);
 
-    const handleEditorDidMount = (
+    useEffect(() => {
+        if (!mountedEditor) return;
+
+        // Setup shared SQL editor core (theme + format action) in a paired effect
+        // so StrictMode / HMR cleanups re-register cleanly.
+        const dispose = formatOptionsRef.current
+            ? setupSqlEditorCore(mountedEditor.monaco, mountedEditor.editor, {
+                getFormatOptions: () => formatOptionsRef.current,
+            })
+            : setupSqlEditorCore(mountedEditor.monaco, mountedEditor.editor);
+
+        return () => {
+            dispose();
+        };
+    }, [mountedEditor]);
+
+    const handleEditorDidMount = useCallback((
         editor: Monaco.editor.IStandaloneCodeEditor,
         monaco: typeof Monaco,
     ) => {
         editorRef.current = editor;
         monacoRef.current = monaco;
-
-        // Setup shared SQL editor core (theme + format action)
-        const dispose = formatOptionsRef.current
-            ? setupSqlEditorCore(monaco, editor, {
-                getFormatOptions: () => formatOptionsRef.current,
-            })
-            : setupSqlEditorCore(monaco, editor);
-        disposeRef.current = dispose;
+        setMountedEditor({ editor, monaco });
 
         // Call optional onMount callback for scene-specific setup
-        onMount?.(editor, monaco);
-    };
+        onMountRef.current?.(editor, monaco);
+    }, []);
 
     return (
         <Suspense fallback={<div>Loading SQL editor…</div>}>
