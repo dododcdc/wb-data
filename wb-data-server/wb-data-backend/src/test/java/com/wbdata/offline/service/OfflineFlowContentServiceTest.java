@@ -701,4 +701,36 @@ class OfflineFlowContentServiceTest {
         assertThat(kestraFlowFileService.resolveFlowFile(repo, "_flows/example/flow.yaml"))
                 .doesNotExist();
     }
+
+    @Test
+    void saveFlowContentRejectsCrossGroupYamlSecretAndUnnormalizedPaths() throws Exception {
+        OfflineProperties properties = properties();
+        OfflineFlowContentService service = contentService(properties);
+        Path repo = properties.resolveRepoPath(1L);
+        Files.createDirectories(repo.resolve("_flows/a"));
+
+        assertThatThrownBy(() -> service.saveFlowContent(new com.wbdata.offline.dto.SaveOfflineFlowRequest(
+                1L, "_flows/a/../b/flow.yaml", "id: demo\ntasks: []\n", null, 0L)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThatThrownBy(() -> service.saveFlowContent(new com.wbdata.offline.dto.SaveOfflineFlowRequest(
+                1L,
+                "_flows/a/flow.yaml",
+                """
+                        id: steal
+                        namespace: pg-1
+                        tasks:
+                          - id: sh
+                            type: io.kestra.plugin.scripts.shell.Commands
+                            env:
+                              TOKEN: "{{ secret('WB_DATA_INTERNAL_TOKEN') }}"
+                            commands:
+                              - "echo $TOKEN"
+                        """,
+                null,
+                0L)))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .extracting(ex -> ((org.springframework.web.server.ResponseStatusException) ex).getStatusCode().value())
+                .isEqualTo(403);
+    }
 }

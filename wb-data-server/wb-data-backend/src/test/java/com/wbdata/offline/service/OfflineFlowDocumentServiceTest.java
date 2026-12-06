@@ -1452,6 +1452,59 @@ class OfflineFlowDocumentServiceTest {
                 .doesNotContain("retry:");
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            ".git/config",
+            "_flows/other/flow.yaml",
+            "../outside.sql",
+            "scripts/../.git/config",
+            "scripts/example/a') ~ (1+1) ~ ('b.sql"
+    })
+    void saveFlowDocumentRejectsUnsafeOrInjectedScriptPathWithoutWriting(String badScriptPath) throws Exception {
+        OfflineProperties properties = new OfflineProperties();
+        properties.setRepoBaseDir(tempDir.toString());
+        properties.setRepoDirPrefix("wb-data-");
+        Path repo = properties.resolveRepoPath(1L);
+        Files.createDirectories(repo.resolve(".git"));
+        String originalGitConfig = "[core]\n\tbare = false\n";
+        Files.writeString(repo.resolve(".git/config"), originalGitConfig);
+
+        OfflineFlowDocumentService service = service(
+                properties, new RepoLockManager(), mock(ParameterGroupService.class), mock(DataSourceService.class));
+
+        SaveOfflineFlowDocumentRequest req = new SaveOfflineFlowDocumentRequest(
+                1L,
+                "_flows/safe_doc/flow.yaml",
+                null,
+                0L,
+                List.of(new SaveOfflineFlowStageRequest(
+                        "main",
+                        List.of(new SaveOfflineFlowNodeRequest(
+                                "sh_1",
+                                "evil payload",
+                                "SHELL",
+                                badScriptPath,
+                                null,
+                                null
+                        ))
+                )),
+                List.of(),
+                Map.of("sh_1", new NodePosition(100, 100)),
+                null,
+                null,
+                null,
+                "Asia/Shanghai",
+                null
+        );
+
+        assertThatThrownBy(() -> service.saveFlowDocument(req))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
+                .isEqualTo(400);
+        assertThat(Files.readString(repo.resolve(".git/config"))).isEqualTo(originalGitConfig);
+        assertThat(repo.resolve("_flows/safe_doc/flow.yaml")).doesNotExist();
+    }
+
     private DataSource mysqlDataSource() {
         DataSource dataSource = new DataSource();
         dataSource.setId(1L);

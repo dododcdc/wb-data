@@ -238,6 +238,51 @@ class TransferSeatunnelConfigBuilderTest {
                 .doesNotContain("^[day]", "^[value]", "中文'");
     }
 
+    @Test
+    void rejectsJdbcUrlInjectionViaTransferDatabaseOrHostAndEscapesNewlinesInHocon() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> builder.build(input(
+                        new TransferEndpointConfig(1L, "MYSQL", "sales?allowMultiQueries=true&useSSL=false", "orders",
+                                "status = 'paid'", null, null, null),
+                        new TransferEndpointConfig(2L, "MYSQL", "warehouse", "dwd_orders",
+                                null, TransferWriteMode.APPEND, null, null),
+                        dataSource("MYSQL", "source-db", "source_default", "source_user", "source-password"),
+                        dataSource("MYSQL", "target-db", "target_default", "target_user", "target-password"),
+                        false
+                )))
+                .withMessageContaining("Database name contains invalid characters");
+
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> builder.build(input(
+                        new TransferEndpointConfig(1L, "MYSQL", "sales", "orders",
+                                "status = 'paid'", null, null, null),
+                        new TransferEndpointConfig(2L, "MYSQL", "warehouse", "dwd_orders",
+                                null, TransferWriteMode.APPEND, null, null),
+                        dataSource("MYSQL", "evil.com:9999", "source_default", "source_user", "source-password"),
+                        dataSource("MYSQL", "target-db", "target_default", "target_user", "target-password"),
+                        false
+                )))
+                .withMessageContaining("host contains invalid characters");
+
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            var violations = factory.getValidator().validate(new TransferEndpointConfig(
+                    1L, "MYSQL", "sales?allowMultiQueries=true", "orders", null, null, null, null));
+            assertThat(violations).isNotEmpty();
+        }
+
+        String escaped = builder.build(input(
+                new TransferEndpointConfig(1L, "MYSQL", "sales", "orders",
+                        "status = 'paid'\nAND amount > 0", null, null, null),
+                new TransferEndpointConfig(2L, "MYSQL", "warehouse", "dwd_orders",
+                        null, TransferWriteMode.APPEND, null, null),
+                dataSource("MYSQL", "source-db", "source_default", "source_user", "pw\nline2\"quote"),
+                dataSource("MYSQL", "target-db", "target_default", "target_user", "target-password"),
+                false
+        ));
+        assertThat(escaped).contains("password = \"pw\\nline2\\\"quote\"")
+                .contains("where status = 'paid'\\nAND amount > 0\"");
+    }
+
     private TransferRenderInput input(String sourceType,
                                       String targetType,
                                       TransferWriteMode writeMode,

@@ -108,15 +108,39 @@ public final class TransferSeatunnelConfigBuilder {
         Object configuredUri = dataSource.getConnectionParams() == null ? null
                 : dataSource.getConnectionParams().get("metastoreUri");
         if (configuredUri instanceof String uri && !uri.isBlank()) {
-            return uri;
+            String trimmedUri = uri.trim();
+            if (!trimmedUri.startsWith("thrift://")
+                    || trimmedUri.chars().anyMatch(c -> Character.isWhitespace(c) || c == '\0')) {
+                throw new IllegalArgumentException("Hive metastoreUri contains invalid characters");
+            }
+            return trimmedUri;
         }
         if (dataSource.getHost() == null || dataSource.getHost().isBlank() || dataSource.getPort() == null) {
             throw new IllegalArgumentException("Hive data source host and port are required");
         }
-        return "thrift://" + dataSource.getHost() + ":" + dataSource.getPort();
+        int port = dataSource.getPort();
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("Data source port must be between 1 and 65535");
+        }
+        String host = dataSource.getHost().trim();
+        if (!JdbcDriverCatalog.isValidHost(host)) {
+            throw new IllegalArgumentException("Data source host contains invalid characters: " + host);
+        }
+        String urlHost = "::1".equals(host) ? "[::1]" : host;
+        return "thrift://" + urlHost + ":" + port;
     }
 
     private String escape(String value) {
-        return value == null ? "" : value.replace("\\", "\\\\").replace("\"", "\\\"");
+        if (value == null) {
+            return "";
+        }
+        if (value.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("Transfer config value must not contain NUL bytes");
+        }
+        return value.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\r", "\\r")
+                .replace("\n", "\\n")
+                .replace("\t", "\\t");
     }
 }

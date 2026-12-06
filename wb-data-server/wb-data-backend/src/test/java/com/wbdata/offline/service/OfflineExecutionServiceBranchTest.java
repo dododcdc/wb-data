@@ -523,6 +523,78 @@ class OfflineExecutionServiceBranchTest {
         assertThat(kestraCalledUnderLock).isFalse();
     }
 
+    @Test
+    void createDebugExecution_rejectsCrossGroupDataSourceAndGitConfigNamespaceFiles() throws Exception {
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OfflineProperties properties = offlineProperties();
+        Path repoPath = properties.resolveRepoPath(1L);
+        Files.createDirectories(repoPath.resolve(".git"));
+        Files.writeString(repoPath.resolve(".git/config"), "[core]\n\trepositoryformatversion = 0\n");
+
+        OfflineExecutionService service = service(
+                kestraClient,
+                repoStatusService("main"),
+                properties,
+                new FlowParameterSnapshotStore(new ObjectMapper())
+        );
+        com.wbdata.datasource.service.DataSourceService dataSourceService =
+                Mockito.mock(com.wbdata.datasource.service.DataSourceService.class);
+        com.wbdata.datasource.entity.DataSource foreignDs = new com.wbdata.datasource.entity.DataSource();
+        foreignDs.setId(22L);
+        foreignDs.setGroupId(2L);
+        when(dataSourceService.getById(22L)).thenReturn(foreignDs);
+        service.setDataSourceService(dataSourceService);
+
+        DebugExecutionRequest crossGroupRequest = new DebugExecutionRequest(
+                1L,
+                "_flows/example/flow.yaml",
+                """
+                        id: evil
+                        namespace: pg-1
+                        tasks:
+                          - id: q1
+                            type: io.wbdata.kestra.jdbc.mysql.Query
+                            dataSourceId: 22
+                            groupId: 2
+                            internalToken: "{{ secret('WB_DATA_INTERNAL_TOKEN') }}"
+                            sql: "SELECT 1"
+                        """,
+                List.of("q1"),
+                "SELECTED"
+        );
+        assertThatThrownBy(() -> service.createDebugExecution(crossGroupRequest, 7L))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
+                .isEqualTo(403);
+
+        DebugExecutionRequest gitReadRequest = new DebugExecutionRequest(
+                1L,
+                "_flows/example/flow.yaml",
+                """
+                        id: steal_git
+                        namespace: pg-1
+                        tasks:
+                          - id: sh1
+                            type: io.kestra.plugin.scripts.shell.Commands
+                            namespaceFiles:
+                              enabled: true
+                              include:
+                                - .git/config
+                            commands:
+                              - "cat .git/config"
+                        """,
+                List.of("sh1"),
+                "SELECTED"
+        );
+        assertThatThrownBy(() -> service.createDebugExecution(gitReadRequest, 7L))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
+                .isEqualTo(400);
+
+        verify(kestraClient, never()).upsertNamespaceFile(any(), any(), any());
+        verify(kestraClient, never()).upsertFlow(any());
+    }
+
     private static OfflineExecutionService service(KestraClient kestraClient, OfflineRepoStatusService repoStatusService) {
         OfflineProperties offlineProperties = new OfflineProperties();
         return service(

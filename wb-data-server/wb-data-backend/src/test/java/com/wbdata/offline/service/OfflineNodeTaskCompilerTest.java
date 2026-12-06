@@ -143,6 +143,7 @@ class OfflineNodeTaskCompilerTest {
                 "mkdir -p /tmp/wb-data-script",
                 "{ printf '%s' '{\"kind\":\"SHELL\",\"script\":\"'; base64 -w 0 'scripts/task_1.sh'; printf '%s' '\",\"parameters\":'; cat 'wb-data-script-parameters.json'; printf '%s' '}'; } > '/tmp/wb-data-script/shell_1-request.json'",
                 "curl --fail --show-error --silent -H \"X-WB-Data-Internal-Token: ${INTERNAL_TOKEN}\" -H 'Content-Type: application/json' --data-binary @'/tmp/wb-data-script/shell_1-request.json' \"${INTERNAL_BASE_URL}/api/v1/internal/offline/script/render\" -o '/tmp/wb-data-script/shell_1.sh'",
+                "unset INTERNAL_TOKEN",
                 "bash '/tmp/wb-data-script/shell_1.sh'"
         );
     }

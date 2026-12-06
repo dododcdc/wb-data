@@ -94,6 +94,7 @@ public class FlowGraphDraftBuilder {
                                 transferConfigFileService.serialize(groupId, flowPath, nodeReq.taskId(), nodeReq.transfer()));
                     }
                 } else {
+                    OfflineRepoPaths.validateScriptPath(nodeReq.scriptPath());
                     scriptFileContents.put(nodeReq.scriptPath(), nodeReq.scriptContent());
                     namespaceFileContents.put(nodeReq.scriptPath(), nodeReq.scriptContent());
                 }
@@ -131,7 +132,7 @@ public class FlowGraphDraftBuilder {
 
     public void writeFiles(Path repoPath, Long groupId, String flowPath, GraphDraft graphDraft) throws IOException {
         for (Map.Entry<String, String> entry : graphDraft.scriptFileContents().entrySet()) {
-            Path scriptFile = resolveRepoFile(repoPath, entry.getKey());
+            Path scriptFile = OfflineRepoPaths.resolveScriptFile(repoPath, entry.getKey());
             Files.createDirectories(scriptFile.getParent());
             Files.writeString(scriptFile, entry.getValue(), StandardCharsets.UTF_8);
         }
@@ -176,19 +177,4 @@ public class FlowGraphDraftBuilder {
         }
     }
 
-    private Path resolveRepoFile(Path repoPath, String path) {
-        if (path == null || path.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不能为空");
-        }
-        Path relativePath = Path.of(path).normalize();
-        if (relativePath.isAbsolute()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不合法");
-        }
-
-        Path resolvedPath = repoPath.resolve(relativePath).normalize();
-        if (!resolvedPath.startsWith(repoPath)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不合法");
-        }
-        return resolvedPath;
-    }
 }

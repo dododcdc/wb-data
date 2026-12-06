@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -29,6 +31,88 @@ final class OfflineRepoPaths {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private OfflineRepoPaths() {
+    }
+
+    static void validateScriptPath(String scriptPath) {
+        if (scriptPath == null || scriptPath.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不能为空");
+        }
+        if (containsUnsafePathChars(scriptPath)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径包含非法字符");
+        }
+        Path relativePath = Path.of(scriptPath);
+        if (relativePath.isAbsolute()
+                || relativePath.getNameCount() < 2
+                || !"scripts".equals(relativePath.getName(0).toString())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径必须位于 scripts/ 目录下");
+        }
+        try {
+            assertValidSegments(relativePath);
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不合法", ex);
+        }
+    }
+
+    static Path resolveScriptFile(Path repoPath, String scriptPath) {
+        validateScriptPath(scriptPath);
+        Path scriptsRoot = repoPath.resolve("scripts").normalize();
+        Path resolved = repoPath.resolve(Path.of(scriptPath)).normalize();
+        if (!resolved.startsWith(scriptsRoot) || resolved.equals(scriptsRoot)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不合法");
+        }
+        try {
+            assertNoSymlinks(repoPath, resolved);
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage(), ex);
+        }
+        return resolved;
+    }
+
+    static void validateNamespaceFilePath(String filePath) {
+        if (filePath == null || filePath.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不能为空");
+        }
+        if (containsUnsafePathChars(filePath)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径包含非法字符");
+        }
+        Path relativePath = Path.of(filePath);
+        if (relativePath.isAbsolute() || relativePath.getNameCount() < 2) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不合法");
+        }
+        String rootDir = relativePath.getName(0).toString();
+        if (!"scripts".equals(rootDir) && !"transfers".equals(rootDir)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径必须位于 scripts/ 或 transfers/ 目录下");
+        }
+        try {
+            assertValidSegments(relativePath);
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不合法", ex);
+        }
+    }
+
+    static Path resolveNamespaceFile(Path repoPath, String filePath) {
+        validateNamespaceFilePath(filePath);
+        Path resolved = repoPath.resolve(Path.of(filePath)).normalize();
+        if (!resolved.startsWith(repoPath)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不合法");
+        }
+        try {
+            assertNoSymlinks(repoPath, resolved);
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage(), ex);
+        }
+        return resolved;
+    }
+
+    private static boolean containsUnsafePathChars(String path) {
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c == '\\' || c == '\0' || c == '\r' || c == '\n'
+                    || c == '\'' || c == '"' || c == '{' || c == '}') {
+                return true;
+            }
+        }
+        return false;
     }
 
     static void assertValidSegments(Path relativePath) {

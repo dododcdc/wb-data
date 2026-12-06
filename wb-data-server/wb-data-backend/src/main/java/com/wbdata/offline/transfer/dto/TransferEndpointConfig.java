@@ -14,7 +14,7 @@ import java.util.stream.Stream;
 public record TransferEndpointConfig(
         @NotNull Long dataSourceId,
         @NotBlank @Pattern(regexp = "MYSQL|POSTGRESQL|CLICKHOUSE|HIVE") String dataSourceType,
-        String database,
+        @Pattern(regexp = "^[A-Za-z0-9_.$-]*$", message = "数据库名称包含非法字符") String database,
         @NotBlank String table,
         @Pattern(regexp = "(?is)^(?!.*;)(?!\\s*(?:select|from|insert|update|delete|drop|alter|truncate)\\b).*$",
                 message = "Transfer predicate must be a SQL fragment") String where,

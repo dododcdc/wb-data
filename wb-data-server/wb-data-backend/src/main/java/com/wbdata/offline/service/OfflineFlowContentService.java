@@ -26,8 +26,16 @@ public class OfflineFlowContentService {
     private final RepoLockManager repoLockManager;
     private final OfflineKestraFlowFileService kestraFlowFileService;
     private final OfflineRecentFlowService recentFlowService;
+    private final OfflineFlowSecurityValidator securityValidator = new OfflineFlowSecurityValidator(new FlowYamlCodec());
     @Nullable
     private final OfflineFlowIndexService offlineFlowIndexService;
+    @Nullable
+    private com.wbdata.datasource.service.DataSourceService dataSourceService;
+
+    @Autowired(required = false)
+    public void setDataSourceService(@Nullable com.wbdata.datasource.service.DataSourceService dataSourceService) {
+        this.dataSourceService = dataSourceService;
+    }
 
     public OfflineFlowContentService(OfflineProperties offlineProperties,
                                      RepoLockManager repoLockManager,
@@ -74,6 +82,7 @@ public class OfflineFlowContentService {
     }
 
     private OfflineFlowContentResponse saveFlowContentUnlocked(SaveOfflineFlowRequest request) {
+        securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
         Path repoPath = offlineProperties.resolveRepoPath(request.groupId());
         Path flowPath = resolveFlowPath(repoPath, request.path());
         try {
@@ -103,15 +112,22 @@ public class OfflineFlowContentService {
             throw new IllegalArgumentException("任务路径不能为空");
         }
 
-        Path relativePath = Path.of(path).normalize();
-        if (relativePath.isAbsolute() || !"flow.yaml".equals(relativePath.getFileName().toString())) {
+        Path relativePath = Path.of(path);
+        if (relativePath.isAbsolute()) {
+            throw new IllegalArgumentException("任务路径不合法");
+        }
+        OfflineRepoPaths.assertValidSegments(relativePath);
+        Path normalizedRelative = relativePath.normalize();
+        if (normalizedRelative.getFileName() == null
+                || !"flow.yaml".equals(normalizedRelative.getFileName().toString())) {
             throw new IllegalArgumentException("任务路径不合法");
         }
 
-        Path resolvedPath = repoPath.resolve(relativePath).normalize();
+        Path resolvedPath = repoPath.resolve(normalizedRelative).normalize();
         if (!resolvedPath.startsWith(repoPath)) {
             throw new IllegalArgumentException("任务路径不合法");
         }
+        OfflineRepoPaths.assertNoSymlinks(repoPath, resolvedPath);
         OfflineRecentFlowService.assertNotReservedRootPath(repoPath, resolvedPath);
         return resolvedPath;
     }

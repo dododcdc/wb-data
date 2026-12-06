@@ -41,7 +41,8 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     protected static final int DEFAULT_QUERY_ROW_LIMIT = 500;
     protected static final int DEFAULT_QUERY_TIMEOUT_SECONDS = 60;
 
-    private static final Pattern HOST_PATTERN = Pattern.compile("^[A-Za-z0-9._:\\[\\]-]+$");
+    private static final Pattern HOSTNAME_OR_IPV4_PATTERN = Pattern.compile("^[A-Za-z0-9._-]+$");
+    private static final Pattern BRACKETED_IPV6_PATTERN = Pattern.compile("^\\[[0-9A-Fa-f:.]+\\]$");
     private static final Pattern DATABASE_NAME_PATTERN = Pattern.compile("^[A-Za-z0-9_.$-]+$");
     private static final Pattern JDBC_PARAM_VALUE_PATTERN = Pattern.compile("^[A-Za-z0-9_./:+\\-,%]+$");
 
@@ -831,10 +832,16 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
             throw new DataSourceException("主机地址不能为空");
         }
         String trimmed = host.trim();
-        if (!HOST_PATTERN.matcher(trimmed).matches()) {
+        if (!isValidHost(trimmed)) {
             throw new DataSourceException("主机地址包含非法字符: " + host);
         }
         return trimmed;
+    }
+
+    private static boolean isValidHost(String host) {
+        return HOSTNAME_OR_IPV4_PATTERN.matcher(host).matches()
+                || BRACKETED_IPV6_PATTERN.matcher(host).matches()
+                || "::1".equals(host);
     }
 
     protected static String validatePort(Integer port, String fallback) {

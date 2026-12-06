@@ -63,14 +63,23 @@ public class OfflineExecutionService {
     private final OfflineTransferProperties transferProperties;
     private final RepoLockManager repoLockManager;
     private final OfflineFlowYamlSupport yamlSupport = new OfflineFlowYamlSupport();
+    private final OfflineFlowSecurityValidator securityValidator = new OfflineFlowSecurityValidator(new FlowYamlCodec());
     private final ExecutionParameterResolver parameterResolver = new ExecutionParameterResolver();
     @org.springframework.lang.Nullable
     private com.wbdata.environment.service.RuntimeEnvironmentService runtimeEnvironmentService;
+    @org.springframework.lang.Nullable
+    private com.wbdata.datasource.service.DataSourceService dataSourceService;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setRuntimeEnvironmentService(
             @org.springframework.lang.Nullable com.wbdata.environment.service.RuntimeEnvironmentService runtimeEnvironmentService) {
         this.runtimeEnvironmentService = runtimeEnvironmentService;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setDataSourceService(
+            @org.springframework.lang.Nullable com.wbdata.datasource.service.DataSourceService dataSourceService) {
+        this.dataSourceService = dataSourceService;
     }
 
     public OfflineExecutionResponse createDebugExecution(DebugExecutionRequest request, Long requestedBy) {
@@ -80,6 +89,7 @@ public class OfflineExecutionService {
     public OfflineExecutionResponse createDebugExecution(DebugExecutionRequest request,
                                                          Map<String, String> namespaceFileOverrides,
                                                          Long requestedBy) {
+        securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
         String snapshotId = yamlSupport.readLabel(
                 request.content(), ExecutionParameterSnapshotRegistry.LABEL_KEY);
         LocalDebugContext localContext = repoLockManager.withBranchReadLock(request.groupId(), () -> new LocalDebugContext(
@@ -454,6 +464,9 @@ public class OfflineExecutionService {
         if (namespaceFiles.isEmpty()) {
             return;
         }
+        for (String file : namespaceFiles) {
+            OfflineRepoPaths.validateNamespaceFilePath(file);
+        }
 
         List<String> diskFilesToRead = namespaceFiles.stream()
                 .filter(file -> !namespaceFileOverrides.containsKey(file))
@@ -474,7 +487,7 @@ public class OfflineExecutionService {
         Path repoPath = offlineProperties.resolveRepoPath(groupId);
         Map<String, String> contents = new LinkedHashMap<>();
         for (String file : files) {
-            Path resolvedPath = resolveRepoFile(repoPath, file);
+            Path resolvedPath = OfflineRepoPaths.resolveNamespaceFile(repoPath, file);
             if (!Files.isRegularFile(resolvedPath)) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "脚本文件不存在: " + file);
             }
@@ -485,22 +498,6 @@ public class OfflineExecutionService {
             }
         }
         return contents;
-    }
-
-    private Path resolveRepoFile(Path repoPath, String path) {
-        if (path == null || path.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不能为空");
-        }
-        Path relativePath = Path.of(path).normalize();
-        if (relativePath.isAbsolute()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不合法");
-        }
-
-        Path resolvedPath = repoPath.resolve(relativePath).normalize();
-        if (!resolvedPath.startsWith(repoPath)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "脚本文件路径不合法");
-        }
-        return resolvedPath;
     }
 
     private String ensureLeadingSlash(String path) {

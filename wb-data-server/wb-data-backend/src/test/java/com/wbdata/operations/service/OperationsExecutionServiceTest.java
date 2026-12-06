@@ -1889,9 +1889,11 @@ class OperationsExecutionServiceTest {
 
         DataSource mysqlDs = new DataSource();
         mysqlDs.setId(101L);
+        mysqlDs.setGroupId(4L);
         mysqlDs.setName("CRM MySQL");
         DataSource hiveDs = new DataSource();
         hiveDs.setId(102L);
+        hiveDs.setGroupId(4L);
         hiveDs.setName("Warehouse Hive");
         when(dataSourceMapper.selectById(101L)).thenReturn(mysqlDs);
         when(dataSourceMapper.selectById(102L)).thenReturn(hiveDs);
@@ -1953,5 +1955,67 @@ class OperationsExecutionServiceTest {
         assertThat(snapshot.snapshotNotice()).contains("线上最新内容");
         assertThat(snapshot.rawContent()).isEqualTo("SELECT COUNT(*) FROM ods.users;");
         assertThat(snapshot.renderedContent()).isEqualTo("SELECT COUNT(*) FROM ods.users;");
+    }
+
+    @Test
+    void getNodeSnapshot_hidesDataSourceNameOwnedByAnotherGroup() {
+        GitSyncConfigService gitSyncConfigService = Mockito.mock(GitSyncConfigService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        ExecutionParameterSnapshotRegistry registry = Mockito.mock(ExecutionParameterSnapshotRegistry.class);
+        GitCommandService gitCommandService = Mockito.mock(GitCommandService.class);
+        DataSourceMapper dataSourceMapper = Mockito.mock(DataSourceMapper.class);
+
+        OperationsExecutionService service = service(
+                gitSyncConfigService, kestraClient, Mockito.mock(WbOperationExecutionActionMapper.class), registry);
+        service.setGitCommandService(gitCommandService);
+        service.setDataSourceMapper(dataSourceMapper);
+        service.setObjectMapper(new ObjectMapper());
+
+        when(gitSyncConfigService.listEnabledSyncConfigs(4L)).thenReturn(syncConfigs());
+        KestraExecutionSnapshot execution = new KestraExecutionSnapshot(
+                "exec-cross-1",
+                "g4-main",
+                "sales_etl",
+                "FAILED",
+                Instant.parse("2026-06-07T00:00:00Z"),
+                Instant.parse("2026-06-07T00:01:00Z"),
+                Instant.parse("2026-06-07T00:01:05Z"),
+                Instant.parse("2026-06-07T00:01:20Z"),
+                List.of(taskRun("mysql_node", "FAILED", "2026-06-07T00:01:05Z", "2026-06-07T00:01:20Z")),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                null,
+                null,
+                1
+        );
+        String flowRev1 = """
+                id: sales_etl
+                namespace: g4-main
+                tasks:
+                  - id: flow_dag
+                    type: io.kestra.plugin.core.flow.Dag
+                    tasks:
+                      - task:
+                          id: mysql_node
+                          type: io.wbdata.kestra.jdbc.mysql.Query
+                          description: "[wbdata-meta] dataSourceId=999;dataSourceType=MYSQL;nodeKind=MYSQL"
+                          sql: "{{ read('scripts/sales/mysql_node.sql') }}"
+                """;
+        when(kestraClient.getExecution("exec-cross-1")).thenReturn(execution);
+        when(kestraClient.getFlowSource("g4-main", "sales_etl", 1)).thenReturn(flowRev1);
+        when(kestraClient.searchExecutionsPage(Mockito.anyMap(), Mockito.eq(1), Mockito.eq(5), Mockito.eq("state.startDate:desc")))
+                .thenReturn(KestraExecutionPage.empty());
+        when(kestraClient.getNamespaceFile("g4-main", "scripts/sales/mysql_node.sql")).thenReturn("SELECT 1;");
+
+        DataSource foreignDs = new DataSource();
+        foreignDs.setId(999L);
+        foreignDs.setGroupId(99L);
+        foreignDs.setName("Group 99 Secret Prod DB");
+        when(dataSourceMapper.selectById(999L)).thenReturn(foreignDs);
+
+        OperationsExecutionNodeSnapshotResponse snapshot = service.getNodeSnapshot(4L, "exec-cross-1", "mysql_node");
+
+        assertThat(snapshot.dataSourceName()).isNull();
     }
 }

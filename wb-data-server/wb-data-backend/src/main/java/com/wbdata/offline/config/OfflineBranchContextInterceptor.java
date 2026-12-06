@@ -1,9 +1,12 @@
 package com.wbdata.offline.config;
 
+import com.wbdata.auth.context.AuthContext;
+import com.wbdata.auth.service.AuthSession;
+import com.wbdata.auth.service.GroupAuthorizationService;
 import com.wbdata.offline.repo.service.GitWorktreeManager;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -18,13 +21,28 @@ import java.util.Optional;
  * 将当前请求绑定到对应项目组 + 分支的 Git worktree。
  */
 @Component
-@RequiredArgsConstructor
 public class OfflineBranchContextInterceptor implements HandlerInterceptor {
 
     private static final String ATTR_PUSHED = OfflineBranchContextInterceptor.class.getName() + ".PUSHED";
 
     private final OfflineProperties offlineProperties;
     private final GitWorktreeManager worktreeManager;
+    @Nullable
+    private final GroupAuthorizationService groupAuthorizationService;
+
+    public OfflineBranchContextInterceptor(OfflineProperties offlineProperties,
+                                           GitWorktreeManager worktreeManager) {
+        this(offlineProperties, worktreeManager, null);
+    }
+
+    @Autowired
+    public OfflineBranchContextInterceptor(OfflineProperties offlineProperties,
+                                           GitWorktreeManager worktreeManager,
+                                           @Nullable GroupAuthorizationService groupAuthorizationService) {
+        this.offlineProperties = offlineProperties;
+        this.worktreeManager = worktreeManager;
+        this.groupAuthorizationService = groupAuthorizationService;
+    }
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
@@ -35,6 +53,13 @@ public class OfflineBranchContextInterceptor implements HandlerInterceptor {
         Long groupId = resolveGroupId(request);
         if (groupId == null) {
             return true;
+        }
+        if (groupAuthorizationService != null) {
+            AuthSession session = AuthContext.current();
+            if (session == null) {
+                return true;
+            }
+            groupAuthorizationService.requireGroupAccess(session, groupId);
         }
         Path primaryRepo = offlineProperties.resolvePrimaryRepoPath(groupId);
         if (!OfflineProperties.isGitRepoInitialized(primaryRepo)) {
@@ -85,15 +110,22 @@ public class OfflineBranchContextInterceptor implements HandlerInterceptor {
 
     @Nullable
     private Long resolveGroupId(HttpServletRequest request) {
+        String[] queryValues = request.getParameterValues("groupId");
+        if (queryValues != null && queryValues.length > 1) {
+            return null;
+        }
+        Long queryGroupId = (queryValues != null && queryValues.length == 1)
+                ? parsePositiveLong(queryValues[0])
+                : null;
+        Long pathGroupId = null;
         Object pathVars = request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
         if (pathVars instanceof Map<?, ?> variables && variables.get("groupId") != null) {
-            Long parsed = parsePositiveLong(variables.get("groupId").toString());
-            if (parsed != null) {
-                return parsed;
-            }
+            pathGroupId = parsePositiveLong(variables.get("groupId").toString());
         }
-        String queryGroupId = request.getParameter("groupId");
-        return parsePositiveLong(queryGroupId);
+        if (pathGroupId != null && queryGroupId != null && !pathGroupId.equals(queryGroupId)) {
+            return null;
+        }
+        return pathGroupId != null ? pathGroupId : queryGroupId;
     }
 
     @Nullable

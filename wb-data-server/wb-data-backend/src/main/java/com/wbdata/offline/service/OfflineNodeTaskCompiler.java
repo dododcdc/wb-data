@@ -134,6 +134,7 @@ final class OfflineNodeTaskCompiler {
                 + transferRuntimeSettings.internalTokenEnv() + "}\" -H 'Content-Type: application/json' --data-binary @"
                 + shellQuote(requestPath) + " \"${" + transferRuntimeSettings.internalBaseUrlEnv()
                 + "}/api/v1/internal/offline/script/render\" -o " + quotedRendered);
+        commands.add("unset " + transferRuntimeSettings.internalTokenEnv());
         for (String command : originalCommands) {
             commands.add(command.replace(quotedScript, quotedRendered));
         }
@@ -241,6 +242,7 @@ final class OfflineNodeTaskCompiler {
                         "节点 " + node.taskId() + " 只能绑定 " + requiredType + " 数据源"
                 );
             }
+            OfflineRepoPaths.validateScriptPath(node.scriptPath());
             Long groupId = requireGroupId(dataSource);
             task.put("type", resolveKestraQueryTaskType(type));
             task.put("description", OfflineTaskMetadataCodec.mergeDataSource(
@@ -282,6 +284,7 @@ final class OfflineNodeTaskCompiler {
             if (!"HIVE".equals(type)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "HiveSQL 节点只能绑定 Hive 数据源: " + node.taskId());
             }
+            OfflineRepoPaths.validateScriptPath(node.scriptPath());
             Long groupId = requireGroupId(dataSource);
             Map<String, String> normalizedConf = OfflineHiveConfigStore.normalizeAndValidateNodeConf(
                     "HIVE_SQL", node.hiveConf());
@@ -313,6 +316,7 @@ final class OfflineNodeTaskCompiler {
         public void compile(Map<String, Object> task,
                             OfflineFlowNode node,
                             Map<Long, DataSource> dataSourceMap) {
+            OfflineRepoPaths.validateScriptPath(node.scriptPath());
             clearJdbcTaskFields(task);
             clearShellTaskFields(task);
             task.put("type", SHELL_COMMANDS_TASK_TYPE);

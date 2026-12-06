@@ -194,7 +194,7 @@ final class OperationsNodeSnapshotService {
         String kind = normalizeKind(node.kind());
         boolean isTransfer = "TRANSFER".equals(kind);
         String filePath = isTransfer ? node.transferConfigPath() : node.scriptPath();
-        String dataSourceName = resolveDataSourceName(node.dataSourceId());
+        String dataSourceName = resolveDataSourceName(groupId, node.dataSourceId());
 
         ResolvedContent resolvedContent = resolveNodeFileContent(groupId, execution, branch, filePath);
         if (!resolvedContent.contentAvailable()) {
@@ -223,7 +223,7 @@ final class OperationsNodeSnapshotService {
         ParameterLookup parameterLookup = buildParameterLookup(resolvedParameters, rawInputs);
         String rawContent = resolvedContent.content();
         if (isTransfer) {
-            TransferRenderResult transferResult = renderTransferSnapshot(rawContent, parameterLookup);
+            TransferRenderResult transferResult = renderTransferSnapshot(groupId, rawContent, parameterLookup);
             return new OperationsExecutionNodeSnapshotResponse(
                     execution.id(),
                     node.taskId(),
@@ -491,7 +491,9 @@ final class OperationsNodeSnapshotService {
         }
     }
 
-    private TransferRenderResult renderTransferSnapshot(String rawContent, ParameterLookup parameterLookup) {
+    private TransferRenderResult renderTransferSnapshot(Long groupId,
+                                                        String rawContent,
+                                                        ParameterLookup parameterLookup) {
         TransferConfig config;
         String fallbackWriteMode = null;
         try {
@@ -536,7 +538,7 @@ final class OperationsNodeSnapshotService {
 
         OperationsTransferSnapshot.EndpointView sourceView = source == null ? null : new OperationsTransferSnapshot.EndpointView(
                 source.dataSourceId(),
-                resolveDataSourceName(source.dataSourceId()),
+                resolveDataSourceName(groupId, source.dataSourceId()),
                 source.dataSourceType(),
                 source.database(),
                 source.table(),
@@ -546,7 +548,7 @@ final class OperationsNodeSnapshotService {
 
         OperationsTransferSnapshot.EndpointView targetView = target == null ? null : new OperationsTransferSnapshot.EndpointView(
                 target.dataSourceId(),
-                resolveDataSourceName(target.dataSourceId()),
+                resolveDataSourceName(groupId, target.dataSourceId()),
                 target.dataSourceType(),
                 target.database(),
                 target.table(),
@@ -733,13 +735,16 @@ final class OperationsNodeSnapshotService {
     }
 
     @Nullable
-    private String resolveDataSourceName(@Nullable Long dataSourceId) {
-        if (dataSourceMapper == null || dataSourceId == null) {
+    private String resolveDataSourceName(Long groupId, @Nullable Long dataSourceId) {
+        if (dataSourceMapper == null || groupId == null || dataSourceId == null) {
             return null;
         }
         try {
             DataSource dataSource = dataSourceMapper.selectById(dataSourceId);
-            return dataSource != null ? dataSource.getName() : null;
+            if (dataSource == null || !groupId.equals(dataSource.getGroupId())) {
+                return null;
+            }
+            return dataSource.getName();
         } catch (RuntimeException ex) {
             return null;
         }

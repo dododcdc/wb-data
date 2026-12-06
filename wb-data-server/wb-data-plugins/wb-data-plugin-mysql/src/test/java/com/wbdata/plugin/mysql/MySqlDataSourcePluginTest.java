@@ -92,6 +92,10 @@ class MySqlDataSourcePluginTest {
                 .isInstanceOf(DataSourceException.class);
 
         assertThatThrownBy(() -> plugin.validateConnectionInfo(new DataSourceConnectionInfo(
+                1L, "MYSQL", "evil.com:9999", 3306, "demo", "root", "root", Map.of())))
+                .isInstanceOf(DataSourceException.class);
+
+        assertThatThrownBy(() -> plugin.validateConnectionInfo(new DataSourceConnectionInfo(
                 1L, "MYSQL", "localhost", 3306, "demo?autoDeserialize=true", "root", "root", Map.of())))
                 .isInstanceOf(DataSourceException.class);
     }

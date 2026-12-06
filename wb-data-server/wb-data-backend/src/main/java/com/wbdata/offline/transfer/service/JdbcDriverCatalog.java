@@ -3,8 +3,13 @@ package com.wbdata.offline.transfer.service;
 import com.wbdata.datasource.entity.DataSource;
 
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 public final class JdbcDriverCatalog {
+
+    private static final Pattern HOSTNAME_OR_IPV4_PATTERN = Pattern.compile("^[A-Za-z0-9._-]+$");
+    private static final Pattern BRACKETED_IPV6_PATTERN = Pattern.compile("^\\[[0-9A-Fa-f:.]+\\]$");
+    private static final Pattern DATABASE_NAME_PATTERN = Pattern.compile("^[A-Za-z0-9_.$-]+$");
 
     private final String containerHostRewrite;
 
@@ -17,7 +22,14 @@ public final class JdbcDriverCatalog {
             throw new IllegalArgumentException("Data source is required");
         }
         String type = normalize(dataSource.getType());
-        String database = databaseName == null || databaseName.isBlank() ? "" : "/" + databaseName;
+        String database = "";
+        if (databaseName != null && !databaseName.isBlank()) {
+            String trimmedDb = databaseName.trim();
+            if (!DATABASE_NAME_PATTERN.matcher(trimmedDb).matches()) {
+                throw new IllegalArgumentException("Database name contains invalid characters: " + databaseName);
+            }
+            database = "/" + trimmedDb;
+        }
         String prefix = switch (type) {
             case "MYSQL" -> "jdbc:mysql://";
             case "POSTGRESQL" -> "jdbc:postgresql://";
@@ -35,8 +47,22 @@ public final class JdbcDriverCatalog {
         if (dataSource.getHost() == null || dataSource.getHost().isBlank() || dataSource.getPort() == null) {
             throw new IllegalArgumentException("Data source host and port are required");
         }
-        return new JdbcConnection(prefix + rewriteContainerHost(dataSource.getHost(), containerHostRewrite) + ":"
-                + dataSource.getPort() + database, driver);
+        Integer port = dataSource.getPort();
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("Data source port must be between 1 and 65535");
+        }
+        String host = rewriteContainerHost(dataSource.getHost().trim(), containerHostRewrite);
+        if (!isValidHost(host)) {
+            throw new IllegalArgumentException("Data source host contains invalid characters: " + host);
+        }
+        String urlHost = "::1".equals(host) ? "[::1]" : host;
+        return new JdbcConnection(prefix + urlHost + ":" + port + database, driver);
+    }
+
+    static boolean isValidHost(String host) {
+        return HOSTNAME_OR_IPV4_PATTERN.matcher(host).matches()
+                || BRACKETED_IPV6_PATTERN.matcher(host).matches()
+                || "::1".equals(host);
     }
 
     public static String rewriteContainerHost(String host, String containerHostRewrite) {
