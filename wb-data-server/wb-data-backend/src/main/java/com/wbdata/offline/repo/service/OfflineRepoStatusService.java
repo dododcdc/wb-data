@@ -1,8 +1,10 @@
 package com.wbdata.offline.repo.service;
 
+import com.wbdata.offline.config.OfflineBranchContext;
 import com.wbdata.offline.config.OfflineProperties;
 import com.wbdata.offline.repo.dto.OfflineRepoStatusResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -27,6 +29,23 @@ public class OfflineRepoStatusService {
 
     private final OfflineProperties offlineProperties;
     private final GitWorkingTreeStatus workingTreeStatus = new GitWorkingTreeStatus();
+
+    @Nullable
+    public String getCurrentBranch(Long groupId) {
+        String contextBranch = OfflineBranchContext.currentBranch(groupId);
+        if (contextBranch != null && !contextBranch.isBlank()) {
+            return contextBranch.trim();
+        }
+        Path repoPath = offlineProperties.resolveRepoPath(groupId);
+        if (!Files.isDirectory(repoPath) || !OfflineProperties.isGitRepoInitialized(repoPath)) {
+            return null;
+        }
+        String directBranch = GitHeadReader.readBranch(repoPath);
+        if (directBranch != null && !directBranch.isBlank()) {
+            return directBranch;
+        }
+        return getRepoStatus(groupId).branch();
+    }
 
     public Set<String> listDirtyFlowPaths(Long groupId) {
         Path repoPath = offlineProperties.resolveRepoPath(groupId);

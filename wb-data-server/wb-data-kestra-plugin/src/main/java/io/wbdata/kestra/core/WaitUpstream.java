@@ -156,12 +156,17 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
     private WaitOutput waitLoop(Logger logger, ExecutionRepositoryInterface executionRepository, String tenant,
                                 List<ResolvedUpstream> resolved, String ownScheduleKey, ZonedDateTime deadline,
                                 Duration interval, ZoneId zone, Pageable pageable) {
+        List<ResolvedUpstream> remaining = new ArrayList<>(resolved);
         List<String> lastWaiting = List.of();
         long polls = 0;
         while (true) {
             List<String> waiting = new ArrayList<>();
-            for (ResolvedUpstream upstream : resolved) {
-                if (!isSatisfied(executionRepository, tenant, upstream, pageable)) {
+            java.util.Iterator<ResolvedUpstream> it = remaining.iterator();
+            while (it.hasNext()) {
+                ResolvedUpstream upstream = it.next();
+                if (isSatisfied(executionRepository, tenant, upstream, pageable)) {
+                    it.remove();
+                } else {
                     waiting.add(upstream.displayName(ownScheduleKey));
                 }
             }

@@ -19,6 +19,29 @@ public interface DataSourcePlugin {
         return getTables(connectionInfo, databaseName, null, 1, 200);
     }
 
+    default java.util.List<TableSummary> listAllTables(DataSourceConnectionInfo connectionInfo, String databaseName) {
+        int pageSize = 1000;
+        PageResult<TableSummary> first = getTables(connectionInfo, databaseName, null, 1, pageSize);
+        if (first == null || first.data() == null || first.data().isEmpty()) {
+            return java.util.List.of();
+        }
+        if (first.total() <= first.data().size()) {
+            return java.util.List.copyOf(first.data());
+        }
+        java.util.List<TableSummary> all = new java.util.ArrayList<>((int) Math.min(first.total(), 50_000L));
+        all.addAll(first.data());
+        int page = 2;
+        while (all.size() < first.total()) {
+            PageResult<TableSummary> next = getTables(connectionInfo, databaseName, null, page, pageSize);
+            if (next == null || next.data() == null || next.data().isEmpty()) {
+                break;
+            }
+            all.addAll(next.data());
+            page++;
+        }
+        return java.util.List.copyOf(all);
+    }
+
     PageResult<TableSummary> getTables(DataSourceConnectionInfo connectionInfo, String databaseName, String keyword, int page, int size);
 
     java.util.List<ColumnMetadata> getColumns(DataSourceConnectionInfo connectionInfo, String databaseName, String tableName);

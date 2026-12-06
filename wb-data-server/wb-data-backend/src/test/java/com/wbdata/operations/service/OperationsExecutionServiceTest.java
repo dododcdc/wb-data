@@ -583,6 +583,15 @@ class OperationsExecutionServiceTest {
         assertThat(logs.getFirst().taskId()).isEqualTo("load");
         assertThat(logs.getFirst().message()).isEqualTo("failed");
         verify(kestraClient).getLogs("exec-main", null);
+
+        // Repeat poll for same execution skips redundant kestraClient.getExecution while enforcing group access
+        service.getLogs(4L, "exec-main", "   ");
+        verify(kestraClient, Mockito.times(1)).getExecution("exec-main");
+
+        when(gitSyncConfigService.listEnabledSyncConfigs(9L)).thenReturn(List.of(syncConfig("main", "g9-main")));
+        assertThatThrownBy(() -> service.getLogs(9L, "exec-main", null))
+                .isInstanceOfSatisfying(ResponseStatusException.class, exception ->
+                        assertThat(exception.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
     }
 
     @Test

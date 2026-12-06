@@ -199,18 +199,12 @@ public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlug
     }
 
     @Override
-    public PageResult<TableSummary> getTables(DataSourceConnectionInfo connectionInfo,
-                                              String databaseName,
-                                              String keyword,
-                                              int page,
-                                              int size) {
+    public List<TableSummary> listAllTables(DataSourceConnectionInfo connectionInfo, String databaseName) {
         DataSourceConnectionInfo scopedInfo = withDatabase(connectionInfo, databaseName);
         String targetDb = defaultDatabase(scopedInfo.databaseName(), DEFAULT_DATABASE);
         String defaultSchema = resolveDefaultSchema(scopedInfo);
-        String normalizedKeyword = keyword == null ? null : keyword.trim().toLowerCase(Locale.ROOT);
-        boolean hasKeyword = normalizedKeyword != null && !normalizedKeyword.isEmpty();
 
-        List<TableSummary> allMatched = new ArrayList<>();
+        List<TableSummary> allTables = new ArrayList<>();
         try (Connection connection = getConnection(scopedInfo)) {
             DatabaseMetaData metaData = connection.getMetaData();
             try (ResultSet rs = metaData.getTables(targetDb, null, "%", new String[]{"TABLE", "VIEW"})) {
@@ -226,17 +220,23 @@ public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlug
                     String displayName = (schema == null || schema.isBlank() || schema.equalsIgnoreCase(defaultSchema))
                             ? rawTable
                             : schema + "." + rawTable;
-                    if (hasKeyword && !displayName.toLowerCase(Locale.ROOT).contains(normalizedKeyword)) {
-                        continue;
-                    }
-                    allMatched.add(new TableSummary(displayName, rs.getString("TABLE_TYPE"), rs.getString("REMARKS")));
+                    allTables.add(new TableSummary(displayName, rs.getString("TABLE_TYPE"), rs.getString("REMARKS")));
                 }
             }
         } catch (Exception e) {
             throw new DataSourceException("获取表列表失败: " + targetDb, e);
         }
 
-        return paginate(allMatched, page, size);
+        return allTables;
+    }
+
+    @Override
+    public PageResult<TableSummary> getTables(DataSourceConnectionInfo connectionInfo,
+                                              String databaseName,
+                                              String keyword,
+                                              int page,
+                                              int size) {
+        return filterAndPaginateTables(listAllTables(connectionInfo, databaseName), keyword, page, size);
     }
 
     @Override

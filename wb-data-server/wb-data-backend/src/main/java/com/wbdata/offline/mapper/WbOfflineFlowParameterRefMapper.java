@@ -50,6 +50,18 @@ public interface WbOfflineFlowParameterRefMapper extends BaseMapper<WbOfflineFlo
                                 @Param("flowPath") String flowPath,
                                 @Param("branch") String branch);
 
+    @Update("""
+            UPDATE wb_offline_flow_parameter_ref
+            SET flow_path = CONCAT(#{newPrefix}, SUBSTRING(flow_path, CHAR_LENGTH(#{oldPrefix}) + 1))
+            WHERE flow_group_id = #{groupId} AND branch = #{branch}
+              AND flow_path LIKE #{oldPrefixLike} ESCAPE '\\\\'
+            """)
+    int batchMoveFolderFlowPaths(@Param("groupId") Long groupId,
+                                 @Param("branch") String branch,
+                                 @Param("oldPrefix") String oldPrefix,
+                                 @Param("oldPrefixLike") String oldPrefixLike,
+                                 @Param("newPrefix") String newPrefix);
+
     @Select("""
             <script>
             SELECT id, flow_index_id, flow_group_id, flow_path, branch,

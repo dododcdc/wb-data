@@ -1,5 +1,7 @@
 package com.wbdata.operations.service;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.wbdata.offline.parameter.dto.ExecutionParameterValueResponse;
 import com.wbdata.offline.parameter.dto.FlowParameterSnapshot;
 
@@ -59,6 +61,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Service
@@ -92,6 +95,10 @@ public class OperationsExecutionService {
     private final ExecutionParameterSnapshotRegistry parameterSnapshotRegistry;
     private final ExecutionParameterResolver parameterResolver = new ExecutionParameterResolver();
     private final OfflineFlowInspector flowInspector = new OfflineFlowInspector();
+    private final Cache<String, String> executionNamespaceCache = Caffeine.newBuilder()
+            .maximumSize(2000)
+            .expireAfterWrite(10, TimeUnit.MINUTES)
+            .build();
     @Nullable
     private OfflineFlowIndexService offlineFlowIndexService;
     @Nullable
@@ -346,46 +353,84 @@ public class OperationsExecutionService {
         int boundedMax = Math.max(1, Math.min(maxRecords, 2000));
         Map<String, String> baseFilters = buildBaseSearchFilters(targetNamespaces, effectiveFrom, effectiveTo, null, null);
         int activeCount;
+        List<ExecutionSample> samples = new java.util.ArrayList<>();
+        int firstFetchSize = Math.min(MAX_PAGE_SIZE, boundedMax);
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<Long> activeFuture = submitCountQuery(executor, withStateIn(baseFilters, ACTIVE_STATES_PARAM));
+            Future<KestraExecutionPage> page1Future = executor.submit(() -> safePage(
+                    kestraClient.searchExecutionsPage(baseFilters, 1, firstFetchSize, SORT_START_DATE_DESC)));
             activeCount = toCount(awaitFuture(activeFuture));
-        }
+            KestraExecutionPage page1 = awaitFuture(page1Future);
+            List<KestraExecutionSnapshot> page1Results = page1.results();
+            appendDashboardSamples(samples, page1Results, namespaceToBranch, boundedMax);
 
-        List<ExecutionSample> samples = new java.util.ArrayList<>();
-        int page = 1;
-        while (samples.size() < boundedMax) {
-            int remaining = boundedMax - samples.size();
-            int fetchSize = Math.min(MAX_PAGE_SIZE, remaining);
-            KestraExecutionPage execPage = safePage(kestraClient.searchExecutionsPage(
-                    baseFilters, page, fetchSize, SORT_START_DATE_DESC));
-            List<KestraExecutionSnapshot> results = execPage.results();
-            if (results == null || results.isEmpty()) {
-                break;
-            }
-            for (KestraExecutionSnapshot execution : results) {
-                if (!isBusinessExecution(execution, namespaceToBranch)) {
-                    continue;
+            if (page1Results != null && page1Results.size() >= firstFetchSize && samples.size() < boundedMax) {
+                long reportedTotal = page1.total();
+                if (reportedTotal > page1Results.size()) {
+                    int targetCount = (int) Math.min(reportedTotal, boundedMax);
+                    int totalPagesNeeded = Math.min(10, (targetCount + MAX_PAGE_SIZE - 1) / MAX_PAGE_SIZE);
+                    if (totalPagesNeeded >= 2) {
+                        List<Future<KestraExecutionPage>> pageFutures = new java.util.ArrayList<>(totalPagesNeeded - 1);
+                        for (int p = 2; p <= totalPagesNeeded; p++) {
+                            final int pageNum = p;
+                            int remainingEstimate = Math.max(1, boundedMax - (pageNum - 1) * MAX_PAGE_SIZE);
+                            int fetchSize = Math.min(MAX_PAGE_SIZE, remainingEstimate);
+                            pageFutures.add(executor.submit(() -> safePage(
+                                    kestraClient.searchExecutionsPage(baseFilters, pageNum, fetchSize, SORT_START_DATE_DESC))));
+                        }
+                        for (Future<KestraExecutionPage> pageFuture : pageFutures) {
+                            KestraExecutionPage nextPage = awaitFuture(pageFuture);
+                            appendDashboardSamples(samples, nextPage.results(), namespaceToBranch, boundedMax);
+                            if (samples.size() >= boundedMax) {
+                                break;
+                            }
+                        }
+                    }
+                } else if (reportedTotal <= 0) {
+                    int page = 2;
+                    while (samples.size() < boundedMax && page <= 10) {
+                        int remaining = boundedMax - samples.size();
+                        int fetchSize = Math.min(MAX_PAGE_SIZE, remaining);
+                        KestraExecutionPage execPage = safePage(kestraClient.searchExecutionsPage(
+                                baseFilters, page, fetchSize, SORT_START_DATE_DESC));
+                        List<KestraExecutionSnapshot> results = execPage.results();
+                        if (results == null || results.isEmpty()) {
+                            break;
+                        }
+                        appendDashboardSamples(samples, results, namespaceToBranch, boundedMax);
+                        if (results.size() < fetchSize) {
+                            break;
+                        }
+                        page++;
+                    }
                 }
-                Instant startTime = execution.startDate() != null ? execution.startDate() : execution.createdAt();
-                samples.add(new ExecutionSample(
-                        execution.flowId(),
-                        OperationsForceSuccess.effectiveStatus(execution),
-                        startTime,
-                        durationMs(execution.startDate(), execution.endDate())
-                ));
-                if (samples.size() >= boundedMax) {
-                    break;
-                }
-            }
-            if (results.size() < fetchSize) {
-                break;
-            }
-            page++;
-            if (page > 10) {
-                break;
             }
         }
         return new DashboardExecutionWindow(syncedBranches, true, activeCount, List.copyOf(samples));
+    }
+
+    private void appendDashboardSamples(List<ExecutionSample> samples,
+                                        List<KestraExecutionSnapshot> results,
+                                        Map<String, String> namespaceToBranch,
+                                        int boundedMax) {
+        if (results == null || results.isEmpty()) {
+            return;
+        }
+        for (KestraExecutionSnapshot execution : results) {
+            if (!isBusinessExecution(execution, namespaceToBranch)) {
+                continue;
+            }
+            Instant startTime = execution.startDate() != null ? execution.startDate() : execution.createdAt();
+            samples.add(new ExecutionSample(
+                    execution.flowId(),
+                    OperationsForceSuccess.effectiveStatus(execution),
+                    startTime,
+                    durationMs(execution.startDate(), execution.endDate())
+            ));
+            if (samples.size() >= boundedMax) {
+                break;
+            }
+        }
     }
 
     public OperationsExecutionDetailResponse getExecution(Long groupId, String executionId) {
@@ -398,7 +443,18 @@ public class OperationsExecutionService {
 
     public List<ExecutionLogEntry> getLogs(Long groupId, String executionId, String taskId) {
         Scope scope = loadScope(groupId);
-        requireAccessibleExecution(scope, executionId);
+        String cacheKey = executionId == null ? "" : executionId.trim();
+        String cachedNamespace = cacheKey.isEmpty() ? null : executionNamespaceCache.getIfPresent(cacheKey);
+        if (cachedNamespace != null) {
+            if (!scope.namespaceToBranch().containsKey(cachedNamespace)) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "执行记录不存在");
+            }
+        } else {
+            KestraExecutionSnapshot execution = requireAccessibleExecution(scope, executionId);
+            if (!cacheKey.isEmpty() && execution != null && execution.namespace() != null) {
+                executionNamespaceCache.put(cacheKey, execution.namespace());
+            }
+        }
         List<KestraLogEntry> logs = kestraClient.getLogs(executionId, blankToNull(taskId));
         if (logs == null) {
             return List.of();

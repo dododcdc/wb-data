@@ -3,9 +3,11 @@ package com.wbdata.offline.service;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.wbdata.offline.config.OfflineProperties;
+import com.wbdata.offline.repo.service.GitHeadReader;
 import com.wbdata.offline.repo.service.RepoLockManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.io.BufferedInputStream;
@@ -23,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -42,7 +43,9 @@ public class OfflineBranchSummaryService {
     private final OfflineProperties offlineProperties;
     private final RepoLockManager repoLockManager;
     private final OfflineFlowYamlSupport yamlSupport = new OfflineFlowYamlSupport();
-    private final ConcurrentHashMap<String, CachedCommitSummary> commitCache = new ConcurrentHashMap<>();
+    private final Cache<String, CachedCommitSummary> commitCache = Caffeine.newBuilder()
+            .maximumSize(MAX_CACHE_ENTRIES)
+            .build();
     private final Cache<Long, Map<Long, Integer>> workingTreeRefCache = Caffeine.newBuilder()
             .maximumSize(512)
             .expireAfterWrite(30, TimeUnit.SECONDS)
@@ -196,13 +199,37 @@ public class OfflineBranchSummaryService {
         );
     }
 
+    @Nullable
+    public String resolveBranchHeadCommit(Long groupId, @Nullable String branch) {
+        if (groupId == null || branch == null || branch.isBlank()) {
+            return null;
+        }
+        Path repoPath = offlineProperties.resolveRepoPath(groupId);
+        if (!isGitRepoInitialized(repoPath)) {
+            return null;
+        }
+        String direct = GitHeadReader.readBranchCommit(repoPath, branch);
+        if (direct != null) {
+            return direct;
+        }
+        String trimmed = branch.trim();
+        String headCommitId = tryRunGit(repoPath, "rev-parse", "--verify", "--quiet", "refs/heads/" + trimmed);
+        if (headCommitId == null || headCommitId.isBlank()) {
+            headCommitId = tryRunGit(repoPath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + trimmed);
+        }
+        return headCommitId == null || headCommitId.isBlank() ? null : headCommitId.trim();
+    }
+
     private BranchAnalyticsSnapshot summarizeBranchAnalyticsUnlocked(Long groupId, String branch) {
         Path repoPath = offlineProperties.resolveRepoPath(groupId);
         if (!isGitRepoInitialized(repoPath)) {
             return notFoundAnalytics();
         }
 
-        String headCommitId = tryRunGit(repoPath, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch);
+        String headCommitId = GitHeadReader.readBranchCommit(repoPath, branch);
+        if (headCommitId == null || headCommitId.isBlank()) {
+            headCommitId = tryRunGit(repoPath, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch);
+        }
         if (headCommitId == null || headCommitId.isBlank()) {
             headCommitId = tryRunGit(repoPath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + branch);
         }
@@ -222,15 +249,7 @@ public class OfflineBranchSummaryService {
     }
 
     private CachedCommitSummary loadCachedCommitSummary(Path repoPath, String cacheKey, String headCommitId) {
-        CachedCommitSummary cached = commitCache.get(cacheKey);
-        if (cached == null) {
-            cached = inspectCommitSummary(repoPath, headCommitId);
-            if (commitCache.size() >= MAX_CACHE_ENTRIES) {
-                commitCache.clear();
-            }
-            commitCache.put(cacheKey, cached);
-        }
-        return cached;
+        return commitCache.get(cacheKey, ignored -> inspectCommitSummary(repoPath, headCommitId));
     }
 
     private CachedCommitSummary inspectCommitSummary(Path repoPath, String headCommitId) {

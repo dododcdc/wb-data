@@ -79,8 +79,11 @@ class MetadataServiceImplTest {
         when(dataSourceService.getById(1L)).thenReturn(dataSource());
         when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
         when(plugin.getDatabases(Mockito.any())).thenReturn(List.of("db1"));
-        when(plugin.getTables(Mockito.any(), Mockito.eq("db1"), Mockito.isNull(), Mockito.eq(1), Mockito.eq(200)))
-                .thenReturn(new PageResult<>(List.of(new TableSummary("orders", "TABLE", "")), 1, 1, 200));
+        when(plugin.listAllTables(Mockito.any(), Mockito.eq("db1")))
+                .thenReturn(List.of(
+                        new TableSummary("orders", "TABLE", ""),
+                        new TableSummary("users", "TABLE", "")
+                ));
         when(plugin.getColumns(Mockito.any(), Mockito.eq("db1"), Mockito.eq("orders")))
                 .thenReturn(List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true)));
         when(plugin.getTableDdl(Mockito.any(), Mockito.eq("db1"), Mockito.eq("orders")))
@@ -88,27 +91,34 @@ class MetadataServiceImplTest {
 
         assertThat(service.getDatabases(1L)).containsExactly("db1");
         assertThat(service.getDatabases(1L)).containsExactly("db1");
-        assertThat(service.getTables(1L, "db1", null, 1, 200).data()).hasSize(1);
-        assertThat(service.getTables(1L, " DB1 ", " ", 1, 200).data()).hasSize(1);
+        assertThat(service.getTables(1L, "db1", null, 1, 200).data()).hasSize(2);
+        assertThat(service.getTables(1L, " DB1 ", "ord", 1, 50).data())
+                .extracting(TableSummary::name)
+                .containsExactly("orders");
+        assertThat(service.getTables(1L, " DB1 ", " ", 2, 1).data())
+                .extracting(TableSummary::name)
+                .containsExactly("users");
         assertThat(service.getColumns(1L, "db1", "orders")).hasSize(1);
         assertThat(service.getColumns(1L, "DB1", "ORDERS")).hasSize(1);
         assertThat(service.getTableDdl(1L, "db1", "orders")).isEqualTo("CREATE TABLE db1.orders (id BIGINT)");
         assertThat(service.getTableDdl(1L, "DB1", "ORDERS")).isEqualTo("CREATE TABLE db1.orders (id BIGINT)");
 
         verify(plugin, times(1)).getDatabases(Mockito.any());
-        verify(plugin, times(1)).getTables(Mockito.any(), Mockito.anyString(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
+        verify(plugin, times(1)).listAllTables(Mockito.any(), Mockito.anyString());
         verify(plugin, times(1)).getColumns(Mockito.any(), Mockito.anyString(), Mockito.anyString());
         verify(plugin, times(1)).getTableDdl(Mockito.any(), Mockito.anyString(), Mockito.anyString());
+        // Cache hits on tables (3 calls -> 1 load), columns (2 -> 1), ddl (2 -> 1) should not re-fetch DataSource
+        verify(dataSourceService, times(4)).getById(1L);
 
         service.invalidate(1L);
 
         assertThat(service.getDatabases(1L)).containsExactly("db1");
-        assertThat(service.getTables(1L, "db1", null, 1, 200).data()).hasSize(1);
+        assertThat(service.getTables(1L, "db1", null, 1, 200).data()).hasSize(2);
         assertThat(service.getColumns(1L, "db1", "orders")).hasSize(1);
         assertThat(service.getTableDdl(1L, "db1", "orders")).isEqualTo("CREATE TABLE db1.orders (id BIGINT)");
 
         verify(plugin, times(2)).getDatabases(Mockito.any());
-        verify(plugin, times(2)).getTables(Mockito.any(), Mockito.anyString(), Mockito.any(), Mockito.anyInt(), Mockito.anyInt());
+        verify(plugin, times(2)).listAllTables(Mockito.any(), Mockito.anyString());
         verify(plugin, times(2)).getColumns(Mockito.any(), Mockito.anyString(), Mockito.anyString());
         verify(plugin, times(2)).getTableDdl(Mockito.any(), Mockito.anyString(), Mockito.anyString());
     }

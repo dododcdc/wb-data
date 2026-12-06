@@ -7,7 +7,9 @@ import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -423,6 +425,14 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
 
     @Select("""
             SELECT COUNT(*)
+            FROM wb_offline_flow_index
+            WHERE group_id = #{groupId} AND branch = #{branch} AND parse_status <> 'OK'
+            """)
+    long countInvalidFlowsInGroupBranch(@Param("groupId") Long groupId,
+                                        @Param("branch") String branch);
+
+    @Select("""
+            SELECT COUNT(*)
             FROM (
                 SELECT group_id, branch, flow_id
                 FROM wb_offline_flow_index
@@ -465,6 +475,87 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
             """)
     @Options(useGeneratedKeys = true, keyProperty = "id")
     int insertBatch(List<WbOfflineFlowIndex> items);
+
+    @Insert("""
+            <script>
+            INSERT INTO wb_offline_flow_index
+                (group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
+                 has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
+                 cross_group_dependency, failure_policy, dependency_count, file_mtime_ms, file_size, updated_at)
+            VALUES
+            <foreach collection="list" item="item" separator=",">
+                (#{item.groupId}, #{item.branch}, #{item.flowPath}, #{item.parentDir}, #{item.flowId},
+                 #{item.ownerUserId}, #{item.parseStatus}, #{item.hasSchedule}, #{item.scheduleEnabled},
+                 #{item.schedulePeriod}, #{item.scheduleCron}, #{item.scheduleTimezone},
+                 #{item.crossGroupDependency}, #{item.failurePolicy}, #{item.dependencyCount},
+                 #{item.fileMtimeMs}, #{item.fileSize}, #{item.updatedAt})
+            </foreach>
+            ON DUPLICATE KEY UPDATE
+                parent_dir = VALUES(parent_dir),
+                flow_id = VALUES(flow_id),
+                owner_user_id = VALUES(owner_user_id),
+                parse_status = VALUES(parse_status),
+                has_schedule = VALUES(has_schedule),
+                schedule_enabled = VALUES(schedule_enabled),
+                schedule_period = VALUES(schedule_period),
+                schedule_cron = VALUES(schedule_cron),
+                schedule_timezone = VALUES(schedule_timezone),
+                cross_group_dependency = VALUES(cross_group_dependency),
+                failure_policy = VALUES(failure_policy),
+                dependency_count = VALUES(dependency_count),
+                file_mtime_ms = VALUES(file_mtime_ms),
+                file_size = VALUES(file_size),
+                updated_at = VALUES(updated_at)
+            </script>
+            """)
+    int upsertBatch(List<WbOfflineFlowIndex> items);
+
+    @Update("""
+            UPDATE wb_offline_flow_index
+            SET flow_path = CONCAT(#{newPrefix}, SUBSTRING(flow_path, CHAR_LENGTH(#{oldPrefix}) + 1)),
+                parent_dir = CASE
+                    WHEN CONCAT(#{newPrefix}, SUBSTRING(flow_path, CHAR_LENGTH(#{oldPrefix}) + 1)) LIKE '_flows/%/%/flow.yaml' THEN
+                        LEFT(
+                            LEFT(CONCAT(#{newPrefix}, SUBSTRING(flow_path, CHAR_LENGTH(#{oldPrefix}) + 1)),
+                                 CHAR_LENGTH(CONCAT(#{newPrefix}, SUBSTRING(flow_path, CHAR_LENGTH(#{oldPrefix}) + 1))) - 10),
+                            CHAR_LENGTH(LEFT(CONCAT(#{newPrefix}, SUBSTRING(flow_path, CHAR_LENGTH(#{oldPrefix}) + 1)),
+                                             CHAR_LENGTH(CONCAT(#{newPrefix}, SUBSTRING(flow_path, CHAR_LENGTH(#{oldPrefix}) + 1))) - 10))
+                                - CHAR_LENGTH(SUBSTRING_INDEX(
+                                    LEFT(CONCAT(#{newPrefix}, SUBSTRING(flow_path, CHAR_LENGTH(#{oldPrefix}) + 1)),
+                                         CHAR_LENGTH(CONCAT(#{newPrefix}, SUBSTRING(flow_path, CHAR_LENGTH(#{oldPrefix}) + 1))) - 10),
+                                    '/', -1))
+                                - 1
+                        )
+                    ELSE '_flows'
+                END,
+                updated_at = #{updatedAt}
+            WHERE group_id = #{groupId} AND branch = #{branch}
+              AND flow_path LIKE #{oldPrefixLike} ESCAPE '\\\\'
+            """)
+    int batchMoveFolderFlows(@Param("groupId") Long groupId,
+                             @Param("branch") String branch,
+                             @Param("oldPrefix") String oldPrefix,
+                             @Param("oldPrefixLike") String oldPrefixLike,
+                             @Param("newPrefix") String newPrefix,
+                             @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Update("""
+            <script>
+            UPDATE wb_offline_flow_index
+            SET owner_user_id = #{ownerUserId},
+                updated_at = #{updatedAt}
+            WHERE group_id = #{groupId} AND branch = #{branch}
+              AND flow_path IN
+              <foreach collection="flowPaths" item="flowPath" open="(" separator="," close=")">
+                  #{flowPath}
+              </foreach>
+            </script>
+            """)
+    int batchUpdateOwnerByPaths(@Param("groupId") Long groupId,
+                                @Param("branch") String branch,
+                                @Param("ownerUserId") Long ownerUserId,
+                                @Param("flowPaths") List<String> flowPaths,
+                                @Param("updatedAt") LocalDateTime updatedAt);
 
     @Delete("""
             <script>

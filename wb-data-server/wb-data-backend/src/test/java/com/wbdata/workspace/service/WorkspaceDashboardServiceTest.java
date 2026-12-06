@@ -146,6 +146,29 @@ class WorkspaceDashboardServiceTest {
     }
 
     @Test
+    void usesIndexedBranchStatsForNonWorkingTreeBranchWhenCommitMatches() {
+        GroupAccessContext access = accessContext(Set.of(Permission.OFFLINE_READ));
+        when(offlineRepoStatusService.getCurrentBranch(1L)).thenReturn("feat/q4");
+        when(offlineBranchSummaryService.listAvailableBranches(1L)).thenReturn(List.of("main", "feat/q4"));
+        when(operationsExecutionService.listExecutionWindowForDashboard(eq(1L), eq("main"), any(), any(), anyInt()))
+                .thenReturn(new DashboardExecutionWindow(List.of("main"), true, 0, List.of()));
+        when(offlineFlowIndexService.isEnabled()).thenReturn(true);
+        when(offlineBranchSummaryService.resolveBranchHeadCommit(1L, "main")).thenReturn("deadbeef001");
+        when(offlineFlowIndexService.isBranchIndexedAtCommit(1L, "main", "deadbeef001")).thenReturn(true);
+        when(offlineFlowIndexService.summarizeScheduleDistributionForBranch(1L, "main")).thenReturn(List.of(
+                new WbOfflineFlowIndexMapper.ScheduleDistRow("OK", true, true, "DAILY", "0 4 * * *", 3L)
+        ));
+        when(offlineFlowIndexService.summarizeDataSourceRefsForBranch(1L, "main")).thenReturn(Map.of());
+
+        WorkspaceDashboardResponse response = service.getDashboard(access, "main", "7d");
+
+        assertThat(response.scheduleDistribution().scheduledFlowCount()).isEqualTo(3);
+        assertThat(response.scheduleDistribution().peakHour()).isEqualTo(4);
+        org.mockito.Mockito.verify(offlineBranchSummaryService, org.mockito.Mockito.never())
+                .summarizeBranchAnalytics(1L, "main");
+    }
+
+    @Test
     void omitsDataSourceAndOfflineStatsWithoutPermissionsAndRejectsInvalidRange() {
         GroupAccessContext noPerm = accessContext(Set.of(Permission.QUERY_USE));
         WorkspaceDashboardResponse emptyResp = service.getDashboard(noPerm, null, "30d");

@@ -4,9 +4,11 @@ import com.wbdata.offline.parameter.service.ExecutionParameterResolver;
 import com.wbdata.offline.parameter.service.ExecutionParameterSnapshotRegistry;
 import com.wbdata.offline.parameter.service.ExecutionTimeContext;
 import com.wbdata.offline.parameter.service.FlowParameterSnapshotStore;
+import com.wbdata.offline.repo.dto.OfflineRepoStatusResponse;
 import com.wbdata.offline.repo.service.OfflineRepoStatusService;
 import com.wbdata.offline.repo.service.RepoLockManager;
 
+import com.wbdata.offline.config.OfflineBranchContext;
 import com.wbdata.offline.config.OfflineKestraProperties;
 import com.wbdata.offline.config.OfflineProperties;
 import com.wbdata.offline.config.OfflineTransferProperties;
@@ -605,7 +607,15 @@ public class OfflineExecutionService {
     }
 
     private String readCurrentBranchUnlocked(Long groupId) {
-        String branch = offlineRepoStatusService.getRepoStatus(groupId).branch();
+        String contextBranch = OfflineBranchContext.currentBranch(groupId);
+        if (contextBranch != null && !contextBranch.isBlank()) {
+            return contextBranch.trim();
+        }
+        String branch = offlineRepoStatusService.getCurrentBranch(groupId);
+        if (branch == null || branch.isBlank()) {
+            OfflineRepoStatusResponse status = offlineRepoStatusService.getRepoStatus(groupId);
+            branch = status == null ? null : status.branch();
+        }
         return branch == null || branch.isBlank() ? "main" : branch;
     }
 

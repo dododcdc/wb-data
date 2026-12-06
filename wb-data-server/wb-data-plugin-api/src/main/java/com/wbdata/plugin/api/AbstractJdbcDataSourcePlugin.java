@@ -174,32 +174,28 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     }
 
     @Override
-    public PageResult<TableSummary> getTables(DataSourceConnectionInfo connectionInfo, String databaseName, String keyword, int page, int size) {
-        List<TableSummary> allMatched = new ArrayList<>();
+    public List<TableSummary> listAllTables(DataSourceConnectionInfo connectionInfo, String databaseName) {
+        List<TableSummary> allTables = new ArrayList<>();
         try (Connection connection = getConnection(connectionInfo)) {
             DatabaseMetaData metaData = connection.getMetaData();
-
-            String normalizedKeyword = keyword == null ? null : keyword.trim().toLowerCase(Locale.ROOT);
-            boolean hasKeyword = normalizedKeyword != null && !normalizedKeyword.isEmpty();
-
             try (ResultSet rs = metaData.getTables(databaseName, null, "%",
                     new String[] { "TABLE", "VIEW" })) {
                 while (rs.next()) {
                     String tableName = rs.getString("TABLE_NAME");
-                    if (hasKeyword && (tableName == null
-                            || !tableName.toLowerCase(Locale.ROOT).contains(normalizedKeyword))) {
-                        continue;
-                    }
                     String tableType = rs.getString("TABLE_TYPE");
                     String remarks = rs.getString("REMARKS");
-                    allMatched.add(new TableSummary(tableName, tableType, remarks));
+                    allTables.add(new TableSummary(tableName, tableType, remarks));
                 }
             }
         } catch (Exception e) {
             throw new DataSourceException("获取表列表失败: " + databaseName, e);
         }
+        return allTables;
+    }
 
-        return paginate(allMatched, page, size);
+    @Override
+    public PageResult<TableSummary> getTables(DataSourceConnectionInfo connectionInfo, String databaseName, String keyword, int page, int size) {
+        return filterAndPaginateTables(listAllTables(connectionInfo, databaseName), keyword, page, size);
     }
 
     @Override
@@ -924,6 +920,25 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     }
 
     /** 内存分页：JDBC 元数据接口无原生分页，全量取回后切页。 */
+    protected static PageResult<TableSummary> filterAndPaginateTables(
+            List<TableSummary> allTables, String keyword, int page, int size) {
+        if (allTables == null || allTables.isEmpty()) {
+            return paginate(List.of(), page, size);
+        }
+        String normalizedKeyword = keyword == null ? null : keyword.trim().toLowerCase(Locale.ROOT);
+        if (normalizedKeyword == null || normalizedKeyword.isEmpty()) {
+            return paginate(allTables, page, size);
+        }
+        List<TableSummary> matched = new ArrayList<>();
+        for (TableSummary table : allTables) {
+            if (table != null && table.name() != null
+                    && table.name().toLowerCase(Locale.ROOT).contains(normalizedKeyword)) {
+                matched.add(table);
+            }
+        }
+        return paginate(matched, page, size);
+    }
+
     protected static <T> PageResult<T> paginate(List<T> allMatched, int page, int size) {
         int total = allMatched.size();
         int safePage = Math.max(page, 1);

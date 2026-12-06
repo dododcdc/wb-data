@@ -124,8 +124,11 @@ public class WorkspaceDashboardService {
         int activeCount = 0;
 
         if (access.hasPermission(Permission.OFFLINE_READ)) {
-            OfflineRepoStatusResponse status = offlineRepoStatusService.getRepoStatus(groupId);
-            workingTreeBranch = blankToNull(status != null ? status.branch() : null);
+            workingTreeBranch = blankToNull(offlineRepoStatusService.getCurrentBranch(groupId));
+            if (workingTreeBranch == null) {
+                OfflineRepoStatusResponse status = offlineRepoStatusService.getRepoStatus(groupId);
+                workingTreeBranch = blankToNull(status != null ? status.branch() : null);
+            }
             List<String> gitBranches = normalizeBranches(offlineBranchSummaryService.listAvailableBranches(groupId));
             String initialBranch = resolveSelectedBranch(normalizedBranchRequest, workingTreeBranch, gitBranches);
 
@@ -216,24 +219,27 @@ public class WorkspaceDashboardService {
         boolean viewingWorkingTree = selectedBranch != null && selectedBranch.equals(workingTreeBranch);
         if (viewingWorkingTree && offlineFlowIndexService != null && offlineFlowIndexService.isEnabled()) {
             var rows = offlineFlowIndexService.summarizeScheduleDistribution(groupId);
-            List<WeightedFlowScheduleInput> inputs = new ArrayList<>(rows.size());
-            for (var row : rows) {
-                boolean parseOk = OfflineFlowIndexService.PARSE_STATUS_OK.equals(row.parseStatus());
-                int weight = row.cnt() == null ? 0 : row.cnt().intValue();
-                inputs.add(new WeightedFlowScheduleInput(
-                        parseOk,
-                        Boolean.TRUE.equals(row.hasSchedule()),
-                        Boolean.TRUE.equals(row.scheduleEnabled()),
-                        row.schedulePeriod(),
-                        row.scheduleCron(),
-                        weight
-                ));
-            }
             Map<Long, Integer> refs = offlineFlowIndexService.summarizeWorkingTreeDataSourceRefs(groupId);
             if (refs == null) {
                 refs = offlineBranchSummaryService.summarizeWorkingTreeDataSourceRefs(groupId);
             }
-            return new OfflineAnalyticsResult(ScheduleDistributionAggregator.aggregateWeighted(inputs), refs);
+            return new OfflineAnalyticsResult(aggregateWeightedSchedules(rows), refs);
+        }
+
+        if (!viewingWorkingTree
+                && selectedBranch != null
+                && offlineFlowIndexService != null
+                && offlineFlowIndexService.isEnabled()) {
+            String headCommitId = offlineBranchSummaryService.resolveBranchHeadCommit(groupId, selectedBranch);
+            if (headCommitId != null
+                    && offlineFlowIndexService.isBranchIndexedAtCommit(groupId, selectedBranch, headCommitId)) {
+                var rows = offlineFlowIndexService.summarizeScheduleDistributionForBranch(groupId, selectedBranch);
+                Map<Long, Integer> refs = offlineFlowIndexService.summarizeDataSourceRefsForBranch(groupId, selectedBranch);
+                return new OfflineAnalyticsResult(
+                        aggregateWeightedSchedules(rows),
+                        refs != null ? refs : Map.of()
+                );
+            }
         }
 
         BranchAnalyticsSnapshot snapshot = offlineBranchSummaryService.summarizeBranchAnalytics(groupId, selectedBranch);
@@ -254,6 +260,24 @@ public class WorkspaceDashboardService {
                 ScheduleDistributionAggregator.aggregate(inputs),
                 snapshot.dataSourceRefCounts() != null ? snapshot.dataSourceRefCounts() : Map.of()
         );
+    }
+
+    private ScheduleDistribution aggregateWeightedSchedules(
+            List<com.wbdata.offline.mapper.WbOfflineFlowIndexMapper.ScheduleDistRow> rows) {
+        List<WeightedFlowScheduleInput> inputs = new ArrayList<>(rows.size());
+        for (var row : rows) {
+            boolean parseOk = OfflineFlowIndexService.PARSE_STATUS_OK.equals(row.parseStatus());
+            int weight = row.cnt() == null ? 0 : row.cnt().intValue();
+            inputs.add(new WeightedFlowScheduleInput(
+                    parseOk,
+                    Boolean.TRUE.equals(row.hasSchedule()),
+                    Boolean.TRUE.equals(row.scheduleEnabled()),
+                    row.schedulePeriod(),
+                    row.scheduleCron(),
+                    weight
+            ));
+        }
+        return ScheduleDistributionAggregator.aggregateWeighted(inputs);
     }
 
     private DataSourceUsageSummary buildDataSourceUsage(Long groupId,

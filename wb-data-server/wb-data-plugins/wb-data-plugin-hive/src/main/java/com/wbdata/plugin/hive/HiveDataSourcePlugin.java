@@ -184,13 +184,11 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
     }
 
     @Override
-    public PageResult<TableSummary> getTables(DataSourceConnectionInfo connectionInfo, String databaseName, String keyword, int page, int size) {
+    public List<TableSummary> listAllTables(DataSourceConnectionInfo connectionInfo, String databaseName) {
         validateIdentifier(databaseName);
         String resolvedDatabase = resolveDatabaseName(connectionInfo, databaseName);
         validateIdentifier(resolvedDatabase);
         List<TableSummary> allTables = new ArrayList<>();
-        String normalizedKeyword = keyword == null ? null : keyword.trim().toLowerCase(Locale.ROOT);
-        boolean hasKeyword = normalizedKeyword != null && !normalizedKeyword.isEmpty();
 
         try (Connection connection = getConnection(connectionInfo);
              Statement statement = connection.createStatement();
@@ -200,16 +198,18 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
                 if (tableName == null || tableName.isBlank()) {
                     continue;
                 }
-                if (hasKeyword && !tableName.toLowerCase(Locale.ROOT).contains(normalizedKeyword)) {
-                    continue;
-                }
                 allTables.add(new TableSummary(tableName, "TABLE", ""));
             }
         } catch (Exception e) {
             throw new DataSourceException("获取 Hive 表列表失败: " + resolvedDatabase, e);
         }
 
-        return paginate(allTables, page, size);
+        return allTables;
+    }
+
+    @Override
+    public PageResult<TableSummary> getTables(DataSourceConnectionInfo connectionInfo, String databaseName, String keyword, int page, int size) {
+        return filterAndPaginateTables(listAllTables(connectionInfo, databaseName), keyword, page, size);
     }
 
     @Override

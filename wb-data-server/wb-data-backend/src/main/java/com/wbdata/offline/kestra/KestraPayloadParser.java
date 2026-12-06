@@ -1,5 +1,7 @@
 package com.wbdata.offline.kestra;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -92,26 +94,66 @@ final class KestraPayloadParser {
     }
 
     List<KestraLogEntry> readLogs(byte[] payload, String taskId) {
-        try {
-            JsonNode root = objectMapper.readTree(payload);
+        if (payload == null || payload.length == 0) {
+            return List.of();
+        }
+        try (JsonParser parser = objectMapper.getFactory().createParser(payload)) {
+            JsonToken first = parser.nextToken();
+            if (first != JsonToken.START_ARRAY) {
+                return List.of();
+            }
             List<KestraLogEntry> entries = new ArrayList<>();
-            if (root.isArray()) {
-                for (JsonNode item : root) {
-                    KestraLogEntry entry = new KestraLogEntry(
-                            readInstant(item.path("timestamp"), item.path("date")),
-                            readText(item.path("taskId")),
-                            readText(item.path("level")),
-                            readText(item.path("message"))
-                    );
-                    if (taskId == null || taskId.equals(entry.taskId())) {
-                        entries.add(entry);
+            while (parser.nextToken() == JsonToken.START_OBJECT) {
+                String timestamp = null;
+                String date = null;
+                String entryTaskId = null;
+                String level = null;
+                String message = null;
+                while (parser.nextToken() != JsonToken.END_OBJECT) {
+                    String fieldName = parser.currentName();
+                    JsonToken valueToken = parser.nextToken();
+                    if (valueToken == null) {
+                        break;
                     }
+                    if (valueToken.isStructStart()) {
+                        parser.skipChildren();
+                        continue;
+                    }
+                    String text = valueToken == JsonToken.VALUE_NULL ? null : parser.getValueAsString();
+                    if ("timestamp".equals(fieldName)) {
+                        timestamp = text;
+                    } else if ("date".equals(fieldName)) {
+                        date = text;
+                    } else if ("taskId".equals(fieldName)) {
+                        entryTaskId = text;
+                    } else if ("level".equals(fieldName)) {
+                        level = text;
+                    } else if ("message".equals(fieldName)) {
+                        message = text;
+                    }
+                }
+                if (taskId == null || taskId.equals(entryTaskId)) {
+                    entries.add(new KestraLogEntry(
+                            parseInstant(timestamp, date),
+                            entryTaskId,
+                            level,
+                            message
+                    ));
                 }
             }
             return entries;
         } catch (IOException ex) {
             throw new IllegalStateException("解析 Kestra 日志失败", ex);
         }
+    }
+
+    private Instant parseInstant(String... candidates) {
+        for (String value : candidates) {
+            if (value != null && !value.isBlank()) {
+                return Instant.parse(value);
+            }
+        }
+        return null;
     }
 
     FlowIdSearchPage readFlowIdSearchPage(byte[] payload) {

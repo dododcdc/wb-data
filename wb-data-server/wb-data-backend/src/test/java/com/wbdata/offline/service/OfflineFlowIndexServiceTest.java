@@ -275,6 +275,47 @@ class OfflineFlowIndexServiceTest {
         assertThat(fixture.flows).hasSize(260);
     }
 
+    @Test
+    void assertGraphHealthyRechecksOnlyMutatedGroupBranchAfterInitialPass() throws Exception {
+        InMemoryIndexFixture fixture = new InMemoryIndexFixture(tempDir, true);
+        OfflineFlowIndexService indexService = fixture.indexService;
+        Path a = fixture.writeFlow(1L, "_flows/a/flow.yaml", scheduledFlow("a", 1L, ""));
+        indexService.onFlowSaved(1L, "_flows/a/flow.yaml", Files.readString(a), a);
+
+        indexService.assertGraphHealthy();
+        org.mockito.Mockito.clearInvocations(fixture.indexMapper);
+
+        Path b = fixture.writeFlow(1L, "_flows/b/flow.yaml", scheduledFlow("b", 1L, ""));
+        indexService.onFlowSaved(1L, "_flows/b/flow.yaml", Files.readString(b), b);
+        indexService.assertGraphHealthy();
+
+        org.mockito.Mockito.verify(fixture.indexMapper).countInvalidFlowsInGroupBranch(1L, "main");
+        org.mockito.Mockito.verify(fixture.indexMapper).countDuplicateFlowIdsInGroupBranch(1L, "main");
+        org.mockito.Mockito.verify(fixture.indexMapper, org.mockito.Mockito.never()).countDuplicateFlowIds();
+    }
+
+    @Test
+    void batchUpdateOwnerUpdatesMatchingFlowsWithoutRewritingDependencies() throws Exception {
+        InMemoryIndexFixture fixture = new InMemoryIndexFixture(tempDir, true);
+        OfflineFlowIndexService indexService = fixture.indexService;
+        Path a = fixture.writeFlow(1L, "_flows/a/flow.yaml", scheduledFlow("a", 1L, ""));
+        Path b = fixture.writeFlow(1L, "_flows/b/flow.yaml", scheduledFlow("b", 1L, ""));
+        indexService.onFlowSaved(1L, "_flows/a/flow.yaml", Files.readString(a), a);
+        indexService.onFlowSaved(1L, "_flows/b/flow.yaml", Files.readString(b), b);
+
+        int updated = indexService.batchUpdateOwner(1L, List.of("_flows/a/flow.yaml"), 77L);
+
+        assertThat(updated).isEqualTo(1);
+        assertThat(fixture.flows)
+                .filteredOn(f -> "_flows/a/flow.yaml".equals(f.getFlowPath()))
+                .extracting(WbOfflineFlowIndex::getOwnerUserId)
+                .containsExactly(77L);
+        assertThat(fixture.flows)
+                .filteredOn(f -> "_flows/b/flow.yaml".equals(f.getFlowPath()))
+                .extracting(WbOfflineFlowIndex::getOwnerUserId)
+                .containsExactly((Long) null);
+    }
+
     static String scheduledFlow(String flowId, long groupId, String dependenciesLabel) {
         StringBuilder sb = new StringBuilder();
         sb.append("id: ").append(flowId).append('\n')
@@ -301,6 +342,7 @@ class OfflineFlowIndexServiceTest {
         final Set<Long> existingGroupIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
         final AtomicBoolean failNextWrite = new AtomicBoolean(false);
         final OfflineFlowIndexService indexService;
+        final WbOfflineFlowIndexMapper indexMapper;
 
         private final AtomicLong flowSeq = new AtomicLong(1L);
         private final AtomicLong depSeq = new AtomicLong(1L);
@@ -310,6 +352,7 @@ class OfflineFlowIndexServiceTest {
             properties.setRepoDirPrefix("wb-data-");
 
             WbOfflineFlowIndexMapper indexMapper = createIndexMapper();
+            this.indexMapper = indexMapper;
             WbOfflineFlowDependencyMapper depMapper = createDepMapper();
             WbOfflineRepoIndexStateMapper stateMapper = createStateMapper();
             WbProjectGroupMapper groupMapper = disableGroupFilter ? null : createGroupMapper();
@@ -491,6 +534,16 @@ class OfflineFlowIndexServiceTest {
                             .count();
                 }
             });
+            when(mapper.countInvalidFlowsInGroupBranch(anyLong(), anyString())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                synchronized (InMemoryIndexFixture.this) {
+                    return flows.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch())
+                                    && !OfflineFlowIndexService.PARSE_STATUS_OK.equals(f.getParseStatus()))
+                            .count();
+                }
+            });
             when(mapper.countDuplicateFlowIds()).thenAnswer(inv -> {
                 synchronized (InMemoryIndexFixture.this) {
                     Map<String, Long> counts = flows.stream()
@@ -499,6 +552,37 @@ class OfflineFlowIndexServiceTest {
                             .collect(Collectors.groupingBy(f -> f.getGroupId() + ":" + f.getBranch() + ":" + f.getFlowId(), Collectors.counting()));
                     return counts.values().stream().filter(c -> c > 1).count();
                 }
+            });
+            when(mapper.countDuplicateFlowIdsInGroupBranch(anyLong(), anyString())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                synchronized (InMemoryIndexFixture.this) {
+                    Map<String, Long> counts = flows.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch())
+                                    && OfflineFlowIndexService.PARSE_STATUS_OK.equals(f.getParseStatus())
+                                    && f.getFlowId() != null)
+                            .collect(Collectors.groupingBy(WbOfflineFlowIndex::getFlowId, Collectors.counting()));
+                    return counts.values().stream().filter(c -> c > 1).count();
+                }
+            });
+            when(mapper.batchUpdateOwnerByPaths(anyLong(), anyString(), any(), anyList(), any())).thenAnswer(inv -> {
+                maybeFailWrite();
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                Long ownerUserId = inv.getArgument(2);
+                List<String> paths = inv.getArgument(3);
+                Set<String> pathSet = new java.util.HashSet<>(paths);
+                int count = 0;
+                synchronized (InMemoryIndexFixture.this) {
+                    for (WbOfflineFlowIndex flow : flows) {
+                        if (gid.equals(flow.getGroupId()) && branch.equals(flow.getBranch())
+                                && pathSet.contains(flow.getFlowPath())) {
+                            flow.setOwnerUserId(ownerUserId);
+                            count++;
+                        }
+                    }
+                }
+                return count;
             });
             when(mapper.insertBatch(anyList())).thenAnswer(inv -> {
                 maybeFailWrite();

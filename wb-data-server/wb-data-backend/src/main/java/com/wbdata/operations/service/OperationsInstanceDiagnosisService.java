@@ -44,6 +44,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 
 /**
@@ -106,11 +111,20 @@ public class OperationsInstanceDiagnosisService {
                                                         String flowId,
                                                         String scheduleKey,
                                                         List<ProjectGroupContextItem> accessibleGroups) {
+        return diagnoseInternal(groupId, branch, flowId, scheduleKey, accessibleGroups, new ConcurrentHashMap<>());
+    }
+
+    private OperationsInstanceDiagnosisResponse diagnoseInternal(Long groupId,
+                                                                 String branch,
+                                                                 String flowId,
+                                                                 String scheduleKey,
+                                                                 List<ProjectGroupContextItem> accessibleGroups,
+                                                                 Map<String, String> flowSourceCache) {
         if (branch == null || branch.isBlank() || flowId == null || flowId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "分支与任务不能为空");
         }
         String namespace = requireNamespace(groupId, branch.trim());
-        String flowSource = requireFlowSource(namespace, flowId.trim(), branch.trim());
+        String flowSource = requireFlowSource(namespace, flowId.trim(), branch.trim(), flowSourceCache);
         OfflineFlowInspector.InspectedFlow flow = flowInspector.inspect(flowSource);
         OfflineFlowInspector.InspectedSchedule schedule = flow.schedule();
         String flowPath = resolveFlowPath(groupId, branch.trim(), flow.flowId());
@@ -150,10 +164,26 @@ public class OperationsInstanceDiagnosisService {
         Set<Long> readableGroupIds = readableOfflineGroupIds(accessibleGroups);
         Map<Long, String> groupNames = accessibleGroups.stream()
                 .collect(Collectors.toMap(ProjectGroupContextItem::id, ProjectGroupContextItem::name, (a, b) -> a));
-        List<OperationsInstanceUpstreamItem> upstreams = new ArrayList<>();
-        for (OfflineFlowDependencyRef dependency : flow.dependencies()) {
-            upstreams.add(diagnoseUpstream(dependency, branch.trim(), schedule.period(), schedule.cron(),
-                    zone, plannedFire, resolvedKey, readableGroupIds, groupNames, now));
+        List<OfflineFlowDependencyRef> dependencies = flow.dependencies();
+        List<OperationsInstanceUpstreamItem> upstreams = new ArrayList<>(dependencies.size());
+        if (dependencies.size() <= 1) {
+            for (OfflineFlowDependencyRef dependency : dependencies) {
+                upstreams.add(diagnoseUpstream(dependency, branch.trim(), schedule.period(), schedule.cron(),
+                        zone, plannedFire, resolvedKey, readableGroupIds, groupNames, now, flowSourceCache));
+            }
+        } else {
+            String trimmedBranch = branch.trim();
+            try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+                List<Future<OperationsInstanceUpstreamItem>> futures = new ArrayList<>(dependencies.size());
+                for (OfflineFlowDependencyRef dependency : dependencies) {
+                    futures.add(executor.submit(() -> diagnoseUpstream(
+                            dependency, trimmedBranch, schedule.period(), schedule.cron(),
+                            zone, plannedFire, resolvedKey, readableGroupIds, groupNames, now, flowSourceCache)));
+                }
+                for (Future<OperationsInstanceUpstreamItem> future : futures) {
+                    upstreams.add(awaitFuture(future));
+                }
+            }
         }
 
         String state;
@@ -245,8 +275,9 @@ public class OperationsInstanceDiagnosisService {
         if (execution == null || execution.namespace() == null || !namespaceToBranch.containsKey(execution.namespace())) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "执行记录不存在");
         }
+        Map<String, String> flowSourceCache = new ConcurrentHashMap<>();
         String flowSource = requireFlowSource(execution.namespace(), execution.flowId(),
-                namespaceToBranch.get(execution.namespace()));
+                namespaceToBranch.get(execution.namespace()), flowSourceCache);
         OfflineFlowInspector.InspectedFlow flow = flowInspector.inspect(flowSource);
         OfflineFlowInspector.InspectedSchedule schedule = flow.schedule();
         if (schedule == null || schedule.period() == null || schedule.period() == OfflineSchedulePeriod.CUSTOM) {
@@ -259,8 +290,8 @@ public class OperationsInstanceDiagnosisService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "执行缺少计划时间，无法定位业务期");
         }
         String scheduleKey = OperationsScheduleWindows.key(schedule.period(), plannedTime);
-        return diagnose(groupId, namespaceToBranch.get(execution.namespace()), execution.flowId(),
-                scheduleKey, accessibleGroups);
+        return diagnoseInternal(groupId, namespaceToBranch.get(execution.namespace()), execution.flowId(),
+                scheduleKey, accessibleGroups, flowSourceCache);
     }
 
     private OperationsInstanceUpstreamItem diagnoseUpstream(OfflineFlowDependencyRef dependency,
@@ -272,12 +303,13 @@ public class OperationsInstanceDiagnosisService {
                                                             String downstreamScheduleKey,
                                                             Set<Long> readableGroupIds,
                                                             Map<Long, String> groupNames,
-                                                            ZonedDateTime now) {
+                                                            ZonedDateTime now,
+                                                            Map<String, String> flowSourceCache) {
         String upstreamNamespace = GitSyncFlowSourceBuilder.buildKestraNamespace(dependency.groupId(), branch);
         boolean accessible = readableGroupIds.contains(dependency.groupId());
         String flowSource;
         try {
-            flowSource = kestraClient.getFlowSource(upstreamNamespace, dependency.flowId());
+            flowSource = getFlowSourceCached(upstreamNamespace, dependency.flowId(), flowSourceCache);
         } catch (ResponseStatusException ex) {
             if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
                 return new OperationsInstanceUpstreamItem(dependency.groupId(),
@@ -458,14 +490,43 @@ public class OperationsInstanceDiagnosisService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "分支未配置同步: " + branch));
     }
 
-    private String requireFlowSource(String namespace, String flowId, String branch) {
+    private String requireFlowSource(String namespace, String flowId, String branch,
+                                       Map<String, String> flowSourceCache) {
         try {
-            return kestraClient.getFlowSource(namespace, flowId);
+            return getFlowSourceCached(namespace, flowId, flowSourceCache);
         } catch (ResponseStatusException ex) {
             if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "任务不存在或未同步到分支 " + branch);
             }
             throw ex;
+        }
+    }
+
+    private String getFlowSourceCached(String namespace, String flowId, Map<String, String> flowSourceCache) {
+        String cacheKey = namespace + "\0" + flowId;
+        String cached = flowSourceCache.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        String loaded = kestraClient.getFlowSource(namespace, flowId);
+        if (loaded != null) {
+            flowSourceCache.putIfAbsent(cacheKey, loaded);
+        }
+        return loaded;
+    }
+
+    private static <T> T awaitFuture(Future<T> future) {
+        try {
+            return future.get();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并行诊断上游任务被中断", ex);
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IllegalStateException("诊断上游任务失败", cause);
         }
     }
 

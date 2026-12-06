@@ -171,6 +171,11 @@ public class OfflineFlowOwnerService {
     }
 
     private void applyUpdates(Path repoPath, Long groupId, List<PendingUpdate> updates, Long targetOwnerUserId) {
+        if (updates.isEmpty()) {
+            return;
+        }
+        List<PendingUpdate> written = new ArrayList<>(updates.size());
+        List<String> writtenPaths = new ArrayList<>(updates.size());
         for (PendingUpdate update : updates) {
             String updatedYaml = yamlSupport.applyOwnerUserIdLabel(update.content(), targetOwnerUserId);
             writeFile(update.flowFile(), updatedYaml);
@@ -179,7 +184,14 @@ public class OfflineFlowOwnerService {
             } catch (IOException ex) {
                 throw new IllegalStateException("同步 Kestra 任务文件失败", ex);
             }
-            offlineFlowIndexService.onFlowSaved(groupId, update.flowPath(), updatedYaml, update.flowFile());
+            written.add(new PendingUpdate(update.flowPath(), update.flowFile(), updatedYaml));
+            writtenPaths.add(update.flowPath());
+        }
+        int batchUpdated = offlineFlowIndexService.batchUpdateOwner(groupId, writtenPaths, targetOwnerUserId);
+        if (batchUpdated == 0) {
+            for (PendingUpdate update : written) {
+                offlineFlowIndexService.onFlowSaved(groupId, update.flowPath(), update.content(), update.flowFile());
+            }
         }
     }
 

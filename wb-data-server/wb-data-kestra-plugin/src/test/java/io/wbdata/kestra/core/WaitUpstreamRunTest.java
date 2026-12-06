@@ -110,6 +110,50 @@ class WaitUpstreamRunTest {
         assertThat(output.getBypassed()).isFalse();
     }
 
+    @Test
+    void skipsAlreadySatisfiedUpstreamOnSubsequentPolls() throws Exception {
+        ExecutionRepositoryInterface executionRepo = mock(ExecutionRepositoryInterface.class);
+        FlowRepositoryInterface flowRepo = mock(FlowRepositoryInterface.class);
+
+        Flow fastUpstream = scheduledFlow("g2-main", "fast_src", "HOURLY", "0 * * * *", "UTC");
+        Flow slowUpstream = scheduledFlow("g2-main", "slow_src", "HOURLY", "0 * * * *", "UTC");
+        when(flowRepo.findById(eq("main"), eq("g2-main"), eq("fast_src"))).thenReturn(Optional.of(fastUpstream));
+        when(flowRepo.findById(eq("main"), eq("g2-main"), eq("slow_src"))).thenReturn(Optional.of(slowUpstream));
+
+        when(executionRepo.findByFlowId(eq("main"), eq("g2-main"), eq("fast_src"), any(Pageable.class)))
+                .thenReturn(new ArrayListTotal<>(List.of(
+                        execution("g2-main", "fast_src", State.Type.SUCCESS, "2099-10-06T00:00:00Z")
+                ), 1));
+        when(executionRepo.findByFlowId(eq("main"), eq("g2-main"), eq("slow_src"), any(Pageable.class)))
+                .thenReturn(new ArrayListTotal<>(List.of(), 0))
+                .thenReturn(new ArrayListTotal<>(List.of(), 0))
+                .thenReturn(new ArrayListTotal<>(List.of(
+                        execution("g2-main", "slow_src", State.Type.SUCCESS, "2099-10-06T00:00:00Z")
+                ), 1));
+
+        WaitUpstream gate = WaitUpstream.builder()
+                .selfGroupId(Property.ofValue("1"))
+                .period(Property.ofValue("HOURLY"))
+                .cron(Property.ofValue("30 * * * *"))
+                .timezone(Property.ofValue("Asia/Shanghai"))
+                .plannedTime(Property.ofValue("2099-10-06T08:30:00+08:00[Asia/Shanghai]"))
+                .pollInterval(Property.ofValue(Duration.ofMillis(5)))
+                .upstreams(List.of(
+                        WaitUpstream.Upstream.builder().groupId(Property.ofValue("2")).flowId(Property.ofValue("fast_src")).build(),
+                        WaitUpstream.Upstream.builder().groupId(Property.ofValue("2")).flowId(Property.ofValue("slow_src")).build()
+                ))
+                .build();
+
+        DefaultRunContext rc = mockRunContext("g1-main", "cst_hourly", executionRepo, flowRepo);
+        WaitUpstream.WaitOutput output = gate.run(rc);
+        assertThat(output.getBypassed()).isFalse();
+
+        org.mockito.Mockito.verify(executionRepo, org.mockito.Mockito.times(1))
+                .findByFlowId(eq("main"), eq("g2-main"), eq("fast_src"), any(Pageable.class));
+        org.mockito.Mockito.verify(executionRepo, org.mockito.Mockito.times(3))
+                .findByFlowId(eq("main"), eq("g2-main"), eq("slow_src"), any(Pageable.class));
+    }
+
     private Flow scheduledFlow(String namespace, String flowId, String period, String cron, String timezone) {
         return Flow.builder()
                 .id(flowId)

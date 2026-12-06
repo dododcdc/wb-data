@@ -87,6 +87,7 @@ public class OfflineFlowIndexService {
     private final OfflineFlowYamlSupport yamlSupport = new OfflineFlowYamlSupport();
     private final Set<GroupBranchKey> indexedKeys = ConcurrentHashMap.newKeySet();
     private final Set<GroupBranchKey> dirtyKeys = ConcurrentHashMap.newKeySet();
+    private final Set<GroupBranchKey> dirtyHealthKeys = ConcurrentHashMap.newKeySet();
     private final Object startupMonitor = new Object();
     private volatile boolean startupReconciled = false;
     private final AtomicBoolean graphHealthyCacheValid = new AtomicBoolean(false);
@@ -254,7 +255,11 @@ public class OfflineFlowIndexService {
                 }
                 stateMapper.deleteByGroupAndBranch(groupId, normalizedBranch);
             });
-            invalidateGraphHealth();
+            if (cachedGraphHealthError != null) {
+                invalidateGraphHealth();
+            } else {
+                dirtyHealthKeys.remove(key);
+            }
             dirtyKeys.remove(key);
             indexedKeys.remove(key);
         } catch (RuntimeException ex) {
@@ -278,11 +283,38 @@ public class OfflineFlowIndexService {
                 upsertFlowUnlocked(groupId, branch, normalizedPath, yamlContent, stat);
                 ensureAncestorFoldersIndexed(groupId, branch, extractParentDir(normalizedPath));
             });
-            invalidateGraphHealth();
+            invalidateGraphHealth(groupId, branch);
         } catch (RuntimeException ex) {
             log.error("写通更新离线任务索引失败，已标记待自愈: groupId={}, branch={}, path={}", groupId, branch, normalizedPath, ex);
             markDirty(groupId, branch);
         }
+    }
+
+    public int batchUpdateOwner(Long groupId, Collection<String> flowPaths, @Nullable Long ownerUserId) {
+        if (!isEnabled() || groupId == null || flowPaths == null || flowPaths.isEmpty()) {
+            return 0;
+        }
+        List<String> normalized = flowPaths.stream()
+                .filter(p -> p != null && !p.isBlank())
+                .map(OfflineFlowIndexService::normalizeFlowPath)
+                .distinct()
+                .toList();
+        if (normalized.isEmpty()) {
+            return 0;
+        }
+        String branch = resolveActiveBranch(groupId);
+        LocalDateTime now = LocalDateTime.now();
+        int[] totalUpdated = {0};
+        runInTransaction(() -> {
+            for (int start = 0; start < normalized.size(); start += INDEX_BATCH_SIZE) {
+                List<String> slice = normalized.subList(start, Math.min(start + INDEX_BATCH_SIZE, normalized.size()));
+                totalUpdated[0] += indexMapper.batchUpdateOwnerByPaths(groupId, branch, ownerUserId, slice, now);
+            }
+        });
+        if (totalUpdated[0] > 0) {
+            invalidateGraphHealth(groupId, branch);
+        }
+        return totalUpdated[0];
     }
 
     public void onFlowDeleted(Long groupId, String flowPath) {
@@ -301,7 +333,7 @@ public class OfflineFlowIndexService {
                     adjustStateFlowCount(groupId, branch, -removed);
                 }
             });
-            invalidateGraphHealth();
+            invalidateGraphHealth(groupId, branch);
         } catch (RuntimeException ex) {
             log.error("删除离线任务索引失败，已标记待自愈: groupId={}, branch={}, path={}", groupId, branch, normalizedPath, ex);
             markDirty(groupId, branch);
@@ -348,7 +380,7 @@ public class OfflineFlowIndexService {
                     ensureAncestorFoldersIndexed(groupId, branch, newParentDir);
                 }
             });
-            invalidateGraphHealth();
+            invalidateGraphHealth(groupId, branch);
         } catch (RuntimeException ex) {
             log.error("移动离线任务索引失败，已标记待自愈: groupId={}, branch={}, oldPath={}, newPath={}",
                     groupId, branch, oldNormalized, newNormalized, ex);
@@ -394,7 +426,7 @@ public class OfflineFlowIndexService {
                             groupId, branch, exactFolder, WbOfflineFlowIndexMapper.escapeLikeValue(prefix) + "%");
                 }
             });
-            invalidateGraphHealth();
+            invalidateGraphHealth(groupId, branch);
         } catch (RuntimeException ex) {
             log.error("删除文件夹离线任务索引失败，已标记待自愈: groupId={}, branch={}, folderPath={}", groupId, branch, folderPath, ex);
             markDirty(groupId, branch);
@@ -425,34 +457,52 @@ public class OfflineFlowIndexService {
                 }
                 return;
             }
-            Map<String, FileStat> statsByNewPath = new HashMap<>(movingRows.size());
-            for (WbOfflineFlowIndex row : movingRows) {
-                String currentPath = row.getFlowPath();
-                if (currentPath == null || !currentPath.startsWith(oldPrefix)) {
-                    continue;
-                }
-                String nextPath = newPrefix + currentPath.substring(oldPrefix.length());
-                Path nextFile = repoPath == null ? null : repoPath.resolve(nextPath);
-                statsByNewPath.put(nextPath, readFileStat(nextFile));
-            }
             runInTransaction(() -> {
                 indexMapper.deleteByGroupAndBranchAndPathPrefix(groupId, branch, newPrefix);
-                for (WbOfflineFlowIndex row : movingRows) {
-                    String currentPath = row.getFlowPath();
-                    if (currentPath == null || !currentPath.startsWith(oldPrefix)) {
-                        continue;
+                int movedFlows = indexMapper.batchMoveFolderFlows(
+                        groupId,
+                        branch,
+                        oldPrefix,
+                        WbOfflineFlowIndexMapper.escapeLikeValue(oldPrefix) + "%",
+                        newPrefix,
+                        LocalDateTime.now());
+                if (movedFlows > 0) {
+                    if (parameterRefMapper != null) {
+                        parameterRefMapper.batchMoveFolderFlowPaths(
+                                groupId,
+                                branch,
+                                oldPrefix,
+                                WbOfflineFlowIndexMapper.escapeLikeValue(oldPrefix) + "%",
+                                newPrefix);
                     }
-                    String nextPath = newPrefix + currentPath.substring(oldPrefix.length());
-                    FileStat stat = statsByNewPath.getOrDefault(nextPath, FileStat.EMPTY);
-                    row.setBranch(branch);
-                    row.setFlowPath(nextPath);
-                    row.setParentDir(extractParentDir(nextPath));
-                    row.setFileMtimeMs(stat.mtimeMs());
-                    row.setFileSize(stat.size());
-                    row.setUpdatedAt(LocalDateTime.now());
-                    indexMapper.updateById(row);
-                    if (parameterRefMapper != null && row.getId() != null) {
-                        parameterRefMapper.updateFlowPathAndBranch(row.getId(), nextPath, branch);
+                } else if (!movingRows.isEmpty()) {
+                    Map<String, FileStat> statsByNewPath = new HashMap<>(movingRows.size());
+                    for (WbOfflineFlowIndex row : movingRows) {
+                        String currentPath = row.getFlowPath();
+                        if (currentPath == null || !currentPath.startsWith(oldPrefix)) {
+                            continue;
+                        }
+                        String nextPath = newPrefix + currentPath.substring(oldPrefix.length());
+                        Path nextFile = repoPath == null ? null : repoPath.resolve(nextPath);
+                        statsByNewPath.put(nextPath, readFileStat(nextFile));
+                    }
+                    for (WbOfflineFlowIndex row : movingRows) {
+                        String currentPath = row.getFlowPath();
+                        if (currentPath == null || !currentPath.startsWith(oldPrefix)) {
+                            continue;
+                        }
+                        String nextPath = newPrefix + currentPath.substring(oldPrefix.length());
+                        FileStat stat = statsByNewPath.getOrDefault(nextPath, FileStat.EMPTY);
+                        row.setBranch(branch);
+                        row.setFlowPath(nextPath);
+                        row.setParentDir(extractParentDir(nextPath));
+                        row.setFileMtimeMs(stat.mtimeMs());
+                        row.setFileSize(stat.size());
+                        row.setUpdatedAt(LocalDateTime.now());
+                        indexMapper.updateById(row);
+                        if (parameterRefMapper != null && row.getId() != null) {
+                            parameterRefMapper.updateFlowPathAndBranch(row.getId(), nextPath, branch);
+                        }
                     }
                 }
                 if (folderMapper != null && !oldExact.isEmpty() && !newExact.isEmpty()) {
@@ -464,7 +514,7 @@ public class OfflineFlowIndexService {
                     insertFolderEntitiesInBatches(movingFolders);
                 }
             });
-            invalidateGraphHealth();
+            invalidateGraphHealth(groupId, branch);
         } catch (RuntimeException ex) {
             log.error("移动文件夹离线任务索引失败，已标记待自愈: groupId={}, branch={}, old={}, new={}",
                     groupId, branch, oldPrefix, newPrefix, ex);
@@ -536,6 +586,21 @@ public class OfflineFlowIndexService {
             if (cachedError != null) {
                 throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, cachedError);
             }
+            if (!dirtyHealthKeys.isEmpty()) {
+                for (GroupBranchKey key : List.copyOf(dirtyHealthKeys)) {
+                    if (indexMapper.countInvalidFlowsInGroupBranch(key.groupId(), key.branch()) > 0) {
+                        String msg = "无法读取完整任务依赖图，请联系管理员检查";
+                        cachedGraphHealthError = msg;
+                        throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, msg);
+                    }
+                    if (indexMapper.countDuplicateFlowIdsInGroupBranch(key.groupId(), key.branch()) > 0) {
+                        String msg = "任务依赖图存在重复标识，请联系管理员修复";
+                        cachedGraphHealthError = msg;
+                        throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, msg);
+                    }
+                    dirtyHealthKeys.remove(key);
+                }
+            }
             return;
         }
         if (indexMapper.countInvalidFlows() > 0) {
@@ -550,6 +615,7 @@ public class OfflineFlowIndexService {
             graphHealthyCacheValid.set(true);
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, msg);
         }
+        dirtyHealthKeys.clear();
         cachedGraphHealthError = null;
         graphHealthyCacheValid.set(true);
     }
@@ -557,6 +623,19 @@ public class OfflineFlowIndexService {
     private void invalidateGraphHealth() {
         graphHealthyCacheValid.set(false);
         cachedGraphHealthError = null;
+        dirtyHealthKeys.clear();
+    }
+
+    private void invalidateGraphHealth(Long groupId, String branch) {
+        if (groupId == null || branch == null) {
+            invalidateGraphHealth();
+            return;
+        }
+        if (cachedGraphHealthError != null) {
+            invalidateGraphHealth();
+            return;
+        }
+        dirtyHealthKeys.add(new GroupBranchKey(groupId, normalizeBranchName(branch)));
     }
 
     public Map<String, WbOfflineFlowIndex> listGroupFlowMap(Long groupId) {
@@ -737,6 +816,30 @@ public class OfflineFlowIndexService {
         return rows == null ? List.of() : rows;
     }
 
+    public boolean isBranchIndexedAtCommit(Long groupId, String branch, @Nullable String expectedHeadCommitId) {
+        if (!isEnabled() || stateMapper == null || groupId == null
+                || branch == null || branch.isBlank()
+                || expectedHeadCommitId == null || expectedHeadCommitId.isBlank()) {
+            return false;
+        }
+        String normalizedBranch = normalizeBranchName(branch);
+        GroupBranchKey key = new GroupBranchKey(groupId, normalizedBranch);
+        if (dirtyKeys.contains(key)) {
+            return false;
+        }
+        WbOfflineRepoIndexState state = stateMapper.findByGroupAndBranch(groupId, normalizedBranch);
+        return state != null && expectedHeadCommitId.equals(state.getSyncedHeadSha());
+    }
+
+    public List<WbOfflineFlowIndexMapper.ScheduleDistRow> summarizeScheduleDistributionForBranch(Long groupId, String branch) {
+        if (!isEnabled() || groupId == null || branch == null || branch.isBlank()) {
+            return List.of();
+        }
+        List<WbOfflineFlowIndexMapper.ScheduleDistRow> rows =
+                indexMapper.summarizeScheduleDistribution(groupId, normalizeBranchName(branch));
+        return rows == null ? List.of() : rows;
+    }
+
     @Nullable
     public Map<Long, Integer> summarizeWorkingTreeDataSourceRefs(Long groupId) {
         if (!isEnabled() || datasourceRefMapper == null || groupId == null) {
@@ -744,6 +847,18 @@ public class OfflineFlowIndexService {
         }
         String branch = resolveActiveBranch(groupId);
         ensureGroupBranchIndexed(groupId, branch);
+        return queryDataSourceRefCounts(groupId, branch);
+    }
+
+    @Nullable
+    public Map<Long, Integer> summarizeDataSourceRefsForBranch(Long groupId, String branch) {
+        if (!isEnabled() || datasourceRefMapper == null || groupId == null || branch == null || branch.isBlank()) {
+            return null;
+        }
+        return queryDataSourceRefCounts(groupId, normalizeBranchName(branch));
+    }
+
+    private Map<Long, Integer> queryDataSourceRefCounts(Long groupId, String branch) {
         List<WbOfflineFlowDatasourceRefMapper.DatasourceRefCount> rows =
                 datasourceRefMapper.countByGroupAndBranchGroupByDatasource(groupId, branch);
         if (rows == null || rows.isEmpty()) {
@@ -1198,7 +1313,7 @@ public class OfflineFlowIndexService {
         Path repoPath = offlineProperties.resolveRepoPath(groupId);
         Path flowsDir = repoPath.resolve("_flows");
         DiskScanResult scan = scanDiskRepo(repoPath, flowsDir);
-        Map<String, Path> diskFlows = scan.flows();
+        Map<String, DiskFlowEntry> diskFlows = scan.flows();
         List<WbOfflineFlowIndex> existingRows = indexMapper.findByGroupAndBranch(groupId, normalizedBranch);
         Map<String, WbOfflineFlowIndex> dbByPath = new HashMap<>(existingRows.size());
         for (WbOfflineFlowIndex row : existingRows) {
@@ -1217,10 +1332,11 @@ public class OfflineFlowIndexService {
 
         List<PreparedFlowIndex> toInsert = new ArrayList<>();
         List<PreparedFlowIndex> toUpdate = new ArrayList<>();
-        for (Map.Entry<String, Path> entry : diskFlows.entrySet()) {
+        for (Map.Entry<String, DiskFlowEntry> entry : diskFlows.entrySet()) {
             String flowPath = entry.getKey();
-            Path flowFile = entry.getValue();
-            FileStat stat = readFileStat(flowFile);
+            DiskFlowEntry diskEntry = entry.getValue();
+            Path flowFile = diskEntry.path();
+            FileStat stat = diskEntry.stat();
             WbOfflineFlowIndex existing = dbByPath.get(flowPath);
             if (existing != null
                     && PARSE_STATUS_OK.equals(existing.getParseStatus())
@@ -1291,7 +1407,7 @@ public class OfflineFlowIndexService {
         }
         runInTransaction(() -> upsertRepoState(groupId, normalizedBranch, effectiveBranch, headSha, flowCount));
 
-        invalidateGraphHealth();
+        invalidateGraphHealth(groupId, normalizedBranch);
         dirtyKeys.remove(key);
         indexedKeys.add(key);
     }
@@ -1300,7 +1416,7 @@ public class OfflineFlowIndexService {
         if (!Files.isDirectory(flowsDir)) {
             return new DiskScanResult(Map.of(), Map.of());
         }
-        Map<String, Path> flows = new LinkedHashMap<>();
+        Map<String, DiskFlowEntry> flows = new LinkedHashMap<>();
         Set<Path> allDirs = new LinkedHashSet<>();
         Set<Path> dirsWithSubdirs = new HashSet<>();
         Set<Path> dirsWithFlowYaml = new HashSet<>();
@@ -1338,7 +1454,8 @@ public class OfflineFlowIndexService {
                             dirsWithFlowYaml.add(parent);
                         }
                         String relative = normalizeFlowPath(repoPath.relativize(file).toString());
-                        flows.put(relative, file);
+                        FileStat stat = new FileStat(attrs.lastModifiedTime().toMillis(), attrs.size());
+                        flows.put(relative, new DiskFlowEntry(file, stat));
                     }
                     return FileVisitResult.CONTINUE;
                 }
@@ -1431,8 +1548,12 @@ public class OfflineFlowIndexService {
                 datasourceRefMapper.deleteByFlowIndexIds(ids);
             }
         }
-        for (PreparedFlowIndex item : items) {
-            indexMapper.updateById(item.entity());
+        List<WbOfflineFlowIndex> entities = items.stream().map(PreparedFlowIndex::entity).toList();
+        int updated = indexMapper.upsertBatch(entities);
+        if (updated == 0) {
+            for (PreparedFlowIndex item : items) {
+                indexMapper.updateById(item.entity());
+            }
         }
         persistRelatedRowsBatch(items);
     }
@@ -1949,11 +2070,19 @@ public class OfflineFlowIndexService {
 
     @Nullable
     private String readGitBranch(Path repoPath) {
+        String branch = com.wbdata.offline.repo.service.GitHeadReader.readBranch(repoPath);
+        if (branch != null) {
+            return branch;
+        }
         return tryRunReadOnlyGit(repoPath, "symbolic-ref", "--short", "HEAD");
     }
 
     @Nullable
     private String readGitHead(Path repoPath) {
+        String head = com.wbdata.offline.repo.service.GitHeadReader.readHeadCommit(repoPath);
+        if (head != null) {
+            return head;
+        }
         return tryRunReadOnlyGit(repoPath, "rev-parse", "HEAD");
     }
 
@@ -2040,8 +2169,11 @@ public class OfflineFlowIndexService {
         private static final FileStat EMPTY = new FileStat(0L, 0L);
     }
 
+    private record DiskFlowEntry(Path path, FileStat stat) {
+    }
+
     private record DiskScanResult(
-            Map<String, Path> flows,
+            Map<String, DiskFlowEntry> flows,
             Map<String, WbOfflineFolderIndex> folders
     ) {
     }
