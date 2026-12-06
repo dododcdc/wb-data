@@ -28,10 +28,13 @@ import { NodeKindIcon } from '../../components/execution/NodeKindIcon';
 import {
     getOfflineNodeKindClassName,
     getOfflineNodeKindLabel,
-    isOfflineFlowNodeKind,
 } from '../../components/execution/offlineNodeKinds';
-import { formatBrowserDateTime } from '../../lib/dateTime';
+import { formatBrowserDateTime, formatDurationCompact } from '../../lib/dateTime';
 import { getNodeInspectButtonLabel } from './instancePresentation';
+import {
+    resolveOperationsDagNodeKind as resolveNodeKind,
+    resolveOperationsDagStatusTone as resolveStatusTone,
+} from './operationsDagHelpers';
 import { computeRerunCanvasLayout } from './rerunSelection';
 import './OperationsOverviewDag.css';
 
@@ -58,30 +61,6 @@ interface OverviewDagNodeData extends Record<string, unknown> {
 }
 
 const OVERVIEW_FIT_VIEW_OPTIONS = { padding: 0.2, maxZoom: 1.08 };
-
-function resolveNodeKind(kind: string): OfflineFlowNodeKind {
-    return isOfflineFlowNodeKind(kind) ? kind : 'SHELL';
-}
-
-function resolveStatusTone(status: string): 'success' | 'failed' | 'running' | 'neutral' {
-    const tone = getExecutionPresentation(status).dotTone;
-    if (tone === 'success') return 'success';
-    if (tone === 'failed') return 'failed';
-    if (tone === 'running') return 'running';
-    return 'neutral';
-}
-
-function formatDurationCompact(durationMs: number | null | undefined) {
-    if (durationMs == null) return '—';
-    const seconds = Math.max(0, Math.round(durationMs / 1000));
-    if (seconds < 60) return `${seconds}s`;
-    const minutes = Math.floor(seconds / 60);
-    const rest = seconds % 60;
-    if (minutes < 60) return rest > 0 ? `${minutes}m ${rest}s` : `${minutes}m`;
-    const hours = Math.floor(minutes / 60);
-    const minuteRest = minutes % 60;
-    return minuteRest > 0 ? `${hours}h ${minuteRest}m` : `${hours}h`;
-}
 
 function OverviewDagNode({ data }: NodeProps<Node<OverviewDagNodeData>>) {
     const kindClass = getOfflineNodeKindClassName(data.kind);

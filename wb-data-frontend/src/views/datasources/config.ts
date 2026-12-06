@@ -15,15 +15,6 @@ export { buildDataSourcePageQueryKey };
 
 export const parsePageSizeParam = (value: string | null) => parseSharedPageSizeParam(value, PAGE_SIZE_OPTIONS);
 
-export function parseTypeParam(value: string | null) {
-    return value?.split(',').map((item) => item.trim()).filter(Boolean) ?? [];
-}
-
-export function parseStatusParam(value: string | null) {
-    if (value === 'ENABLED' || value === 'DISABLED') return value;
-    return '';
-}
-
 export function parseOwnerParam(value: string | null): number | undefined {
     if (!value) return undefined;
     const parsed = Number(value);

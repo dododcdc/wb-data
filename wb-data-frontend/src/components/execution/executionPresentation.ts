@@ -72,7 +72,7 @@ export function getExecutionPresentation(status: string | null | undefined): Exe
     };
 }
 
-export const taskStatusIcon = {
+const taskStatusIcon = {
     SUCCESS: CheckCircle2,
     FORCE_SUCCESS: CheckCheck,
     FAILED: XCircle,

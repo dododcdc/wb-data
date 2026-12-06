@@ -39,7 +39,7 @@ import {
 } from '../../api/operations';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
 import { useDelayedBusy } from '../../hooks/useDelayedBusy';
-import { formatBrowserDateTime } from '../../lib/dateTime';
+import { formatBrowserDateTime, formatDurationCompact as formatDuration } from '../../lib/dateTime';
 import { useAuthStore } from '../../utils/auth';
 import {
     computeLogLevelCounts,
@@ -87,18 +87,6 @@ interface TrailEntry {
     branch: string;
     flowId: string;
     period: string;
-}
-
-function formatDuration(durationMs: number | null | undefined) {
-    if (durationMs == null) return '—';
-    const seconds = Math.max(0, Math.round(durationMs / 1000));
-    if (seconds < 60) return `${seconds}s`;
-    const minutes = Math.floor(seconds / 60);
-    const rest = seconds % 60;
-    if (minutes < 60) return rest > 0 ? `${minutes}m ${rest}s` : `${minutes}m`;
-    const hours = Math.floor(minutes / 60);
-    const minuteRest = minutes % 60;
-    return minuteRest > 0 ? `${hours}h ${minuteRest}m` : `${hours}h`;
 }
 
 function pickDefaultTaskId(taskRuns: OperationsExecutionTaskRun[]) {

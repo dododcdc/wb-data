@@ -19,7 +19,6 @@ import { Check, CheckSquare, Info, Lock, RotateCcw, Undo2 } from 'lucide-react';
 import type { OfflineFlowNodeKind } from '../../api/offline';
 import type { OperationsRerunGraphEdge, OperationsRerunGraphNode } from '../../api/operations';
 import {
-    getExecutionPresentation,
     getExecutionStatusLabel,
     getTaskStatusIcon,
     isRunningStatus,
@@ -28,8 +27,11 @@ import { NodeKindIcon } from '../../components/execution/NodeKindIcon';
 import {
     getOfflineNodeKindClassName,
     getOfflineNodeKindLabel,
-    isOfflineFlowNodeKind,
 } from '../../components/execution/offlineNodeKinds';
+import {
+    resolveOperationsDagNodeKind as resolveNodeKind,
+    resolveOperationsDagStatusTone as resolveStatusTone,
+} from './operationsDagHelpers';
 import { computeRerunCanvasLayout } from './rerunSelection';
 import './OperationsRerunCanvas.css';
 
@@ -57,18 +59,6 @@ interface RerunCanvasNodeData extends Record<string, unknown> {
 }
 
 const RERUN_FIT_VIEW_OPTIONS = { padding: 0.18, maxZoom: 1.05 };
-
-function resolveNodeKind(kind: string): OfflineFlowNodeKind {
-    return isOfflineFlowNodeKind(kind) ? kind : 'SHELL';
-}
-
-function resolveStatusTone(status: string): 'success' | 'failed' | 'running' | 'neutral' {
-    const tone = getExecutionPresentation(status).dotTone;
-    if (tone === 'success') return 'success';
-    if (tone === 'failed') return 'failed';
-    if (tone === 'running') return 'running';
-    return 'neutral';
-}
 
 function RerunCanvasNode({ data }: NodeProps<Node<RerunCanvasNodeData>>) {
     const kindClass = getOfflineNodeKindClassName(data.kind);

@@ -28,10 +28,6 @@ export const createGroup = (data: CreateGroupPayload) => {
     return request.post<unknown, GroupDetail>('/api/v1/groups', data);
 };
 
-export const deleteGroup = (id: number) => {
-    return request.delete<unknown, void>(`/api/v1/groups/${id}`);
-};
-
 export const updateGroup = (id: number, data: UpdateGroupPayload) => {
     return request.put<unknown, GroupDetail>(`/api/v1/groups/${id}`, data);
 };

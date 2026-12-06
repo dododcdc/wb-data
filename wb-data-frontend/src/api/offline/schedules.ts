@@ -56,14 +56,6 @@ export const getOfflineSchedule = (groupId: number, path: string) => {
     return request.get<unknown, OfflineScheduleResponse>(`${offlinePath(groupId, '/schedules')}?${params.toString()}`);
 };
 
-export const updateOfflineSchedule = (payload: UpdateOfflineScheduleRequest) => {
-    return request.put<unknown, OfflineScheduleResponse>(offlinePath(payload.groupId, '/schedules'), omitGroupId(payload), {
-        headers: {
-            'Content-Type': 'application/json',
-        },
-    });
-};
-
 export const updateOfflineScheduleStatus = (payload: UpdateOfflineScheduleStatusRequest) => {
     return request.patch<unknown, OfflineScheduleResponse>(offlinePath(payload.groupId, '/schedules/status'), omitGroupId(payload), {
         headers: {

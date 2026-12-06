@@ -219,13 +219,6 @@ export interface RollbackOfflineFlowResponse {
     nodeIssues: Record<string, string>;
 }
 
-export const getOfflineFlowContent = (groupId: number, path: string) => {
-    const params = new URLSearchParams({
-        path,
-    });
-    return request.get<unknown, OfflineFlowContent>(`${offlinePath(groupId, '/flows/content')}?${params.toString()}`);
-};
-
 export const getOfflineFlowDocument = (groupId: number, path: string) => {
     const params = new URLSearchParams({
         path,
@@ -258,14 +251,6 @@ export const getOfflineFlowSnapshot = (groupId: number, path: string, rev: strin
     return request.get<unknown, OfflineFlowVersionSnapshot>(
         `${offlinePath(groupId, '/flows/snapshot')}?${params.toString()}`,
     );
-};
-
-export const saveOfflineFlowContent = (payload: SaveOfflineFlowRequest) => {
-    return request.put<unknown, OfflineFlowContent>(offlinePath(payload.groupId, '/flows/content'), omitGroupId(payload), {
-        headers: {
-            'Content-Type': 'application/json',
-        },
-    });
 };
 
 export const saveOfflineFlowDocument = (payload: SaveOfflineFlowDocumentRequest) => {

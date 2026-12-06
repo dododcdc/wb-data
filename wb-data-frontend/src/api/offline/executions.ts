@@ -122,24 +122,8 @@ export function buildExecutionListSearchParams(flowPath: string, requestedBy?: n
     return params;
 }
 
-export const createOfflineDebugExecution = (payload: DebugExecutionRequest) => {
-    return request.post<unknown, OfflineExecutionResponse>(offlinePath(payload.groupId, '/executions/debug'), omitGroupId(payload), {
-        headers: {
-            'Content-Type': 'application/json',
-        },
-    });
-};
-
 export const createOfflineDocumentDebugExecution = (payload: DebugDocumentExecutionRequest) => {
     return request.post<unknown, OfflineExecutionResponse>(offlinePath(payload.groupId, '/executions/debug/document'), omitGroupId(payload), {
-        headers: {
-            'Content-Type': 'application/json',
-        },
-    });
-};
-
-export const createOfflineSavedDebugExecution = (payload: SavedDebugExecutionRequest) => {
-    return request.post<unknown, OfflineExecutionResponse>(offlinePath(payload.groupId, '/executions/debug/current'), omitGroupId(payload), {
         headers: {
             'Content-Type': 'application/json',
         },
@@ -163,12 +147,6 @@ export const getOfflineExecutionLogs = (groupId: number, executionId: string, ta
     const suffix = params.size > 0 ? `?${params.toString()}` : '';
     return request.get<unknown, OfflineExecutionLogEntry[]>(
         `${offlinePath(groupId, `/executions/${encodeURIComponent(executionId)}/logs`)}${suffix}`
-    );
-};
-
-export const getOfflineExecutionScript = (groupId: number, executionId: string) => {
-    return request.get<unknown, OfflineExecutionScript>(
-        offlinePath(groupId, `/executions/${encodeURIComponent(executionId)}/script`)
     );
 };
 

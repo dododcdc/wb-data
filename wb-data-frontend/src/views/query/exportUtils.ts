@@ -44,10 +44,6 @@ export function formatTaskTimestamp(timestamp: string): string {
 
 // ==================== 导出格式化 ====================
 
-export function getFormatLabel(format: 'csv' | 'xlsx'): string {
-    return format === 'csv' ? 'CSV' : 'Excel';
-}
-
 export function formatResultTabLabel(tabNumber: number): string {
     return `结果 ${tabNumber}`;
 }

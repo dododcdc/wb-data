@@ -130,6 +130,52 @@ function getPluginFieldDefaultValue(
     return getPluginField(descriptor, key)?.defaultValue ?? '';
 }
 
+interface PluginFieldInputProps {
+    id: string;
+    field: PluginFieldDescriptor;
+    layoutClassName: string;
+    value: string;
+    placeholder?: string;
+    inputName?: string;
+    disabled: boolean;
+    error?: unknown;
+    onChange: (value: string) => void;
+}
+
+function PluginFieldInput({
+    id,
+    field,
+    layoutClassName,
+    value,
+    placeholder,
+    inputName,
+    disabled,
+    error,
+    onChange,
+}: PluginFieldInputProps) {
+    const isPassword = field.inputType === 'password';
+    return (
+        <div className={`${layoutClassName} ${error ? 'has-error' : ''}`}>
+            <label htmlFor={id}>
+                {field.label}
+                {field.required ? <span className="required">*</span> : null}
+            </label>
+            <input
+                id={id}
+                type={isPassword ? 'password' : 'text'}
+                name={inputName}
+                autoComplete={isPassword || field.key === 'password' ? 'new-password' : 'off'}
+                value={value}
+                onChange={(event) => onChange(event.target.value)}
+                placeholder={placeholder}
+                disabled={disabled}
+                readOnly={disabled}
+            />
+            {typeof error === 'string' ? <span className="form-input-error">{error}</span> : null}
+        </div>
+    );
+}
+
 function applyPluginDefaults(
     previousState: FormState,
     nextDescriptor: DataSourcePluginDescriptor | undefined,
@@ -919,50 +965,35 @@ export default function DataSourceForm({ open, onOpenChange, dataSourceId, group
                                             if (!isPluginEditableField(field.key)) {
                                                 return null;
                                             }
-
                                             const fieldKey = field.key;
-
                                             return (
-                                                <div key={fieldKey} className={`${getFieldLayoutClass(field)} ${fieldErrors[fieldKey] ? 'has-error' : ''}`}>
-                                                    <label htmlFor={`ds-conn-${fieldKey}`}>
-                                                        {field.label}
-                                                        {field.required ? <span className="required">*</span> : null}
-                                                    </label>
-                                                    <input
-                                                        id={`ds-conn-${fieldKey}`}
-                                                        type={field.inputType === 'password' ? 'password' : 'text'}
-                                                        autoComplete={field.inputType === 'password' || field.key === 'password' ? 'new-password' : 'off'}
-                                                        value={formData[fieldKey]}
-                                                        onChange={(event) => handlePluginFieldChange(fieldKey, event.target.value)}
-                                                        placeholder={getFieldPlaceholder(field, isEdit, isView)}
-                                                        disabled={isView}
-                                                        readOnly={isView}
-                                                    />
-                                                    {typeof fieldErrors[fieldKey] === 'string' ? <span className="form-input-error">{fieldErrors[fieldKey]}</span> : null}
-                                                </div>
+                                                <PluginFieldInput
+                                                    key={fieldKey}
+                                                    id={`ds-conn-${fieldKey}`}
+                                                    field={field}
+                                                    layoutClassName={getFieldLayoutClass(field)}
+                                                    value={formData[fieldKey]}
+                                                    placeholder={getFieldPlaceholder(field, isEdit, isView)}
+                                                    disabled={isView}
+                                                    error={fieldErrors[fieldKey]}
+                                                    onChange={(val) => handlePluginFieldChange(fieldKey, val)}
+                                                />
                                             );
                                         })}
                                         {connectionParamFields.map((field) => {
                                             const fieldKey = connectionParamFieldKey(field.key);
-
                                             return (
-                                                <div key={field.key} className={`${getFieldLayoutClass(field)} ${fieldErrors[fieldKey] ? 'has-error' : ''}`}>
-                                                    <label htmlFor={`ds-conn-param-${field.key}`}>
-                                                        {field.label}
-                                                        {field.required ? <span className="required">*</span> : null}
-                                                    </label>
-                                                    <input
-                                                        id={`ds-conn-param-${field.key}`}
-                                                        type={field.inputType === 'password' ? 'password' : 'text'}
-                                                        autoComplete={field.inputType === 'password' || field.key === 'password' ? 'new-password' : 'off'}
-                                                        value={String(formData.connectionParams[field.key] ?? '')}
-                                                        onChange={(event) => handleConnectionParamFieldChange(field, event.target.value)}
-                                                        placeholder={field.placeholder}
-                                                        disabled={isView}
-                                                        readOnly={isView}
-                                                    />
-                                                    {typeof fieldErrors[fieldKey] === 'string' ? <span className="form-input-error">{fieldErrors[fieldKey]}</span> : null}
-                                                </div>
+                                                <PluginFieldInput
+                                                    key={field.key}
+                                                    id={`ds-conn-param-${field.key}`}
+                                                    field={field}
+                                                    layoutClassName={getFieldLayoutClass(field)}
+                                                    value={String(formData.connectionParams[field.key] ?? '')}
+                                                    placeholder={field.placeholder}
+                                                    disabled={isView}
+                                                    error={fieldErrors[fieldKey]}
+                                                    onChange={(val) => handleConnectionParamFieldChange(field, val)}
+                                                />
                                             );
                                         })}
                                     </div>
@@ -1019,24 +1050,18 @@ export default function DataSourceForm({ open, onOpenChange, dataSourceId, group
                                             }
 
                                             return (
-                                                <div key={fieldKey} className={`${getFieldLayoutClass(field)} ${fieldErrors[fieldKey] ? 'has-error' : ''}`}>
-                                                    <label htmlFor={`ds-auth-${fieldKey}`}>
-                                                        {field.label}
-                                                        {field.required ? <span className="required">*</span> : null}
-                                                    </label>
-                                                    <input
-                                                        id={`ds-auth-${fieldKey}`}
-                                                        type={field.inputType === 'password' ? 'password' : 'text'}
-                                                        name={fieldKey === 'password' ? 'wb-data-ds-password' : undefined}
-                                                        autoComplete={field.inputType === 'password' || field.key === 'password' ? 'new-password' : 'off'}
-                                                        value={formData[fieldKey]}
-                                                        onChange={(event) => handlePluginFieldChange(fieldKey, event.target.value)}
-                                                        placeholder={getFieldPlaceholder(field, isEdit, isView)}
-                                                        disabled={isView}
-                                                        readOnly={isView}
-                                                    />
-                                                    {typeof fieldErrors[fieldKey] === 'string' ? <span className="form-input-error">{fieldErrors[fieldKey]}</span> : null}
-                                                </div>
+                                                <PluginFieldInput
+                                                    key={fieldKey}
+                                                    id={`ds-auth-${fieldKey}`}
+                                                    field={field}
+                                                    layoutClassName={getFieldLayoutClass(field)}
+                                                    value={formData[fieldKey]}
+                                                    placeholder={getFieldPlaceholder(field, isEdit, isView)}
+                                                    inputName={fieldKey === 'password' ? 'wb-data-ds-password' : undefined}
+                                                    disabled={isView}
+                                                    error={fieldErrors[fieldKey]}
+                                                    onChange={(val) => handlePluginFieldChange(fieldKey, val)}
+                                                />
                                             );
                                         })}
                                     </div>

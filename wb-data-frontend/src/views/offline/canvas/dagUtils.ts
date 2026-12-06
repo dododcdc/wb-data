@@ -4,38 +4,6 @@ import { autoLayout } from '../../../lib/dagLayout';
 export { autoLayout };
 
 /**
- * Check whether a directed graph (nodes + edges) is acyclic.
- * Uses DFS-based cycle detection with a "recursion stack" (gray/white/black coloring).
- */
-export function isAcyclic(nodes: Node[], edges: Edge[]): boolean {
-    const adj = new Map<string, string[]>();
-    for (const n of nodes) adj.set(n.id, []);
-    for (const e of edges) adj.get(e.source)?.push(e.target);
-
-    const WHITE = 0;
-    const GRAY = 1;
-    const BLACK = 2;
-    const color = new Map<string, number>();
-    for (const n of nodes) color.set(n.id, WHITE);
-
-    function dfs(id: string): boolean {
-        color.set(id, GRAY);
-        for (const neighbor of adj.get(id) ?? []) {
-            const c = color.get(neighbor) ?? WHITE;
-            if (c === GRAY) return true; // back edge → cycle
-            if (c === WHITE && dfs(neighbor)) return true;
-        }
-        color.set(id, BLACK);
-        return false;
-    }
-
-    for (const n of nodes) {
-        if (color.get(n.id) === WHITE && dfs(n.id)) return false;
-    }
-    return true;
-}
-
-/**
  * Check if adding an edge would create a cycle.
  * Used for ReactFlow's `isValidConnection` callback.
  */

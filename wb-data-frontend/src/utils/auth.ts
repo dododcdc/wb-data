@@ -83,7 +83,3 @@ export const useAuthStore = create<AuthState>((set) => ({
         }));
     },
 }));
-
-export function getToken(): string | null {
-    return useAuthStore.getState().token;
-}

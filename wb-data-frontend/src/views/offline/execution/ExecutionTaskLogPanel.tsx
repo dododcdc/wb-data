@@ -1,36 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 
 import { getOfflineExecutionLogs, type OfflineExecutionLogEntry } from '../../../api/offline';
-import LogViewer, {
-    computeLogMatchIndices,
-    type LogViewerHandle,
-    type LogViewerItem,
-} from '../../../components/execution/LogViewer';
-import { computeLogLevelCounts } from '../../../components/execution/executionPresentation';
+import LogViewer, { type LogViewerHandle } from '../../../components/execution/LogViewer';
+import { useExecutionLogControls } from '../../../components/execution/useExecutionLogControls';
 import { useDelayedBusy } from '../../../hooks/useDelayedBusy';
 import { useAuthStore } from '../../../utils/auth';
 import { getErrorMessage } from '../../../utils/error';
 import LogToolbar from './LogToolbar';
-
-function toDisplayItems(logs: OfflineExecutionLogEntry[], activeLevels: Set<string>): LogViewerItem[] {
-    return logs
-        .map((entry, index) => ({
-            timestamp: entry.timestamp ?? '',
-            level: entry.level ?? 'INFO',
-            taskId: entry.taskId ?? 'flow',
-            message: entry.message ?? '',
-            index,
-        }))
-        .filter((item) => {
-            if (activeLevels.size > 0 && !activeLevels.has(item.level)) return false;
-            return true;
-        });
-}
-
-function computeMatchIndices(items: LogViewerItem[], query: string): number[] {
-    return computeLogMatchIndices(items, query);
-}
 
 interface ExecutionTaskLogPanelProps {
     executionId: string;
@@ -49,12 +26,24 @@ export function ExecutionTaskLogPanel({
     const [logs, setLogs] = useState<OfflineExecutionLogEntry[]>([]);
     const [logsLoading, setLogsLoading] = useState(true);
     const [logsError, setLogsError] = useState<string | null>(null);
-    const [activeLevels, setActiveLevels] = useState<Set<string>>(new Set());
-    const [searchQuery, setSearchQuery] = useState('');
-    const [isAtBottom, setIsAtBottom] = useState(true);
-    const [currentMatchIndex, setCurrentMatchIndex] = useState(-1);
     const logViewerRef = useRef<LogViewerHandle>(null);
     const logsBusy = useDelayedBusy(logsLoading);
+    const {
+        activeLevels,
+        searchQuery,
+        setSearchQuery,
+        isAtBottom,
+        setIsAtBottom,
+        currentMatchIndex,
+        displayedItems,
+        matchIndices,
+        currentMatchPosition,
+        levelCounts,
+        handleToggleLevel,
+        handleNextMatch,
+        handlePrevMatch,
+        resetControls,
+    } = useExecutionLogControls(logs, logViewerRef);
 
     const fetchLogs = useCallback(async (silent = false) => {
         if (!groupId) return;
@@ -76,66 +65,16 @@ export function ExecutionTaskLogPanel({
     useEffect(() => {
         setLogs([]);
         setLogsError(null);
-        setActiveLevels(new Set());
-        setSearchQuery('');
-        setCurrentMatchIndex(-1);
+        resetControls();
         setLogsLoading(true);
         void fetchLogs();
-    }, [fetchLogs]);
+    }, [fetchLogs, resetControls]);
 
     useEffect(() => {
         if (!running) return;
         const timer = setInterval(() => { void fetchLogs(true); }, 3000);
         return () => clearInterval(timer);
     }, [fetchLogs, running]);
-
-    const handleToggleLevel = useCallback((level: string) => {
-        setActiveLevels((prev) => {
-            const next = new Set(prev);
-            if (next.has(level)) {
-                next.delete(level);
-            } else {
-                next.add(level);
-                if (next.size === 3) return new Set();
-            }
-            return next;
-        });
-    }, []);
-
-    const displayedItems = useMemo(
-        () => toDisplayItems(logs, activeLevels),
-        [logs, activeLevels],
-    );
-
-    const matchIndices = useMemo(
-        () => computeMatchIndices(displayedItems, searchQuery),
-        [displayedItems, searchQuery],
-    );
-
-    const currentMatchPosition = useMemo(
-        () => (matchIndices.length > 0 && currentMatchIndex >= 0 ? matchIndices[currentMatchIndex] : -1),
-        [matchIndices, currentMatchIndex],
-    );
-
-    const handleNextMatch = useCallback(() => {
-        if (matchIndices.length === 0) return;
-        const next = currentMatchIndex + 1 >= matchIndices.length ? 0 : currentMatchIndex + 1;
-        setCurrentMatchIndex(next);
-        logViewerRef.current?.scrollToIndex(matchIndices[next]);
-    }, [matchIndices, currentMatchIndex]);
-
-    const handlePrevMatch = useCallback(() => {
-        if (matchIndices.length === 0) return;
-        const prev = currentMatchIndex - 1 < 0 ? matchIndices.length - 1 : currentMatchIndex - 1;
-        setCurrentMatchIndex(prev);
-        logViewerRef.current?.scrollToIndex(matchIndices[prev]);
-    }, [matchIndices, currentMatchIndex]);
-
-    useEffect(() => {
-        setCurrentMatchIndex(matchIndices.length > 0 ? 0 : -1);
-    }, [matchIndices]);
-
-    const levelCounts = useMemo(() => computeLogLevelCounts(logs), [logs]);
 
     return (
         <section className="offline-execution-log-panel" aria-label={`${taskId} 日志`}>

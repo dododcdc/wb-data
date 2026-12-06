@@ -5,7 +5,6 @@
 @import "@fontsource-variable/source-serif-4";
 @import "./components/ui/form-input-group.css";
 @import "./styles/animations.css";
-@import "./styles/admin-list.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -141,6 +140,18 @@
   --sidebar-accent-foreground: oklch(0.22 0.01 60);
   --sidebar-border: oklch(0.91 0.01 75);
   --sidebar-ring: oklch(0.65 0.1 45);
+
+  /* ── Admin List Density Tokens ── */
+  --admin-list-row-height: 38px;
+  --admin-list-compact-row-height: 34px;
+  --admin-list-toolbar-height: 32px;
+  --admin-list-radius: 10px;
+  --admin-list-th-size: 0.75rem;
+  --admin-list-td-size: 0.8125rem;
+  --admin-list-cell-pad-y: 6px;
+  --admin-list-cell-pad-x: 12px;
+  --admin-list-board-bg: color-mix(in srgb, var(--color-bg-primary) 55%, #FFFFFF);
+  --admin-list-header-bg: color-mix(in srgb, var(--color-bg-secondary) 72%, var(--admin-list-board-bg));
 
   /* ── Brand ── */
   --color-brand: #D97757;

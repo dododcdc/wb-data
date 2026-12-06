@@ -92,10 +92,6 @@ export const createGitSyncConfig = (
     });
 };
 
-export const createAllGitSyncConfigs = (groupId: number) => {
-    return request.post<unknown, AddAllGitSyncConfigsResponse>(groupScopedPath(groupId, '/git/sync-config/all-known-branches'));
-};
-
 export const updateGitSyncConfigStatus = (
     groupId: number,
     id: number,
