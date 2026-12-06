@@ -1080,9 +1080,13 @@ public class OperationsExecutionService {
             return execution.plannedAt();
         }
         try {
-            return Instant.parse(input);
+            return Instant.parse(input.trim());
         } catch (DateTimeParseException ex) {
-            return null;
+            try {
+                return java.time.OffsetDateTime.parse(input.trim()).toInstant();
+            } catch (DateTimeParseException ignored) {
+                return null;
+            }
         }
     }
 

@@ -145,6 +145,51 @@ class OfflineExecutionServiceBranchTest {
     }
 
     @Test
+    void getExecutionDeduplicatesQueuedSelectedTasksAndParsesOffsetPlannedTime() {
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        ExecutionParameterSnapshotRegistry registry = Mockito.mock(ExecutionParameterSnapshotRegistry.class);
+        OfflineExecutionService service = service(
+                kestraClient,
+                repoStatusService("main"),
+                offlineProperties(),
+                new FlowParameterSnapshotStore(new ObjectMapper()),
+                registry
+        );
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+                new FlowParameterDefinitionSnapshot(
+                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", -1, null, 0, "PLANNED_TIME")
+        ));
+        when(registry.find(1L, "snapshot-offset")).thenReturn(java.util.Optional.of(snapshot));
+        when(kestraClient.getExecution("exec-offset")).thenReturn(new KestraExecutionSnapshot(
+                "exec-offset",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "RUNNING",
+                null,
+                Instant.parse("2026-08-15T01:00:00Z"),
+                Instant.parse("2026-08-15T01:00:01Z"),
+                null,
+                List.of(),
+                Map.of(ExecutionTimeContext.PLANNED_TIME_INPUT, "2026-08-15T09:00:00+08:00"),
+                Map.of(
+                        "wbdataGroupId", "1",
+                        "wbdataBranch", "main",
+                        "wbdataSelectedTaskIds", "t1---t1---t2",
+                        ExecutionParameterSnapshotRegistry.LABEL_KEY, "snapshot-offset"
+                ),
+                Map.of()
+        ));
+
+        var detail = service.getExecution(1L, "exec-offset");
+
+        assertThat(detail.taskRuns()).extracting(run -> run.taskId()).containsExactly("t1", "t2");
+        assertThat(detail.parameterResolutionStatus()).isEqualTo("AVAILABLE");
+        assertThat(detail.parameters())
+                .extracting(parameter -> parameter.key() + "=" + parameter.value())
+                .containsExactly("v_day=20260814");
+    }
+
+    @Test
     void listExecutions_filtersByCurrentBranchLabel() {
         KestraClient kestraClient = Mockito.mock(KestraClient.class);
         OfflineExecutionService service = service(kestraClient, repoStatusService("feature/pipeline"));

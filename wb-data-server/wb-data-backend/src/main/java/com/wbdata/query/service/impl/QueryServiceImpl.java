@@ -81,6 +81,9 @@ public class QueryServiceImpl implements QueryService {
         if (ds == null) {
             throw new IllegalArgumentException("数据源不存在: " + dataSourceId);
         }
+        if ("DISABLED".equalsIgnoreCase(ds.getStatus())) {
+            throw new IllegalArgumentException("数据源已禁用，无法执行查询");
+        }
         DataSourcePlugin plugin = pluginRegistry.getPlugin(ds.getType())
                 .orElseThrow(() -> new IllegalArgumentException("未找到对应类型的插件: " + ds.getType()));
         return new PluginTarget(ds, plugin);

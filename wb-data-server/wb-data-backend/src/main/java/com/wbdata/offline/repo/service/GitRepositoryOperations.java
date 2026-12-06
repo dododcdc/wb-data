@@ -33,7 +33,7 @@ abstract class GitRepositoryOperations {
     static final String GIT_PASSWORD_ENV = "WB_DATA_GIT_PASSWORD";
 
     private static final Pattern URL_CREDENTIAL_PATTERN =
-            Pattern.compile("([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\\s@]+)@");
+            Pattern.compile("([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\\s]+)@");
 
     private static final String ASKPASS_SCRIPT_BODY = """
             #!/bin/sh

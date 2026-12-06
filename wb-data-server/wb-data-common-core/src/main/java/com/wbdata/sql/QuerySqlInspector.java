@@ -77,7 +77,7 @@ public final class QuerySqlInspector {
                 if (mysql && (sql.startsWith("/*!", i) || sql.regionMatches(true, i, "/*M!", 0, 4))) {
                     return invalid();
                 }
-                i = skipBlockComment(sql, i + 2, postgres || clickhouse);
+                i = skipBlockComment(sql, i + 2, postgres);
                 if (i < 0) {
                     return invalid();
                 }
@@ -102,7 +102,7 @@ public final class QuerySqlInspector {
 
             hasToken = true;
             if (c == '\'' || c == '"' || (c == '`' && !postgres)) {
-                boolean backslashEscape = !postgres && c != '`';
+                boolean backslashEscape = clickhouse || (!postgres && c != '`');
                 if (postgres && c == '\'' && isPostgresEscapeString(sql, i)) {
                     backslashEscape = true;
                 }

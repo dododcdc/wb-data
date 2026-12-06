@@ -120,7 +120,7 @@ public class OfflineRepoStatusService {
         );
     }
 
-    private ParsedStatus parsePorcelainV2Status(String statusOutput) {
+    ParsedStatus parsePorcelainV2Status(String statusOutput) {
         String headCommitId = null;
         String branch = null;
         boolean hasUpstream = false;
@@ -203,7 +203,7 @@ public class OfflineRepoStatusService {
         }
     }
 
-    private record ParsedStatus(
+    record ParsedStatus(
             String headCommitId,
             String branch,
             boolean hasUpstream,

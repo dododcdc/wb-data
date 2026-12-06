@@ -616,7 +616,7 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
         return value;
     }
 
-    private static List<String> resolveColumnKeys(ResultSetMetaData rsMeta, int colCount) throws SQLException {
+    static List<String> resolveColumnKeys(ResultSetMetaData rsMeta, int colCount) throws SQLException {
         List<String> keys = new ArrayList<>(colCount);
         Set<String> usedKeys = new HashSet<>();
         for (int i = 1; i <= colCount; i++) {
@@ -750,7 +750,7 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
         return normalizeConnectionErrorMessage(message);
     }
 
-    private String normalizeConnectionErrorMessage(String message) {
+    String normalizeConnectionErrorMessage(String message) {
         String normalized = message.trim();
         String lowerCaseMessage = normalized.toLowerCase(Locale.ROOT);
 

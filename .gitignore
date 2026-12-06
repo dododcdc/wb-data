@@ -38,6 +38,7 @@ target/
 .project
 .settings/
 .classpath
+.jqwik-database
 
 # Logs
 logs/

@@ -257,7 +257,10 @@ final class FlowParameterCompiler {
     }
 
     private String escapeExpressionString(String value) {
-        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+        return value.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\r", "\\r")
+                .replace("\n", "\\n");
     }
 
     private ResponseStatusException badRequest(String message) {

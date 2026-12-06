@@ -879,6 +879,7 @@ public class GitCommandService extends GitRepositoryOperations {
             runGit(repoPath, "update-ref", "HEAD", currentCommit, headSha);
             if (!remoteChangedPaths.isEmpty()) {
                 runGitWithPaths(repoPath, List.of("checkout", currentCommit), remoteChangedPaths);
+                reconcileIndex(groupId);
             }
             return pushedCommit;
         } finally {

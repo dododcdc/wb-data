@@ -170,4 +170,33 @@ class HiveDataSourcePluginTest {
         assertThat(executedSql).containsExactly("CREATE TABLE if NOT EXISTS dm_crm.dwd_article_code_all_d (id string) stored as orc");
         assertThat(result.message()).isEqualTo("Affected rows: 0");
     }
+
+    @Test
+    void prepareQuerySqlStripsMultipleTrailingSemicolonsAndValidatesFallbackDatabase() {
+        HiveDataSourcePlugin plugin = new HiveDataSourcePlugin();
+        List<String> executedSql = new ArrayList<>();
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier((info, jdbcUrl, driver, loader) ->
+                (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class}, (p, m, a) -> switch (m.getName()) {
+                    case "createStatement" -> (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[]{Statement.class}, (sp, sm, sa) -> switch (sm.getName()) {
+                        case "execute" -> {
+                            executedSql.add((String) sa[0]);
+                            yield false;
+                        }
+                        case "getUpdateCount" -> 0;
+                        default -> null;
+                    });
+                    default -> null;
+                }));
+
+        plugin.executeQuery(new QueryRequest(
+                new DataSourceConnectionInfo(1L, "HIVE", "hive.internal", 10000, "dm_crm", "hive", "", Map.of()),
+                "SELECT 1 ; ; ",
+                500));
+        assertThat(executedSql).containsExactly("SELECT 1");
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> plugin.getTables(
+                new DataSourceConnectionInfo(1L, "HIVE", "hive.internal", 10000, "dm_crm; DROP TABLE x", "hive", "", Map.of()),
+                null, null, 1, 20))
+                .isInstanceOf(com.wbdata.plugin.api.DataSourceException.class);
+    }
 }

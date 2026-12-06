@@ -536,6 +536,30 @@ class ParameterGroupServiceTest {
         assertThat(response.targetOwnerName()).isEqualTo("用户10");
     }
 
+    @Test
+    void updateRejectsArchivedGroupsAndNoOpUpdateSharingPreservesRevision() {
+        WbParameterGroup archived = group(4L, 21L, 2, 5, 1L);
+        archived.setStatus("ARCHIVED");
+        when(groupMapper.selectById(21L)).thenReturn(archived);
+
+        assertThatThrownBy(() -> service.update(4L, 21L, 1L,
+                new UpdateParameterGroupRequest(5, "新名称", null, List.of(constant("k", "v", 0)))))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("已归档");
+
+        assertThatThrownBy(() -> service.updateSharing(4L, 21L, 1L,
+                new UpdateParameterGroupSharingRequest("PRIVATE", List.of())))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("已归档");
+
+        WbParameterGroup activePrivate = group(4L, 22L, 1, 3, 1L);
+        when(groupMapper.selectById(22L)).thenReturn(activePrivate);
+        ParameterGroupSharingResponse sharing = service.updateSharing(
+                4L, 22L, 1L, new UpdateParameterGroupSharingRequest("PRIVATE", List.of()));
+        assertThat(sharing.visibility()).isEqualTo("PRIVATE");
+        verify(groupMapper, org.mockito.Mockito.never()).update(isNull(), any(Wrapper.class));
+    }
+
     private WbParameterGroup group(Long groupId, Long id, int version, int revision, Long ownerUserId) {
         WbParameterGroup group = new WbParameterGroup();
         group.setId(id);

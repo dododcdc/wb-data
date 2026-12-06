@@ -341,6 +341,7 @@ public class OfflineExecutionService {
             for (String targetNode : targetNodesStr.split("---")) {
                 String taskId = targetNode.trim();
                 if (!taskId.isEmpty() && !seenTaskIds.contains(taskId)) {
+                    seenTaskIds.add(taskId);
                     taskRuns.add(ExecutionTaskRun.of(
                             taskId,
                             "QUEUED",
@@ -399,9 +400,13 @@ public class OfflineExecutionService {
             return execution.plannedAt();
         }
         try {
-            return Instant.parse(input);
+            return Instant.parse(input.trim());
         } catch (DateTimeParseException ex) {
-            return null;
+            try {
+                return java.time.OffsetDateTime.parse(input.trim()).toInstant();
+            } catch (DateTimeParseException ignored) {
+                return null;
+            }
         }
     }
 

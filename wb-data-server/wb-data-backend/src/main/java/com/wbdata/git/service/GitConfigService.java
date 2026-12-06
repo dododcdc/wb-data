@@ -239,10 +239,14 @@ public class GitConfigService {
         return normalized;
     }
 
-    private String maskToken(String token) {
-        if (token.length() <= 4) {
+    public static String maskToken(String token) {
+        if (token == null || token.isEmpty()) {
             return "****";
         }
-        return token.substring(0, 4) + "****";
+        if (token.codePointCount(0, token.length()) <= 4) {
+            return "****";
+        }
+        int endIndex = token.offsetByCodePoints(0, 4);
+        return token.substring(0, endIndex) + "****";
     }
 }

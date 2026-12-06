@@ -187,7 +187,11 @@ public class GitWorktreeManager extends GitRepositoryOperations {
         if (!mainOccupiedElsewhere
                 && !OfflineBranchContext.MAIN_BRANCH.equals(branch)
                 && localBranchExists(primaryRepo, OfflineBranchContext.MAIN_BRANCH)) {
-            runGit(primaryRepo, force ? "switch" : "switch", OfflineBranchContext.MAIN_BRANCH);
+            if (force) {
+                runGit(primaryRepo, "switch", "--force", OfflineBranchContext.MAIN_BRANCH);
+            } else {
+                runGit(primaryRepo, "switch", OfflineBranchContext.MAIN_BRANCH);
+            }
         } else {
             if (force) {
                 runGit(primaryRepo, "checkout", "--force", "--detach", "HEAD");

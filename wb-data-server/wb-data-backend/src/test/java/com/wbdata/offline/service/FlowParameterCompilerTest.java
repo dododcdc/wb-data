@@ -149,6 +149,23 @@ class FlowParameterCompilerTest {
     }
 
     @Test
+    void escapesNewlinesInEnvSensitiveConstantPebbleLiterals() {
+        FlowParameterDefinitionSnapshot multiline = new FlowParameterDefinitionSnapshot(
+                "msg", "CONSTANT", "prod\nline2", Map.of("dev", "line1\nline2\r\nend"), null, 0, null, 0, null);
+        FlowParameterCompiler.Compilation result = compiler.compile(
+                snapshot(List.of(multiline)),
+                List.of(sqlNode("query")),
+                Map.of("scripts/query.sql", "select ^[msg]"),
+                Map.of()
+        );
+
+        String expr = result.parametersForTask("query");
+        assertThat(expr).doesNotContain("\n").doesNotContain("\r")
+                .contains("line1\\nline2\\r\\nend")
+                .contains("prod\\nline2");
+    }
+
+    @Test
     void hiveRejectsQuotedDefinedParametersAndUndefinedReferences() {
         assertThatThrownBy(() -> compiler.compile(
                 snapshot(List.of(constant("name", "小明", 0))),

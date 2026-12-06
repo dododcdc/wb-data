@@ -305,6 +305,7 @@ public class ParameterGroupService {
             UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
                     .eq("group_id", groupId)
                     .in("id", distinctIds)
+                    .and(w -> w.isNull("owner_user_id").or().ne("owner_user_id", targetOwner.userId()))
                     .set("owner_user_id", targetOwner.userId())
                     .set("updated_by", operatorUserId)
                     .setSql("revision = revision + 1");
@@ -314,13 +315,18 @@ public class ParameterGroupService {
             if (!canManageOthers && !Objects.equals(fromOwnerUserId, operatorUserId)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅项目组管理员可批量转移其他负责人的参数组");
             }
-            UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
-                    .eq("group_id", groupId)
-                    .eq("owner_user_id", fromOwnerUserId)
-                    .set("owner_user_id", targetOwner.userId())
-                    .set("updated_by", operatorUserId)
-                    .setSql("revision = revision + 1");
-            updated = groupMapper.update(null, update);
+            if (Objects.equals(fromOwnerUserId, targetOwner.userId())) {
+                updated = 0;
+            } else {
+                UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
+                        .eq("group_id", groupId)
+                        .eq("owner_user_id", fromOwnerUserId)
+                        .ne("owner_user_id", targetOwner.userId())
+                        .set("owner_user_id", targetOwner.userId())
+                        .set("updated_by", operatorUserId)
+                        .setSql("revision = revision + 1");
+                updated = groupMapper.update(null, update);
+            }
         }
 
         return new TransferOwnerResponse(updated, targetOwner.userId(), targetOwner.effectiveName());
@@ -469,6 +475,9 @@ public class ParameterGroupService {
     public ParameterGroupResponse update(Long groupId, Long id, Long userId, UpdateParameterGroupRequest request) {
         WbParameterGroup group = requireGroup(groupId, id);
         assertCanMutateGroupParameter(groupId, group, userId);
+        if (ARCHIVED.equalsIgnoreCase(group.getStatus())) {
+            throw badRequest("已归档的参数组不可编辑，请先恢复");
+        }
         if (!group.getRevision().equals(request.expectedRevision())) {
             throw concurrentModification();
         }
@@ -540,6 +549,9 @@ public class ParameterGroupService {
     @Transactional
     public ParameterGroupResponse updateGlobal(Long id, Long userId, UpdateParameterGroupRequest request) {
         WbParameterGroup group = requireGlobalGroup(id);
+        if (ARCHIVED.equalsIgnoreCase(group.getStatus())) {
+            throw badRequest("已归档的参数组不可编辑，请先恢复");
+        }
         if (!group.getRevision().equals(request.expectedRevision())) {
             throw concurrentModification();
         }
@@ -638,6 +650,9 @@ public class ParameterGroupService {
                                                        Long operatorUserId,
                                                        UpdateParameterGroupSharingRequest request) {
         WbParameterGroup group = requireGroup(groupId, id);
+        if (ARCHIVED.equalsIgnoreCase(group.getStatus())) {
+            throw badRequest("已归档的参数组不可修改共享配置，请先恢复");
+        }
         String visibility = parseVisibility(request.visibility());
 
         List<Long> targetIds = request.sharedGroupIds() == null
@@ -654,6 +669,13 @@ public class ParameterGroupService {
             validateTargetGroupsExist(targetIds);
         } else {
             targetIds = List.of();
+        }
+
+        String currentVisibility = group.getVisibility() == null ? VISIBILITY_PRIVATE : group.getVisibility();
+        Set<Long> currentTargetIds = new LinkedHashSet<>(findShareTargetIds(id));
+        if (Objects.equals(currentVisibility, visibility)
+                && currentTargetIds.equals(new LinkedHashSet<>(targetIds))) {
+            return new ParameterGroupSharingResponse(id, visibility, targetIds, resolveShareTargets(targetIds));
         }
 
         if (shareMapper != null) {

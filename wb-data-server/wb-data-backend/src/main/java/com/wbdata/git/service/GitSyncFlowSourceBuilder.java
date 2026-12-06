@@ -7,12 +7,15 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 public final class GitSyncFlowSourceBuilder {
     static final String SYSTEM_NAMESPACE = "system";
 
     private static final int KESTRA_IDENTIFIER_MAX_LENGTH = 150;
     private static final String DEFAULT_INTERNAL_TOKEN_ENV = "WB_DATA_INTERNAL_TOKEN";
+    private static final Pattern HASH_SUFFIX_PATTERN = Pattern.compile(".*-[a-f0-9]{8}$");
+    private static final Pattern TOKEN_ENV_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.-]*$");
 
     private GitSyncFlowSourceBuilder() {
     }
@@ -41,6 +44,9 @@ public final class GitSyncFlowSourceBuilder {
         String effectiveTokenEnv = internalTokenEnv == null || internalTokenEnv.isBlank()
                 ? DEFAULT_INTERNAL_TOKEN_ENV
                 : internalTokenEnv.trim();
+        if (!TOKEN_ENV_PATTERN.matcher(effectiveTokenEnv).matches()) {
+            throw new IllegalArgumentException("Invalid internal token env name: " + effectiveTokenEnv);
+        }
         String internalBaseUrlLine = internalBaseUrl == null || internalBaseUrl.isBlank()
                 ? ""
                 : "    internalBaseUrl: \"" + yamlDoubleQuoted(internalBaseUrl.trim()) + "\"\n";
@@ -125,7 +131,9 @@ public final class GitSyncFlowSourceBuilder {
         String rawBranch = branch == null ? "" : branch;
         String slug = slugBranch(rawBranch);
         boolean lossySlug = !slug.equals(rawBranch);
-        if (!lossySlug && (prefix + slug).length() <= KESTRA_IDENTIFIER_MAX_LENGTH) {
+        if (!lossySlug
+                && !HASH_SUFFIX_PATTERN.matcher(slug).matches()
+                && (prefix + slug).length() <= KESTRA_IDENTIFIER_MAX_LENGTH) {
             return prefix + slug;
         }
         String hash = sha256Hex(rawBranch).substring(0, 8);
@@ -159,11 +167,27 @@ public final class GitSyncFlowSourceBuilder {
     }
 
     private static String yamlDoubleQuoted(String value) {
-        return value == null ? "" : value
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t");
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '\\' -> sb.append("\\\\");
+                case '"' -> sb.append("\\\"");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20 || c == 0x7f) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        return sb.toString();
     }
 }

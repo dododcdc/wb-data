@@ -453,30 +453,39 @@ public class QueryExportServiceImpl implements QueryExportService {
         return String.valueOf(value);
     }
 
-    private String truncateXlsxCellValue(String text) {
+    static String truncateXlsxCellValue(String text) {
         if (text.length() <= XLSX_MAX_CELL_LENGTH) {
             return text;
         }
         return text.substring(0, XLSX_MAX_CELL_LENGTH - 3) + "...";
     }
 
-    private String escapeCsv(String value) {
+    static String escapeCsv(String value) {
         String safe = neutralizeCsvFormula(value);
         boolean shouldQuote = safe.contains(",") || safe.contains("\n") || safe.contains("\r") || safe.contains("\"");
         String escaped = safe.replace("\"", "\"\"");
         return shouldQuote ? "\"" + escaped + "\"" : escaped;
     }
 
-    private String neutralizeCsvFormula(String value) {
+    static String neutralizeCsvFormula(String value) {
         if (value.isEmpty()) {
             return value;
         }
         char first = value.charAt(0);
-        if (first == '=' || first == '@' || first == '\t' || first == '\r') {
+        if (first == '=' || first == '@' || first == '\t' || first == '\r' || first == '\n') {
             return "'" + value;
         }
         if ((first == '+' || first == '-') && !NUMERIC_LITERAL_PATTERN.matcher(value).matches()) {
             return "'" + value;
+        }
+        String trimmed = value.stripLeading();
+        if (!trimmed.isEmpty() && trimmed.length() < value.length()) {
+            char leadingNonWs = trimmed.charAt(0);
+            if (leadingNonWs == '=' || leadingNonWs == '@'
+                    || ((leadingNonWs == '+' || leadingNonWs == '-')
+                    && !NUMERIC_LITERAL_PATTERN.matcher(trimmed).matches())) {
+                return "'" + value;
+            }
         }
         return value;
     }

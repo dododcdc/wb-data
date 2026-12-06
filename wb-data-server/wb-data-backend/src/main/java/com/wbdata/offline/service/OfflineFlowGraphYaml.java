@@ -21,6 +21,7 @@ import java.util.Set;
 final class OfflineFlowGraphYaml {
 
     static final String RERUN_TASKS_INPUT = "wbdata_rerun_tasks";
+    private static final Set<String> RESERVED_TASK_IDS = Set.of("flow_dag", OfflineFlowDependencyYaml.GATE_TASK_ID);
 
     private static final java.util.regex.Pattern READ_CALL_PATTERN =
             java.util.regex.Pattern.compile("\\{\\{\\s*read\\(\\s*['\"]([^'\"]+)['\"]\\s*\\)\\s*}}");
@@ -189,6 +190,24 @@ final class OfflineFlowGraphYaml {
                         List<OfflineFlowYamlSupport.FlowEdge> edges,
                         java.util.Map<Long, com.wbdata.datasource.entity.DataSource> dataSourceMap,
                         FlowParameterCompiler.Compilation parameterCompilation) {
+        Set<String> nodeIds = new LinkedHashSet<>();
+        for (OfflineFlowNode n : nodes) {
+            if (n == null || n.taskId() == null || n.taskId().isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "节点 ID 不能为空");
+            }
+            if (RESERVED_TASK_IDS.contains(n.taskId())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "节点 ID 不能使用系统保留名: " + n.taskId());
+            }
+            if (!nodeIds.add(n.taskId())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "节点 ID 重复: " + n.taskId());
+            }
+        }
+        for (OfflineFlowYamlSupport.FlowEdge e : edges) {
+            if (e == null || e.source() == null || e.target() == null
+                    || !nodeIds.contains(e.source()) || !nodeIds.contains(e.target())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "连线引用了不存在的节点");
+            }
+        }
         if (!isAcyclicGraph(nodes, edges)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "DAG 中存在环，请修正连线");
         }
@@ -323,9 +342,24 @@ final class OfflineFlowGraphYaml {
     }
 
     boolean isAcyclicGraph(List<OfflineFlowNode> nodes, List<OfflineFlowYamlSupport.FlowEdge> edges) {
+        if (nodes == null) {
+            return false;
+        }
         Map<String, Set<String>> adj = new LinkedHashMap<>();
-        for (OfflineFlowNode n : nodes) adj.put(n.taskId(), new LinkedHashSet<>());
-        for (OfflineFlowYamlSupport.FlowEdge e : edges) adj.get(e.source()).add(e.target());
+        for (OfflineFlowNode n : nodes) {
+            if (n == null || n.taskId() == null || n.taskId().isBlank() || adj.containsKey(n.taskId())) {
+                return false;
+            }
+            adj.put(n.taskId(), new LinkedHashSet<>());
+        }
+        if (edges != null) {
+            for (OfflineFlowYamlSupport.FlowEdge e : edges) {
+                if (e == null || !adj.containsKey(e.source()) || !adj.containsKey(e.target())) {
+                    return false;
+                }
+                adj.get(e.source()).add(e.target());
+            }
+        }
 
         Set<String> visited = new LinkedHashSet<>();
         Set<String> onStack = new LinkedHashSet<>();

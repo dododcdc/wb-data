@@ -152,8 +152,8 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
             return null;
         }
         String trimmed = sql.trim();
-        if (trimmed.endsWith(";")) {
-            return trimmed.substring(0, trimmed.length() - 1).trim();
+        while (trimmed.endsWith(";")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1).trim();
         }
         return trimmed;
     }
@@ -187,6 +187,7 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
     public PageResult<TableSummary> getTables(DataSourceConnectionInfo connectionInfo, String databaseName, String keyword, int page, int size) {
         validateIdentifier(databaseName);
         String resolvedDatabase = resolveDatabaseName(connectionInfo, databaseName);
+        validateIdentifier(resolvedDatabase);
         List<TableSummary> allTables = new ArrayList<>();
         String normalizedKeyword = keyword == null ? null : keyword.trim().toLowerCase(Locale.ROOT);
         boolean hasKeyword = normalizedKeyword != null && !normalizedKeyword.isEmpty();
@@ -216,6 +217,7 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
         validateIdentifier(databaseName);
         validateIdentifier(tableName);
         String resolvedDatabase = resolveDatabaseName(connectionInfo, databaseName);
+        validateIdentifier(resolvedDatabase);
         List<ColumnMetadata> columns = new ArrayList<>();
         String sql = "DESCRIBE " + quoteIdentifier(resolvedDatabase) + "." + quoteIdentifier(tableName);
 
@@ -244,6 +246,7 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
         validateIdentifier(databaseName);
         validateIdentifier(tableName);
         String resolvedDatabase = resolveDatabaseName(connectionInfo, databaseName);
+        validateIdentifier(resolvedDatabase);
         String sql = "DESCRIBE FORMATTED " + quoteIdentifier(resolvedDatabase) + "." + quoteIdentifier(tableName);
         List<List<String>> rows = new ArrayList<>();
 
