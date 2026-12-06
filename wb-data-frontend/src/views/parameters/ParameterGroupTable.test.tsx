@@ -4,7 +4,7 @@ import type { ComponentProps } from 'react';
 import type { ParameterGroupSummary } from '../../api/parameterGroups';
 import { TooltipProvider } from '../../components/ui/tooltip';
 import { formatTimestamp } from '../../utils/pagination';
-import { ParameterGroupTable } from './ParameterGroupTable';
+import { ParameterGroupTable } from '../../components/parameters/ParameterGroupTable';
 
 afterEach(cleanup);
 

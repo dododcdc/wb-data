@@ -19,8 +19,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -224,45 +222,20 @@ abstract class GitRepositoryOperations {
     }
 
     protected String runGitWithEnvAndInput(Path repoPath, Map<String, String> env, String stdinInput, long timeoutSeconds, String... args) {
-        List<String> command = new ArrayList<>();
-        command.add("git");
-        command.add("-C");
-        command.add(repoPath.toString());
-        command.addAll(List.of(args));
-
         try {
-            ProcessBuilder builder = new ProcessBuilder(command)
-                    .redirectErrorStream(true);
-            if (env != null && !env.isEmpty()) {
-                builder.environment().putAll(env);
-            }
-            Process process = builder.start();
-            CompletableFuture<byte[]> stdoutFuture = CompletableFuture.supplyAsync(() -> {
-                try (var in = process.getInputStream()) {
-                    return in.readAllBytes();
-                } catch (IOException ex) {
-                    return new byte[0];
-                }
-            });
-            try (java.io.OutputStream stdin = process.getOutputStream()) {
-                if (stdinInput != null) {
-                    stdin.write(stdinInput.getBytes(StandardCharsets.UTF_8));
-                }
-            }
-            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行超时");
-            }
-            String output = new String(stdoutFuture.join(), StandardCharsets.UTF_8).trim();
-            if (process.exitValue() != 0) {
+            GitProcessRunner.ExecutionResult result =
+                    GitProcessRunner.execute(repoPath, false, env, stdinInput, true, timeoutSeconds, args);
+            String output = new String(result.stdout(), StandardCharsets.UTF_8).trim();
+            if (result.exitCode() != 0) {
                 throw new GitException(sanitizeGitOutput(output, env));
             }
             return output;
-        } catch (IOException ex) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行失败: " + ex.getMessage(), ex);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令被中断", ex);
+        } catch (GitProcessRunner.ExecutionFailureException ex) {
+            throw switch (ex.kind()) {
+                case TIMEOUT -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行超时");
+                case INTERRUPTED -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令被中断", ex.getCause());
+                case IO_ERROR -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行失败: " + ex.getCause().getMessage(), ex.getCause());
+            };
         }
     }
 

@@ -1,7 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Plus, Search } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
 
 import {
     archiveParameterGroup,
@@ -22,33 +21,20 @@ import { Button } from '../../components/ui/button';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
 import { ListPagination } from '../../components/ui/list/ListPagination';
 import { useDelayedBusy } from '../../hooks/useDelayedBusy';
-import { useOperationFeedback } from '../../hooks/useOperationFeedback';
 import { getErrorMessage } from '../../utils/error';
 import { useAuthStore } from '../../utils/auth';
 import ParameterGroupDialog from '../../components/parameters/ParameterGroupDialog';
 import ParameterGroupSharingDialog from './ParameterGroupSharingDialog';
 import ParameterPreviewDialog from '../../components/parameters/ParameterPreviewDialog';
 import { ParameterGroupTable } from '../../components/parameters/ParameterGroupTable';
+import {
+    parsePositiveIntegerParam,
+    useParameterGroupManager,
+} from '../../components/parameters/useParameterGroupManager';
 import '../../components/parameters/ParameterGroupPage.css';
 
-const DEFAULT_PAGE_SIZE = 20;
-
-function parsePositiveInteger(value: string | null, fallback: number) {
-    const parsed = Number(value);
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
 export default function ParameterGroupPage() {
-    const queryClient = useQueryClient();
-    const { showSuccess } = useOperationFeedback();
-    const [searchParams, setSearchParams] = useSearchParams();
-    const [dialogOpen, setDialogOpen] = useState(false);
-    const [editingId, setEditingId] = useState<number | null>(null);
-    const [previewTarget, setPreviewTarget] = useState<ParameterGroupSummary | null>(null);
     const [sharingTarget, setSharingTarget] = useState<ParameterGroupSummary | null>(null);
-    const [actionTarget, setActionTarget] = useState<ParameterGroupSummary | null>(null);
-    const [keywordInput, setKeywordInput] = useState(searchParams.get('keyword') ?? '');
-    const [actionError, setActionError] = useState('');
     const [selectedIds, setSelectedIds] = useState<number[]>([]);
     const [transferState, setTransferState] = useState<{
         open: boolean;
@@ -70,14 +56,44 @@ export default function ParameterGroupPage() {
     const systemAdmin = useAuthStore((state) => state.systemAdmin);
     const groupId = currentGroup?.id;
     const currentUserId = userInfo?.id ?? null;
+
+    const manager = useParameterGroupManager({
+        referencesQueryKeyPrefix: ['parameter-group-references', groupId],
+        fetchReferences: (id) => getParameterGroupReferences(groupId!, id),
+        archiveGroup: (target) => archiveParameterGroup(groupId!, target.id),
+        restoreGroup: (target) => restoreParameterGroup(groupId!, target.id),
+        invalidateQueryKeys: [['parameter-groups', groupId]],
+        archiveErrorFallback: '参数组状态更新失败',
+        extraResetOnCleanUrlParams: ['owner'],
+    });
+    const {
+        queryClient,
+        showSuccess,
+        searchParams,
+        patchSearchParams,
+        keyword,
+        keywordInput,
+        setKeywordInput,
+        currentPage,
+        pageSize,
+        status,
+        dialogOpen,
+        setDialogOpen,
+        editingId,
+        openCreateDialog,
+        openEditDialog,
+        previewTarget,
+        setPreviewTarget,
+        actionTarget,
+        setActionTarget,
+        actionError,
+        referencesQuery,
+        actionMutation,
+    } = manager;
+
     const rawTab = searchParams.get('tab');
     const activeTab: 'group' | 'shared' | 'global' = rawTab === 'shared' || rawTab === 'global' ? rawTab : 'group';
-    const keyword = searchParams.get('keyword')?.trim() || undefined;
-    const currentPage = parsePositiveInteger(searchParams.get('page'), 1);
-    const pageSize = parsePositiveInteger(searchParams.get('size'), DEFAULT_PAGE_SIZE);
-    const statusValue = searchParams.get('status');
-    const status = statusValue === 'ACTIVE' || statusValue === 'ARCHIVED' ? statusValue : undefined;
-    const rawOwner = parsePositiveInteger(searchParams.get('owner'), 0);
+    const rawOwner = parsePositiveIntegerParam(searchParams.get('owner'), 0);
     const ownerUserId = rawOwner > 0 ? rawOwner : undefined;
     const canWrite = groupId != null && (systemAdmin || permissions.includes('parameter.write'));
     const canManageOthersOwnership = systemAdmin || currentGroup?.role === 'GROUP_ADMIN' || permissions.includes('member.manage');
@@ -86,23 +102,6 @@ export default function ParameterGroupPage() {
     useEffect(() => {
         setSelectedIds([]);
     }, [groupId]);
-
-    useEffect(() => {
-        setKeywordInput(keyword ?? '');
-    }, [keyword]);
-
-    useEffect(() => {
-        const normalized = keywordInput.trim();
-        if (normalized === (keyword ?? '')) return;
-        const timer = window.setTimeout(() => {
-            const next = new URLSearchParams(searchParams);
-            if (normalized) next.set('keyword', normalized);
-            else next.delete('keyword');
-            next.delete('page');
-            setSearchParams(next, { replace: true });
-        }, 350);
-        return () => window.clearTimeout(timer);
-    }, [keyword, keywordInput, searchParams, setSearchParams]);
 
     const pageQuery = useQuery({
         queryKey: ['parameter-groups', groupId, activeTab, currentPage, pageSize, keyword, status, ownerUserId],
@@ -176,33 +175,6 @@ export default function ParameterGroupPage() {
     const total = pageQuery.data?.total ?? 0;
     const isRefreshing = useDelayedBusy(pageQuery.isFetching && Boolean(pageQuery.data), { delayMs: 140, minVisibleMs: 320 });
 
-    const archivingTarget = actionTarget?.status === 'ACTIVE' ? actionTarget : null;
-    const referencesQuery = useQuery({
-        queryKey: ['parameter-group-references', groupId, archivingTarget?.id],
-        queryFn: () => getParameterGroupReferences(groupId!, archivingTarget!.id),
-        enabled: groupId != null && archivingTarget != null,
-        staleTime: 30_000,
-    });
-
-    const openCreateDialog = () => {
-        setEditingId(null);
-        setDialogOpen(true);
-    };
-
-    const actionMutation = useMutation({
-        mutationFn: (target: ParameterGroupSummary) => target.status === 'ACTIVE'
-            ? archiveParameterGroup(groupId!, target.id)
-            : restoreParameterGroup(groupId!, target.id),
-        onSuccess: () => {
-            setActionTarget(null);
-            setActionError('');
-            void queryClient.invalidateQueries({ queryKey: ['parameter-groups', groupId] });
-        },
-        onError: (cause) => {
-            setActionError(cause instanceof Error ? cause.message : '参数组状态更新失败');
-        },
-    });
-
     const transferMutation = useMutation({
         mutationFn: (payload: TransferOwnerPayload) => transferParameterGroupOwner(groupId!, payload),
         onSuccess: (result) => {
@@ -222,16 +194,6 @@ export default function ParameterGroupPage() {
             setTransferError(getErrorMessage(cause, '转移负责人失败'));
         },
     });
-
-    const patchSearchParams = (mutate: (next: URLSearchParams) => void) => {
-        const next = new URLSearchParams(searchParams);
-        mutate(next);
-        if (next.get('page') === '1') next.delete('page');
-        if (next.get('size') === String(DEFAULT_PAGE_SIZE)) next.delete('size');
-        if (!next.get('status')) next.delete('status');
-        if (!next.get('owner')) next.delete('owner');
-        setSearchParams(next);
-    };
 
     const canTransferRecord = (record: ParameterGroupSummary) =>
         canWrite && (canManageOthersOwnership || (currentUserId != null && record.ownerUserId === currentUserId));
@@ -412,10 +374,7 @@ export default function ParameterGroupPage() {
                     isLoading={pageQuery.isLoading && !pageQuery.data}
                     isRefreshing={isRefreshing}
                     onPreview={setPreviewTarget}
-                    onEdit={(record) => {
-                        setEditingId(record.id);
-                        setDialogOpen(true);
-                    }}
+                    onEdit={openEditDialog}
                     onAction={setActionTarget}
                     onCreate={openCreateDialog}
                     onClearFilters={() => patchSearchParams((next) => {

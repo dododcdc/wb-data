@@ -5,6 +5,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.wbdata.offline.config.OfflineProperties;
 import com.wbdata.offline.repo.service.GitBatchBlobReader;
 import com.wbdata.offline.repo.service.GitHeadReader;
+import com.wbdata.offline.repo.service.GitProcessRunner;
 import com.wbdata.offline.repo.service.RepoLockManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,7 +23,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -499,33 +499,17 @@ public class OfflineBranchSummaryService {
     }
 
     private String tryRunGit(Path repoPath, String... args) {
-        List<String> command = new ArrayList<>(args.length + 3);
-        command.add("git");
-        command.add("-C");
-        command.add(repoPath.toString());
-        command.addAll(List.of(args));
         try {
-            Process process = new ProcessBuilder(command)
-                    .redirectErrorStream(true)
-                    .start();
-            CompletableFuture<byte[]> stdoutFuture = CompletableFuture.supplyAsync(() -> {
-                try (var in = process.getInputStream()) {
-                    return in.readAllBytes();
-                } catch (IOException ex) {
-                    return new byte[0];
-                }
-            });
-            if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                throw new IllegalStateException("执行 git 命令超时: " + String.join(" ", command));
-            }
-            String output = new String(stdoutFuture.join(), StandardCharsets.UTF_8).trim();
-            return process.exitValue() == 0 ? output : null;
-        } catch (IOException ex) {
-            throw new IllegalStateException("执行 git 命令失败", ex);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("执行 git 命令被中断", ex);
+            GitProcessRunner.ExecutionResult result =
+                    GitProcessRunner.execute(repoPath, false, null, null, true, GIT_TIMEOUT_SECONDS, args);
+            String output = new String(result.stdout(), StandardCharsets.UTF_8).trim();
+            return result.exitCode() == 0 ? output : null;
+        } catch (GitProcessRunner.ExecutionFailureException ex) {
+            throw switch (ex.kind()) {
+                case TIMEOUT -> new IllegalStateException("执行 git 命令超时: " + ex.commandLine(), ex);
+                case INTERRUPTED -> new IllegalStateException("执行 git 命令被中断", ex.getCause());
+                case IO_ERROR -> new IllegalStateException("执行 git 命令失败", ex.getCause());
+            };
         }
     }
 }

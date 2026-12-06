@@ -1,5 +1,6 @@
 package com.wbdata.offline.parameter.service;
 
+import com.wbdata.sql.SqlLexicalScanner;
 import com.wbdata.sql.SqlStringLiteral;
 
 import java.util.LinkedHashSet;
@@ -107,25 +108,25 @@ public final class ScriptParameterRenderer {
         while (index < sql.length()) {
             char current = sql.charAt(index);
             if (current == '\'' || current == '"' || current == '`') {
-                int end = skipQuoted(sql, index, current);
+                int end = SqlLexicalScanner.skipQuoted(sql, index, current);
                 rejectDefinedPlaceholderInQuotes(sql, index, end, defined);
                 rendered.append(sql, index, end);
                 index = end;
-            } else if (current == '-' && hasNext(sql, index, '-')) {
-                int end = skipLineComment(sql, index + 2);
+            } else if (current == '-' && SqlLexicalScanner.hasNext(sql, index, '-')) {
+                int end = SqlLexicalScanner.skipLineComment(sql, index + 2);
                 rendered.append(sql, index, end);
                 index = end;
             } else if (current == '#') {
-                int end = skipLineComment(sql, index + 1);
+                int end = SqlLexicalScanner.skipLineComment(sql, index + 1);
                 rendered.append(sql, index, end);
                 index = end;
-            } else if (current == '/' && hasNext(sql, index, '*')) {
-                int end = skipBlockComment(sql, index + 2);
+            } else if (current == '/' && SqlLexicalScanner.hasNext(sql, index, '*')) {
+                int end = SqlLexicalScanner.skipBlockComment(sql, index + 2);
                 rendered.append(sql, index, end);
                 index = end;
-            } else if (current == '^' && hasNext(sql, index, '[')) {
+            } else if (current == '^' && SqlLexicalScanner.hasNext(sql, index, '[')) {
                 int nameStart = index + 2;
-                if (nameStart >= sql.length() || !isAsciiLetter(sql.charAt(nameStart))) {
+                if (nameStart >= sql.length() || !SqlLexicalScanner.isAsciiLetter(sql.charAt(nameStart))) {
                     throw syntax("参数引用必须以英文字母开头", index);
                 }
                 int nameEnd = readNameEnd(sql, nameStart);
@@ -169,11 +170,11 @@ public final class ScriptParameterRenderer {
     }
 
     private static boolean isParameterName(String name) {
-        if (name.isEmpty() || name.length() > 64 || !isAsciiLetter(name.charAt(0))) {
+        if (name.isEmpty() || name.length() > 64 || !SqlLexicalScanner.isAsciiLetter(name.charAt(0))) {
             return false;
         }
         for (int index = 1; index < name.length(); index++) {
-            if (!isParameterPart(name.charAt(index))) {
+            if (!SqlLexicalScanner.isIdentifierPart(name.charAt(index))) {
                 return false;
             }
         }
@@ -188,9 +189,9 @@ public final class ScriptParameterRenderer {
                 return;
             }
             int nameStart = found + 2;
-            if (nameStart < end && isAsciiLetter(sql.charAt(nameStart))) {
+            if (nameStart < end && SqlLexicalScanner.isAsciiLetter(sql.charAt(nameStart))) {
                 int nameEnd = nameStart + 1;
-                while (nameEnd < end && isParameterPart(sql.charAt(nameEnd))) {
+                while (nameEnd < end && SqlLexicalScanner.isIdentifierPart(sql.charAt(nameEnd))) {
                     nameEnd++;
                 }
                 if (nameEnd < end && sql.charAt(nameEnd) == ']' && nameEnd - nameStart <= 64
@@ -265,11 +266,11 @@ public final class ScriptParameterRenderer {
     }
 
     private static String readWordBackward(String sql, int index) {
-        if (index < 0 || !isParameterPart(sql.charAt(index))) {
+        if (index < 0 || !SqlLexicalScanner.isIdentifierPart(sql.charAt(index))) {
             return "";
         }
         int start = index;
-        while (start > 0 && isParameterPart(sql.charAt(start - 1))) {
+        while (start > 0 && SqlLexicalScanner.isIdentifierPart(sql.charAt(start - 1))) {
             start--;
         }
         return sql.substring(start, index + 1);
@@ -285,63 +286,10 @@ public final class ScriptParameterRenderer {
 
     private static int readNameEnd(String sql, int start) {
         int end = start + 1;
-        while (end < sql.length() && isParameterPart(sql.charAt(end))) {
+        while (end < sql.length() && SqlLexicalScanner.isIdentifierPart(sql.charAt(end))) {
             end++;
         }
         return end;
-    }
-
-    private static int skipQuoted(String sql, int opening, char quote) {
-        int index = opening + 1;
-        while (index < sql.length()) {
-            char current = sql.charAt(index);
-            if (current == '\\' && index + 1 < sql.length()) {
-                index += 2;
-            } else if (current == quote) {
-                if (index + 1 < sql.length() && sql.charAt(index + 1) == quote) {
-                    index += 2;
-                } else {
-                    return index + 1;
-                }
-            } else {
-                index++;
-            }
-        }
-        return index;
-    }
-
-    private static int skipLineComment(String sql, int start) {
-        int newline = sql.indexOf('\n', start);
-        return newline < 0 ? sql.length() : newline + 1;
-    }
-
-    private static int skipBlockComment(String sql, int start) {
-        int depth = 1;
-        int index = start;
-        while (index < sql.length() && depth > 0) {
-            if (sql.charAt(index) == '/' && hasNext(sql, index, '*')) {
-                depth++;
-                index += 2;
-            } else if (sql.charAt(index) == '*' && hasNext(sql, index, '/')) {
-                depth--;
-                index += 2;
-            } else {
-                index++;
-            }
-        }
-        return index;
-    }
-
-    private static boolean hasNext(String sql, int index, char expected) {
-        return index + 1 < sql.length() && sql.charAt(index + 1) == expected;
-    }
-
-    private static boolean isParameterPart(char value) {
-        return isAsciiLetter(value) || value >= '0' && value <= '9' || value == '_';
-    }
-
-    private static boolean isAsciiLetter(char value) {
-        return value >= 'A' && value <= 'Z' || value >= 'a' && value <= 'z';
     }
 
     private static boolean isSqlWhitespace(char value) {

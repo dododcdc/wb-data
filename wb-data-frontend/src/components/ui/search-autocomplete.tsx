@@ -8,9 +8,9 @@ import {
     ComboboxEmpty,
 } from './combobox';
 import { Search, ChevronDown, Loader2 } from 'lucide-react';
-import { useVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useRef, useState, type UIEventHandler } from 'react';
+import { useEffect, useState } from 'react';
 import { cn } from '@/lib/utils';
+import { useSearchAutocompleteState } from './useSearchAutocompleteState';
 
 export interface SearchAutocompleteOption {
     label: string;
@@ -86,11 +86,7 @@ export function SearchAutocomplete<T extends SearchAutocompleteOption>(props: Se
         disableClientFilter,
     } = props;
 
-    const isComposingRef = useRef(false);
-    const [inputValue, setInputValue] = useState('');
     const [filterValue, setFilterValue] = useState('');
-    const [open, setOpen] = useState(false);
-    const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
 
     const activeOption = selectedOption
         ?? options.find((option) => option.value === propValue)
@@ -100,13 +96,31 @@ export function SearchAutocomplete<T extends SearchAutocompleteOption>(props: Se
         ? options
         : options.filter((option) => option.label.toLocaleLowerCase().includes(normalizedFilter));
 
+    const {
+        isComposingRef,
+        inputValue,
+        setInputValue,
+        open,
+        setOpen,
+        setScrollElement,
+        handleScroll,
+        virtualizer,
+    } = useSearchAutocompleteState({
+        itemCount: displayedOptions.length,
+        virtualItemSize,
+        loading,
+        loadingMore,
+        hasMore,
+        onLoadMore,
+    });
+
     // Keep the selected label visible whenever the menu is closed.
     useEffect(() => {
         if (!open) {
             const currentLabel = selectedOption?.label || options.find(o => o.value === propValue)?.label || '';
             setInputValue(currentLabel);
         }
-    }, [open, options, propValue, selectedOption]);
+    }, [open, options, propValue, selectedOption, setInputValue]);
 
     const handleValueChange = (option: T | null) => {
         if (!option) {
@@ -140,20 +154,6 @@ export function SearchAutocomplete<T extends SearchAutocompleteOption>(props: Se
         setOpen(nextOpen);
         onOpenChange?.(nextOpen);
     };
-
-    const handleScroll: UIEventHandler<HTMLDivElement> = (event) => {
-        if (!onLoadMore || !hasMore || loading || loadingMore) return;
-        const target = event.currentTarget;
-        const nearBottom = target.scrollTop + target.clientHeight >= target.scrollHeight - 24;
-        if (nearBottom) onLoadMore();
-    };
-
-    const virtualizer = useVirtualizer({
-        count: displayedOptions.length,
-        getScrollElement: () => scrollElement,
-        estimateSize: () => virtualItemSize,
-        overscan: 6,
-    });
 
     return (
         <Combobox<T>

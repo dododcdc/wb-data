@@ -1,6 +1,5 @@
 import { Loader2, Search, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { useMemo } from 'react';
 
 import { cn } from '@/lib/utils';
 
@@ -12,6 +11,7 @@ import {
     ComboboxItem,
 } from './combobox';
 import type { SearchAutocompleteOption } from './search-autocomplete';
+import { useSearchAutocompleteState } from './useSearchAutocompleteState';
 
 export interface MultiSearchAutocompleteProps<T extends SearchAutocompleteOption> {
     options: T[];
@@ -60,12 +60,6 @@ export function MultiSearchAutocomplete<T extends SearchAutocompleteOption>(prop
         menuContainer,
     } = props;
 
-    const isComposingRef = useRef(false);
-    const [inputValue, setInputValue] = useState('');
-    const [open, setOpen] = useState(false);
-    const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
-    const hasQuery = inputValue.trim().length > 0;
-
     const optionLookup = useMemo(() => {
         const entries = new Map<string, T>();
         (selectedOptions ?? []).forEach((option) => {
@@ -86,6 +80,25 @@ export function MultiSearchAutocomplete<T extends SearchAutocompleteOption>(prop
         () => options.filter((option) => !values.includes(option.value)),
         [options, values],
     );
+
+    const {
+        isComposingRef,
+        inputValue,
+        setInputValue,
+        open,
+        setOpen,
+        setScrollElement,
+        handleScroll,
+        virtualizer,
+    } = useSearchAutocompleteState({
+        itemCount: availableOptions.length,
+        virtualItemSize,
+        loading,
+        loadingMore,
+        hasMore,
+        onLoadMore,
+    });
+    const hasQuery = inputValue.trim().length > 0;
 
     const emitChange = (nextValues: string[]) => {
         const nextOptions = nextValues
@@ -113,20 +126,6 @@ export function MultiSearchAutocomplete<T extends SearchAutocompleteOption>(prop
         onInputChange?.('');
         setOpen(false);
     };
-
-    const handleScroll: React.UIEventHandler<HTMLDivElement> = (event) => {
-        if (!onLoadMore || !hasMore || loading || loadingMore) return;
-        const target = event.currentTarget;
-        const nearBottom = target.scrollTop + target.clientHeight >= target.scrollHeight - 24;
-        if (nearBottom) onLoadMore();
-    };
-
-    const virtualizer = useVirtualizer({
-        count: availableOptions.length,
-        getScrollElement: () => scrollElement,
-        estimateSize: () => virtualItemSize,
-        overscan: 6,
-    });
 
     return (
         <div className="space-y-2">

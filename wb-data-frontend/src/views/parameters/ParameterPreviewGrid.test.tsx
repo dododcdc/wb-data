@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { ParameterPreviewGrid, type ParameterPreviewItem } from './ParameterPreviewGrid';
+import { ParameterPreviewGrid, type ParameterPreviewItem } from '../../components/parameters/ParameterPreviewGrid';
 
 const items: ParameterPreviewItem[] = [
     {

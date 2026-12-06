@@ -18,6 +18,7 @@ import com.wbdata.offline.mapper.WbOfflineFlowDependencyMapper;
 import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
 import com.wbdata.offline.mapper.WbOfflineFolderIndexMapper;
 import com.wbdata.offline.mapper.WbOfflineRepoIndexStateMapper;
+import com.wbdata.offline.repo.service.GitProcessRunner;
 import com.wbdata.offline.repo.service.GitWorktreeManager;
 import com.wbdata.offline.repo.service.RepoLockManager;
 import com.wbdata.offline.schedule.dto.OfflineFlowDependencyRef;
@@ -50,9 +51,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -2091,34 +2090,15 @@ public class OfflineFlowIndexService {
         if (!OfflineProperties.isGitRepoInitialized(repoPath)) {
             return null;
         }
-        List<String> command = new ArrayList<>();
-        command.add("git");
-        command.add("--no-optional-locks");
-        command.add("-C");
-        command.add(repoPath.toString());
-        command.addAll(List.of(args));
         try {
-            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-            CompletableFuture<byte[]> stdoutFuture = CompletableFuture.supplyAsync(() -> {
-                try (var in = process.getInputStream()) {
-                    return in.readAllBytes();
-                } catch (IOException ex) {
-                    return new byte[0];
-                }
-            });
-            if (!process.waitFor(GIT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
+            GitProcessRunner.ExecutionResult result =
+                    GitProcessRunner.execute(repoPath, true, null, null, true, GIT_READ_TIMEOUT_SECONDS, args);
+            if (result.exitCode() != 0) {
                 return null;
             }
-            if (process.exitValue() != 0) {
-                return null;
-            }
-            String output = new String(stdoutFuture.join(), StandardCharsets.UTF_8).trim();
+            String output = new String(result.stdout(), StandardCharsets.UTF_8).trim();
             return output.isBlank() ? null : output;
-        } catch (IOException ex) {
-            return null;
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
+        } catch (GitProcessRunner.ExecutionFailureException ex) {
             return null;
         }
     }

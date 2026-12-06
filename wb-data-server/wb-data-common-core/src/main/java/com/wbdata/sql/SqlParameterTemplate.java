@@ -34,26 +34,26 @@ public final class SqlParameterTemplate {
         while (index < sql.length()) {
             char current = sql.charAt(index);
             if (current == '\'' || current == '"' || current == '`') {
-                int end = skipQuoted(sql, index, current);
+                int end = SqlLexicalScanner.skipQuoted(sql, index, current);
                 rejectTemplateInQuotedText(sql, index, end);
                 renderedSql.append(sql, index, end);
                 index = end;
-            } else if (current == '-' && hasNext(sql, index, '-')) {
-                int end = skipLineComment(sql, index + 2);
+            } else if (current == '-' && SqlLexicalScanner.hasNext(sql, index, '-')) {
+                int end = SqlLexicalScanner.skipLineComment(sql, index + 2);
                 renderedSql.append(sql, index, end);
                 index = end;
             } else if (current == '#') {
-                int end = skipLineComment(sql, index + 1);
+                int end = SqlLexicalScanner.skipLineComment(sql, index + 1);
                 renderedSql.append(sql, index, end);
                 index = end;
-            } else if (current == '/' && hasNext(sql, index, '*')) {
-                int end = skipBlockComment(sql, index + 2);
+            } else if (current == '/' && SqlLexicalScanner.hasNext(sql, index, '*')) {
+                int end = SqlLexicalScanner.skipBlockComment(sql, index + 2);
                 renderedSql.append(sql, index, end);
                 index = end;
-            } else if (current == '^' && hasNext(sql, index, '[')) {
+            } else if (current == '^' && SqlLexicalScanner.hasNext(sql, index, '[')) {
                 index = readTemplateParameter(sql, index, renderedSql, renderParameter);
             } else if (current == '$') {
-                int end = skipDollarQuote(sql, index);
+                int end = SqlLexicalScanner.skipDollarQuote(sql, index);
                 if (end != index) {
                     rejectTemplateInQuotedText(sql, index, end);
                     renderedSql.append(sql, index, end);
@@ -75,7 +75,7 @@ public final class SqlParameterTemplate {
                                              StringBuilder renderedSql,
                                              Function<String, String> renderParameter) {
         int start = marker + 2;
-        if (start >= sql.length() || !isAsciiLetter(sql.charAt(start))) {
+        if (start >= sql.length() || !SqlLexicalScanner.isAsciiLetter(sql.charAt(start))) {
             throw syntax("参数引用必须以英文字母开头", marker);
         }
         int end = readNameEnd(sql, start);
@@ -100,7 +100,7 @@ public final class SqlParameterTemplate {
 
     private static int readNameEnd(String sql, int start) {
         int end = start + 1;
-        while (end < sql.length() && isParameterPart(sql.charAt(end))) {
+        while (end < sql.length() && SqlLexicalScanner.isIdentifierPart(sql.charAt(end))) {
             end++;
         }
         return end;
@@ -111,85 +111,6 @@ public final class SqlParameterTemplate {
         if (placeholder >= 0 && placeholder < end) {
             throw syntax("参数占位符不能位于引号内，请移除占位符两侧的引号", placeholder);
         }
-    }
-
-    private static int skipQuoted(String sql, int opening, char quote) {
-        int index = opening + 1;
-        while (index < sql.length()) {
-            char current = sql.charAt(index);
-            if (current == '\\' && index + 1 < sql.length()) {
-                index += 2;
-            } else if (current == quote) {
-                if (index + 1 < sql.length() && sql.charAt(index + 1) == quote) {
-                    index += 2;
-                } else {
-                    return index + 1;
-                }
-            } else {
-                index++;
-            }
-        }
-        return index;
-    }
-
-    private static int skipLineComment(String sql, int start) {
-        int newline = sql.indexOf('\n', start);
-        return newline < 0 ? sql.length() : newline + 1;
-    }
-
-    private static int skipBlockComment(String sql, int start) {
-        int depth = 1;
-        int index = start;
-        while (index < sql.length() && depth > 0) {
-            if (sql.charAt(index) == '/' && hasNext(sql, index, '*')) {
-                depth++;
-                index += 2;
-            } else if (sql.charAt(index) == '*' && hasNext(sql, index, '/')) {
-                depth--;
-                index += 2;
-            } else {
-                index++;
-            }
-        }
-        return index;
-    }
-
-    private static int skipDollarQuote(String sql, int opening) {
-        int tagEnd = sql.indexOf('$', opening + 1);
-        if (tagEnd < 0) {
-            return opening;
-        }
-        String tagBody = sql.substring(opening + 1, tagEnd);
-        if (!tagBody.isEmpty() && !isDollarTag(tagBody)) {
-            return opening;
-        }
-        String delimiter = sql.substring(opening, tagEnd + 1);
-        int closing = sql.indexOf(delimiter, tagEnd + 1);
-        return closing < 0 ? sql.length() : closing + delimiter.length();
-    }
-
-    private static boolean isDollarTag(String tag) {
-        if (!(isAsciiLetter(tag.charAt(0)) || tag.charAt(0) == '_')) {
-            return false;
-        }
-        for (int index = 1; index < tag.length(); index++) {
-            if (!isParameterPart(tag.charAt(index))) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean hasNext(String sql, int index, char expected) {
-        return index + 1 < sql.length() && sql.charAt(index + 1) == expected;
-    }
-
-    private static boolean isParameterPart(char value) {
-        return isAsciiLetter(value) || value >= '0' && value <= '9' || value == '_';
-    }
-
-    private static boolean isAsciiLetter(char value) {
-        return value >= 'A' && value <= 'Z' || value >= 'a' && value <= 'z';
     }
 
     private static IllegalArgumentException syntax(String message, int position) {

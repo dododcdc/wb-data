@@ -7,7 +7,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,8 +14,6 @@ import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 @Service
 @RequiredArgsConstructor
@@ -186,39 +183,20 @@ public class OfflineRepoStatusService {
     }
 
     private String runGitCommandRaw(Path repoPath, String... args) {
-        List<String> command = new java.util.ArrayList<>();
-        command.add("git");
-        command.add("--no-optional-locks");
-        command.add("-C");
-        command.add(repoPath.toString());
-        command.addAll(List.of(args));
-
         try {
-            Process process = new ProcessBuilder(command)
-                    .redirectErrorStream(true)
-                    .start();
-            CompletableFuture<byte[]> stdoutFuture = CompletableFuture.supplyAsync(() -> {
-                try (var in = process.getInputStream()) {
-                    return in.readAllBytes();
-                } catch (IOException ex) {
-                    return new byte[0];
-                }
-            });
-            if (!process.waitFor(30, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                throw new IllegalStateException("执行 git 命令超时: " + String.join(" ", command));
-            }
-
-            String output = new String(stdoutFuture.join(), StandardCharsets.UTF_8);
-            if (process.exitValue() != 0) {
+            GitProcessRunner.ExecutionResult result =
+                    GitProcessRunner.execute(repoPath, true, null, null, true, 30L, args);
+            String output = new String(result.stdout(), StandardCharsets.UTF_8);
+            if (result.exitCode() != 0) {
                 throw new IllegalStateException("执行 git 命令失败: " + output.trim());
             }
             return output;
-        } catch (IOException ex) {
-            throw new IllegalStateException("执行 git 命令失败", ex);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("执行 git 命令被中断", ex);
+        } catch (GitProcessRunner.ExecutionFailureException ex) {
+            throw switch (ex.kind()) {
+                case TIMEOUT -> new IllegalStateException("执行 git 命令超时: " + ex.commandLine(), ex);
+                case INTERRUPTED -> new IllegalStateException("执行 git 命令被中断", ex.getCause());
+                case IO_ERROR -> new IllegalStateException("执行 git 命令失败", ex.getCause());
+            };
         }
     }
 

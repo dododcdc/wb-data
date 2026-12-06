@@ -1,67 +1,55 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Plus, Search } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
 
 import {
     archiveSystemParameterGroup,
     getSystemParameterGroupPage,
     getSystemParameterGroupReferences,
     restoreSystemParameterGroup,
-    type ParameterGroupSummary,
 } from '../../api/parameterGroups';
 import { SimpleSelect } from '../../components/SimpleSelect';
 import { Button } from '../../components/ui/button';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
 import { ListPagination } from '../../components/ui/list/ListPagination';
 import { useDelayedBusy } from '../../hooks/useDelayedBusy';
-import { useOperationFeedback } from '../../hooks/useOperationFeedback';
-import { getErrorMessage } from '../../utils/error';
 import ParameterGroupDialog from '../../components/parameters/ParameterGroupDialog';
 import ParameterPreviewDialog from '../../components/parameters/ParameterPreviewDialog';
 import { ParameterGroupTable } from '../../components/parameters/ParameterGroupTable';
+import { useParameterGroupManager } from '../../components/parameters/useParameterGroupManager';
 import '../../components/parameters/ParameterGroupPage.css';
 
-const DEFAULT_PAGE_SIZE = 20;
-
-function parsePositiveInteger(value: string | null, fallback: number) {
-    const parsed = Number(value);
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
 export default function SystemParameterGroupPage() {
-    const queryClient = useQueryClient();
-    const { showSuccess } = useOperationFeedback();
-    const [searchParams, setSearchParams] = useSearchParams();
-    const [dialogOpen, setDialogOpen] = useState(false);
-    const [editingId, setEditingId] = useState<number | null>(null);
-    const [previewTarget, setPreviewTarget] = useState<ParameterGroupSummary | null>(null);
-    const [actionTarget, setActionTarget] = useState<ParameterGroupSummary | null>(null);
-    const [keywordInput, setKeywordInput] = useState(searchParams.get('keyword') ?? '');
-    const [actionError, setActionError] = useState('');
-
-    const keyword = searchParams.get('keyword')?.trim() || undefined;
-    const currentPage = parsePositiveInteger(searchParams.get('page'), 1);
-    const pageSize = parsePositiveInteger(searchParams.get('size'), DEFAULT_PAGE_SIZE);
-    const statusValue = searchParams.get('status');
-    const status = statusValue === 'ACTIVE' || statusValue === 'ARCHIVED' ? statusValue : undefined;
-
-    useEffect(() => {
-        setKeywordInput(keyword ?? '');
-    }, [keyword]);
-
-    useEffect(() => {
-        const normalized = keywordInput.trim();
-        if (normalized === (keyword ?? '')) return;
-        const timer = window.setTimeout(() => {
-            const next = new URLSearchParams(searchParams);
-            if (normalized) next.set('keyword', normalized);
-            else next.delete('keyword');
-            next.delete('page');
-            setSearchParams(next, { replace: true });
-        }, 350);
-        return () => window.clearTimeout(timer);
-    }, [keyword, keywordInput, searchParams, setSearchParams]);
+    const manager = useParameterGroupManager({
+        referencesQueryKeyPrefix: ['system-parameter-group-references'],
+        fetchReferences: getSystemParameterGroupReferences,
+        archiveGroup: (target) => archiveSystemParameterGroup(target.id),
+        restoreGroup: (target) => restoreSystemParameterGroup(target.id),
+        invalidateQueryKeys: [['system-parameter-groups']],
+        archiveErrorFallback: '公共参数组状态更新失败',
+        getSuccessMessage: (target) => (target.status === 'ACTIVE' ? '已归档公共参数组' : '已恢复公共参数组'),
+    });
+    const {
+        queryClient,
+        patchSearchParams,
+        keyword,
+        keywordInput,
+        setKeywordInput,
+        currentPage,
+        pageSize,
+        status,
+        dialogOpen,
+        setDialogOpen,
+        editingId,
+        openCreateDialog,
+        openEditDialog,
+        previewTarget,
+        setPreviewTarget,
+        actionTarget,
+        setActionTarget,
+        actionError,
+        referencesQuery,
+        actionMutation,
+    } = manager;
 
     const pageQuery = useQuery({
         queryKey: ['system-parameter-groups', currentPage, pageSize, keyword, status],
@@ -73,41 +61,9 @@ export default function SystemParameterGroupPage() {
         }),
     });
 
-    const archivingTarget = actionTarget?.status === 'ACTIVE' ? actionTarget : null;
-    const referencesQuery = useQuery({
-        queryKey: ['system-parameter-group-references', archivingTarget?.id],
-        queryFn: () => getSystemParameterGroupReferences(archivingTarget!.id),
-        enabled: archivingTarget != null,
-        staleTime: 30_000,
-    });
-
-    const actionMutation = useMutation({
-        mutationFn: (target: ParameterGroupSummary) => target.status === 'ACTIVE'
-            ? archiveSystemParameterGroup(target.id)
-            : restoreSystemParameterGroup(target.id),
-        onSuccess: (_res, target) => {
-            setActionTarget(null);
-            setActionError('');
-            showSuccess(target.status === 'ACTIVE' ? '已归档公共参数组' : '已恢复公共参数组');
-            void queryClient.invalidateQueries({ queryKey: ['system-parameter-groups'] });
-        },
-        onError: (cause) => {
-            setActionError(getErrorMessage(cause, '公共参数组状态更新失败'));
-        },
-    });
-
     const records = pageQuery.data?.records ?? [];
     const total = pageQuery.data?.total ?? 0;
     const isRefreshing = useDelayedBusy(pageQuery.isFetching && Boolean(pageQuery.data), { delayMs: 140, minVisibleMs: 320 });
-
-    const patchSearchParams = (mutate: (next: URLSearchParams) => void) => {
-        const next = new URLSearchParams(searchParams);
-        mutate(next);
-        if (next.get('page') === '1') next.delete('page');
-        if (next.get('size') === String(DEFAULT_PAGE_SIZE)) next.delete('size');
-        if (!next.get('status')) next.delete('status');
-        setSearchParams(next);
-    };
 
     return (
         <section className="parameter-page">
@@ -141,13 +97,7 @@ export default function SystemParameterGroupPage() {
                     </div>
                 </div>
                 <div className="parameter-toolbar-actions">
-                    <Button
-                        type="button"
-                        onClick={() => {
-                            setEditingId(null);
-                            setDialogOpen(true);
-                        }}
-                    >
+                    <Button type="button" onClick={openCreateDialog}>
                         <Plus aria-hidden="true" />
                         新建公共参数组
                     </Button>
@@ -168,15 +118,9 @@ export default function SystemParameterGroupPage() {
                     isLoading={pageQuery.isLoading && !pageQuery.data}
                     isRefreshing={isRefreshing}
                     onPreview={setPreviewTarget}
-                    onEdit={(record) => {
-                        setEditingId(record.id);
-                        setDialogOpen(true);
-                    }}
+                    onEdit={openEditDialog}
                     onAction={setActionTarget}
-                    onCreate={() => {
-                        setEditingId(null);
-                        setDialogOpen(true);
-                    }}
+                    onCreate={openCreateDialog}
                     onClearFilters={() => patchSearchParams((next) => {
                         next.delete('keyword');
                         next.delete('status');

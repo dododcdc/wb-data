@@ -854,7 +854,7 @@ export default function DataSourceForm({ open, onOpenChange, dataSourceId, group
 
     return (
         <Dialog open={open} onOpenChange={(nextOpen) => onOpenChange({ open: nextOpen })}>
-            <DialogContent ref={(el) => { setDialogEl(el); }} style={{ maxWidth: '960px' }}>
+            <DialogContent ref={setDialogEl} style={{ maxWidth: '960px' }}>
                 <DialogHeader>
                     <DialogTitle>
                         {isView ? '数据源详情' : isEdit ? '编辑数据源' : '新建数据源'}
