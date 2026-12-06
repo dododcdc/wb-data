@@ -67,7 +67,7 @@ wb-data/
 
 ## 快速启动
 
-前置依赖：**JDK 21**、**Node.js 18+**、**Maven**、**Docker**。
+前置依赖：**JDK 21**、**Node.js 22**、**Maven**、**Docker**。
 
 下面是最精简的本机启动路径，覆盖**管理端、数据源管理与自助查询**；如需跑离线执行、数据传输或接入局域网共享 Docker 环境，直接按 [本地开发](docs/local-development.md) 增量启动对应容器。
 

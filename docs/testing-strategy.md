@@ -1,6 +1,6 @@
 # 测试策略
 
-本文档记录 WB-Data 当前的测试分层、每层的运行方式和决策理由。环境搭建与后端启动变量见 [本地开发](local-development.md)。
+本文档记录 WB-Data 当前的测试分层、运行边界与决策理由。环境搭建与后端启动变量见 [本地开发](local-development.md)。
 
 ## 分层现状
 
@@ -16,38 +16,17 @@ L0 与 L3 之间目前没有自动化集成层（无 `@SpringBootTest`、无 Tes
 
 ## L3 冒烟怎么用
 
-1. 全模块 API 快速冒烟（秒级，覆盖认证、数据源、项目组/Git、自助查询、参数组引用统计、离线开发、运维中心）：`WB_DATA_PASSWORD=<admin 密码> scripts/dev/smoke-verify.sh --quick`
-2. 完整传输与执行冒烟（自动准备 MySQL/Hive 测试表、通过 REST API 幂等创建/更新数据源并跑 Kestra + SeaTunnel 全场景）：`WB_DATA_PASSWORD=<admin 密码> scripts/dev/smoke-verify.sh --transfer`（默认无参等价于 `--quick`，也可传 `--all` 一次性跑完 `--quick` + `--transfer`，或 `--prep-only` 仅初始化测试容器与表）
-
-`smoke-verify.sh` 通过后端 API 完成：登录 → 定位 `policy` 项目组 → 幂等确保测试数据源（`it_transfer_mysql`、`it_transfer_hive`、`smoke_it_mysql_api`，默认连接 `WB_DATA_INFRA_HOST=omarchy.local`）→ 重置测试数据 → 依次验证场景：
-
-- 数据源管理：API 创建数据源 + 测试连接（`smoke_it_mysql_api`，重复执行时复用）
-- MySQL → MySQL `append`（使用上一步创建的数据源）
-- MySQL → MySQL `overwrite_table`
-- MySQL → Hive 分区表 `overwrite_partition`
-- Hive → MySQL `append`
-- 选中单个传输节点执行时只运行该节点
-- SQL 节点使用 `localhost` 数据源执行写入（依赖 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE`，规则见 [本地开发](local-development.md#离线任务怎么连库)）
-- 运维中心执行列表接口可用性
-
-每个传输场景断言目标库的实际行数/分区数据。脚本在 `_flows/smoke_it/` 下保存测试 flow（未提交状态，重复执行会原地更新，不需要时可在界面删除）。
-
-边界：verify 走 debug 执行接口（`wb-debug-*` 命名空间），按设计不进运维中心列表——运维中心只扫 git sync 配置的业务命名空间。因此 commit/push → Kestra 同步链路、调度触发、运维中心的记录可见性仍需手动验证，后续可将 push 链路补成场景（依赖组内 Git 凭据，目前仅 `policy` 组已配置）。
+- **快速 API 冒烟**：`WB_DATA_PASSWORD=<admin 密码> scripts/dev/smoke-verify.sh --quick`（默认无参等价于 `--quick`）。
+- **全链路传输与执行冒烟**：`WB_DATA_PASSWORD=<admin 密码> scripts/dev/smoke-verify.sh --transfer`（可用 `--all` 跑完 `--quick` + `--transfer`，或 `--prep-only` 仅初始化测试容器与表；场景清单与断言逻辑见 [smoke-verify.sh](../scripts/dev/smoke-verify.sh)）。
+- **脚本边界**：`smoke-verify.sh` 会在 `policy` 组幂等创建测试数据源并在 `_flows/smoke_it/` 下保存未提交测试 Flow；验证走 debug 执行接口（`wb-debug-*` 命名空间），**按设计不进运维中心列表**。commit/push → Kestra 同步链路、调度触发与运维中心可见性仍需按下方手动验证清单核实。
 
 ### L3 前置条件与清理
 
 - **前置条件**：
-  - 按 [本地开发](local-development.md) 准备好插件（`bash scripts/prepare-plugins.sh`）并启动 MySQL、Kestra 与后端；跑 `--transfer` 时后端需带 [本地开发 · 离线任务怎么连库](local-development.md#离线任务怎么连库) 里的传输环境变量。
-  - `wb_data` 库中需已存在用户 `admin` 与项目组 `policy`；Kestra Docker runner 需开启 `volume-enabled: true`（仓库 `docker/docker-compose.kestra.yml` 已默认开启）。
-  - 后端不在 `8080` 端口时，同步调整 `SERVER_PORT`、`WB_DATA_TRANSFER_INTERNAL_BASE_URL` 和 `WB_DATA_TRANSFER_BACKEND_HOST_PORT`；需要跳过重编 SeaTunnel 镜像（`wb-data-seatunnel:2.3.13`）时可传 `SKIP_SEATUNNEL_BUILD=1`。
-  - 测试表初始化脚本：`scripts/dev/init/transfer/mysql/001_schema.sql`、`scripts/dev/init/transfer/hive/001_schema.sql`。
-- **清理 Hive 测试数据卷**：
-
-```bash
-docker compose -f docker/docker-compose.hive.yml down -v
-```
-
-不要对 `docker/docker-compose.mysql.yml` 执行 `down -v`，那会清掉元数据库 `wb_data`。
+  - 按 [本地开发](local-development.md) 准备好插件（`bash scripts/prepare-plugins.sh`）并启动 MySQL、Kestra 与后端；跑 `--transfer` 时后端需带 [离线任务怎么连库](local-development.md#离线任务怎么连库) 的传输环境变量。
+  - `wb_data` 库中需已存在用户 `admin` 与项目组 `policy`；Kestra Docker runner 需开启 `volume-enabled: true`（`docker/docker-compose.kestra.yml` 默认开启）。
+  - 后端不在 `8080` 端口时，同步调整 `SERVER_PORT`、`WB_DATA_TRANSFER_INTERNAL_BASE_URL` 和 `WB_DATA_TRANSFER_BACKEND_HOST_PORT`；跳过重编 SeaTunnel 镜像可传 `SKIP_SEATUNNEL_BUILD=1`。
+- **清理 Hive 测试数据卷**：`docker compose -f docker/docker-compose.hive.yml down -v`（**不要**对 `docker/docker-compose.mysql.yml` 执行 `down -v`，会清掉元数据库 `wb_data`）。
 
 ### 手动验证清单（L3 覆盖不到的链路）
 
@@ -72,7 +51,7 @@ docker compose -f docker/docker-compose.hive.yml down -v
 
 重新评估 L1 的触发条件（满足其一）：
 
-- 开始多人协作或引入 CI（L3 依赖常驻环境，CI 里编排成本高）。
+- 开始多人协作，或需要在 CI 中运行带真实数据库的后端集成测试（L3 依赖常驻环境，CI 里编排成本高）。
 - API / Mapper / 权限层的回归开始频繁漏过 L0。
 - 共享环境的状态污染导致 L3 结果不可信。
 
@@ -107,5 +86,5 @@ jsdom 不渲染、不算布局、不做命中测试，也不模拟焦点域和 p
 
 **结论：暂缓 Playwright，浮层 / 弹窗类交互靠强制浏览器走查覆盖。**
 
-- 不引入 Playwright：单人开发无 CI，浏览器二进制 + 用例维护成本高于收益；ego-browser 实测已能覆盖该盲区（上述调度弹窗 bug 即由它复现和验证）。
-- 重新评估触发条件（满足其一）：浮层类交互 bug 再次漏到使用者手里；开始多人协作或引入 CI；浮层交互数量多到人工走查负担过重。
+- 不引入 Playwright：单人开发，目前 CI 仅运行 L0 单元测试，维护浏览器二进制 + E2E 用例的成本高于收益；ego-browser 实测已能覆盖该盲区（上述调度弹窗 bug 即由它复现和验证）。
+- 重新评估触发条件（满足其一）：浮层类交互 bug 再次漏到使用者手里；开始多人协作，或需要在 CI 中固化自动化浏览器回归；浮层交互数量多到人工走查负担过重。
