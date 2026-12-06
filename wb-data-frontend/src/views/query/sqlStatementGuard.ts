@@ -25,6 +25,44 @@ function isIdentifierPart(ch: string): boolean {
     return isIdentifierStart(ch) || (ch >= '0' && ch <= '9') || ch === '$';
 }
 
+function isDigit(ch: string): boolean {
+    return ch >= '0' && ch <= '9';
+}
+
+function dollarDelimiter(text: string, start: number): string | null {
+    let i = start + 1;
+    if (i < text.length && isIdentifierStart(text[i])) {
+        do {
+            i += 1;
+        } while (i < text.length && (isIdentifierStart(text[i]) || isDigit(text[i])));
+    }
+    return i < text.length && text[i] === '$' ? text.slice(start, i + 1) : null;
+}
+
+function skipDollarQuoted(text: string, start: number): number | null {
+    if (start > 0 && isIdentifierPart(text[start - 1])) {
+        return null;
+    }
+    const delimiter = dollarDelimiter(text, start);
+    if (!delimiter) {
+        return null;
+    }
+    const end = text.indexOf(delimiter, start + delimiter.length);
+    return end < 0 ? text.length : end + delimiter.length;
+}
+
+function isHashComment(dataSourceType: string | undefined, next: string): boolean {
+    const upperType = dataSourceType?.trim().toUpperCase();
+    if (upperType === 'POSTGRESQL') {
+        return false;
+    }
+    if (upperType === 'MYSQL') {
+        return true;
+    }
+    // Without an explicit dialect, avoid misclassifying PostgreSQL JSON operators (#>, #>>, #-)
+    return next !== '>' && next !== '-';
+}
+
 function skipQuoted(text: string, start: number, quote: string, backslashEscape: boolean): number {
     let i = start + 1;
     while (i < text.length) {
@@ -45,11 +83,17 @@ function skipQuoted(text: string, start: number, quote: string, backslashEscape:
 
 /**
  * 提取光标所在的单条 SQL 语句：
- * - 跳过字符串字面量与注释中的 `;`
+ * - 跳过字符串字面量（含 PostgreSQL $tag$...$tag$）、注释与 PG #>/#>> 中的 `;`
  * - 光标停在末尾空行时回退到最后一条非空语句，不会把整篇编辑器 SQL 全发出去
  */
-export function extractStatementAtCursor(fullText: string, cursorOffset: number): string {
+export function extractStatementAtCursor(
+    fullText: string,
+    cursorOffset: number,
+    dataSourceType?: string,
+): string {
     const safeOffset = Math.max(0, Math.min(cursorOffset, fullText.length));
+    const upperType = dataSourceType?.trim().toUpperCase();
+    const isPostgres = upperType === 'POSTGRESQL';
     const spans: StatementSpan[] = [];
 
     let segmentStart = 0;
@@ -73,7 +117,7 @@ export function extractStatementAtCursor(fullText: string, cursorOffset: number)
             i += 1;
             continue;
         }
-        if ((ch === '-' && next === '-') || ch === '#') {
+        if ((ch === '-' && next === '-') || (ch === '#' && isHashComment(dataSourceType, next))) {
             i += ch === '#' ? 1 : 2;
             while (i < fullText.length && fullText[i] !== '\n' && fullText[i] !== '\r') {
                 i += 1;
@@ -100,8 +144,12 @@ export function extractStatementAtCursor(fullText: string, cursorOffset: number)
         }
 
         hasCodeToken = true;
-        if (ch === '\'' || ch === '"' || ch === '`') {
-            i = skipQuoted(fullText, i, ch, ch !== '`');
+        if (ch === '\'' || ch === '"' || (ch === '`' && !isPostgres)) {
+            const backslashEscape = !isPostgres && ch !== '`';
+            i = skipQuoted(fullText, i, ch, backslashEscape);
+        } else if (ch === '$') {
+            const nextPos = skipDollarQuoted(fullText, i);
+            i = nextPos ?? i + 1;
         } else {
             i += 1;
         }
@@ -127,8 +175,10 @@ export function extractStatementAtCursor(fullText: string, cursorOffset: number)
     return spans[0].text;
 }
 
-function collectTopLevelKeywords(sql: string): string[] {
+function collectTopLevelKeywords(sql: string, dataSourceType?: string): string[] {
     const tokens: string[] = [];
+    const upperType = dataSourceType?.trim().toUpperCase();
+    const isPostgres = upperType === 'POSTGRESQL';
     let parenDepth = 0;
     let i = 0;
 
@@ -140,7 +190,7 @@ function collectTopLevelKeywords(sql: string): string[] {
             i += 1;
             continue;
         }
-        if ((ch === '-' && next === '-') || ch === '#') {
+        if ((ch === '-' && next === '-') || (ch === '#' && isHashComment(dataSourceType, next))) {
             i += ch === '#' ? 1 : 2;
             while (i < sql.length && sql[i] !== '\n' && sql[i] !== '\r') {
                 i += 1;
@@ -158,9 +208,17 @@ function collectTopLevelKeywords(sql: string): string[] {
             }
             continue;
         }
-        if (ch === '\'' || ch === '"' || ch === '`') {
-            i = skipQuoted(sql, i, ch, ch !== '`');
+        if (ch === '\'' || ch === '"' || (ch === '`' && !isPostgres)) {
+            const backslashEscape = !isPostgres && ch !== '`';
+            i = skipQuoted(sql, i, ch, backslashEscape);
             continue;
+        }
+        if (ch === '$') {
+            const nextPos = skipDollarQuoted(sql, i);
+            if (nextPos !== null) {
+                i = nextPos;
+                continue;
+            }
         }
         if (ch === '(') {
             parenDepth += 1;
@@ -190,10 +248,10 @@ function collectTopLevelKeywords(sql: string): string[] {
 }
 
 /**
- * 识别需要弹窗二次确认的高危 SQL（DROP / TRUNCATE / 无 WHERE 的 DELETE 或 UPDATE）。
+ * 识别需要弹窗二次确认的高危 SQL（DROP / TRUNCATE / 无 WHERE 的 DELETE 或 UPDATE，含 WITH CTE 前导）。
  */
-export function detectHighRiskSql(sql: string): HighRiskSqlMatch | null {
-    const tokens = collectTopLevelKeywords(sql);
+export function detectHighRiskSql(sql: string, dataSourceType?: string): HighRiskSqlMatch | null {
+    const tokens = collectTopLevelKeywords(sql, dataSourceType);
     if (tokens.length === 0) {
         return null;
     }
@@ -226,13 +284,31 @@ export function detectHighRiskSql(sql: string): HighRiskSqlMatch | null {
             summary: '未检测到 WHERE 过滤条件，将更新目标表中的全部数据。',
         };
     }
+    if (leading === 'WITH') {
+        const deleteIndex = tokens.indexOf('DELETE', 1);
+        if (deleteIndex >= 1 && tokens.indexOf('WHERE', deleteIndex + 1) === -1) {
+            return {
+                kind: 'DELETE_NO_WHERE',
+                label: '无 WHERE 条件的 DELETE 语句',
+                summary: '未检测到 WHERE 过滤条件，将删除目标表中的全部数据。',
+            };
+        }
+        const updateIndex = tokens.indexOf('UPDATE', 1);
+        if (updateIndex >= 1 && tokens.indexOf('WHERE', updateIndex + 1) === -1) {
+            return {
+                kind: 'UPDATE_NO_WHERE',
+                label: '无 WHERE 条件的 UPDATE 语句',
+                summary: '未检测到 WHERE 过滤条件，将更新目标表中的全部数据。',
+            };
+        }
+    }
     return null;
 }
 
 /**
  * 判断语句是否为可能变更库/表结构的 DDL，用于在执行成功后自动失效元数据缓存。
  */
-export function isDdlSql(sql: string): boolean {
-    const tokens = collectTopLevelKeywords(sql);
+export function isDdlSql(sql: string, dataSourceType?: string): boolean {
+    const tokens = collectTopLevelKeywords(sql, dataSourceType);
     return tokens.length > 0 && DDL_LEADING_KEYWORDS.has(tokens[0]);
 }

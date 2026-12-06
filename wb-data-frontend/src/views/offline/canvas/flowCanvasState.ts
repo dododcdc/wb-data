@@ -77,6 +77,13 @@ export function buildFlowDocumentSignature(document: OfflineFlowDocument | null)
             parameterGroupId: document.parameterBinding.parameterGroupId ?? null,
             code: document.parameterBinding.code,
             boundVersion: document.parameterBinding.boundVersion,
+            bindings: document.parameterBinding.bindings
+                ? document.parameterBinding.bindings.map((binding) => ({
+                    parameterGroupId: binding.parameterGroupId ?? null,
+                    code: binding.code,
+                    boundVersion: binding.boundVersion,
+                }))
+                : null,
         } : null,
     });
 }

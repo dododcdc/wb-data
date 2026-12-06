@@ -12,10 +12,12 @@ export function formatPreviewTime(iso: string, timezone: string): string {
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
+        hourCycle: 'h23',
     }).formatToParts(d);
     const map: Record<string, string> = {};
     parts.forEach((p) => { if (p.type !== 'literal') map[p.type] = p.value; });
-    return `${map.year}-${map.month}-${map.day} ${map.hour}:${map.minute}`;
+    const hour = map.hour === '24' ? '00' : map.hour;
+    return `${map.year}-${map.month}-${map.day} ${hour}:${map.minute}`;
 }
 
 /** Returns true when cron parses successfully for the given timezone. */

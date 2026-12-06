@@ -167,6 +167,8 @@ function toFiniteNumber(raw: unknown): number | null {
     return null;
 }
 
+const NATURAL_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
 export function sortResultRows(
     rows: IndexedResultRow[],
     columnName: string,
@@ -191,10 +193,12 @@ export function sortResultRows(
             }
             return a.originalIndex - b.originalIndex;
         }
+        if (numA !== null) return -1 * factor;
+        if (numB !== null) return 1 * factor;
 
         const textA = formatCellText(rawA);
         const textB = formatCellText(rawB);
-        const cmp = textA.localeCompare(textB, undefined, { numeric: true, sensitivity: 'base' });
+        const cmp = NATURAL_COLLATOR.compare(textA, textB);
         if (cmp !== 0) {
             return cmp * factor;
         }
@@ -241,11 +245,17 @@ export function formatRowAsTsv(row: Record<string, unknown>, columns: ColumnMeta
 
 export function formatRowAsJson(row: Record<string, unknown>, columns: ColumnMetadata[]): string {
     const obj: Record<string, unknown> = {};
-    const counts = new Map<string, number>();
+    const usedKeys = new Set<string>();
     for (const column of columns) {
-        const nextCount = (counts.get(column.name) ?? 0) + 1;
-        counts.set(column.name, nextCount);
-        const uniqueKey = nextCount === 1 ? column.name : `${column.name}_${nextCount}`;
+        let uniqueKey = column.name;
+        if (usedKeys.has(uniqueKey)) {
+            let suffix = 2;
+            while (usedKeys.has(`${column.name}_${suffix}`)) {
+                suffix += 1;
+            }
+            uniqueKey = `${column.name}_${suffix}`;
+        }
+        usedKeys.add(uniqueKey);
         obj[uniqueKey] = row[column.name] ?? null;
     }
     return JSON.stringify(obj, null, 2);

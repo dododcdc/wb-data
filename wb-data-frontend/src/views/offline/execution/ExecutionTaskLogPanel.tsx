@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 
 import { getOfflineExecutionLogs, type OfflineExecutionLogEntry } from '../../../api/offline';
-import LogViewer, { type LogViewerHandle, type LogViewerItem } from '../../../components/execution/LogViewer';
+import LogViewer, {
+    computeLogMatchIndices,
+    type LogViewerHandle,
+    type LogViewerItem,
+} from '../../../components/execution/LogViewer';
 import { computeLogLevelCounts } from '../../../components/execution/executionPresentation';
 import { useDelayedBusy } from '../../../hooks/useDelayedBusy';
 import { useAuthStore } from '../../../utils/auth';
@@ -25,15 +29,7 @@ function toDisplayItems(logs: OfflineExecutionLogEntry[], activeLevels: Set<stri
 }
 
 function computeMatchIndices(items: LogViewerItem[], query: string): number[] {
-    if (!query) return [];
-    const q = query.toLowerCase();
-    const result: number[] = [];
-    items.forEach((item, i) => {
-        if (item.message.toLowerCase().includes(q)) {
-            result.push(i);
-        }
-    });
-    return result;
+    return computeLogMatchIndices(items, query);
 }
 
 interface ExecutionTaskLogPanelProps {

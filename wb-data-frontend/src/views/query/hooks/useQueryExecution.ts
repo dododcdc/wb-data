@@ -177,7 +177,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
                 } else if (model) {
                     const position = editor.getPosition();
                     finalSql = position
-                        ? extractStatementAtCursor(model.getValue(), model.getOffsetAt(position))
+                        ? extractStatementAtCursor(model.getValue(), model.getOffsetAt(position), getActiveDataSource()?.type)
                         : model.getValue();
                 } else {
                     finalSql = '';
@@ -208,9 +208,9 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         }
 
         if (!options?.skipRiskCheck) {
-            const risk = detectHighRiskSql(finalSql);
+            const activeDataSource = getActiveDataSource();
+            const risk = detectHighRiskSql(finalSql, activeDataSource?.type);
             if (risk) {
-                const activeDataSource = getActiveDataSource();
                 setPendingDangerousExecution({
                     sql: finalSql,
                     risk,

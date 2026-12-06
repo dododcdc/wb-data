@@ -2,7 +2,9 @@ import { MAX_TRANSFER_SQL_STATEMENTS, supportsTransferSql } from './transferType
 import type { TransferConfig, TransferFieldMapping, TransferPartitionMapping } from './transferTypes';
 
 function isMapped(mapping: TransferFieldMapping | TransferPartitionMapping | undefined) {
-    return Boolean(mapping && (mapping.source || mapping.value || mapping.expression));
+    return Boolean(
+        mapping && (mapping.source?.trim() || mapping.value?.trim() || mapping.expression?.trim()),
+    );
 }
 
 export function validateTransferConfig(
@@ -30,6 +32,11 @@ export function validateTransferConfig(
     if ((config.target.preSql?.length || config.target.postSql?.length)
         && !supportsTransferSql(config.target.dataSourceType)) {
         errors.push('前置和后置 SQL 仅支持 MYSQL、POSTGRESQL、CLICKHOUSE 目标');
+    }
+    if (config.target.dataSourceType === 'HIVE'
+        && config.target.writeMode === 'overwrite_table'
+        && partitionColumns.length > 0) {
+        errors.push('分区表不支持覆盖整表，请改用覆盖分区或追加写入');
     }
     for (const [key, label] of [['preSql', '前置 SQL'], ['postSql', '后置 SQL']] as const) {
         const statements = config.target[key] ?? [];

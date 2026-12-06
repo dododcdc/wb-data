@@ -14,7 +14,11 @@ import { isRunningStatus, isUserTaskId, computeLogLevelCounts } from '../../../c
 import ExecutionTopBar from './ExecutionTopBar';
 import ExecutionNodeTabs from './ExecutionNodeTabs';
 import LogToolbar from './LogToolbar';
-import LogViewer, { type LogViewerHandle, type LogViewerItem } from '../../../components/execution/LogViewer';
+import LogViewer, {
+    computeLogMatchIndices,
+    type LogViewerHandle,
+    type LogViewerItem,
+} from '../../../components/execution/LogViewer';
 import './ExecutionDetailPage.css';
 
 function getFirstVisibleTaskId(taskRuns: { taskId: string }[]) {
@@ -37,15 +41,7 @@ function toDisplayItems(logs: OfflineExecutionLogEntry[], activeLevels: Set<stri
 }
 
 function computeMatchIndices(items: LogViewerItem[], query: string): number[] {
-    if (!query) return [];
-    const q = query.toLowerCase();
-    const result: number[] = [];
-    items.forEach((item, i) => {
-        if (item.message.toLowerCase().includes(q)) {
-            result.push(i);
-        }
-    });
-    return result;
+    return computeLogMatchIndices(items, query);
 }
 
 export default function ExecutionDetailPage() {

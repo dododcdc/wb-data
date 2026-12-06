@@ -100,11 +100,11 @@ function updateScriptPathForRename(scriptPath: string, oldId: string, newId: str
     const fileName = lastSlashIndex >= 0 ? scriptPath.slice(lastSlashIndex + 1) : scriptPath;
     const oldFileNameSegment = `${oldId}.`;
 
-    if (!fileName.includes(oldFileNameSegment)) {
+    if (!fileName.startsWith(oldFileNameSegment)) {
         return scriptPath;
     }
 
-    return `${directory}${fileName.replace(oldFileNameSegment, `${newId}.`)}`;
+    return `${directory}${newId}.${fileName.slice(oldFileNameSegment.length)}`;
 }
 
 function buildScriptPath(documentPath: string, taskId: string, kind: OfflineFlowNodeKind) {

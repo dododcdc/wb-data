@@ -195,8 +195,8 @@ export default function Query() {
         const model = editor.getModel();
         const position = editor.getPosition();
         if (!model || !position) return sql;
-        return extractStatementAtCursor(model.getValue(), model.getOffsetAt(position));
-    }, [sql]);
+        return extractStatementAtCursor(model.getValue(), model.getOffsetAt(position), selectedDs?.type);
+    }, [selectedDs?.type, sql]);
 
     const handleRunQueryRef = useRef(handleRunQuery);
     useEffect(() => {

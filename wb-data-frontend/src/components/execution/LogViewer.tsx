@@ -20,28 +20,61 @@ interface LogViewerProps {
     hideTaskColumn?: boolean;
 }
 
-function renderHighlightedMessage(text: string, query: string, isCurrent: boolean): ReactNode {
-    const normalizedQuery = query.trim();
-    if (!normalizedQuery) return text;
+function escapeRegExp(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-    const lowerText = text.toLowerCase();
-    const lowerQuery = normalizedQuery.toLowerCase();
+export interface LogMatchRange {
+    start: number;
+    end: number;
+}
+
+export function findLogMatchRanges(text: string, query: string): LogMatchRange[] {
+    const normalizedQuery = query.trim();
+    if (!normalizedQuery || !text) return [];
+    const regex = new RegExp(escapeRegExp(normalizedQuery), 'gi');
+    const ranges: LogMatchRange[] = [];
+    let match: RegExpExecArray | null = regex.exec(text);
+    while (match !== null) {
+        if (match[0].length === 0) {
+            regex.lastIndex += 1;
+        } else {
+            ranges.push({ start: match.index, end: match.index + match[0].length });
+        }
+        match = regex.exec(text);
+    }
+    return ranges;
+}
+
+export function computeLogMatchIndices(items: Pick<LogViewerItem, 'message'>[], query: string): number[] {
+    const normalizedQuery = query.trim();
+    if (!normalizedQuery) return [];
+    const regex = new RegExp(escapeRegExp(normalizedQuery), 'i');
+    const result: number[] = [];
+    items.forEach((item, i) => {
+        if (regex.test(item.message)) {
+            result.push(i);
+        }
+    });
+    return result;
+}
+
+export function renderHighlightedMessage(text: string, query: string, isCurrent: boolean): ReactNode {
+    const ranges = findLogMatchRanges(text, query);
+    if (ranges.length === 0) return text;
+
     const parts: ReactNode[] = [];
     let cursor = 0;
-    let next = lowerText.indexOf(lowerQuery);
-
-    while (next !== -1) {
-        if (next > cursor) {
-            parts.push(text.slice(cursor, next));
+    for (const range of ranges) {
+        if (range.start > cursor) {
+            parts.push(text.slice(cursor, range.start));
         }
-        const end = next + normalizedQuery.length;
         parts.push(
-            <mark key={`${next}-${end}`} className={isCurrent ? 'log-highlight-current' : 'log-highlight'}>
-                {text.slice(next, end)}
+            <mark key={`${range.start}-${range.end}`} className={isCurrent ? 'log-highlight-current' : 'log-highlight'}>
+                {text.slice(range.start, range.end)}
             </mark>,
         );
-        cursor = end;
-        next = lowerText.indexOf(lowerQuery, cursor);
+        cursor = range.end;
     }
 
     if (cursor < text.length) {
