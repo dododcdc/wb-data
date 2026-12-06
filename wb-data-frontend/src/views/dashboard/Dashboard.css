@@ -153,12 +153,6 @@
     font-weight: 500;
 }
 
-.wb-metric-link {
-    color: var(--color-link);
-    font-size: 0.75rem;
-    font-weight: 500;
-}
-
 .wb-metric-value {
     color: var(--color-text-primary);
     font-family: var(--font-mono);
@@ -244,55 +238,6 @@
     font-size: 0.8125rem;
 }
 
-.wb-section-header-actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-
-.wb-home-branch-select {
-    width: auto;
-    min-width: 112px;
-    max-width: 220px;
-    height: 26px;
-    padding: 0 8px 0 10px;
-    border-radius: var(--radius-sm);
-    background: var(--admin-list-board-bg);
-    font-family: var(--font-mono);
-    font-size: 0.8125rem;
-}
-
-.wb-workspace-hint {
-    color: var(--color-text-secondary);
-    font-size: 0.75rem;
-}
-
-.wb-inline-refresh-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--color-text-secondary);
-    transition: background var(--transition-fast), color var(--transition-fast);
-}
-
-.wb-inline-refresh-btn:hover:not(:disabled) {
-    background: var(--color-bg-hover);
-    color: var(--color-text-primary);
-}
-
-.wb-spin {
-    animation: wb-home-spin 0.9s linear infinite;
-}
-
-@keyframes wb-home-spin {
-    to { transform: rotate(360deg); }
-}
-
 .wb-section-more-link {
     display: inline-flex;
     align-items: center;
@@ -308,7 +253,6 @@
     color: var(--color-link-hover);
 }
 
-.wb-tab-group,
 .wb-chip-group {
     display: inline-flex;
     align-items: center;
@@ -316,7 +260,6 @@
     flex-wrap: wrap;
 }
 
-.wb-tab-btn,
 .wb-chip-btn {
     height: 28px;
     padding: 0 10px;
@@ -335,13 +278,11 @@
     background: var(--color-bg-primary);
 }
 
-.wb-tab-btn:hover,
 .wb-chip-btn:hover {
     background: var(--color-bg-hover);
     color: var(--color-text-primary);
 }
 
-.wb-tab-btn.is-active,
 .wb-chip-btn.is-active {
     border-color: rgba(217, 119, 87, 0.28);
     background: var(--color-brand-light);
@@ -360,116 +301,6 @@
 .wb-home-embedded-list .wb-list-state.is-error {
     border: none;
     border-radius: 0;
-}
-
-.wb-section-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 10px 16px;
-    border-top: 1px solid var(--color-border);
-    background: var(--admin-list-header-bg);
-    color: var(--color-text-secondary);
-    font-size: 0.78rem;
-}
-
-.wb-section-footer.is-muted {
-    background: var(--color-bg-secondary);
-}
-
-/* ── 右辅栏行 ── */
-.wb-side-list {
-    display: flex;
-    flex-direction: column;
-}
-
-.wb-side-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    min-height: 46px;
-    padding: 10px 16px;
-    border-bottom: 1px solid var(--color-border-subtle);
-    color: var(--color-text-primary);
-    text-decoration: none;
-    transition: background var(--transition-fast);
-}
-
-.wb-side-row:last-child {
-    border-bottom: none;
-}
-
-.wb-side-row:hover {
-    background: var(--color-bg-hover);
-}
-
-.wb-side-row-main {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-}
-
-.wb-side-row-title {
-    color: var(--color-text-primary);
-    font-size: 0.875rem;
-    font-weight: 500;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.wb-side-row-title.is-mono {
-    font-family: var(--font-mono);
-    font-size: 0.83rem;
-}
-
-.wb-side-row-meta {
-    color: var(--color-text-secondary);
-    font-size: 0.76rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.wb-side-row-link {
-    color: var(--color-link);
-    font-size: 0.78rem;
-    font-weight: 500;
-    flex-shrink: 0;
-}
-
-.wb-side-row-count {
-    color: var(--color-text-secondary);
-    font-family: var(--font-mono);
-    font-size: 0.82rem;
-    font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
-}
-
-.wb-type-badge-row {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-    margin-top: 2px;
-}
-
-.wb-side-empty {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    padding: 24px 16px;
-    color: var(--color-text-secondary);
-    font-size: 0.82rem;
-    text-align: center;
-}
-
-.wb-side-empty p {
-    margin: 0;
 }
 
 .wb-side-card {

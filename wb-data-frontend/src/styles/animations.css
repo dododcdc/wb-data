@@ -32,3 +32,18 @@
 .offline-spin {
     animation: offlineSpin 0.8s linear infinite;
 }
+
+@keyframes ofbToastIn {
+    from {
+        opacity: 0;
+        transform: translate(-50%, -8px);
+    }
+    to {
+        opacity: 1;
+        transform: translate(-50%, 0);
+    }
+}
+
+.animate-ofb-toast-in {
+    animation: ofbToastIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}

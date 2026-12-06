@@ -1,17 +1,5 @@
 /* Internal form layout styles */
 
-.sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border-width: 0;
-}
-
 .test-action-btn:focus-visible {
     outline: 2px solid var(--color-brand);
     outline-offset: 2px;
@@ -132,14 +120,6 @@
     grid-column: span 2;
 }
 
-.span-3 {
-    grid-column: span 3;
-}
-
-.spacer-2 {
-    grid-column: span 2;
-}
-
 /* Footer */
 .console-form-footer {
     padding: 20px 40px;
@@ -189,44 +169,9 @@
     color: var(--color-text-muted);
 }
 
-.test-badge {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 0.85rem;
-    font-weight: 600;
-}
-
-.test-badge.success {
-    color: var(--color-success);
-}
-
-.test-badge.fail {
-    color: var(--color-error);
-}
-
-.test-note {
-    color: var(--color-text-muted);
-    font-size: 0.82rem;
-    line-height: 1.5;
-}
-
 .form-feedback {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 40px;
-    padding: 0 14px;
-    border-radius: 10px;
-    font-size: 0.84rem;
     line-height: 1.4;
     max-width: min(100%, 440px);
-}
-
-.form-feedback-error {
-    background: rgba(180, 35, 24, 0.08);
-    color: var(--color-error);
-    border: 1px solid rgba(180, 35, 24, 0.12);
 }
 
 .form-feedback-success {
@@ -346,9 +291,7 @@
         gap: 16px;
     }
 
-    .span-2,
-    .span-3,
-    .spacer-2 {
+    .span-2 {
         grid-column: span 1;
     }
 
@@ -407,25 +350,6 @@
     to {
         transform: rotate(360deg);
     }
-}
-
-
-.form-input-help-action {
-    display: inline-flex;
-    align-self: flex-start;
-    margin-top: 6px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--color-link);
-    font-size: 0.8125rem;
-    font-weight: 500;
-    cursor: pointer;
-}
-
-.form-input-help-action:hover {
-    color: var(--color-link-hover);
-    text-decoration: underline;
 }
 
 

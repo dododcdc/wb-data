@@ -150,19 +150,6 @@
     color: var(--muted-foreground);
 }
 
-.git-sync-toolbar {
-    display: flex;
-    max-width: 680px;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-}
-
-.git-sync-branch-select {
-    min-width: 220px;
-    max-width: 280px;
-}
-
 .wb-kestra-sync-grid {
     overflow: visible;
     border: none;
@@ -299,29 +286,6 @@ input:disabled + .git-sync-slider {
     font-size: 11.5px;
     color: var(--muted-foreground);
     font-weight: 500;
-}
-
-.git-sync-status-indicator {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-weight: 500;
-}
-
-.git-sync-status-indicator:before {
-    content: "";
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-}
-
-.git-sync-status-indicator.active:before {
-    background-color: var(--color-success);
-}
-
-.git-sync-status-indicator.inactive:before {
-    background-color: var(--muted-foreground);
 }
 
 @media (max-width: 640px) {

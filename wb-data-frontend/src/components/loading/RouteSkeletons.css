@@ -26,87 +26,6 @@
     box-shadow: var(--shadow-lg);
 }
 
-.route-skeleton-dashboard {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 44px;
-    min-height: calc(100vh - 152px);
-    padding: 48px 24px;
-}
-
-.route-skeleton-dashboard-hero {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    width: min(520px, 100%);
-    gap: 18px;
-}
-
-.route-skeleton-dashboard-icon {
-    width: 68px;
-    height: 68px;
-    border-radius: 18px;
-}
-
-.route-skeleton-dashboard-title {
-    width: min(320px, 82%);
-    height: 28px;
-}
-
-.route-skeleton-dashboard-subtitle {
-    width: min(440px, 100%);
-    height: 16px;
-}
-
-.route-skeleton-dashboard-subtitle.short {
-    width: min(360px, 78%);
-}
-
-.route-skeleton-dashboard-cards {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 20px;
-    width: min(720px, 100%);
-}
-
-.route-skeleton-dashboard-card {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 16px;
-    padding: 22px;
-}
-
-.route-skeleton-dashboard-card-icon {
-    width: 46px;
-    height: 46px;
-    border-radius: 12px;
-}
-
-.route-skeleton-dashboard-card-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.route-skeleton-dashboard-card-title {
-    width: 124px;
-    height: 14px;
-}
-
-.route-skeleton-dashboard-card-text {
-    width: min(240px, 100%);
-    height: 12px;
-}
-
-.route-skeleton-dashboard-card-arrow {
-    width: 18px;
-    height: 18px;
-    border-radius: 999px;
-}
-
 .route-skeleton-query {
     display: flex;
     flex-direction: column;
@@ -411,10 +330,6 @@
 }
 
 @media (max-width: 900px) {
-    .route-skeleton-dashboard-cards {
-        grid-template-columns: 1fr;
-    }
-
     .route-skeleton-query-toolbar {
         grid-template-columns: 1fr;
     }

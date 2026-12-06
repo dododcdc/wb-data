@@ -653,30 +653,6 @@
     cursor: not-allowed;
 }
 
-.offline-switch-thumb {
-    position: absolute;
-    top: 1px;
-    left: 1px;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: #ffffff;
-    transition: transform 0.18s ease;
-    display: block;
-    box-shadow: 0 1px 2px rgba(20, 20, 19, 0.2);
-}
-
-.offline-switch[aria-checked="true"] .offline-switch-thumb {
-    transform: translateX(18px);
-}
-
-.offline-field-hint {
-    font-size: 11px;
-    color: var(--color-text-muted);
-    margin-top: 4px;
-    display: block;
-}
-
 .offline-combobox-wrapper {
     position: relative;
     display: flex;
@@ -804,30 +780,6 @@
     .offline-schedule-dependency-action-row {
         flex-direction: column;
     }
-}
-
-.offline-dialog-title-row {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
-.offline-readonly-pill {
-    display: inline-flex;
-    align-items: center;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 999px;
-    border: 1px solid rgba(217, 119, 87, 0.28);
-    background: rgba(217, 119, 87, 0.09);
-    color: var(--color-accent-strong, var(--color-accent));
-    font-size: 0.7rem;
-    font-weight: 600;
-    line-height: 1;
-    white-space: nowrap;
-    flex-shrink: 0;
-    user-select: none;
 }
 
 .offline-schedule-readonly-empty {

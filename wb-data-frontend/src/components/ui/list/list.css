@@ -633,3 +633,188 @@
         animation: none;
     }
 }
+
+/* ── Shared Admin List Page Shell & Toolbar/Search Chrome ── */
+
+.group-page,
+.user-page,
+.datasource-page,
+.gs-page,
+.parameter-page {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+}
+
+.parameter-page {
+    width: 100%;
+    margin: 0;
+}
+
+.group-toolbar,
+.user-toolbar,
+.datasource-toolbar,
+.parameter-toolbar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+    min-height: var(--admin-list-toolbar-height, 32px);
+    padding: 0;
+}
+
+.group-search-shell,
+.user-search-shell,
+.datasource-search-shell,
+.gs-search-shell,
+.parameter-search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 320px;
+    max-width: 380px;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--admin-list-board-bg);
+    color: var(--color-text-muted);
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background var(--transition-fast);
+}
+
+.parameter-search {
+    flex: 0 0 auto;
+    width: min(360px, 100%);
+    max-width: none;
+    font-size: 0.8125rem;
+}
+
+.group-search-shell:hover,
+.user-search-shell:hover,
+.datasource-search-shell:hover,
+.gs-search-shell:hover {
+    border-color: var(--color-border-strong);
+}
+
+.group-search-shell:focus-within,
+.user-search-shell:focus-within,
+.datasource-search-shell:focus-within,
+.gs-search-shell:focus-within,
+.parameter-search:focus-within {
+    border-color: var(--color-focus);
+    background: var(--admin-list-board-bg);
+    box-shadow: 0 0 0 3px var(--color-focus-glow);
+}
+
+.group-search-shell input,
+.user-search-shell input,
+.datasource-search-shell input,
+.gs-search-shell input,
+.parameter-search input {
+    width: 100%;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--color-text-primary);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.4;
+    font-family: var(--font-sans);
+}
+
+.group-search-shell input::placeholder,
+.user-search-shell input::placeholder,
+.datasource-search-shell input::placeholder,
+.gs-search-shell input::placeholder {
+    color: var(--color-input-placeholder);
+}
+
+.group-toolbar-actions,
+.user-toolbar-actions,
+.datasource-toolbar-actions,
+.parameter-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    margin-left: auto;
+}
+
+.group-table-panel,
+.user-table-panel,
+.datasource-table-panel,
+.parameter-table-panel {
+    flex: 0 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+@media (max-width: 900px) {
+    .group-page,
+    .user-page,
+    .datasource-page,
+    .gs-page {
+        flex: 1;
+        min-height: 0;
+    }
+
+    .group-toolbar,
+    .user-toolbar,
+    .datasource-toolbar {
+        flex-wrap: wrap;
+    }
+}
+
+@media (max-width: 720px) {
+    .group-page,
+    .group-table-panel,
+    .user-page,
+    .user-table-panel,
+    .datasource-page,
+    .datasource-table-panel,
+    .gs-page {
+        height: auto;
+        min-height: auto;
+        overflow: visible;
+    }
+
+    .parameter-page,
+    .parameter-table-panel {
+        overflow: visible;
+    }
+
+    .group-toolbar,
+    .user-toolbar,
+    .datasource-toolbar,
+    .parameter-toolbar {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .group-search-shell,
+    .user-search-shell,
+    .datasource-search-shell,
+    .gs-search-shell {
+        flex: none;
+        width: 100%;
+        max-width: none;
+    }
+
+    .parameter-search {
+        width: 100%;
+    }
+
+    .group-toolbar-actions,
+    .user-toolbar-actions,
+    .datasource-toolbar-actions {
+        width: 100%;
+        margin-left: 0;
+    }
+}

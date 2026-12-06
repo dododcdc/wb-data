@@ -276,10 +276,6 @@
     border-radius: 8px;
 }
 
-.logout-btn {
-    display: none;
-}
-
 .user-menu-wrapper {
     position: relative;
     z-index: var(--z-popover);

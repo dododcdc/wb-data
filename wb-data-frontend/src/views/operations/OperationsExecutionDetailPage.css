@@ -666,14 +666,6 @@
     color: var(--color-text-secondary);
 }
 
-.operations-execution-right {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    background: var(--admin-list-board-bg, var(--color-bg-primary));
-}
-
 /* Unified 44px panel header: tabs left, log filters & search right */
 .operations-execution-panel-header {
     display: flex;
@@ -1060,8 +1052,7 @@
     padding: 0 12px;
 }
 
-.operations-execution-empty,
-.operations-execution-loading {
+.operations-execution-empty {
     display: grid;
     place-items: center;
     min-height: 100vh;
