@@ -750,4 +750,31 @@ describe('OperationsCenter', () => {
         const flowInput = await screen.findByLabelText('按任务名称筛选') as HTMLInputElement;
         expect(flowInput.value).toBe('crm_ods_daily_extract');
     });
+
+    it('debounces rapid flowId filter typing into a single Kestra search request', async () => {
+        renderPage('/operations');
+        await waitFor(() => {
+            expect(listOperationsExecutionsMock).toHaveBeenCalledTimes(1);
+        });
+        listOperationsExecutionsMock.mockClear();
+
+        const flowInput = await screen.findByLabelText('按任务名称筛选') as HTMLInputElement;
+        fireEvent.change(flowInput, { target: { value: 'd' } });
+        fireEvent.change(flowInput, { target: { value: 'dw' } });
+        fireEvent.change(flowInput, { target: { value: 'dwd' } });
+        fireEvent.change(flowInput, { target: { value: 'dwd_order' } });
+
+        // Still within 300ms debounce window: no extra search request fired yet
+        expect(listOperationsExecutionsMock).not.toHaveBeenCalled();
+
+        await waitFor(() => {
+            expect(listOperationsExecutionsMock).toHaveBeenCalledTimes(1);
+        });
+        expect(listOperationsExecutionsMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+                groupId: 4,
+                flowId: 'dwd_order',
+            }),
+        );
+    });
 });

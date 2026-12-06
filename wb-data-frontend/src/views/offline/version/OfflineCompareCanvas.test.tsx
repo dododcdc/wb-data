@@ -360,4 +360,43 @@ describe('OfflineCompareCanvas', () => {
         });
         expect(targetPane.setViewport).not.toHaveBeenCalled();
     });
+
+    it('does not re-render parent OfflineCompareCanvas across pan frames when syncing viewports', async () => {
+        const baseSnap = snapshot([node('start'), node('end')], [{ source: 'start', target: 'end' }]);
+        const targetSnap = snapshot([node('start'), node('end')], [{ source: 'start', target: 'end' }]);
+        let parentRenders = 0;
+
+        function CountingCompareCanvas() {
+            parentRenders += 1;
+            return (
+                <OfflineCompareCanvas
+                    base={{ revision: 'rev-1', label: 'rev-1' }}
+                    target={{ revision: 'rev-2', label: 'rev-2' }}
+                    baseSnapshot={baseSnap}
+                    targetSnapshot={targetSnap}
+                />
+            );
+        }
+
+        render(<CountingCompareCanvas />);
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 90));
+        });
+
+        const rendersBeforePan = parentRenders;
+        const [basePane, targetPane] = paneControls;
+        targetPane.setViewport.mockClear();
+
+        act(() => {
+            basePane.onMoveStart?.({ type: 'mousedown' }, { x: 180, y: 40, zoom: 1.05 });
+            for (const x of [175, 170, 165, 160, 155]) {
+                basePane.viewport = { x, y: 40, zoom: 1.05 };
+                basePane.onMove?.({ type: 'mousemove' }, basePane.viewport);
+            }
+            basePane.onMoveEnd?.({ type: 'mouseup' }, { x: 155, y: 40, zoom: 1.05 });
+        });
+
+        expect(targetPane.viewport.x).toBe(155);
+        expect(parentRenders).toBe(rendersBeforePan);
+    });
 });

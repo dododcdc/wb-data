@@ -157,7 +157,15 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         [activeNodeId, flowDocument],
     );
     const nodeCount = useMemo(() => flattenFlowDocumentNodes(flowDocument).length, [flowDocument]);
-    const isDirty = draftSession !== null && hasFlowDraftChanges(draftSession);
+    const workingDraftSignature = useMemo(
+        () => (draftSession ? buildFlowDocumentSignature(draftSession.workingDraft) : null),
+        [draftSession?.workingDraft],
+    );
+    const baseDraftSignature = useMemo(
+        () => (draftSession ? buildFlowDocumentSignature(draftSession.baseDocument) : null),
+        [draftSession?.baseDocument],
+    );
+    const isDirty = draftSession !== null && workingDraftSignature !== baseDraftSignature;
 
     useEffect(() => {
         draftSessionRef.current = draftSession;
@@ -688,9 +696,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
 
     // 自动保存：工作草稿内容变化后防抖 2s 静默持久化。
     // 节点编辑器打开时不自动保存（避免打字中 flush 打断输入）；保存冲突未裁决前暂停。
-    const workingDraftSignature = draftSession ? buildFlowDocumentSignature(draftSession.workingDraft) : null;
-    const baseDraftSignature = draftSession ? buildFlowDocumentSignature(draftSession.baseDocument) : null;
-    const draftDirtyNow = draftSession !== null && workingDraftSignature !== baseDraftSignature;
+    const draftDirtyNow = isDirty;
     useEffect(() => {
         if (!draftDirtyNow || saveConflictState || nodeEditorOpen) {
             return;

@@ -119,6 +119,7 @@ export default function OperationsCenter() {
         () => resolveInitialBranchFilter(searchParams.get('branch')).value,
     );
     const [flowFilter, setFlowFilter] = useState(() => searchParams.get('flowId')?.trim() ?? '');
+    const [debouncedFlowFilter, setDebouncedFlowFilter] = useState(() => searchParams.get('flowId')?.trim() ?? '');
     const [statusFilter, setStatusFilter] = useState(() => resolveInitialStatusFilter(searchParams.get('status')));
     const [ownerFilter, setOwnerFilter] = useState(ALL_OWNERS);
     const [rollingWindowMs, setRollingWindowMs] = useState<number | null>(DEFAULT_ROLLING_WINDOW_MS);
@@ -147,6 +148,7 @@ export default function OperationsCenter() {
         const now = Date.now();
         setBranchFilter('');
         setFlowFilter('');
+        setDebouncedFlowFilter('');
         setStatusFilter(ALL_STATUSES);
         setOwnerFilter(ALL_OWNERS);
         setRollingWindowMs(DEFAULT_ROLLING_WINDOW_MS);
@@ -204,13 +206,24 @@ export default function OperationsCenter() {
         return options;
     }, [ownerSummaryQuery.data, userInfo?.id]);
 
+    useEffect(() => {
+        if (flowFilter.trim() === '') {
+            setDebouncedFlowFilter('');
+            return;
+        }
+        const timer = window.setTimeout(() => {
+            setDebouncedFlowFilter(flowFilter);
+        }, 300);
+        return () => window.clearTimeout(timer);
+    }, [flowFilter]);
+
     const listQueryPayload = useMemo<OperationsExecutionListQuery | null>(() => {
         if (groupId == null) return null;
 
         return {
             groupId,
             branch: branchFilter || null,
-            flowId: flowFilter.trim() || null,
+            flowId: debouncedFlowFilter.trim() || null,
             status: statusFilter === ALL_STATUSES ? null : statusFilter,
             ...(ownerFilter !== ALL_OWNERS ? { ownerUserId: Number(ownerFilter) } : {}),
             from: normalizeDateTimeInput(fromFilter),
@@ -218,7 +231,7 @@ export default function OperationsCenter() {
             page: currentPage,
             pageSize,
         };
-    }, [branchFilter, currentPage, flowFilter, fromFilter, groupId, ownerFilter, pageSize, statusFilter, toFilter]);
+    }, [branchFilter, currentPage, debouncedFlowFilter, fromFilter, groupId, ownerFilter, pageSize, statusFilter, toFilter]);
 
     const executionsQuery = useQuery({
         queryKey: ['operations-executions', groupId, listQueryPayload],

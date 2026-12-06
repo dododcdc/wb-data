@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Background,
     BackgroundVariant,
@@ -72,7 +72,7 @@ interface CompareNodeData extends Record<string, unknown> {
 const TRAPEZOID_TAB_PATH =
     'M 0.5 18.25 C 6.5 18.25 10.5 0.75 19.5 0.75 L 52.5 0.75 C 61.5 0.75 65.5 18.25 71.5 18.25 Z';
 
-function CompareCanvasNode({ data }: NodeProps<Node<CompareNodeData>>) {
+const CompareCanvasNode = memo(function CompareCanvasNode({ data }: NodeProps<Node<CompareNodeData>>) {
     const kindClass = getOfflineNodeKindClassName(data.kind);
     const kindLabel = getOfflineNodeKindLabel(data.kind);
     const statusText =
@@ -107,58 +107,46 @@ function CompareCanvasNode({ data }: NodeProps<Node<CompareNodeData>>) {
                     <strong className="compare-canvas-title">{data.taskId}</strong>
 
                     {statusText ? (
-                        <Tooltip>
-                            <TooltipTrigger asChild>
-                                <button
-                                    type="button"
-                                    className={`compare-canvas-status-tag is-${data.diffStatus}`}
-                                    aria-label={`查看 ${data.taskId} 差异`}
-                                    onPointerMove={(event) => event.stopPropagation()}
-                                    onFocus={(event) => event.stopPropagation()}
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        data.onInspect();
-                                    }}
-                                >
-                                    <svg
-                                        className="compare-canvas-status-tag-shape"
-                                        viewBox="0 0 72 19"
-                                        preserveAspectRatio="none"
-                                        aria-hidden="true"
-                                    >
-                                        <path d={TRAPEZOID_TAB_PATH} fill="var(--color-bg-primary)" />
-                                        <path
-                                            d={TRAPEZOID_TAB_PATH}
-                                            fill="var(--compare-tab-fill)"
-                                            stroke="var(--compare-tab-stroke)"
-                                            strokeWidth="1.5"
-                                            strokeLinejoin="round"
-                                        />
-                                    </svg>
-                                    <span className="compare-canvas-status-tag-label">{statusText}</span>
-                                </button>
-                            </TooltipTrigger>
-                            <TooltipContent className="tooltip-content z-[2400]" side="top">
-                                点击查看差异详情
-                            </TooltipContent>
-                        </Tooltip>
+                        <button
+                            type="button"
+                            className={`compare-canvas-status-tag is-${data.diffStatus}`}
+                            aria-label={`查看 ${data.taskId} 差异`}
+                            title="点击查看差异详情"
+                            onPointerMove={(event) => event.stopPropagation()}
+                            onFocus={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                data.onInspect();
+                            }}
+                        >
+                            <svg
+                                className="compare-canvas-status-tag-shape"
+                                viewBox="0 0 72 19"
+                                preserveAspectRatio="none"
+                                aria-hidden="true"
+                            >
+                                <path d={TRAPEZOID_TAB_PATH} fill="var(--color-bg-primary)" />
+                                <path
+                                    d={TRAPEZOID_TAB_PATH}
+                                    fill="var(--compare-tab-fill)"
+                                    stroke="var(--compare-tab-stroke)"
+                                    strokeWidth="1.5"
+                                    strokeLinejoin="round"
+                                />
+                            </svg>
+                            <span className="compare-canvas-status-tag-label">{statusText}</span>
+                        </button>
                     ) : null}
 
-                    <Tooltip>
-                        <TooltipTrigger asChild>
-                            <span
-                                className={`flow-canvas-node-kind is-icon is-${kindClass}`}
-                                aria-label={kindLabel}
-                                onPointerMove={(event) => event.stopPropagation()}
-                                onFocus={(event) => event.stopPropagation()}
-                            >
-                                <NodeKindIcon kind={data.kind} size={14} decorative />
-                            </span>
-                        </TooltipTrigger>
-                        <TooltipContent className="tooltip-content z-[2400]" side="top">
-                            {kindLabel}
-                        </TooltipContent>
-                    </Tooltip>
+                    <span
+                        className={`flow-canvas-node-kind is-icon is-${kindClass}`}
+                        aria-label={kindLabel}
+                        title={kindLabel}
+                        onPointerMove={(event) => event.stopPropagation()}
+                        onFocus={(event) => event.stopPropagation()}
+                    >
+                        <NodeKindIcon kind={data.kind} size={14} decorative />
+                    </span>
 
                     <Handle
                         type="source"
@@ -173,22 +161,13 @@ function CompareCanvasNode({ data }: NodeProps<Node<CompareNodeData>>) {
             </TooltipContent>
         </Tooltip>
     );
-}
+});
 
 const COMPARE_NODE_TYPES = {
     compareNode: CompareCanvasNode,
 };
 
 const COMPARE_FIT_VIEW_OPTIONS = { padding: 0.14, maxZoom: 1.05 };
-
-interface SyncDelta {
-    gestureId: number;
-    leader: 'base' | 'target';
-    dx: number;
-    dy: number;
-    zoomScale: number;
-    seq: number;
-}
 
 export function OfflineCompareCanvas({
     base,
@@ -214,13 +193,11 @@ export function OfflineCompareCanvas({
     const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
     const [focusTrigger, setFocusTrigger] = useState<{ taskId: string; seq: number } | null>(null);
     const [fitTrigger, setFitTrigger] = useState(0);
-    const [syncDelta, setSyncDelta] = useState<SyncDelta | null>(null);
 
     if (syncedLayoutKey !== pairLayoutKey) {
         setSyncedLayoutKey(pairLayoutKey);
         setActiveNodeId(null);
         setFocusTrigger(null);
-        setSyncDelta(null);
     }
 
     const unifiedLayout = useMemo(
@@ -228,9 +205,22 @@ export function OfflineCompareCanvas({
         [baseSnapshot.document, targetSnapshot.document],
     );
     const activeLeaderRef = useRef<{ pane: 'base' | 'target'; gestureId: number } | null>(null);
+    const paneSyncHandlesRef = useRef<{ base: ComparePaneSyncHandle | null; target: ComparePaneSyncHandle | null }>({
+        base: null,
+        target: null,
+    });
     const lastFocusSeqRef = useRef(0);
     const syncGestureSeqRef = useRef(0);
-    const syncSeqRef = useRef(0);
+
+    const registerPaneSync = useCallback((pane: 'base' | 'target', handle: ComparePaneSyncHandle | null) => {
+        paneSyncHandlesRef.current[pane] = handle;
+    }, []);
+
+    useEffect(() => {
+        paneSyncHandlesRef.current.base?.clearAnchor();
+        paneSyncHandlesRef.current.target?.clearAnchor();
+        activeLeaderRef.current = null;
+    }, [pairLayoutKey]);
 
     const diff = useMemo(
         () => providedDiff ?? diffFlowVersions(baseSnapshot, targetSnapshot),
@@ -266,7 +256,8 @@ export function OfflineCompareCanvas({
 
     const handleToggleSyncViewport = (checked: boolean) => {
         setSyncViewport(checked);
-        setSyncDelta(null);
+        paneSyncHandlesRef.current.base?.clearAnchor();
+        paneSyncHandlesRef.current.target?.clearAnchor();
         activeLeaderRef.current = null;
     };
 
@@ -296,21 +287,15 @@ export function OfflineCompareCanvas({
             if (activeLeaderRef.current && activeLeaderRef.current.pane !== pane) {
                 return;
             }
-            syncSeqRef.current += 1;
-            setSyncDelta({
-                gestureId,
-                leader: pane,
-                dx: delta.dx,
-                dy: delta.dy,
-                zoomScale: delta.zoomScale,
-                seq: syncSeqRef.current,
-            });
+            const otherPane = pane === 'base' ? 'target' : 'base';
+            paneSyncHandlesRef.current[otherPane]?.applyDelta(gestureId, delta);
         },
         [syncViewport],
     );
 
     const handleResetView = () => {
-        setSyncDelta(null);
+        paneSyncHandlesRef.current.base?.clearAnchor();
+        paneSyncHandlesRef.current.target?.clearAnchor();
         activeLeaderRef.current = null;
         setFocusTrigger(null);
         setFitTrigger((n) => n + 1);
@@ -379,7 +364,7 @@ export function OfflineCompareCanvas({
                             focusTrigger={focusTrigger}
                             fitTrigger={fitTrigger}
                             syncViewport={syncViewport}
-                            syncDelta={syncDelta}
+                            onRegisterSync={registerPaneSync}
                             onGestureStart={() => handlePaneGestureStart('base')}
                             onGestureEnd={() => handlePaneGestureEnd('base')}
                             onPanDelta={(gestureId, delta) => handlePanePanDelta('base', gestureId, delta)}
@@ -404,7 +389,7 @@ export function OfflineCompareCanvas({
                             focusTrigger={focusTrigger}
                             fitTrigger={fitTrigger}
                             syncViewport={syncViewport}
-                            syncDelta={syncDelta}
+                            onRegisterSync={registerPaneSync}
                             onGestureStart={() => handlePaneGestureStart('target')}
                             onGestureEnd={() => handlePaneGestureEnd('target')}
                             onPanDelta={(gestureId, delta) => handlePanePanDelta('target', gestureId, delta)}
@@ -416,6 +401,11 @@ export function OfflineCompareCanvas({
             </div>
         </TooltipProvider>
     );
+}
+
+interface ComparePaneSyncHandle {
+    applyDelta: (gestureId: number, delta: { dx: number; dy: number; zoomScale: number }) => void;
+    clearAnchor: () => void;
 }
 
 interface CompareCanvasPaneProps {
@@ -433,7 +423,7 @@ interface CompareCanvasPaneProps {
     focusTrigger: { taskId: string; seq: number } | null;
     fitTrigger: number;
     syncViewport: boolean;
-    syncDelta: SyncDelta | null;
+    onRegisterSync: (pane: 'base' | 'target', handle: ComparePaneSyncHandle | null) => void;
     onGestureStart: () => number | null;
     onGestureEnd: () => void;
     onPanDelta: (gestureId: number, delta: { dx: number; dy: number; zoomScale: number }) => void;
@@ -456,7 +446,7 @@ function CompareCanvasPane({
     focusTrigger,
     fitTrigger,
     syncViewport,
-    syncDelta,
+    onRegisterSync,
     onGestureStart,
     onGestureEnd,
     onPanDelta,
@@ -470,6 +460,8 @@ function CompareCanvasPane({
     const lastViewportRef = useRef<Viewport>({ x: 0, y: 0, zoom: 1 });
     const gestureStartRef = useRef<{ gestureId: number; viewport: Viewport } | null>(null);
     const followerAnchorRef = useRef<{ gestureId: number; viewport: Viewport } | null>(null);
+    const syncViewportRef = useRef(syncViewport);
+    syncViewportRef.current = syncViewport;
     const hasInitialFitRef = useRef(false);
     const prevLayoutKeyRef = useRef<string | null>(null);
 
@@ -626,38 +618,47 @@ function CompareCanvasPane({
         runProgrammaticFit(220);
     }, [fitTrigger, runProgrammaticFit]);
 
-    // Apply gesture-scoped relative delta from the peer pane so divergent initial viewports never drift or compound
+    // Apply gesture-scoped relative delta imperatively without triggering parent React re-renders
     useEffect(() => {
-        if (!syncViewport || !syncDelta || syncDelta.leader === pane) {
-            if (!syncViewport || !syncDelta) {
+        const handle: ComparePaneSyncHandle = {
+            applyDelta: (gestureId, delta) => {
+                if (!syncViewportRef.current) {
+                    followerAnchorRef.current = null;
+                    return;
+                }
+                if (followerAnchorRef.current?.gestureId !== gestureId) {
+                    const liveViewport = reactFlow.getViewport?.() ?? lastViewportRef.current;
+                    followerAnchorRef.current = {
+                        gestureId,
+                        viewport: liveViewport,
+                    };
+                }
+                const anchor = followerAnchorRef.current.viewport;
+                const nextViewport: Viewport = {
+                    x: anchor.x + delta.dx,
+                    y: anchor.y + delta.dy,
+                    zoom: Math.max(0.15, Math.min(4, anchor.zoom * delta.zoomScale)),
+                };
+                lastViewportRef.current = nextViewport;
+                if (programmaticTimerRef.current !== null) {
+                    window.clearTimeout(programmaticTimerRef.current);
+                }
+                isProgrammaticRef.current = true;
+                reactFlow.setViewport?.(nextViewport, { duration: 0 });
+                programmaticTimerRef.current = window.setTimeout(() => {
+                    isProgrammaticRef.current = false;
+                    programmaticTimerRef.current = null;
+                }, 40);
+            },
+            clearAnchor: () => {
                 followerAnchorRef.current = null;
-            }
-            return;
-        }
-        if (followerAnchorRef.current?.gestureId !== syncDelta.gestureId) {
-            const liveViewport = reactFlow.getViewport?.() ?? lastViewportRef.current;
-            followerAnchorRef.current = {
-                gestureId: syncDelta.gestureId,
-                viewport: liveViewport,
-            };
-        }
-        const anchor = followerAnchorRef.current.viewport;
-        const nextViewport: Viewport = {
-            x: anchor.x + syncDelta.dx,
-            y: anchor.y + syncDelta.dy,
-            zoom: Math.max(0.15, Math.min(4, anchor.zoom * syncDelta.zoomScale)),
+            },
         };
-        lastViewportRef.current = nextViewport;
-        if (programmaticTimerRef.current !== null) {
-            window.clearTimeout(programmaticTimerRef.current);
-        }
-        isProgrammaticRef.current = true;
-        reactFlow.setViewport?.(nextViewport, { duration: 0 });
-        programmaticTimerRef.current = window.setTimeout(() => {
-            isProgrammaticRef.current = false;
-            programmaticTimerRef.current = null;
-        }, 40);
-    }, [pane, reactFlow, syncDelta, syncViewport]);
+        onRegisterSync(pane, handle);
+        return () => {
+            onRegisterSync(pane, null);
+        };
+    }, [onRegisterSync, pane, reactFlow]);
 
     const focusedDiff = activeNodeId ? diffById.get(activeNodeId) : null;
     const missingInThisPane = Boolean(

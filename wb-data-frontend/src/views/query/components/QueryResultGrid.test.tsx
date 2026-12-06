@@ -184,4 +184,33 @@ describe('QueryResultGrid', () => {
         fireEvent.click(screen.getByRole('button', { name: '清空筛选' }));
         expect(onClearFilter).toHaveBeenCalledTimes(1);
     });
+
+    it('virtualizes large row pages and updates col width directly during drag before mouseup', () => {
+        const manyRowsResult: QueryResult = {
+            columns: [
+                { name: 'id', type: 'INT', size: 11, nullable: false, remarks: '', primaryKey: true },
+                { name: 'name', type: 'VARCHAR', size: 64, nullable: true, remarks: '', primaryKey: false },
+            ],
+            rows: Array.from({ length: 500 }, (_, idx) => ({ id: idx + 1, name: `row_${idx + 1}` })),
+            executionTimeMs: 15,
+            message: '',
+            truncated: false,
+            rowLimit: 5000,
+        };
+
+        const { container } = render(<QueryResultGrid result={manyRowsResult} />);
+        const renderedDataRows = container.querySelectorAll('tbody td.query-row-num-col');
+        expect(renderedDataRows.length).toBeGreaterThan(0);
+        expect(renderedDataRows.length).toBeLessThan(100);
+
+        const colEl = container.querySelectorAll('colgroup col')[1] as HTMLElement;
+        const widthBefore = Number(colEl.style.width.replace('px', ''));
+        const firstResizer = container.querySelectorAll('.query-col-resizer')[0];
+
+        fireEvent.mouseDown(firstResizer, { clientX: 100 });
+        fireEvent.mouseMove(window, { clientX: 145 });
+        expect(Number(colEl.style.width.replace('px', ''))).toBe(widthBefore + 45);
+        fireEvent.mouseUp(window);
+        expect(Number(colEl.style.width.replace('px', ''))).toBe(widthBefore + 45);
+    });
 });

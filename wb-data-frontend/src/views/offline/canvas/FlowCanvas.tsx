@@ -162,16 +162,35 @@ export default function FlowCanvas(props: FlowCanvasProps) {
         setEditingNodeId(null);
     }, []);
 
-    // Build initial data
+    const selectedTaskIdSet = useMemo(() => new Set(selectedTaskIds), [selectedTaskIds]);
+    const latestInitDataRef = useRef({
+        selectedTaskIds,
+        onToggleTaskSelection,
+        handleInlineRenameCommit,
+        handleInlineRenameCancel,
+        nodeIssues,
+        nodeStatuses,
+    });
+    latestInitDataRef.current = {
+        selectedTaskIds,
+        onToggleTaskSelection,
+        handleInlineRenameCommit,
+        handleInlineRenameCancel,
+        nodeIssues,
+        nodeStatuses,
+    };
+
+    // Build initial structural data only when flowDocument or readOnly changes
     const initialNodes = useMemo(() => {
+        const latest = latestInitDataRef.current;
         let nodesToLayout = buildInitialNodes(
             flowDocument,
-            selectedTaskIds,
-            onToggleTaskSelection,
-            handleInlineRenameCommit,
-            handleInlineRenameCancel,
-            nodeIssues,
-            nodeStatuses,
+            latest.selectedTaskIds,
+            latest.onToggleTaskSelection,
+            latest.handleInlineRenameCommit,
+            latest.handleInlineRenameCancel,
+            latest.nodeIssues,
+            latest.nodeStatuses,
             readOnly,
         );
         const edges = buildInitialEdges(flowDocument);
@@ -181,16 +200,7 @@ export default function FlowCanvas(props: FlowCanvasProps) {
         }
 
         return nodesToLayout;
-    }, [
-        flowDocument,
-        onToggleTaskSelection,
-        handleInlineRenameCommit,
-        handleInlineRenameCancel,
-        selectedTaskIds,
-        nodeIssues,
-        nodeStatuses,
-        readOnly,
-    ]);
+    }, [flowDocument, readOnly]);
 
     const initialEdges = useMemo(
         () => buildInitialEdges(flowDocument),
@@ -245,11 +255,21 @@ export default function FlowCanvas(props: FlowCanvasProps) {
     }, [edges, onEdgesChangeExternal, readOnly]);
 
     useEffect(() => {
-        setSelectedNodeIds((current) => current.filter((nodeId) => nodes.some((node) => node.id === nodeId)));
+        setSelectedNodeIds((current) => {
+            if (current.length === 0) return current;
+            const nodeIds = new Set(nodes.map((node) => node.id));
+            const next = current.filter((nodeId) => nodeIds.has(nodeId));
+            return next.length === current.length ? current : next;
+        });
     }, [nodes]);
 
     useEffect(() => {
-        setSelectedEdgeIds((current) => current.filter((edgeId) => edges.some((edge) => edge.id === edgeId)));
+        setSelectedEdgeIds((current) => {
+            if (current.length === 0) return current;
+            const edgeIds = new Set(edges.map((edge) => edge.id));
+            const next = current.filter((edgeId) => edgeIds.has(edgeId));
+            return next.length === current.length ? current : next;
+        });
     }, [edges]);
 
     // Keep node data in sync
@@ -262,7 +282,7 @@ export default function FlowCanvas(props: FlowCanvasProps) {
 
             // 1. Sync selection and basic data logic
             result = result.map((n) => {
-                const isSelected = selectedTaskIds.includes(n.id);
+                const isSelected = selectedTaskIdSet.has(n.id);
                 const isEditing = !readOnly && n.id === editingNodeId;
                 const validationError = nodeIssues?.[n.id] ?? null;
                 const status = nodeStatuses?.[n.id] ?? null;
@@ -310,7 +330,7 @@ export default function FlowCanvas(props: FlowCanvasProps) {
                         data: {
                             taskId: node.taskId,
                             kind: node.kind,
-                            selected: selectedTaskIds.includes(node.taskId),
+                            selected: selectedTaskIdSet.has(node.taskId),
                             onToggleSelection: onToggleTaskSelection,
                             readOnly,
                             isEditing: !readOnly && node.taskId === editingNodeId,
@@ -326,7 +346,7 @@ export default function FlowCanvas(props: FlowCanvasProps) {
 
             return changed ? result : nds;
         });
-    }, [flowDocument, onToggleTaskSelection, readOnly, selectedTaskIds, setNodes, editingNodeId, handleInlineRenameCommit, handleInlineRenameCancel, nodeIssues, nodeStatuses]);
+    }, [flowDocument, onToggleTaskSelection, readOnly, selectedTaskIdSet, setNodes, editingNodeId, handleInlineRenameCommit, handleInlineRenameCancel, nodeIssues, nodeStatuses]);
 
     const wrappedNodesChange: OnNodesChange = useCallback(
         (changes) => {

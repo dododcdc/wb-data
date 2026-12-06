@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Copy, Eye, FileJson, FileSpreadsheet, KeyRound } from 'lucide-react';
 import type { ColumnMetadata, QueryResult } from '../../../api/query';
 import { CellValueModal } from './CellValueModal';
@@ -46,8 +47,74 @@ interface ContextMenuState {
 }
 
 const ROW_NUM_COL_WIDTH = 48;
+const RESULT_ROW_ESTIMATE_HEIGHT = 34;
 const CONTEXT_MENU_WIDTH = 172;
 const CONTEXT_MENU_HEIGHT = 196;
+
+interface ColumnMetaEntry {
+    column: ColumnMetadata;
+    colKey: string;
+    isNumeric: boolean;
+    width: number;
+}
+
+interface QueryResultRowProps {
+    item: IndexedResultRow;
+    columnMetaList: ColumnMetaEntry[];
+    isActiveRow: boolean;
+    activeColKey: string | null;
+    onSelectCell: (selection: CellSelection) => void;
+    onInspectCell: (selection: CellSelection) => void;
+    onContextMenuCell: (event: ReactMouseEvent<HTMLTableCellElement>, selection: CellSelection) => void;
+}
+
+const QueryResultRow = memo(function QueryResultRow({
+    item,
+    columnMetaList,
+    isActiveRow,
+    activeColKey,
+    onSelectCell,
+    onInspectCell,
+    onContextMenuCell,
+}: QueryResultRowProps) {
+    return (
+        <tr className={isActiveRow ? 'is-active-row' : undefined}>
+            <td className="query-row-num-col">{item.globalRowNumber}</td>
+            {columnMetaList.map(({ column, colKey, isNumeric }) => {
+                const rawValue = item.row[column.name];
+                const isNull = rawValue === null || rawValue === undefined;
+                const valueText = isNull ? 'NULL' : formatCellText(rawValue);
+                const isSelectedCell = isActiveRow && activeColKey === colKey;
+
+                const buildSelection = (): CellSelection => ({
+                    rowKey: item.originalIndex,
+                    colKey,
+                    colName: column.name,
+                    colType: column.type,
+                    rowNumber: item.globalRowNumber,
+                    rawValue,
+                    row: item.row,
+                });
+
+                return (
+                    <td
+                        key={colKey}
+                        className={`wb-list-cell-truncate ${isNumeric ? 'wb-list-cell-right query-cell-numeric' : ''} ${isSelectedCell ? 'is-active-cell' : ''}`.trim()}
+                        onClick={() => onSelectCell(buildSelection())}
+                        onDoubleClick={() => onInspectCell(buildSelection())}
+                        onContextMenu={(event) => onContextMenuCell(event, buildSelection())}
+                    >
+                        {isNull ? (
+                            <span className="query-cell-null" title="NULL">NULL</span>
+                        ) : (
+                            <span title={valueText}>{valueText}</span>
+                        )}
+                    </td>
+                );
+            })}
+        </tr>
+    );
+});
 
 export const QueryResultGrid = memo(function QueryResultGrid({
     result,
@@ -62,6 +129,9 @@ export const QueryResultGrid = memo(function QueryResultGrid({
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [inspectedCell, setInspectedCell] = useState<CellSelection | null>(null);
 
+    const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const tableRef = useRef<HTMLTableElement>(null);
+    const colRefs = useRef<Map<string, HTMLTableColElement>>(new Map());
     const contextMenuRef = useRef<HTMLDivElement>(null);
     const justResizedAtRef = useRef(0);
     const resizeCleanupRef = useRef<(() => void) | null>(null);
@@ -193,11 +263,19 @@ export const QueryResultGrid = memo(function QueryResultGrid({
 
         const startX = event.clientX;
         const startWidth = columnWidths[colKey] ?? estimateColumnWidth(column, result.rows);
+        let latestWidth = startWidth;
+        const colEl = colRefs.current.get(colKey);
+        const baseTotalWidth = totalColumnsWidth;
 
         const handleMouseMove = (moveEvent: MouseEvent) => {
             const delta = moveEvent.clientX - startX;
-            const nextWidth = Math.min(720, Math.max(64, Math.round(startWidth + delta)));
-            setColumnWidths((prev) => ({ ...prev, [colKey]: nextWidth }));
+            latestWidth = Math.min(720, Math.max(64, Math.round(startWidth + delta)));
+            if (colEl) {
+                colEl.style.width = `${latestWidth}px`;
+            }
+            if (tableRef.current) {
+                tableRef.current.style.width = `${baseTotalWidth - startWidth + latestWidth}px`;
+            }
         };
 
         const cleanup = () => {
@@ -209,12 +287,15 @@ export const QueryResultGrid = memo(function QueryResultGrid({
         const handleMouseUp = () => {
             justResizedAtRef.current = Date.now();
             cleanup();
+            if (latestWidth !== startWidth) {
+                setColumnWidths((prev) => ({ ...prev, [colKey]: latestWidth }));
+            }
         };
 
         window.addEventListener('mousemove', handleMouseMove);
         window.addEventListener('mouseup', handleMouseUp);
         resizeCleanupRef.current = cleanup;
-    }, [columnWidths, result.rows]);
+    }, [columnWidths, result.rows, totalColumnsWidth]);
 
     const handleAutoFitColumn = useCallback((
         event: React.MouseEvent<HTMLSpanElement>,
@@ -249,6 +330,17 @@ export const QueryResultGrid = memo(function QueryResultGrid({
         }
     }, [activeCell, copyAndNotify]);
 
+    const handleSelectCell = useCallback((selection: CellSelection) => {
+        setContextMenu(null);
+        setActiveCell(selection);
+    }, []);
+
+    const handleInspectCell = useCallback((selection: CellSelection) => {
+        setContextMenu(null);
+        setActiveCell(selection);
+        setInspectedCell(selection);
+    }, []);
+
     const openContextMenu = useCallback((event: React.MouseEvent<HTMLTableCellElement>, selection: CellSelection) => {
         event.preventDefault();
         setActiveCell(selection);
@@ -259,6 +351,35 @@ export const QueryResultGrid = memo(function QueryResultGrid({
         setContextMenu({ x: clampedX, y: clampedY, cell: selection });
     }, []);
 
+    const rowVirtualizer = useVirtualizer({
+        count: visibleRows.length,
+        getScrollElement: () => scrollContainerRef.current,
+        estimateSize: () => RESULT_ROW_ESTIMATE_HEIGHT,
+        overscan: 8,
+        initialRect: { width: 1200, height: 600 },
+        observeElementRect: (instance, cb) => {
+            const el = instance.scrollElement;
+            if (!el) return;
+            const emit = () => {
+                const rect = el.getBoundingClientRect();
+                cb({
+                    width: rect.width > 0 ? Math.round(rect.width) : 1200,
+                    height: rect.height > 0 ? Math.round(rect.height) : 600,
+                });
+            };
+            emit();
+            if (typeof ResizeObserver === 'undefined') return;
+            const observer = new ResizeObserver(emit);
+            observer.observe(el);
+            return () => observer.disconnect();
+        },
+    });
+    const virtualItems = rowVirtualizer.getVirtualItems();
+    const paddingTop = virtualItems.length > 0 ? virtualItems[0].start : 0;
+    const paddingBottom = virtualItems.length > 0
+        ? Math.max(0, rowVirtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end)
+        : 0;
+
     const trimmedFilter = filterKeyword.trim();
 
     return (
@@ -267,8 +388,9 @@ export const QueryResultGrid = memo(function QueryResultGrid({
             tabIndex={-1}
             onKeyDown={handleGridKeyDown}
         >
-            <div className="wb-list-scroll">
+            <div ref={scrollContainerRef} className="wb-list-scroll">
                 <table
+                    ref={tableRef}
                     className="wb-list-table"
                     aria-label="SQL 查询结果"
                     style={{ width: `${totalColumnsWidth}px` }}
@@ -276,7 +398,17 @@ export const QueryResultGrid = memo(function QueryResultGrid({
                     <colgroup>
                         <col style={{ width: ROW_NUM_COL_WIDTH }} />
                         {columnMetaList.map(({ colKey, width }) => (
-                            <col key={colKey} style={{ width: `${width}px` }} />
+                            <col
+                                key={colKey}
+                                ref={(el) => {
+                                    if (el) {
+                                        colRefs.current.set(colKey, el);
+                                    } else {
+                                        colRefs.current.delete(colKey);
+                                    }
+                                }}
+                                style={{ width: `${width}px` }}
+                            />
                         ))}
                     </colgroup>
                     <thead>
@@ -340,58 +472,43 @@ export const QueryResultGrid = memo(function QueryResultGrid({
                                     </div>
                                 </td>
                             </tr>
-                        ) : visibleRows.map((item) => {
-                            const isActiveRow = activeCell?.rowKey === item.originalIndex;
-                            return (
-                                <tr
-                                    key={item.originalIndex}
-                                    className={isActiveRow ? 'is-active-row' : undefined}
-                                >
-                                    <td className="query-row-num-col">{item.globalRowNumber}</td>
-                                    {columnMetaList.map(({ column, colKey, isNumeric }) => {
-                                        const rawValue = item.row[column.name];
-                                        const isNull = rawValue === null || rawValue === undefined;
-                                        const valueText = isNull ? 'NULL' : formatCellText(rawValue);
-                                        const isSelectedCell =
-                                            isActiveRow && activeCell?.colKey === colKey;
-
-                                        const buildSelection = (): CellSelection => ({
-                                            rowKey: item.originalIndex,
-                                            colKey,
-                                            colName: column.name,
-                                            colType: column.type,
-                                            rowNumber: item.globalRowNumber,
-                                            rawValue,
-                                            row: item.row,
-                                        });
-
-                                        return (
-                                            <td
-                                                key={colKey}
-                                                className={`wb-list-cell-truncate ${isNumeric ? 'wb-list-cell-right query-cell-numeric' : ''} ${isSelectedCell ? 'is-active-cell' : ''}`.trim()}
-                                                onClick={() => {
-                                                    setContextMenu(null);
-                                                    setActiveCell(buildSelection());
-                                                }}
-                                                onDoubleClick={() => {
-                                                    const selection = buildSelection();
-                                                    setContextMenu(null);
-                                                    setActiveCell(selection);
-                                                    setInspectedCell(selection);
-                                                }}
-                                                onContextMenu={(event) => openContextMenu(event, buildSelection())}
-                                            >
-                                                {isNull ? (
-                                                    <span className="query-cell-null" title="NULL">NULL</span>
-                                                ) : (
-                                                    <span title={valueText}>{valueText}</span>
-                                                )}
-                                            </td>
-                                        );
-                                    })}
-                                </tr>
-                            );
-                        })}
+                        ) : (
+                            <>
+                                {paddingTop > 0 ? (
+                                    <tr className="query-grid-spacer-row" aria-hidden="true">
+                                        <td
+                                            colSpan={columnMetaList.length + 1}
+                                            style={{ height: `${paddingTop}px`, padding: 0, border: 0 }}
+                                        />
+                                    </tr>
+                                ) : null}
+                                {virtualItems.map((virtualRow) => {
+                                    const item = visibleRows[virtualRow.index];
+                                    if (!item) return null;
+                                    const isActiveRow = activeCell?.rowKey === item.originalIndex;
+                                    return (
+                                        <QueryResultRow
+                                            key={item.originalIndex}
+                                            item={item}
+                                            columnMetaList={columnMetaList}
+                                            isActiveRow={isActiveRow}
+                                            activeColKey={isActiveRow ? activeCell?.colKey ?? null : null}
+                                            onSelectCell={handleSelectCell}
+                                            onInspectCell={handleInspectCell}
+                                            onContextMenuCell={openContextMenu}
+                                        />
+                                    );
+                                })}
+                                {paddingBottom > 0 ? (
+                                    <tr className="query-grid-spacer-row" aria-hidden="true">
+                                        <td
+                                            colSpan={columnMetaList.length + 1}
+                                            style={{ height: `${paddingBottom}px`, padding: 0, border: 0 }}
+                                        />
+                                    </tr>
+                                ) : null}
+                            </>
+                        )}
                     </tbody>
                 </table>
             </div>
