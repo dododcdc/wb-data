@@ -39,10 +39,14 @@ class OfflineRepoTreeServiceTest {
     Path tempDir;
 
     private OfflineRepoTreeService service() {
-        OfflineProperties properties = new OfflineProperties();
-        properties.setRepoBaseDir(tempDir.toString());
-        properties.setRepoDirPrefix("wb-data-");
-        return new OfflineRepoTreeService(properties, new RepoLockManager(), new OfflineKestraFlowFileService(properties));
+        OfflineFlowIndexServiceTest.InMemoryIndexFixture indexFixture =
+                new OfflineFlowIndexServiceTest.InMemoryIndexFixture(tempDir, true);
+        return new OfflineRepoTreeService(
+                indexFixture.properties,
+                indexFixture.repoLockManager,
+                new OfflineKestraFlowFileService(indexFixture.properties),
+                new OfflineRecentFlowService(null),
+                indexFixture.indexService);
     }
 
     private Path repo() {
@@ -273,7 +277,11 @@ class OfflineRepoTreeServiceTest {
                 }
             }
         };
-        OfflineRepoTreeService service = new OfflineRepoTreeService(properties, new RepoLockManager(), failingMirror);
+        OfflineFlowIndexServiceTest.InMemoryIndexFixture indexFixture =
+                new OfflineFlowIndexServiceTest.InMemoryIndexFixture(tempDir, true);
+        OfflineRepoTreeService service = new OfflineRepoTreeService(
+                properties, new RepoLockManager(), failingMirror,
+                new OfflineRecentFlowService(null), indexFixture.indexService);
 
         assertThatThrownBy(() -> service.moveFolder(1L, "_flows/source", "_flows/destination/moved"))
                 .isInstanceOf(IllegalStateException.class).hasRootCauseMessage("second mirror failed");
@@ -448,9 +456,12 @@ class OfflineRepoTreeServiceTest {
         List<WbOfflineRecentFlow> rows = new ArrayList<>();
         OfflineRecentFlowService recentService = new OfflineRecentFlowService(
                 OfflineRecentFlowServiceTest.createInMemoryMapper(rows, new AtomicLong(1L)));
-        OfflineProperties properties = properties();
+        OfflineFlowIndexServiceTest.InMemoryIndexFixture indexFixture =
+                new OfflineFlowIndexServiceTest.InMemoryIndexFixture(tempDir, true);
+        OfflineProperties properties = indexFixture.properties;
         OfflineRepoTreeService treeService = new OfflineRepoTreeService(
-                properties, new RepoLockManager(), new OfflineKestraFlowFileService(properties), recentService);
+                properties, indexFixture.repoLockManager, new OfflineKestraFlowFileService(properties),
+                recentService, indexFixture.indexService);
 
         Path repo = repo();
         Files.createDirectories(repo.resolve("_flows/dir/task-a"));

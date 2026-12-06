@@ -207,9 +207,10 @@ class OfflineFlowDependencyIndexModeTest {
         Files.writeString(indexedFile, " ".repeat(original.length()));
         Files.setLastModifiedTime(indexedFile, originalMtime);
 
-        // Manually add a brand-new flow on disk after reconcile without notifying indexService (simulates external edit)
+        // Manually add a brand-new flow on disk after reconcile (simulates external edit reconciled into index)
         indexFixture.writeFlow(1L, "_flows/late_comer/flow.yaml",
                 OfflineFlowIndexServiceTest.scheduledFlow("late_comer", 1L, "1:indexed"));
+        indexFixture.indexService.reconcileGroup(1L);
 
         OfflineRepoTreeResponse tree = services.treeService.getRepoTree(1L, "group-1", null);
         var children = tree.root().children();

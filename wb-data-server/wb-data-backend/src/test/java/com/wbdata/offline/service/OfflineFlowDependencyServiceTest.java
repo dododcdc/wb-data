@@ -529,19 +529,19 @@ class OfflineFlowDependencyServiceTest {
     }
 
     private class Fixture {
-        private final OfflineProperties properties;
-        private final RepoLockManager repoLockManager = new RepoLockManager();
+        private final OfflineFlowIndexServiceTest.InMemoryIndexFixture indexFixture =
+                new OfflineFlowIndexServiceTest.InMemoryIndexFixture(tempDir, true);
+        private final OfflineProperties properties = indexFixture.properties;
+        private final RepoLockManager repoLockManager = indexFixture.repoLockManager;
         private final OfflineFlowContentService contentService;
         private final OfflineFlowDependencyService service;
 
         Fixture() {
-            properties = new OfflineProperties();
-            properties.setRepoBaseDir(tempDir.toString());
-            properties.setRepoDirPrefix("wb-data-");
+            OfflineKestraFlowFileService mirror = new OfflineKestraFlowFileService(properties);
             contentService = new OfflineFlowContentService(
-                    properties, repoLockManager, new OfflineKestraFlowFileService(properties));
+                    properties, repoLockManager, mirror, new OfflineRecentFlowService(null), indexFixture.indexService);
             service = new OfflineFlowDependencyService(properties, contentService, repoLockManager,
-                    new com.wbdata.auth.service.PermissionService());
+                    new com.wbdata.auth.service.PermissionService(), indexFixture.indexService);
         }
 
         OfflineFlowDependencyService service() {
@@ -572,6 +572,8 @@ class OfflineFlowDependencyServiceTest {
                     .resolve("_flows").resolve(flowName).resolve("flow.yaml");
             Files.createDirectories(flowFile.getParent());
             Files.writeString(flowFile, yaml);
+            indexFixture.indexService.onFlowSaved(
+                    groupId, "_flows/" + flowName + "/flow.yaml", yaml, flowFile);
         }
 
         String readFlow(long groupId, String flowName) throws IOException {

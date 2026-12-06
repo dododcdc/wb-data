@@ -12,13 +12,10 @@ import com.wbdata.group.mapper.WbProjectGroupMemberMapper;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
 import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
 import com.wbdata.offline.repo.dto.OfflineRepoStatusResponse;
-import com.wbdata.offline.repo.dto.OfflineRepoTreeNodeResponse;
-import com.wbdata.offline.repo.dto.OfflineRepoTreeResponse;
 import com.wbdata.offline.repo.service.OfflineRepoStatusService;
 import com.wbdata.offline.service.OfflineBranchSummaryService;
 import com.wbdata.offline.service.OfflineFlowIndexService;
 import com.wbdata.offline.service.OfflineRecentFlowService;
-import com.wbdata.offline.service.OfflineRepoTreeService;
 import com.wbdata.operations.dto.OperationsExecutionListItem;
 import com.wbdata.operations.dto.OperationsExecutionListResponse;
 import com.wbdata.operations.dto.OperationsExecutionQuery;
@@ -59,8 +56,6 @@ class WorkspaceSummaryServiceTest {
     @Mock
     private OfflineRepoStatusService offlineRepoStatusService;
     @Mock
-    private OfflineRepoTreeService offlineRepoTreeService;
-    @Mock
     private OfflineBranchSummaryService offlineBranchSummaryService;
     @Mock
     private OperationsExecutionService operationsExecutionService;
@@ -82,12 +77,13 @@ class WorkspaceSummaryServiceTest {
         service = new WorkspaceSummaryService(
                 dataSourceMapper,
                 offlineRepoStatusService,
-                offlineRepoTreeService,
                 offlineBranchSummaryService,
                 operationsExecutionService,
                 parameterGroupMapper,
                 gitSyncConfigService,
-                projectGroupMemberMapper
+                projectGroupMemberMapper,
+                offlineFlowIndexService,
+                offlineRecentFlowService
         );
     }
 
@@ -132,21 +128,18 @@ class WorkspaceSummaryServiceTest {
         when(offlineRepoStatusService.listDirtyFlowPaths(1L))
                 .thenReturn(Set.of("_flows/ods/ods_order_pay_sync/flow.yaml"));
 
-        OfflineRepoTreeNodeResponse flow1 = new OfflineRepoTreeNodeResponse(
-                "_flows/ods/ods_order_pay_sync/flow.yaml", "FLOW", "ods_order_pay_sync",
-                "_flows/ods/ods_order_pay_sync/flow.yaml", List.of(), "ENABLED", "DAILY", 0
+        WbOfflineFlowIndex flow1 = flowIndexRow(
+                "_flows/ods/ods_order_pay_sync/flow.yaml", OfflineFlowIndexService.PARSE_STATUS_OK, true, true, "DAILY"
         );
-        OfflineRepoTreeNodeResponse flow2 = new OfflineRepoTreeNodeResponse(
-                "_flows/dwd/dwd_trade_detail_di/flow.yaml", "FLOW", "dwd_trade_detail_di",
-                "_flows/dwd/dwd_trade_detail_di/flow.yaml", List.of(), "DISABLED", "DAILY", 1
+        WbOfflineFlowIndex flow2 = flowIndexRow(
+                "_flows/dwd/dwd_trade_detail_di/flow.yaml", OfflineFlowIndexService.PARSE_STATUS_OK, true, false, "DAILY"
         );
-        OfflineRepoTreeNodeResponse root = OfflineRepoTreeNodeResponse.directory(
-                "group-1", "ROOT", "电商核心数仓", "",
-                List.of(OfflineRepoTreeNodeResponse.directory("_flows", "DIRECTORY", "_flows", "_flows", List.of(flow1, flow2)))
-        );
-        when(offlineRepoTreeService.getRepoTree(1L, "电商核心数仓", 10L)).thenReturn(
-                new OfflineRepoTreeResponse(1L, root, List.of("_flows/ods/ods_order_pay_sync/flow.yaml"))
-        );
+        when(offlineFlowIndexService.summarizeWorkingTreeStats(1L))
+                .thenReturn(new WbOfflineFlowIndexMapper.GroupBranchStats(2L, 1L));
+        when(offlineRecentFlowService.listRecentFlowPaths(10L, 1L))
+                .thenReturn(List.of("_flows/ods/ods_order_pay_sync/flow.yaml"));
+        when(offlineFlowIndexService.listFlowsByPaths(eq(1L), any())).thenReturn(List.of(flow1));
+        when(offlineFlowIndexService.listFirstFlows(eq(1L), anyInt())).thenReturn(List.of(flow1, flow2));
 
         OperationsExecutionListItem runningItem = executionItem("exec-run", "ads_gmv_hourly", "RUNNING", Instant.parse("2026-11-25T14:10:00Z"));
         OperationsExecutionListItem failedItem = executionItem("exec-fail", "ods_order_pay_sync", "FAILED", Instant.parse("2026-11-25T13:00:00Z"));
@@ -229,16 +222,13 @@ class WorkspaceSummaryServiceTest {
                 .thenReturn(List.of("main", "feature/policy-review"));
         when(offlineRepoStatusService.listDirtyFlowPaths(1L)).thenReturn(Set.of());
 
-        OfflineRepoTreeNodeResponse flow1 = new OfflineRepoTreeNodeResponse(
-                "_flows/ods/flow1/flow.yaml", "FLOW", "flow1",
-                "_flows/ods/flow1/flow.yaml", List.of(), "ENABLED", "DAILY", 0
+        WbOfflineFlowIndex flow1 = flowIndexRow(
+                "_flows/ods/flow1/flow.yaml", OfflineFlowIndexService.PARSE_STATUS_OK, true, true, "DAILY"
         );
-        OfflineRepoTreeNodeResponse root = OfflineRepoTreeNodeResponse.directory(
-                "group-1", "ROOT", "电商核心数仓", "",
-                List.of(OfflineRepoTreeNodeResponse.directory("_flows", "DIRECTORY", "_flows", "_flows", List.of(flow1)))
-        );
-        when(offlineRepoTreeService.getRepoTree(1L, "电商核心数仓", 10L))
-                .thenReturn(new OfflineRepoTreeResponse(1L, root, List.of()));
+        when(offlineFlowIndexService.summarizeWorkingTreeStats(1L))
+                .thenReturn(new WbOfflineFlowIndexMapper.GroupBranchStats(1L, 1L));
+        when(offlineRecentFlowService.listRecentFlowPaths(10L, 1L)).thenReturn(List.of());
+        when(offlineFlowIndexService.listFirstFlows(eq(1L), anyInt())).thenReturn(List.of(flow1));
         when(operationsExecutionService.listExecutions(eq(1L), any())).thenReturn(new OperationsExecutionListResponse(
                 List.of("main"), "feature/policy-review", Instant.now().minusSeconds(3600), Instant.now(),
                 1, 50, 0, 0, List.of(), new OperationsExecutionStatusCounts(0, 0, 0, 0, 0)
@@ -280,16 +270,13 @@ class WorkspaceSummaryServiceTest {
                         false, false, 0, 0
                 ));
         when(offlineRepoStatusService.listDirtyFlowPaths(1L)).thenReturn(Set.of("_flows/ods/draft/flow.yaml"));
-        OfflineRepoTreeNodeResponse draftFlow = new OfflineRepoTreeNodeResponse(
-                "_flows/ods/draft/flow.yaml", "FLOW", "draft",
-                "_flows/ods/draft/flow.yaml", List.of(), "NONE", null, 0
+        WbOfflineFlowIndex draftFlow = flowIndexRow(
+                "_flows/ods/draft/flow.yaml", OfflineFlowIndexService.PARSE_STATUS_OK, false, false, null
         );
-        when(offlineRepoTreeService.getRepoTree(1L, "电商核心数仓", 10L)).thenReturn(
-                new OfflineRepoTreeResponse(1L, OfflineRepoTreeNodeResponse.directory(
-                        "group-1", "ROOT", "电商核心数仓", "",
-                        List.of(OfflineRepoTreeNodeResponse.directory("_flows", "DIRECTORY", "_flows", "_flows", List.of(draftFlow)))
-                ), List.of())
-        );
+        when(offlineFlowIndexService.summarizeWorkingTreeStats(1L))
+                .thenReturn(new WbOfflineFlowIndexMapper.GroupBranchStats(1L, 0L));
+        when(offlineRecentFlowService.listRecentFlowPaths(10L, 1L)).thenReturn(List.of());
+        when(offlineFlowIndexService.listFirstFlows(eq(1L), anyInt())).thenReturn(List.of(draftFlow));
         when(operationsExecutionService.listExecutions(eq(1L), any())).thenReturn(new OperationsExecutionListResponse(
                 List.of("main"), "main", Instant.now().minusSeconds(3600), Instant.now(),
                 1, 50, 0, 0, List.of(), new OperationsExecutionStatusCounts(0, 0, 0, 0, 0)
@@ -329,7 +316,7 @@ class WorkspaceSummaryServiceTest {
         assertThat(summary.gitSync()).isNull();
         assertThat(summary.members()).isNull();
 
-        verifyNoInteractions(offlineRepoStatusService, offlineRepoTreeService, offlineBranchSummaryService,
+        verifyNoInteractions(offlineRepoStatusService, offlineFlowIndexService, offlineBranchSummaryService,
                 operationsExecutionService, parameterGroupMapper, gitSyncConfigService, projectGroupMemberMapper);
     }
 
@@ -352,9 +339,8 @@ class WorkspaceSummaryServiceTest {
         ));
         when(offlineBranchSummaryService.listAvailableBranches(3L)).thenReturn(List.of("main"));
         when(offlineRepoStatusService.listDirtyFlowPaths(3L)).thenReturn(Set.of());
-        when(offlineRepoTreeService.getRepoTree(3L, "新业务分析组", 1L)).thenReturn(
-                new OfflineRepoTreeResponse(3L, OfflineRepoTreeNodeResponse.directory("group-3", "ROOT", "新业务分析组", "", List.of()))
-        );
+        when(offlineFlowIndexService.summarizeWorkingTreeStats(3L))
+                .thenReturn(new WbOfflineFlowIndexMapper.GroupBranchStats(0L, 0L));
         when(operationsExecutionService.listExecutions(eq(3L), any()))
                 .thenThrow(new IllegalStateException("Connection refused"));
 
@@ -389,9 +375,8 @@ class WorkspaceSummaryServiceTest {
         ));
         when(offlineBranchSummaryService.listAvailableBranches(1L)).thenReturn(List.of("master"));
         when(offlineRepoStatusService.listDirtyFlowPaths(1L)).thenReturn(Set.of());
-        when(offlineRepoTreeService.getRepoTree(1L, "电商核心数仓", 10L)).thenReturn(
-                new OfflineRepoTreeResponse(1L, OfflineRepoTreeNodeResponse.directory("group-1", "ROOT", "电商核心数仓", "", List.of()))
-        );
+        when(offlineFlowIndexService.summarizeWorkingTreeStats(1L))
+                .thenReturn(new WbOfflineFlowIndexMapper.GroupBranchStats(0L, 0L));
 
         OperationsExecutionListItem masterItem = new OperationsExecutionListItem(
                 "exec-master", "g1-master", "daily_job", "master", "SUCCESS",
@@ -421,7 +406,6 @@ class WorkspaceSummaryServiceTest {
         WorkspaceSummaryService indexedService = new WorkspaceSummaryService(
                 dataSourceMapper,
                 offlineRepoStatusService,
-                offlineRepoTreeService,
                 offlineBranchSummaryService,
                 operationsExecutionService,
                 parameterGroupMapper,
@@ -465,7 +449,6 @@ class WorkspaceSummaryServiceTest {
                 "_flows/ads/beta_job/flow.yaml", OfflineFlowIndexService.PARSE_STATUS_OK, false, false, null
         ));
 
-        when(offlineFlowIndexService.isEnabled()).thenReturn(true);
         when(offlineFlowIndexService.summarizeWorkingTreeStats(1L))
                 .thenReturn(new WbOfflineFlowIndexMapper.GroupBranchStats(5L, 2L));
         when(offlineFlowIndexService.listFlowsByPaths(eq(1L), any())).thenReturn(List.of(
@@ -517,8 +500,6 @@ class WorkspaceSummaryServiceTest {
         assertThat(fourth.path()).isEqualTo("_flows/ads/beta_job/flow.yaml");
         assertThat(fourth.name()).isEqualTo("beta_job");
         assertThat(fourth.scheduleState()).isEqualTo("NONE");
-
-        verifyNoInteractions(offlineRepoTreeService);
     }
 
     @Test
@@ -526,7 +507,6 @@ class WorkspaceSummaryServiceTest {
         WorkspaceSummaryService indexedService = new WorkspaceSummaryService(
                 dataSourceMapper,
                 offlineRepoStatusService,
-                offlineRepoTreeService,
                 offlineBranchSummaryService,
                 operationsExecutionService,
                 parameterGroupMapper,
@@ -557,7 +537,6 @@ class WorkspaceSummaryServiceTest {
                 )
         );
         when(offlineRepoStatusService.listDirtyFlowPaths(1L)).thenReturn(Set.of());
-        when(offlineFlowIndexService.isEnabled()).thenReturn(true);
         WbOfflineFlowIndex brokenDraft = flowIndexRow(
                 "_flows/ads/broken_draft/flow.yaml", OfflineFlowIndexService.PARSE_STATUS_INVALID, true, true, "DAILY");
         when(offlineFlowIndexService.summarizeWorkingTreeStats(1L))
@@ -581,7 +560,6 @@ class WorkspaceSummaryServiceTest {
         assertThat(summary.offline().recentFlows().get(0).schedulePeriod()).isNull();
 
         verify(offlineBranchSummaryService).summarizeBranch(1L, "main");
-        verifyNoInteractions(offlineRepoTreeService);
     }
 
     private static WbOfflineFlowIndex flowIndexRow(String path,

@@ -6,10 +6,12 @@ import com.wbdata.offline.config.OfflineBranchContext;
 import com.wbdata.offline.config.OfflineProperties;
 import com.wbdata.offline.entity.WbOfflineFlowDependency;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
+import com.wbdata.offline.entity.WbOfflineFolderIndex;
 import com.wbdata.offline.entity.WbOfflineRepoIndexState;
 import com.wbdata.offline.enums.OfflineSchedulePeriod;
 import com.wbdata.offline.mapper.WbOfflineFlowDependencyMapper;
 import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
+import com.wbdata.offline.mapper.WbOfflineFolderIndexMapper;
 import com.wbdata.offline.mapper.WbOfflineRepoIndexStateMapper;
 import com.wbdata.offline.repo.service.RepoLockManager;
 import com.wbdata.offline.schedule.dto.OfflineFlowDependencyRef;
@@ -333,21 +335,24 @@ class OfflineFlowIndexServiceTest {
         return sb.toString();
     }
 
-    static final class InMemoryIndexFixture {
-        final OfflineProperties properties = new OfflineProperties();
-        final RepoLockManager repoLockManager = new RepoLockManager();
-        final List<WbOfflineFlowIndex> flows = new ArrayList<>();
-        final List<WbOfflineFlowDependency> dependencies = new ArrayList<>();
-        final List<WbOfflineRepoIndexState> states = new ArrayList<>();
-        final Set<Long> existingGroupIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
-        final AtomicBoolean failNextWrite = new AtomicBoolean(false);
-        final OfflineFlowIndexService indexService;
-        final WbOfflineFlowIndexMapper indexMapper;
+    public static final class InMemoryIndexFixture {
+        public final OfflineProperties properties = new OfflineProperties();
+        public final RepoLockManager repoLockManager = new RepoLockManager();
+        public final List<WbOfflineFlowIndex> flows = new ArrayList<>();
+        public final List<WbOfflineFlowDependency> dependencies = new ArrayList<>();
+        public final List<WbOfflineRepoIndexState> states = new ArrayList<>();
+        public final List<WbOfflineFolderIndex> folders = new ArrayList<>();
+        public final Set<Long> existingGroupIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        public final AtomicBoolean failNextWrite = new AtomicBoolean(false);
+        public final OfflineFlowIndexService indexService;
+        public final WbOfflineFlowIndexMapper indexMapper;
+        public final WbOfflineFolderIndexMapper folderMapper;
 
         private final AtomicLong flowSeq = new AtomicLong(1L);
         private final AtomicLong depSeq = new AtomicLong(1L);
+        private final AtomicLong folderSeq = new AtomicLong(1L);
 
-        InMemoryIndexFixture(Path tempDir, boolean disableGroupFilter) {
+        public InMemoryIndexFixture(Path tempDir, boolean disableGroupFilter) {
             properties.setRepoBaseDir(tempDir.toString());
             properties.setRepoDirPrefix("wb-data-");
 
@@ -355,17 +360,20 @@ class OfflineFlowIndexServiceTest {
             this.indexMapper = indexMapper;
             WbOfflineFlowDependencyMapper depMapper = createDepMapper();
             WbOfflineRepoIndexStateMapper stateMapper = createStateMapper();
+            WbOfflineFolderIndexMapper folderMapper = createFolderMapper();
+            this.folderMapper = folderMapper;
             WbProjectGroupMapper groupMapper = disableGroupFilter ? null : createGroupMapper();
 
             this.indexService = new OfflineFlowIndexService(
                     properties, repoLockManager, indexMapper, depMapper, stateMapper, null, groupMapper);
+            this.indexService.setFolderMapper(folderMapper);
         }
 
-        Path repo(long groupId) {
+        public Path repo(long groupId) {
             return properties.resolveRepoPath(groupId);
         }
 
-        Path writeFlow(long groupId, String relativePath, String content) throws IOException {
+        public Path writeFlow(long groupId, String relativePath, String content) throws IOException {
             Path file = repo(groupId).resolve(relativePath);
             Files.createDirectories(file.getParent());
             return Files.writeString(file, content);
@@ -526,6 +534,164 @@ class OfflineFlowIndexServiceTest {
                                     && f.getFlowPath() != null && f.getFlowPath().startsWith(prefix))
                             .map(this::copyFlow).toList();
                 }
+            });
+            when(mapper.findByGroupAndBranchAndParentDir(anyLong(), anyString(), anyString())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                String parentDir = inv.getArgument(2);
+                synchronized (InMemoryIndexFixture.this) {
+                    return flows.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch())
+                                    && Objects.equals(parentDir, f.getParentDir()))
+                            .sorted(java.util.Comparator
+                                    .comparing((WbOfflineFlowIndex f) -> f.getFlowId() == null ? "" : f.getFlowId())
+                                    .thenComparing(f -> f.getFlowPath() == null ? "" : f.getFlowPath()))
+                            .map(this::copyFlow).toList();
+                }
+            });
+            when(mapper.findNonEmptyParentDirs(anyLong(), anyString(), anyList())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                List<String> dirs = inv.getArgument(2);
+                Set<String> dirSet = new java.util.HashSet<>(dirs);
+                synchronized (InMemoryIndexFixture.this) {
+                    return flows.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch())
+                                    && f.getParentDir() != null && dirSet.contains(f.getParentDir()))
+                            .map(WbOfflineFlowIndex::getParentDir)
+                            .distinct()
+                            .toList();
+                }
+            });
+            when(mapper.findByGroupAndBranchAndPaths(anyLong(), anyString(), anyList())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                List<String> paths = inv.getArgument(2);
+                Set<String> pathSet = new java.util.HashSet<>(paths);
+                synchronized (InMemoryIndexFixture.this) {
+                    return flows.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch())
+                                    && pathSet.contains(f.getFlowPath()))
+                            .map(this::copyFlow).toList();
+                }
+            });
+            when(mapper.searchFlowsForTree(anyLong(), anyString(), any(), any(), any(Boolean.class), anyInt())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                String keywordLike = inv.getArgument(2);
+                Long ownerUserId = inv.getArgument(3);
+                boolean unassignedOnly = inv.getArgument(4);
+                int limit = inv.getArgument(5);
+                synchronized (InMemoryIndexFixture.this) {
+                    return flows.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch()))
+                            .filter(f -> keywordLike == null || keywordLike.isEmpty()
+                                    || matchesLike(f.getFlowId(), keywordLike)
+                                    || matchesLike(f.getFlowPath(), keywordLike))
+                            .filter(f -> unassignedOnly ? f.getOwnerUserId() == null
+                                    : (ownerUserId == null || ownerUserId.equals(f.getOwnerUserId())))
+                            .sorted(java.util.Comparator.comparing(f -> f.getFlowPath() == null ? "" : f.getFlowPath()))
+                            .limit(Math.max(0, limit))
+                            .map(this::copyFlow).toList();
+                }
+            });
+            when(mapper.searchDependencyCandidates(anyList(), anyList(), anyList(), any(), any(), any(), anyInt())).thenAnswer(inv -> {
+                List<WbOfflineFlowIndexMapper.GroupBranchRef> matched = inv.getArgument(0);
+                List<WbOfflineFlowIndexMapper.GroupBranchRef> keywordBranches = inv.getArgument(1);
+                List<Long> orderedGroupIds = inv.getArgument(2);
+                String keywordLike = inv.getArgument(3);
+                Long excludeGroupId = inv.getArgument(4);
+                String excludeFlowId = inv.getArgument(5);
+                int limit = inv.getArgument(6);
+                Map<Long, Integer> groupOrder = new java.util.HashMap<>();
+                for (int i = 0; i < orderedGroupIds.size(); i++) {
+                    groupOrder.put(orderedGroupIds.get(i), i);
+                }
+                synchronized (InMemoryIndexFixture.this) {
+                    return flows.stream()
+                            .filter(f -> OfflineFlowIndexService.PARSE_STATUS_OK.equals(f.getParseStatus()) && f.getFlowId() != null)
+                            .filter(f -> !(excludeGroupId != null && excludeFlowId != null
+                                    && excludeGroupId.equals(f.getGroupId()) && excludeFlowId.equals(f.getFlowId())))
+                            .filter(f -> {
+                                var gb = new WbOfflineFlowIndexMapper.GroupBranchRef(f.getGroupId(), f.getBranch());
+                                if (matched.contains(gb)) {
+                                    return true;
+                                }
+                                if (keywordBranches.contains(gb)) {
+                                    return keywordLike == null || keywordLike.isEmpty()
+                                            || matchesLike(f.getFlowId(), keywordLike)
+                                            || matchesLike(f.getFlowPath(), keywordLike);
+                                }
+                                return false;
+                            })
+                            .sorted(java.util.Comparator
+                                    .comparingInt((WbOfflineFlowIndex f) -> groupOrder.getOrDefault(f.getGroupId(), 999999))
+                                    .thenComparing(WbOfflineFlowIndex::getFlowId))
+                            .limit(Math.max(0, limit))
+                            .map(this::copyFlow).toList();
+                }
+            });
+            when(mapper.summarizeGroupBranchStats(anyLong(), anyString())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                synchronized (InMemoryIndexFixture.this) {
+                    long total = 0L;
+                    long scheduled = 0L;
+                    for (WbOfflineFlowIndex f : flows) {
+                        if (gid.equals(f.getGroupId()) && branch.equals(f.getBranch())) {
+                            total++;
+                            if (OfflineFlowIndexService.PARSE_STATUS_OK.equals(f.getParseStatus())
+                                    && Boolean.TRUE.equals(f.getHasSchedule())
+                                    && Boolean.TRUE.equals(f.getScheduleEnabled())) {
+                                scheduled++;
+                            }
+                        }
+                    }
+                    return new WbOfflineFlowIndexMapper.GroupBranchStats(total, scheduled);
+                }
+            });
+            when(mapper.batchMoveFolderFlows(anyLong(), anyString(), anyString(), anyString(), anyString(), any())).thenAnswer(inv -> {
+                maybeFailWrite();
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                String oldPrefix = inv.getArgument(2);
+                String newPrefix = inv.getArgument(4);
+                int count = 0;
+                synchronized (InMemoryIndexFixture.this) {
+                    for (WbOfflineFlowIndex f : flows) {
+                        if (gid.equals(f.getGroupId()) && branch.equals(f.getBranch())
+                                && f.getFlowPath() != null && f.getFlowPath().startsWith(oldPrefix)) {
+                            String nextPath = newPrefix + f.getFlowPath().substring(oldPrefix.length());
+                            f.setFlowPath(nextPath);
+                            f.setParentDir(OfflineFlowIndexService.extractParentDir(nextPath));
+                            count++;
+                        }
+                    }
+                }
+                return count;
+            });
+            when(mapper.upsertBatch(anyList())).thenAnswer(inv -> {
+                maybeFailWrite();
+                List<WbOfflineFlowIndex> items = inv.getArgument(0);
+                synchronized (InMemoryIndexFixture.this) {
+                    for (WbOfflineFlowIndex entity : items) {
+                        WbOfflineFlowIndex existing = flows.stream()
+                                .filter(f -> Objects.equals(f.getGroupId(), entity.getGroupId())
+                                        && Objects.equals(f.getBranch(), entity.getBranch())
+                                        && Objects.equals(f.getFlowPath(), entity.getFlowPath()))
+                                .findFirst().orElse(null);
+                        if (existing != null) {
+                            entity.setId(existing.getId());
+                            flows.set(flows.indexOf(existing), copyFlow(entity));
+                        } else {
+                            WbOfflineFlowIndex copy = copyFlow(entity);
+                            copy.setId(flowSeq.getAndIncrement());
+                            entity.setId(copy.getId());
+                            flows.add(copy);
+                        }
+                    }
+                }
+                return items.size();
             });
             when(mapper.countInvalidFlows()).thenAnswer(inv -> {
                 synchronized (InMemoryIndexFixture.this) {
@@ -713,6 +879,183 @@ class OfflineFlowIndexServiceTest {
                     flows.removeIf(f -> removedIds.contains(f.getId()));
                     dependencies.removeIf(d -> removedIds.contains(d.getFlowIndexId()));
                     return removedIds.size();
+                }
+            });
+            when(mapper.deleteByGroup(anyLong())).thenAnswer(inv -> {
+                maybeFailWrite();
+                Long gid = inv.getArgument(0);
+                synchronized (InMemoryIndexFixture.this) {
+                    Set<Long> removedIds = flows.stream()
+                            .filter(f -> gid.equals(f.getGroupId()))
+                            .map(WbOfflineFlowIndex::getId)
+                            .collect(Collectors.toSet());
+                    flows.removeIf(f -> removedIds.contains(f.getId()));
+                    dependencies.removeIf(d -> removedIds.contains(d.getFlowIndexId()));
+                    return removedIds.size();
+                }
+            });
+            return mapper;
+        }
+
+        private static boolean matchesLike(@org.springframework.lang.Nullable String candidate, String patternLower) {
+            if (candidate == null) {
+                return false;
+            }
+            String lower = candidate.toLowerCase(java.util.Locale.ROOT);
+            StringBuilder regex = new StringBuilder("^");
+            boolean escaped = false;
+            for (int i = 0; i < patternLower.length(); i++) {
+                char ch = patternLower.charAt(i);
+                if (escaped) {
+                    regex.append(java.util.regex.Pattern.quote(String.valueOf(ch)));
+                    escaped = false;
+                } else if (ch == '\\') {
+                    escaped = true;
+                } else if (ch == '%') {
+                    regex.append(".*");
+                } else if (ch == '_') {
+                    regex.append('.');
+                } else {
+                    regex.append(java.util.regex.Pattern.quote(String.valueOf(ch)));
+                }
+            }
+            regex.append('$');
+            return lower.matches(regex.toString());
+        }
+
+        private WbOfflineFolderIndex copyFolder(WbOfflineFolderIndex src) {
+            WbOfflineFolderIndex copy = new WbOfflineFolderIndex();
+            copy.setId(src.getId());
+            copy.setGroupId(src.getGroupId());
+            copy.setBranch(src.getBranch());
+            copy.setFolderPath(src.getFolderPath());
+            copy.setParentDir(src.getParentDir());
+            copy.setName(src.getName());
+            return copy;
+        }
+
+        private WbOfflineFolderIndexMapper createFolderMapper() {
+            WbOfflineFolderIndexMapper mapper = mock(WbOfflineFolderIndexMapper.class);
+            when(mapper.findByGroupAndBranch(anyLong(), anyString())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                synchronized (InMemoryIndexFixture.this) {
+                    return folders.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch()))
+                            .map(this::copyFolder).toList();
+                }
+            });
+            when(mapper.findByGroupAndBranchAndParentDir(anyLong(), anyString(), anyString())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                String parentDir = inv.getArgument(2);
+                synchronized (InMemoryIndexFixture.this) {
+                    return folders.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch())
+                                    && Objects.equals(parentDir, f.getParentDir()))
+                            .sorted(java.util.Comparator.comparing(f -> f.getName() == null ? "" : f.getName()))
+                            .map(this::copyFolder).toList();
+                }
+            });
+            when(mapper.findNonEmptyParentDirs(anyLong(), anyString(), anyList())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                List<String> dirs = inv.getArgument(2);
+                Set<String> dirSet = new java.util.HashSet<>(dirs);
+                synchronized (InMemoryIndexFixture.this) {
+                    return folders.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch())
+                                    && f.getParentDir() != null && dirSet.contains(f.getParentDir()))
+                            .map(WbOfflineFolderIndex::getParentDir)
+                            .distinct()
+                            .toList();
+                }
+            });
+            when(mapper.searchByKeyword(anyLong(), anyString(), any(), anyInt())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                String keywordLike = inv.getArgument(2);
+                int limit = inv.getArgument(3);
+                synchronized (InMemoryIndexFixture.this) {
+                    return folders.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch()))
+                            .filter(f -> keywordLike == null || keywordLike.isEmpty()
+                                    || matchesLike(f.getName(), keywordLike)
+                                    || matchesLike(f.getFolderPath(), keywordLike))
+                            .sorted(java.util.Comparator.comparing(f -> f.getFolderPath() == null ? "" : f.getFolderPath()))
+                            .limit(Math.max(0, limit))
+                            .map(this::copyFolder).toList();
+                }
+            });
+            when(mapper.findByGroupAndBranchAndPathPrefixLike(anyLong(), anyString(), anyString())).thenAnswer(inv -> {
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                String prefixLike = inv.getArgument(2);
+                synchronized (InMemoryIndexFixture.this) {
+                    return folders.stream()
+                            .filter(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch())
+                                    && matchesLike(f.getFolderPath(), prefixLike))
+                            .map(this::copyFolder).toList();
+                }
+            });
+            when(mapper.insertBatchIgnore(anyList())).thenAnswer(inv -> {
+                maybeFailWrite();
+                List<WbOfflineFolderIndex> items = inv.getArgument(0);
+                int inserted = 0;
+                synchronized (InMemoryIndexFixture.this) {
+                    for (WbOfflineFolderIndex entity : items) {
+                        boolean exists = folders.stream().anyMatch(f -> Objects.equals(f.getGroupId(), entity.getGroupId())
+                                && Objects.equals(f.getBranch(), entity.getBranch())
+                                && Objects.equals(f.getFolderPath(), entity.getFolderPath()));
+                        if (!exists) {
+                            WbOfflineFolderIndex copy = copyFolder(entity);
+                            copy.setId(folderSeq.getAndIncrement());
+                            entity.setId(copy.getId());
+                            folders.add(copy);
+                            inserted++;
+                        }
+                    }
+                }
+                return inserted;
+            });
+            when(mapper.deleteByIds(anyList())).thenAnswer(inv -> {
+                maybeFailWrite();
+                List<Long> ids = inv.getArgument(0);
+                Set<Long> idSet = new java.util.HashSet<>(ids);
+                synchronized (InMemoryIndexFixture.this) {
+                    int before = folders.size();
+                    folders.removeIf(f -> idSet.contains(f.getId()));
+                    return before - folders.size();
+                }
+            });
+            when(mapper.deleteById(any(Serializable.class))).thenAnswer(inv -> {
+                maybeFailWrite();
+                Long id = ((Number) inv.getArgument(0)).longValue();
+                synchronized (InMemoryIndexFixture.this) {
+                    return folders.removeIf(f -> id.equals(f.getId())) ? 1 : 0;
+                }
+            });
+            when(mapper.deleteByGroupAndBranch(anyLong(), anyString())).thenAnswer(inv -> {
+                maybeFailWrite();
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                synchronized (InMemoryIndexFixture.this) {
+                    int before = folders.size();
+                    folders.removeIf(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch()));
+                    return before - folders.size();
+                }
+            });
+            when(mapper.deleteByGroupAndBranchAndPathPrefixLike(anyLong(), anyString(), anyString(), anyString())).thenAnswer(inv -> {
+                maybeFailWrite();
+                Long gid = inv.getArgument(0);
+                String branch = inv.getArgument(1);
+                String exactPath = inv.getArgument(2);
+                String prefixLike = inv.getArgument(3);
+                synchronized (InMemoryIndexFixture.this) {
+                    int before = folders.size();
+                    folders.removeIf(f -> gid.equals(f.getGroupId()) && branch.equals(f.getBranch())
+                            && (Objects.equals(exactPath, f.getFolderPath()) || matchesLike(f.getFolderPath(), prefixLike)));
+                    return before - folders.size();
                 }
             });
             return mapper;

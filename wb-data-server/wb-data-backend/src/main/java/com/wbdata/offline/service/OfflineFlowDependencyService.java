@@ -27,16 +27,11 @@ import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.Deque;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -60,32 +55,20 @@ public class OfflineFlowDependencyService {
     private final OfflineFlowContentService offlineFlowContentService;
     private final RepoLockManager repoLockManager;
     private final PermissionService permissionService;
-    @Nullable
     private final OfflineFlowIndexService offlineFlowIndexService;
     private final OfflineFlowYamlSupport yamlSupport = new OfflineFlowYamlSupport();
-
-    public OfflineFlowDependencyService(OfflineProperties offlineProperties,
-                                        OfflineFlowContentService offlineFlowContentService,
-                                        RepoLockManager repoLockManager,
-                                        PermissionService permissionService) {
-        this(offlineProperties, offlineFlowContentService, repoLockManager, permissionService, null);
-    }
 
     @Autowired
     public OfflineFlowDependencyService(OfflineProperties offlineProperties,
                                         OfflineFlowContentService offlineFlowContentService,
                                         RepoLockManager repoLockManager,
                                         PermissionService permissionService,
-                                        @Nullable OfflineFlowIndexService offlineFlowIndexService) {
+                                        OfflineFlowIndexService offlineFlowIndexService) {
         this.offlineProperties = offlineProperties;
         this.offlineFlowContentService = offlineFlowContentService;
         this.repoLockManager = repoLockManager;
         this.permissionService = permissionService;
-        this.offlineFlowIndexService = offlineFlowIndexService;
-    }
-
-    private boolean useIndex() {
-        return offlineFlowIndexService != null && offlineFlowIndexService.isEnabled();
+        this.offlineFlowIndexService = Objects.requireNonNull(offlineFlowIndexService, "offlineFlowIndexService");
     }
 
     public OfflineDependencyConfigResponse getConfig(Long groupId, String path,
@@ -96,9 +79,7 @@ public class OfflineFlowDependencyService {
         List<OfflineFlowDependencyRef> visibleRefs = meta.dependencies().stream()
                 .filter(ref -> groupNames.containsKey(ref.groupId()))
                 .toList();
-        Map<OfflineFlowDependencyRef, FlowDependencySnapshot> snapshots = useIndex()
-                ? loadIndexedSnapshotsByRefs(visibleRefs)
-                : scanAccessible(accessibleGroups);
+        Map<OfflineFlowDependencyRef, FlowDependencySnapshot> snapshots = loadIndexedSnapshotsByRefs(visibleRefs);
         List<OfflineDependencyItemResponse> items = visibleRefs.stream()
                 .map(ref -> {
                     FlowDependencySnapshot upstream = snapshots.get(ref);
@@ -144,11 +125,9 @@ public class OfflineFlowDependencyService {
     public <T> T saveDocument(SaveOfflineFlowDocumentRequest request,
                               List<ProjectGroupContextItem> accessibleGroups, Supplier<T> save) {
         Path relative = validateFlowPath(request.path());
-        if (useIndex()) {
-            SaveFastPathOutcome<T> fastOutcome = trySaveFastPath(request, relative, save);
-            if (fastOutcome.completed()) {
-                return fastOutcome.result();
-            }
+        SaveFastPathOutcome<T> fastOutcome = trySaveFastPath(request, relative, save);
+        if (fastOutcome.completed()) {
+            return fastOutcome.result();
         }
         return withDependencyGraphLock(() -> {
             DependencyGraphView graphView = prepareMutationGraphView();
@@ -239,11 +218,8 @@ public class OfflineFlowDependencyService {
     }
 
     private DependencyGraphView prepareMutationGraphView() {
-        if (useIndex()) {
-            offlineFlowIndexService.assertGraphHealthy();
-            return indexedGraphView();
-        }
-        return diskGraphView(scanAll());
+        offlineFlowIndexService.assertGraphHealthy();
+        return indexedGraphView();
     }
 
     private Path validateFlowPath(String path) {
@@ -424,17 +400,11 @@ public class OfflineFlowDependencyService {
             if (requestedRefs.isEmpty()) {
                 return List.of();
             }
-            Collection<FlowDependencySnapshot> candidates;
-            if (useIndex()) {
-                List<OfflineFlowDependencyRef> visibleRequestedRefs = requestedRefs.stream()
-                        .filter(ref -> groupNames.containsKey(ref.groupId()))
-                        .filter(ref -> !(ref.groupId().equals(groupId) && ref.flowId().equals(selfFlowId)))
-                        .toList();
-                candidates = loadIndexedSnapshotsByRefs(visibleRequestedRefs).values();
-            } else {
-                candidates = scanAccessible(accessibleGroups).values();
-            }
-            return candidates.stream()
+            List<OfflineFlowDependencyRef> visibleRequestedRefs = requestedRefs.stream()
+                    .filter(ref -> groupNames.containsKey(ref.groupId()))
+                    .filter(ref -> !(ref.groupId().equals(groupId) && ref.flowId().equals(selfFlowId)))
+                    .toList();
+            return loadIndexedSnapshotsByRefs(visibleRequestedRefs).values().stream()
                     .filter(snapshot -> !(snapshot.groupId().equals(groupId) && snapshot.flowId().equals(selfFlowId)))
                     .filter(snapshot -> requestedRefs.contains(new OfflineFlowDependencyRef(snapshot.groupId(), snapshot.flowId())))
                     .sorted(order)
@@ -443,28 +413,14 @@ public class OfflineFlowDependencyService {
         }
 
         String normalizedKeyword = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
-        if (useIndex()) {
-            int sqlLimit = (limit != null && limit > 0) ? Math.min(limit, MAX_CANDIDATE_LIMIT) : MAX_CANDIDATE_LIMIT;
-            List<FlowDependencySnapshot> indexed = offlineFlowIndexService
-                    .searchDependencyCandidates(groupNames.keySet(), groupNames, normalizedKeyword, groupId, selfFlowId, sqlLimit)
-                    .stream()
-                    .map(this::toSnapshot)
-                    .sorted(order)
-                    .toList();
-            return indexed.stream().map(snapshot -> toCandidateResponse(snapshot, groupNames)).toList();
-        }
-        Collection<FlowDependencySnapshot> candidates = scanAccessible(accessibleGroups).values();
-        var stream = candidates.stream()
-                .filter(snapshot -> !(snapshot.groupId().equals(groupId) && snapshot.flowId().equals(selfFlowId)))
-                .filter(snapshot -> normalizedKeyword.isEmpty()
-                        || snapshot.flowId().toLowerCase(Locale.ROOT).contains(normalizedKeyword)
-                        || snapshot.path().toLowerCase(Locale.ROOT).contains(normalizedKeyword)
-                        || groupNames.getOrDefault(snapshot.groupId(), "").toLowerCase(Locale.ROOT).contains(normalizedKeyword))
-                .sorted(order);
-        if (limit != null && limit > 0) {
-            stream = stream.limit(Math.min(limit, MAX_CANDIDATE_LIMIT));
-        }
-        return stream.map(snapshot -> toCandidateResponse(snapshot, groupNames)).toList();
+        int sqlLimit = (limit != null && limit > 0) ? Math.min(limit, MAX_CANDIDATE_LIMIT) : MAX_CANDIDATE_LIMIT;
+        return offlineFlowIndexService
+                .searchDependencyCandidates(groupNames.keySet(), groupNames, normalizedKeyword, groupId, selfFlowId, sqlLimit)
+                .stream()
+                .map(this::toSnapshot)
+                .sorted(order)
+                .map(snapshot -> toCandidateResponse(snapshot, groupNames))
+                .toList();
     }
 
     private OfflineDependencyCandidateResponse toCandidateResponse(FlowDependencySnapshot snapshot, Map<Long, String> groupNames) {
@@ -500,12 +456,10 @@ public class OfflineFlowDependencyService {
                                                              List<ProjectGroupContextItem> accessibleGroups) {
         OfflineFlowDependencyRef self = resolveSelfRef(groupId, path);
         Map<Long, String> groupNames = groupNames(accessibleGroups);
-        List<FlowDependencySnapshot> dependents = useIndex()
-                ? offlineFlowIndexService.findDirectDependents(self).stream()
-                        .filter(item -> groupNames.containsKey(item.groupId()))
-                        .map(this::toSnapshot)
-                        .toList()
-                : findDependentsIn(scanAccessible(accessibleGroups).values(), self);
+        List<FlowDependencySnapshot> dependents = offlineFlowIndexService.findDirectDependents(self).stream()
+                .filter(item -> groupNames.containsKey(item.groupId()))
+                .map(this::toSnapshot)
+                .toList();
         return dependents.stream()
                 .map(item -> new OfflineDependentItemResponse(item.groupId(), groupNames.get(item.groupId()),
                         item.flowId(), item.path(), item.period(), item.cron()))
@@ -530,28 +484,12 @@ public class OfflineFlowDependencyService {
         }
         String prefix = normalizedFolder + "/";
         withDependencyGraphLock(() -> {
-            List<FlowDependencySnapshot> externalDependents;
-            if (useIndex()) {
-                offlineFlowIndexService.assertGraphHealthy();
-                externalDependents = offlineFlowIndexService.findExternalDependentsOfFolder(groupId, prefix).stream()
-                        .map(this::toSnapshot)
-                        .toList();
-            } else {
-                Map<OfflineFlowDependencyRef, FlowDependencySnapshot> snapshots = scanAll();
-                Set<OfflineFlowDependencyRef> folderRefs = snapshots.values().stream()
-                        .filter(item -> groupId.equals(item.groupId())
-                                && OfflineFlowIndexService.normalizeFlowPath(item.path()).startsWith(prefix))
-                        .map(item -> new OfflineFlowDependencyRef(item.groupId(), item.flowId()))
-                        .collect(Collectors.toSet());
-                if (folderRefs.isEmpty()) {
-                    externalDependents = List.of();
-                } else {
-                    externalDependents = snapshots.values().stream()
-                            .filter(item -> !folderRefs.contains(new OfflineFlowDependencyRef(item.groupId(), item.flowId())))
-                            .filter(item -> item.dependencies().stream().anyMatch(folderRefs::contains))
-                            .toList();
-                }
-            }
+            offlineFlowIndexService.assertGraphHealthy();
+            List<FlowDependencySnapshot> externalDependents = offlineFlowIndexService
+                    .findExternalDependentsOfFolder(groupId, prefix)
+                    .stream()
+                    .map(this::toSnapshot)
+                    .toList();
             if (!externalDependents.isEmpty()) {
                 throw invalid("存在下游任务依赖，无法删除文件夹: "
                         + formatDependents(externalDependents, accessibleGroups) + "，请先解除依赖");
@@ -615,43 +553,12 @@ public class OfflineFlowDependencyService {
         return new OfflineFlowDependencyRef(groupId, yamlSupport.parseIdentity(flow.content()).flowId());
     }
 
-    private List<FlowDependencySnapshot> findDependentsIn(Collection<FlowDependencySnapshot> snapshots,
-                                                          OfflineFlowDependencyRef self) {
-        return snapshots.stream().filter(snapshot -> snapshot.dependencies().contains(self)).toList();
-    }
-
-    private boolean createsCycleInMap(Map<OfflineFlowDependencyRef, FlowDependencySnapshot> snapshots,
-                                      OfflineFlowDependencyRef self, List<OfflineFlowDependencyRef> newDependencies) {
-        Set<OfflineFlowDependencyRef> visited = new HashSet<>();
-        Deque<OfflineFlowDependencyRef> stack = new ArrayDeque<>(newDependencies);
-        while (!stack.isEmpty()) {
-            OfflineFlowDependencyRef node = stack.pop();
-            if (node.equals(self)) {
-                return true;
-            }
-            if (!visited.add(node)) {
-                continue;
-            }
-            FlowDependencySnapshot snapshot = snapshots.get(node);
-            if (snapshot != null) {
-                stack.addAll(snapshot.dependencies());
-            }
-        }
-        return false;
-    }
-
     private Map<OfflineFlowDependencyRef, FlowDependencySnapshot> loadIndexedSnapshotsByRefs(
             Collection<OfflineFlowDependencyRef> refs) {
         Map<OfflineFlowDependencyRef, FlowDependencySnapshot> result = new LinkedHashMap<>();
         offlineFlowIndexService.findFlowsByRefs(refs)
                 .forEach((ref, indexed) -> result.put(ref, toSnapshot(indexed)));
         return result;
-    }
-
-    private List<FlowDependencySnapshot> loadIndexedSnapshotsByGroups(Collection<Long> groupIds) {
-        return offlineFlowIndexService.findFlowsByGroupIds(groupIds).stream()
-                .map(this::toSnapshot)
-                .toList();
     }
 
     private FlowDependencySnapshot toSnapshot(OfflineFlowIndexService.IndexedFlowSnapshot indexed) {
@@ -696,111 +603,6 @@ public class OfflineFlowDependencyService {
                 return offlineFlowIndexService.createsCycle(self, newDependencies);
             }
         };
-    }
-
-    private DependencyGraphView diskGraphView(Map<OfflineFlowDependencyRef, FlowDependencySnapshot> snapshots) {
-        return new DependencyGraphView() {
-            @Override
-            public @Nullable FlowDependencySnapshot findByGroupAndFlowId(Long groupId, String flowId) {
-                return snapshots.get(new OfflineFlowDependencyRef(groupId, flowId));
-            }
-
-            @Override
-            public Map<OfflineFlowDependencyRef, FlowDependencySnapshot> findFlowsByRefs(
-                    Collection<OfflineFlowDependencyRef> refs) {
-                return snapshots;
-            }
-
-            @Override
-            public List<FlowDependencySnapshot> findDirectDependents(OfflineFlowDependencyRef self) {
-                return findDependentsIn(snapshots.values(), self);
-            }
-
-            @Override
-            public boolean createsCycle(OfflineFlowDependencyRef self, List<OfflineFlowDependencyRef> newDependencies) {
-                return createsCycleInMap(snapshots, self, newDependencies);
-            }
-        };
-    }
-
-    private Map<OfflineFlowDependencyRef, FlowDependencySnapshot> scanAccessible(List<ProjectGroupContextItem> accessibleGroups) {
-        Map<OfflineFlowDependencyRef, FlowDependencySnapshot> result = new LinkedHashMap<>();
-        for (ProjectGroupContextItem group : accessibleGroups) {
-            if (!canReadOffline(group)) {
-                continue;
-            }
-            for (FlowDependencySnapshot snapshot : scanGroup(group.id(), false)) {
-                result.put(new OfflineFlowDependencyRef(snapshot.groupId(), snapshot.flowId()), snapshot);
-            }
-        }
-        return result;
-    }
-
-    // Validation uses every repository, never the caller's visibility-filtered candidate graph.
-    // The graph gate also excludes in-process creation of a repository during enumeration.
-    private Map<OfflineFlowDependencyRef, FlowDependencySnapshot> scanAll() {
-        Map<OfflineFlowDependencyRef, FlowDependencySnapshot> result = new LinkedHashMap<>();
-        Path base = Path.of(offlineProperties.getRepoBaseDir());
-        if (!Files.exists(base)) {
-            return result;
-        }
-        String prefix = offlineProperties.getRepoDirPrefix();
-        try (var directories = Files.list(base)) {
-            for (Path directory : directories.filter(Files::isDirectory).toList()) {
-                String name = directory.getFileName().toString();
-                if (!name.startsWith(prefix)) {
-                    continue;
-                }
-                Long groupId;
-                try {
-                    groupId = Long.valueOf(name.substring(prefix.length()));
-                } catch (NumberFormatException ignored) {
-                    continue;
-                }
-                for (FlowDependencySnapshot snapshot : scanGroup(groupId, true)) {
-                    if (result.put(new OfflineFlowDependencyRef(groupId, snapshot.flowId()), snapshot) != null) {
-                        throw invalid("任务依赖图存在重复标识，请联系管理员修复");
-                    }
-                }
-            }
-            return result;
-        } catch (IOException | java.io.UncheckedIOException ex) {
-            throw invalid("无法读取完整任务依赖图，请联系管理员检查");
-        }
-    }
-
-    private List<FlowDependencySnapshot> scanGroup(Long groupId, boolean strict) {
-        return repoLockManager.withBranchReadLock(groupId, () -> {
-            Path repoPath = offlineProperties.resolveRepoPath(groupId);
-            Path flowsDir = repoPath.resolve("_flows");
-            if (!Files.isDirectory(flowsDir)) {
-                return List.of();
-            }
-            try (var stream = Files.walk(flowsDir)) {
-                List<FlowDependencySnapshot> snapshots = new ArrayList<>();
-                for (Path flowFile : stream.filter(candidate -> Files.isRegularFile(candidate)
-                        && "flow.yaml".equals(candidate.getFileName().toString())).toList()) {
-                    try {
-                        String content = Files.readString(flowFile, StandardCharsets.UTF_8);
-                        OfflineFlowYamlSupport.FlowIndexMetadata meta = yamlSupport.parseIndexMetadata(content);
-                        var schedule = meta.schedule();
-                        snapshots.add(new FlowDependencySnapshot(groupId,
-                                repoPath.relativize(flowFile).toString().replace('\\', '/'),
-                                meta.flowId(), schedule != null,
-                                schedule == null ? null : schedule.period(), meta.dependencies(),
-                                meta.crossGroupDependency(), schedule == null ? null : schedule.cron(),
-                                schedule == null ? null : schedule.timezone(), schedule != null && schedule.enabled()));
-                    } catch (RuntimeException | IOException ex) {
-                        if (strict) {
-                            throw invalid("无法读取完整任务依赖图，请联系管理员检查");
-                        }
-                    }
-                }
-                return List.copyOf(snapshots);
-            } catch (IOException | java.io.UncheckedIOException ex) {
-                throw invalid("无法读取完整任务依赖图，请联系管理员检查");
-            }
-        });
     }
 
     private boolean canReadOffline(ProjectGroupContextItem group) {

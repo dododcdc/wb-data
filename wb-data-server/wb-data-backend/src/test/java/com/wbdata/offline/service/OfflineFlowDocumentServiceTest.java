@@ -221,12 +221,16 @@ class OfflineFlowDocumentServiceTest {
     }
 
     private class DocumentEndpointFixture {
-        final OfflineProperties properties = offlineProperties();
-        final RepoLockManager locks = new RepoLockManager();
-        final OfflineFlowDocumentService documents = service(properties, locks);
-        final OfflineFlowContentService content = new OfflineFlowContentService(properties, locks, new OfflineKestraFlowFileService(properties));
+        final OfflineFlowIndexServiceTest.InMemoryIndexFixture indexFixture =
+                new OfflineFlowIndexServiceTest.InMemoryIndexFixture(tempDir, true);
+        final OfflineProperties properties = indexFixture.properties;
+        final RepoLockManager locks = indexFixture.repoLockManager;
+        final OfflineFlowDocumentService documents = service(properties, locks, indexFixture.indexService);
+        final OfflineFlowContentService content = new OfflineFlowContentService(
+                properties, locks, new OfflineKestraFlowFileService(properties),
+                new OfflineRecentFlowService(null), indexFixture.indexService);
         final OfflineFlowDependencyService dependencies = new OfflineFlowDependencyService(properties, content, locks,
-                new com.wbdata.auth.service.PermissionService());
+                new com.wbdata.auth.service.PermissionService(), indexFixture.indexService);
         final java.util.concurrent.atomic.AtomicInteger revision = new java.util.concurrent.atomic.AtomicInteger();
 
         List<ProjectGroupContextItem> groups(long... ids) {
@@ -830,19 +834,33 @@ class OfflineFlowDocumentServiceTest {
     }
 
     private OfflineFlowDocumentService service(OfflineProperties properties, RepoLockManager repoLockManager) {
-        return service(properties, repoLockManager, mock(ParameterGroupService.class));
+        return service(properties, repoLockManager, mock(ParameterGroupService.class), mock(DataSourceService.class), null);
+    }
+
+    private OfflineFlowDocumentService service(OfflineProperties properties,
+                                               RepoLockManager repoLockManager,
+                                               OfflineFlowIndexService indexService) {
+        return service(properties, repoLockManager, mock(ParameterGroupService.class), mock(DataSourceService.class), indexService);
     }
 
     private OfflineFlowDocumentService service(OfflineProperties properties,
                                                RepoLockManager repoLockManager,
                                                ParameterGroupService parameterGroupService) {
-        return service(properties, repoLockManager, parameterGroupService, mock(DataSourceService.class));
+        return service(properties, repoLockManager, parameterGroupService, mock(DataSourceService.class), null);
     }
 
     private OfflineFlowDocumentService service(OfflineProperties properties,
                                                RepoLockManager repoLockManager,
                                                ParameterGroupService parameterGroupService,
                                                DataSourceService dataSourceService) {
+        return service(properties, repoLockManager, parameterGroupService, dataSourceService, null);
+    }
+
+    private OfflineFlowDocumentService service(OfflineProperties properties,
+                                               RepoLockManager repoLockManager,
+                                               ParameterGroupService parameterGroupService,
+                                               DataSourceService dataSourceService,
+                                               OfflineFlowIndexService indexService) {
         OfflineKestraFlowFileService kestraFlowFileService = new OfflineKestraFlowFileService(properties);
         ExecutionParameterSnapshotRegistry snapshotRegistry = mock(ExecutionParameterSnapshotRegistry.class);
         when(snapshotRegistry.register(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any()))
@@ -851,7 +869,9 @@ class OfflineFlowDocumentServiceTest {
         TransferConfigFileService transferConfigFileService = new TransferConfigFileService(new ObjectMapper());
         return new OfflineFlowDocumentService(
                 properties,
-                new OfflineFlowContentService(properties, repoLockManager, kestraFlowFileService),
+                new OfflineFlowContentService(
+                        properties, repoLockManager, kestraFlowFileService,
+                        new OfflineRecentFlowService(null), indexService),
                 repoLockManager,
                 kestraFlowFileService,
                 transferConfigFileService,
@@ -859,7 +879,9 @@ class OfflineFlowDocumentServiceTest {
                 new FlowParameterBindingAssembler(parameterGroupService, parameterSnapshotStore),
                 new FlowGraphDraftBuilder(dataSourceService, transferConfigFileService),
                 snapshotRegistry,
-                new OfflineTransferProperties()
+                new OfflineTransferProperties(),
+                new OfflineHiveConfigStore(new ObjectMapper()),
+                indexService
         );
     }
 

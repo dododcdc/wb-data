@@ -256,6 +256,7 @@ class OfflineFlowRollbackServiceTest {
         f.commit(GROUP_ID, "v2");
         Files.delete(f.repo(GROUP_ID).resolve("_flows/up_old/flow.yaml"));
         Files.delete(f.repo(GROUP_ID).resolve(".wb-data/kestra-flows/up_old.yaml"));
+        f.indexFixture.indexService.onFlowDeleted(GROUP_ID, "_flows/up_old/flow.yaml");
 
         RollbackOfflineFlowResponse softRes = f.rollback(GROUP_ID, FLOW_PATH, v1Sha);
         assertThat(softRes.warnings()).anyMatch(w -> w.contains("up_old"));
@@ -312,8 +313,10 @@ class OfflineFlowRollbackServiceTest {
     }
 
     private class RollbackFixture {
-        final OfflineProperties properties = new OfflineProperties();
-        final RepoLockManager locks = new RepoLockManager();
+        final OfflineFlowIndexServiceTest.InMemoryIndexFixture indexFixture =
+                new OfflineFlowIndexServiceTest.InMemoryIndexFixture(tempDir, true);
+        final OfflineProperties properties = indexFixture.properties;
+        final RepoLockManager locks = indexFixture.repoLockManager;
         final DataSourceService dataSourceService = mock(DataSourceService.class);
         final ParameterGroupService parameterGroupService = mock(ParameterGroupService.class);
         final ExecutionParameterSnapshotRegistry snapshotRegistry = mock(ExecutionParameterSnapshotRegistry.class);
@@ -324,15 +327,14 @@ class OfflineFlowRollbackServiceTest {
         final OfflineFlowSnapshotService snapshots;
 
         RollbackFixture() throws Exception {
-            properties.setRepoBaseDir(tempDir.toString());
-            properties.setRepoDirPrefix("wb-data-");
             initRepo(repo(1L));
             initRepo(repo(2L));
             when(snapshotRegistry.register(anyLong(), any())).thenReturn("snap-1");
             OfflineKestraFlowFileService kestra = new OfflineKestraFlowFileService(properties);
             FlowParameterSnapshotStore snapshotStore = new FlowParameterSnapshotStore(new ObjectMapper());
             TransferConfigFileService transferService = new TransferConfigFileService(new ObjectMapper());
-            content = new OfflineFlowContentService(properties, locks, kestra);
+            content = new OfflineFlowContentService(
+                    properties, locks, kestra, new OfflineRecentFlowService(null), indexFixture.indexService);
             documents = new OfflineFlowDocumentService(
                     properties,
                     content,
@@ -343,9 +345,12 @@ class OfflineFlowRollbackServiceTest {
                     new FlowParameterBindingAssembler(parameterGroupService, snapshotStore),
                     new FlowGraphDraftBuilder(dataSourceService, transferService),
                     snapshotRegistry,
-                    new OfflineTransferProperties()
+                    new OfflineTransferProperties(),
+                    new OfflineHiveConfigStore(new ObjectMapper()),
+                    indexFixture.indexService
             );
-            dependencies = new OfflineFlowDependencyService(properties, content, locks, new PermissionService());
+            dependencies = new OfflineFlowDependencyService(
+                    properties, content, locks, new PermissionService(), indexFixture.indexService);
             gitCommandService = new GitCommandService(
                     properties, mock(OfflineGitRemotePort.class), documents, mock(OfflinePublishHistoryPort.class), locks);
             snapshots = new OfflineFlowSnapshotService(documents, gitCommandService, properties);

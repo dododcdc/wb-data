@@ -1,127 +1,107 @@
 package com.wbdata.offline.parameter.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.wbdata.offline.config.OfflineProperties;
-import com.wbdata.offline.repo.service.RepoLockManager;
+import com.wbdata.group.entity.WbProjectGroup;
+import com.wbdata.group.mapper.WbProjectGroupMapper;
+import com.wbdata.offline.entity.WbOfflineFlowParameterRef;
+import com.wbdata.offline.mapper.WbOfflineFlowParameterRefMapper;
+import com.wbdata.offline.service.OfflineFlowIndexService;
+import com.wbdata.parameter.service.ParameterGroupService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class FlowParameterReferenceServiceTest {
-    @TempDir
-    Path repoBaseDir;
 
+    private WbOfflineFlowParameterRefMapper refMapper;
+    private OfflineFlowIndexService indexService;
+    private WbProjectGroupMapper groupMapper;
     private FlowParameterReferenceService service;
 
     @BeforeEach
     void createService() {
-        OfflineProperties properties = new OfflineProperties();
-        properties.setRepoBaseDir(repoBaseDir.toString());
-        service = new FlowParameterReferenceService(properties, new ObjectMapper());
+        refMapper = Mockito.mock(WbOfflineFlowParameterRefMapper.class);
+        indexService = Mockito.mock(OfflineFlowIndexService.class);
+        groupMapper = Mockito.mock(WbProjectGroupMapper.class);
+        service = new FlowParameterReferenceService(refMapper, indexService, groupMapper);
     }
 
     @Test
-    void returnsEmptyWhenRepoDoesNotExist() {
-        assertThat(service.scan(1L, "crm").totalCount()).isZero();
+    void returnsEmptyWhenIndexHasNoReferences() {
+        when(refMapper.findByTarget(ParameterGroupService.SCOPE_GROUP, 1L, "crm")).thenReturn(List.of());
+
+        var resp = service.findReferences(1L, "crm");
+
+        assertThat(resp.totalCount()).isZero();
+        assertThat(resp.sampleFlows()).isEmpty();
+        assertThat(resp.groupBreakdown()).isEmpty();
+        verify(indexService).ensureGlobalIndexReady();
     }
 
     @Test
-    void countsTopLevelAndNestedBindingMatchesAndSamplesSortedFlows() throws Exception {
-        Path repo = repoBaseDir.resolve("wb-data-1");
-        writeSnapshot(repo, "_flows/alpha", "{\"schemaVersion\":2,\"groupCode\":\"crm\",\"groupVersion\":1}");
-        writeSnapshot(repo, "_flows/beta", """
-                {"schemaVersion":2,"groupCode":"other","groupVersion":2,
-                 "groups":[{"groupCode":"crm","groupVersion":1},{"groupCode":"other","groupVersion":2}]}
-                """);
-        writeSnapshot(repo, "_flows/gamma", "{\"schemaVersion\":2,\"groupCode\":\"other\",\"groupVersion\":2}");
-        writeSnapshot(repo, "_flows/broken", "not-json");
-
-        FlowParameterReferenceService.References references = service.scan(1L, "crm");
-
-        assertThat(references.totalCount()).isEqualTo(2);
-        assertThat(references.sampleFlows()).containsExactly("_flows/alpha", "_flows/beta");
-    }
-
-    @Test
-    void limitsSampleToFiveWhileKeepingTotalCount() throws Exception {
-        Path repo = repoBaseDir.resolve("wb-data-1");
-        for (int i = 0; i < 7; i++) {
-            writeSnapshot(repo, "_flows/flow-" + (char) ('a' + i),
-                    "{\"schemaVersion\":2,\"groupCode\":\"crm\",\"groupVersion\":1}");
+    void countsDistinctSortedFlowsAndLimitsSamplesToFive() {
+        List<WbOfflineFlowParameterRef> rows = new ArrayList<>();
+        for (int i = 6; i >= 0; i--) {
+            var row = new WbOfflineFlowParameterRef();
+            row.setFlowGroupId(1L);
+            row.setFlowPath("_flows/flow-" + (char) ('a' + i) + "/flow.yaml");
+            rows.add(row);
         }
+        // Duplicate row for flow-a should be deduplicated
+        var dup = new WbOfflineFlowParameterRef();
+        dup.setFlowGroupId(1L);
+        dup.setFlowPath("_flows/flow-a/flow.yaml");
+        rows.add(dup);
 
-        FlowParameterReferenceService.References references = service.scan(1L, "crm");
+        when(refMapper.findByTarget(ParameterGroupService.SCOPE_GROUP, 1L, "crm")).thenReturn(rows);
+        var group1 = new WbProjectGroup();
+        group1.setId(1L);
+        group1.setName("项目组1");
+        when(groupMapper.selectBatchIds(Mockito.anyCollection())).thenReturn(List.of(group1));
 
-        assertThat(references.totalCount()).isEqualTo(7);
-        assertThat(references.sampleFlows()).hasSize(5);
+        var resp = service.findReferences(1L, "crm");
+
+        assertThat(resp.totalCount()).isEqualTo(7);
+        assertThat(resp.sampleFlows()).containsExactly(
+                "_flows/flow-a", "_flows/flow-b", "_flows/flow-c", "_flows/flow-d", "_flows/flow-e");
+        assertThat(resp.groupBreakdown()).singleElement().satisfies(item -> {
+            assertThat(item.groupName()).isEqualTo("项目组1");
+            assertThat(item.count()).isEqualTo(7);
+            assertThat(item.sampleFlows()).hasSize(5);
+        });
     }
 
     @Test
-    void scansOnlyNonHiddenSubtreesInsideFlowsDirectoryUnderGroupLock() throws Exception {
-        OfflineProperties properties = new OfflineProperties();
-        properties.setRepoBaseDir(repoBaseDir.toString());
-        RepoLockManager lockManager = Mockito.spy(new RepoLockManager());
-        FlowParameterReferenceService lockedService = new FlowParameterReferenceService(
-                properties, new ObjectMapper(), lockManager);
-
-        Path repo = repoBaseDir.resolve("wb-data-1");
-        String matchingJson = "{\"schemaVersion\":2,\"groupCode\":\"crm\",\"groupVersion\":1}";
-        writeSnapshot(repo, "_flows/valid_flow", matchingJson);
-        writeSnapshot(repo, "_flows/.hidden_dir/ignored_flow", matchingJson);
-        writeSnapshot(repo, ".git/objects/decoy", matchingJson);
-        writeSnapshot(repo, "scripts/decoy", matchingJson);
-        writeSnapshot(repo, ".wb-data/kestra-flows/decoy", matchingJson);
-
-        FlowParameterReferenceService.References references = lockedService.scan(1L, "crm");
-
-        assertThat(references.totalCount()).isEqualTo(1);
-        assertThat(references.sampleFlows()).containsExactly("_flows/valid_flow");
-        verify(lockManager).withBranchReadLock(eq(1L), Mockito.<java.util.function.Supplier<?>>any());
-    }
-
-    @Test
-    void findReferencesUsesCrossGroupIndexWithGroupBreakdownWhenAvailable() {
-        var refMapper = Mockito.mock(com.wbdata.offline.mapper.WbOfflineFlowParameterRefMapper.class);
-        var groupMapper = Mockito.mock(com.wbdata.group.mapper.WbProjectGroupMapper.class);
-
-        var row1 = new com.wbdata.offline.entity.WbOfflineFlowParameterRef();
+    void passesNullSourceGroupIdForGlobalScopeAndBuildsCrossGroupBreakdown() {
+        var row1 = new WbOfflineFlowParameterRef();
         row1.setFlowGroupId(1L);
         row1.setFlowPath("_flows/a/flow.yaml");
-        var row2 = new com.wbdata.offline.entity.WbOfflineFlowParameterRef();
+        var row2 = new WbOfflineFlowParameterRef();
         row2.setFlowGroupId(2L);
         row2.setFlowPath("_flows/b/flow.yaml");
 
-        Mockito.when(refMapper.findByTarget("GROUP", 1L, "a_exports")).thenReturn(java.util.List.of(row1, row2));
-        var g1 = new com.wbdata.group.entity.WbProjectGroup();
+        when(refMapper.findByTarget(ParameterGroupService.SCOPE_GLOBAL, null, "shared_cfg"))
+                .thenReturn(List.of(row1, row2));
+        var g1 = new WbProjectGroup();
         g1.setId(1L);
         g1.setName("项目组A");
-        var g2 = new com.wbdata.group.entity.WbProjectGroup();
+        var g2 = new WbProjectGroup();
         g2.setId(2L);
         g2.setName("项目组B");
-        Mockito.when(groupMapper.selectBatchIds(Mockito.anyCollection())).thenReturn(java.util.List.of(g1, g2));
+        when(groupMapper.selectBatchIds(Mockito.anyCollection())).thenReturn(List.of(g1, g2));
 
-        service.setParameterRefMapper(refMapper);
-        service.setProjectGroupMapper(groupMapper);
+        var resp = service.findReferences(ParameterGroupService.SCOPE_GLOBAL, 1L, "shared_cfg");
 
-        var resp = service.findReferences("GROUP", 1L, "a_exports");
+        verify(indexService).ensureGlobalIndexReady();
         assertThat(resp.totalCount()).isEqualTo(2);
         assertThat(resp.groupBreakdown()).hasSize(2);
         assertThat(resp.groupBreakdown().get(0).groupName()).isEqualTo("项目组A");
         assertThat(resp.groupBreakdown().get(1).groupName()).isEqualTo("项目组B");
-    }
-
-    private void writeSnapshot(Path repo, String flowDir, String content) throws Exception {
-        Path dir = repo.resolve(flowDir);
-        Files.createDirectories(dir);
-        Files.writeString(dir.resolve(".parameters.json"), content);
     }
 }

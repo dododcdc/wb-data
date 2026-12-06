@@ -11,13 +11,10 @@ import com.wbdata.group.entity.WbProjectGroupMember;
 import com.wbdata.group.mapper.WbProjectGroupMemberMapper;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
 import com.wbdata.offline.repo.dto.OfflineRepoStatusResponse;
-import com.wbdata.offline.repo.dto.OfflineRepoTreeNodeResponse;
-import com.wbdata.offline.repo.dto.OfflineRepoTreeResponse;
 import com.wbdata.offline.repo.service.OfflineRepoStatusService;
 import com.wbdata.offline.service.OfflineBranchSummaryService;
 import com.wbdata.offline.service.OfflineFlowIndexService;
 import com.wbdata.offline.service.OfflineRecentFlowService;
-import com.wbdata.offline.service.OfflineRepoTreeService;
 import com.wbdata.operations.dto.OperationsExecutionListItem;
 import com.wbdata.operations.dto.OperationsExecutionListResponse;
 import com.wbdata.operations.dto.OperationsExecutionQuery;
@@ -49,6 +46,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 @Slf4j
@@ -67,59 +65,33 @@ public class WorkspaceSummaryService {
 
     private final DataSourceMapper dataSourceMapper;
     private final OfflineRepoStatusService offlineRepoStatusService;
-    private final OfflineRepoTreeService offlineRepoTreeService;
     private final OfflineBranchSummaryService offlineBranchSummaryService;
     private final OperationsExecutionService operationsExecutionService;
     private final WbParameterGroupMapper parameterGroupMapper;
     private final GitSyncConfigService gitSyncConfigService;
     private final WbProjectGroupMemberMapper projectGroupMemberMapper;
-    @Nullable
     private final OfflineFlowIndexService offlineFlowIndexService;
     @Nullable
     private final OfflineRecentFlowService offlineRecentFlowService;
 
-    public WorkspaceSummaryService(DataSourceMapper dataSourceMapper,
-                                   OfflineRepoStatusService offlineRepoStatusService,
-                                   OfflineRepoTreeService offlineRepoTreeService,
-                                   OfflineBranchSummaryService offlineBranchSummaryService,
-                                   OperationsExecutionService operationsExecutionService,
-                                   WbParameterGroupMapper parameterGroupMapper,
-                                   GitSyncConfigService gitSyncConfigService,
-                                   WbProjectGroupMemberMapper projectGroupMemberMapper) {
-        this(
-                dataSourceMapper,
-                offlineRepoStatusService,
-                offlineRepoTreeService,
-                offlineBranchSummaryService,
-                operationsExecutionService,
-                parameterGroupMapper,
-                gitSyncConfigService,
-                projectGroupMemberMapper,
-                null,
-                null
-        );
-    }
-
     @Autowired
     public WorkspaceSummaryService(DataSourceMapper dataSourceMapper,
                                    OfflineRepoStatusService offlineRepoStatusService,
-                                   OfflineRepoTreeService offlineRepoTreeService,
                                    OfflineBranchSummaryService offlineBranchSummaryService,
                                    OperationsExecutionService operationsExecutionService,
                                    WbParameterGroupMapper parameterGroupMapper,
                                    GitSyncConfigService gitSyncConfigService,
                                    WbProjectGroupMemberMapper projectGroupMemberMapper,
-                                   @Nullable OfflineFlowIndexService offlineFlowIndexService,
+                                   OfflineFlowIndexService offlineFlowIndexService,
                                    @Nullable OfflineRecentFlowService offlineRecentFlowService) {
         this.dataSourceMapper = dataSourceMapper;
         this.offlineRepoStatusService = offlineRepoStatusService;
-        this.offlineRepoTreeService = offlineRepoTreeService;
         this.offlineBranchSummaryService = offlineBranchSummaryService;
         this.operationsExecutionService = operationsExecutionService;
         this.parameterGroupMapper = parameterGroupMapper;
         this.gitSyncConfigService = gitSyncConfigService;
         this.projectGroupMemberMapper = projectGroupMemberMapper;
-        this.offlineFlowIndexService = offlineFlowIndexService;
+        this.offlineFlowIndexService = Objects.requireNonNull(offlineFlowIndexService, "offlineFlowIndexService");
         this.offlineRecentFlowService = offlineRecentFlowService;
     }
 
@@ -369,19 +341,7 @@ public class WorkspaceSummaryService {
                                                           String groupName,
                                                           Long userId,
                                                           Set<String> dirtyFlowPaths) {
-        if (offlineFlowIndexService != null && offlineFlowIndexService.isEnabled()) {
-            return loadWorkingTreeFlowStatsFromIndex(groupId, userId, dirtyFlowPaths);
-        }
-        OfflineRepoTreeResponse tree = offlineRepoTreeService.getRepoTree(groupId, groupName, userId);
-        Map<String, OfflineRepoTreeNodeResponse> flowsByPath = new LinkedHashMap<>();
-        collectFlowNodes(tree != null ? tree.root() : null, flowsByPath);
-
-        int workingTreeFlowCount = flowsByPath.size();
-        int workingTreeScheduledCount = (int) flowsByPath.values().stream()
-                .filter(node -> "ENABLED".equalsIgnoreCase(node.scheduleState()))
-                .count();
-        List<RecentFlowItem> recentFlows = buildRecentFlows(tree, flowsByPath, dirtyFlowPaths);
-        return new WorkingTreeFlowStats(workingTreeFlowCount, workingTreeScheduledCount, recentFlows);
+        return loadWorkingTreeFlowStatsFromIndex(groupId, userId, dirtyFlowPaths);
     }
 
     private WorkingTreeFlowStats loadWorkingTreeFlowStatsFromIndex(Long groupId,
@@ -463,54 +423,6 @@ public class WorkspaceSummaryService {
                     extractFlowDirectory(path),
                     scheduleState,
                     schedulePeriod,
-                    dirtyFlowPaths.contains(path)
-            ));
-        }
-        return List.copyOf(result);
-    }
-
-    private List<RecentFlowItem> buildRecentFlows(OfflineRepoTreeResponse tree,
-                                                  Map<String, OfflineRepoTreeNodeResponse> flowsByPath,
-                                                  Set<String> dirtyFlowPaths) {
-        if (flowsByPath.isEmpty()) {
-            return List.of();
-        }
-        Set<String> selectedPaths = new LinkedHashSet<>();
-        if (tree != null && tree.recentFlowPaths() != null) {
-            for (String path : tree.recentFlowPaths()) {
-                if (flowsByPath.containsKey(path)) {
-                    selectedPaths.add(path);
-                }
-                if (selectedPaths.size() >= MAX_RECENT_FLOWS) {
-                    break;
-                }
-            }
-        }
-        if (selectedPaths.size() < MAX_RECENT_FLOWS) {
-            flowsByPath.values().stream()
-                    .sorted(Comparator.comparing(
-                            OfflineRepoTreeNodeResponse::name,
-                            Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
-                    .map(OfflineRepoTreeNodeResponse::path)
-                    .forEach(path -> {
-                        if (selectedPaths.size() < MAX_RECENT_FLOWS) {
-                            selectedPaths.add(path);
-                        }
-                    });
-        }
-
-        List<RecentFlowItem> result = new ArrayList<>(selectedPaths.size());
-        for (String path : selectedPaths) {
-            OfflineRepoTreeNodeResponse node = flowsByPath.get(path);
-            if (node == null) {
-                continue;
-            }
-            result.add(new RecentFlowItem(
-                    path,
-                    node.name(),
-                    extractFlowDirectory(path),
-                    node.scheduleState(),
-                    node.schedulePeriod(),
                     dirtyFlowPaths.contains(path)
             ));
         }
@@ -649,21 +561,6 @@ public class WorkspaceSummaryService {
                         .eq(WbProjectGroupMember::getGroupId, groupId)
         );
         return new MemberSummary(count == null ? 0 : count.intValue());
-    }
-
-    private void collectFlowNodes(OfflineRepoTreeNodeResponse node,
-                                  Map<String, OfflineRepoTreeNodeResponse> out) {
-        if (node == null) {
-            return;
-        }
-        if ("FLOW".equals(node.kind()) && node.path() != null && !node.path().isBlank()) {
-            out.put(node.path(), node);
-        }
-        if (node.children() != null) {
-            for (OfflineRepoTreeNodeResponse child : node.children()) {
-                collectFlowNodes(child, out);
-            }
-        }
     }
 
     private String extractFlowDirectory(String flowPath) {
