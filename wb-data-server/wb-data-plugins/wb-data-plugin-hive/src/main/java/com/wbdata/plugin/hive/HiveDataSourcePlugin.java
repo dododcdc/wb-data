@@ -192,7 +192,7 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
 
         try (Connection connection = getConnection(connectionInfo);
              Statement statement = connection.createStatement();
-             ResultSet resultSet = statement.executeQuery("SHOW TABLES IN " + quoteIdentifier(resolvedDatabase))) {
+             ResultSet resultSet = statement.executeQuery("SHOW TABLES IN " + quoteBacktick(resolvedDatabase))) {
             while (resultSet.next()) {
                 String tableName = resultSet.getString(1);
                 if (tableName == null || tableName.isBlank()) {
@@ -219,7 +219,7 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
         String resolvedDatabase = resolveDatabaseName(connectionInfo, databaseName);
         validateIdentifier(resolvedDatabase);
         List<ColumnMetadata> columns = new ArrayList<>();
-        String sql = "DESCRIBE " + quoteIdentifier(resolvedDatabase) + "." + quoteIdentifier(tableName);
+        String sql = "DESCRIBE " + quoteBacktick(resolvedDatabase) + "." + quoteBacktick(tableName);
 
         try (Connection connection = getConnection(connectionInfo);
              Statement statement = connection.createStatement();
@@ -247,7 +247,7 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
         validateIdentifier(tableName);
         String resolvedDatabase = resolveDatabaseName(connectionInfo, databaseName);
         validateIdentifier(resolvedDatabase);
-        String sql = "DESCRIBE FORMATTED " + quoteIdentifier(resolvedDatabase) + "." + quoteIdentifier(tableName);
+        String sql = "DESCRIBE FORMATTED " + quoteBacktick(resolvedDatabase) + "." + quoteBacktick(tableName);
         List<List<String>> rows = new ArrayList<>();
 
         try (Connection connection = getConnection(connectionInfo);
@@ -270,23 +270,8 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
     public String getTableDdl(DataSourceConnectionInfo connectionInfo, String databaseName, String tableName) {
         String resolvedDatabase = resolveDatabaseName(connectionInfo, databaseName);
         String sql = "SHOW CREATE TABLE " + quoteBacktick(resolvedDatabase) + "." + quoteBacktick(tableName);
-        List<String> lines = new ArrayList<>();
-
-        try (Connection connection = getConnection(connectionInfo);
-             Statement statement = connection.createStatement();
-             ResultSet resultSet = statement.executeQuery(sql)) {
-            while (resultSet.next()) {
-                String line = resultSet.getString(1);
-                if (line != null) {
-                    lines.add(line);
-                }
-            }
-            return String.join("\n", lines);
-        } catch (DataSourceException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new DataSourceException("获取 Hive 建表语句失败: " + resolvedDatabase + "." + tableName, e);
-        }
+        return executeShowCreateTableDdl(
+                connectionInfo, sql, 1, true, "获取 Hive 建表语句失败: " + resolvedDatabase + "." + tableName);
     }
 
     static TableDetail parseTableDetail(List<List<String>> rows) {
@@ -329,10 +314,6 @@ public final class HiveDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
                 databaseName == null || databaseName.isBlank() ? connectionInfo.databaseName() : databaseName,
                 "default"
         );
-    }
-
-    private String quoteIdentifier(String identifier) {
-        return "`" + identifier.replace("`", "``") + "`";
     }
 
     private static String trimToNull(String value) {

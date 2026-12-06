@@ -3,6 +3,7 @@ package com.wbdata.offline.service;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.wbdata.offline.config.OfflineProperties;
+import com.wbdata.offline.repo.service.GitBatchBlobReader;
 import com.wbdata.offline.repo.service.GitHeadReader;
 import com.wbdata.offline.repo.service.RepoLockManager;
 import lombok.RequiredArgsConstructor;
@@ -10,10 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
-import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -381,79 +379,10 @@ public class OfflineBranchSummaryService {
     }
 
     private List<String> readGitBlobsBatch(Path repoPath, List<TreeBlobEntry> entries) {
-        Process process;
-        try {
-            process = new ProcessBuilder("git", "-C", repoPath.toString(), "cat-file", "--batch")
-                    .start();
-        } catch (IOException ex) {
-            throw new IllegalStateException("启动 git cat-file --batch 失败", ex);
-        }
-
-        CompletableFuture<Void> stdinFuture = CompletableFuture.runAsync(() -> {
-            try (OutputStream out = process.getOutputStream()) {
-                for (TreeBlobEntry entry : entries) {
-                    out.write((entry.sha() + "\n").getBytes(StandardCharsets.UTF_8));
-                }
-                out.flush();
-            } catch (IOException ex) {
-                throw new IllegalStateException("写入 git cat-file --batch 输入失败", ex);
-            }
-        });
-
-        CompletableFuture<byte[]> stderrFuture = CompletableFuture.supplyAsync(() -> {
-            try {
-                return process.getErrorStream().readAllBytes();
-            } catch (IOException ex) {
-                return new byte[0];
-            }
-        });
-
-        List<String> payloads = new ArrayList<>(entries.size());
-        try (BufferedInputStream in = new BufferedInputStream(process.getInputStream())) {
-            for (int i = 0; i < entries.size(); i++) {
-                String header = readAsciiLine(in);
-                if (header == null) {
-                    break;
-                }
-                String[] parts = header.split(" ");
-                if (parts.length == 2 && "missing".equals(parts[1])) {
-                    payloads.add("");
-                    continue;
-                }
-                if (parts.length < 3) {
-                    log.warn("无法解析 git cat-file --batch 输出头: {}", header);
-                    break;
-                }
-                int size = Integer.parseInt(parts[2]);
-                byte[] payload = in.readNBytes(size);
-                if (payload.length != size) {
-                    log.warn("git cat-file --batch 内容长度不完整: expected={}, actual={}", size, payload.length);
-                    break;
-                }
-                // git cat-file --batch appends a trailing LF after each object payload
-                in.read();
-                payloads.add(new String(payload, StandardCharsets.UTF_8));
-            }
-
-            if (!process.waitFor(BATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                throw new IllegalStateException("执行 git cat-file --batch 超时");
-            }
-            stdinFuture.join();
-            byte[] stderr = stderrFuture.join();
-            if (process.exitValue() != 0) {
-                String errMsg = new String(stderr, StandardCharsets.UTF_8).trim();
-                throw new IllegalStateException("执行 git cat-file --batch 失败: " + errMsg);
-            }
-            return payloads;
-        } catch (IOException ex) {
-            process.destroyForcibly();
-            throw new IllegalStateException("读取 git cat-file --batch 输出失败", ex);
-        } catch (InterruptedException ex) {
-            process.destroyForcibly();
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("执行 git cat-file --batch 被中断", ex);
-        }
+        List<GitBatchBlobReader.BlobRequest> requests = entries.stream()
+                .map(entry -> new GitBatchBlobReader.BlobRequest(entry.path(), entry.sha()))
+                .toList();
+        return GitBatchBlobReader.readBlobs(repoPath, requests, BATCH_TIMEOUT_SECONDS, false);
     }
 
     private Map<Long, Integer> scanWorkingTreeDataSourceRefsUnlocked(Long groupId) {
@@ -501,22 +430,6 @@ public class OfflineBranchSummaryService {
             return Map.of();
         }
         return Map.copyOf(refCounts);
-    }
-
-    private String readAsciiLine(BufferedInputStream in) throws IOException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream(64);
-        int b;
-        boolean readAny = false;
-        while ((b = in.read()) != -1) {
-            readAny = true;
-            if (b == '\n') {
-                break;
-            }
-            if (b != '\r') {
-                buffer.write(b);
-            }
-        }
-        return readAny ? buffer.toString(StandardCharsets.US_ASCII) : null;
     }
 
     private boolean isFlowYamlPath(String rawPath) {

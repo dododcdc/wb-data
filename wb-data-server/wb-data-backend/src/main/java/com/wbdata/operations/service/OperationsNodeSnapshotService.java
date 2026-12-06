@@ -593,50 +593,34 @@ final class OperationsNodeSnapshotService {
                                                                    @Nullable String sourceType,
                                                                    Map<String, String> paramValues,
                                                                    boolean canRender) {
-        if (mappings == null || mappings.isEmpty()) {
-            return List.of();
-        }
-        List<OperationsTransferSnapshot.MappingView> result = new ArrayList<>(mappings.size());
-        for (TransferFieldMapping mapping : mappings) {
-            if (mapping == null) {
-                continue;
-            }
-            result.add(toMappingView(
-                    mapping.target(),
-                    mapping.kind(),
-                    mapping.source(),
-                    mapping.expression(),
-                    mapping.value(),
-                    sourceType,
-                    paramValues,
-                    canRender
-            ));
-        }
-        return List.copyOf(result);
+        return mapMappings(mappings, sourceType, paramValues, canRender,
+                m -> toMappingView(m.target(), m.kind(), m.source(), m.expression(), m.value(),
+                        sourceType, paramValues, canRender));
     }
 
     private List<OperationsTransferSnapshot.MappingView> mapPartitions(@Nullable List<TransferPartitionMapping> mappings,
                                                                        @Nullable String sourceType,
                                                                        Map<String, String> paramValues,
                                                                        boolean canRender) {
+        return mapMappings(mappings, sourceType, paramValues, canRender,
+                m -> toMappingView(m.target(), m.kind(), m.source(), m.expression(), m.value(),
+                        sourceType, paramValues, canRender));
+    }
+
+    private <T> List<OperationsTransferSnapshot.MappingView> mapMappings(
+            @Nullable List<T> mappings,
+            @Nullable String sourceType,
+            Map<String, String> paramValues,
+            boolean canRender,
+            java.util.function.Function<T, OperationsTransferSnapshot.MappingView> converter) {
         if (mappings == null || mappings.isEmpty()) {
             return List.of();
         }
         List<OperationsTransferSnapshot.MappingView> result = new ArrayList<>(mappings.size());
-        for (TransferPartitionMapping mapping : mappings) {
-            if (mapping == null) {
-                continue;
+        for (T mapping : mappings) {
+            if (mapping != null) {
+                result.add(converter.apply(mapping));
             }
-            result.add(toMappingView(
-                    mapping.target(),
-                    mapping.kind(),
-                    mapping.source(),
-                    mapping.expression(),
-                    mapping.value(),
-                    sourceType,
-                    paramValues,
-                    canRender
-            ));
         }
         return List.copyOf(result);
     }

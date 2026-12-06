@@ -191,17 +191,7 @@ public final class ClickHouseDataSourcePlugin extends AbstractJdbcDataSourcePlug
                 "default"
         );
         String sql = "SHOW CREATE TABLE " + quoteBacktick(resolvedDb) + "." + quoteBacktick(tableName);
-        try (Connection connection = getConnection(connectionInfo);
-             Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery(sql)) {
-            if (rs.next()) {
-                return emptyIfNull(rs.getString(1));
-            }
-            return "";
-        } catch (DataSourceException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new DataSourceException("获取 ClickHouse 建表语句失败: " + resolvedDb + "." + tableName, e);
-        }
+        return executeShowCreateTableDdl(
+                connectionInfo, sql, 1, false, "获取 ClickHouse 建表语句失败: " + resolvedDb + "." + tableName);
     }
 }

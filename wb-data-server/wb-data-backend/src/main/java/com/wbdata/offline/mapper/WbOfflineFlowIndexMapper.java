@@ -15,6 +15,12 @@ import java.util.Map;
 
 public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex> {
 
+    String SELECT_COLUMNS = """
+            id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
+                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
+                   cross_group_dependency, failure_policy, dependency_count,
+                   file_mtime_ms, file_size, updated_at""";
+
     record GroupBranchRef(Long groupId, String branch) {
     }
 
@@ -49,36 +55,14 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
         return sb.toString();
     }
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId}
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId}")
     List<WbOfflineFlowIndex> findByGroup(@Param("groupId") Long groupId);
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId} AND branch = #{branch}
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId} AND branch = #{branch}")
     List<WbOfflineFlowIndex> findByGroupAndBranch(@Param("groupId") Long groupId,
                                                   @Param("branch") String branch);
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId} AND branch = #{branch} AND parent_dir = #{parentDir}
-            ORDER BY flow_id ASC, flow_path ASC
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId} AND branch = #{branch} AND parent_dir = #{parentDir} ORDER BY flow_id ASC, flow_path ASC")
     List<WbOfflineFlowIndex> findByGroupAndBranchAndParentDir(@Param("groupId") Long groupId,
                                                               @Param("branch") String branch,
                                                               @Param("parentDir") String parentDir);
@@ -97,13 +81,8 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
                                         @Param("branch") String branch,
                                         @Param("parentDirs") List<String> parentDirs);
 
-    @Select("""
-            <script>
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
+    @Select("<script>SELECT " + SELECT_COLUMNS + """
+             FROM wb_offline_flow_index
             WHERE group_id = #{groupId} AND branch = #{branch} AND flow_path IN
             <foreach collection="paths" item="p" open="(" separator="," close=")">
                 #{p}
@@ -114,59 +93,26 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
                                                           @Param("branch") String branch,
                                                           @Param("paths") List<String> paths);
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId} AND flow_path = #{flowPath}
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId} AND flow_path = #{flowPath}")
     WbOfflineFlowIndex findByGroupAndPath(@Param("groupId") Long groupId,
                                           @Param("flowPath") String flowPath);
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId} AND branch = #{branch} AND flow_path = #{flowPath}
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId} AND branch = #{branch} AND flow_path = #{flowPath}")
     WbOfflineFlowIndex findByGroupAndBranchAndPath(@Param("groupId") Long groupId,
                                                    @Param("branch") String branch,
                                                    @Param("flowPath") String flowPath);
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId} AND flow_id = #{flowId}
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId} AND flow_id = #{flowId}")
     List<WbOfflineFlowIndex> findByGroupAndFlowId(@Param("groupId") Long groupId,
                                                   @Param("flowId") String flowId);
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId} AND branch = #{branch} AND flow_id = #{flowId}
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId} AND branch = #{branch} AND flow_id = #{flowId}")
     List<WbOfflineFlowIndex> findByGroupAndBranchAndFlowId(@Param("groupId") Long groupId,
                                                            @Param("branch") String branch,
                                                            @Param("flowId") String flowId);
 
-    @Select("""
-            <script>
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
+    @Select("<script>SELECT " + SELECT_COLUMNS + """
+             FROM wb_offline_flow_index
             WHERE group_id IN
             <foreach collection="groupIds" item="gid" open="(" separator="," close=")">
                 #{gid}
@@ -175,13 +121,8 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
             """)
     List<WbOfflineFlowIndex> findByGroupIds(@Param("groupIds") List<Long> groupIds);
 
-    @Select("""
-            <script>
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
+    @Select("<script>SELECT " + SELECT_COLUMNS + """
+             FROM wb_offline_flow_index
             WHERE group_id = #{groupId} AND flow_id IN
             <foreach collection="flowIds" item="fid" open="(" separator="," close=")">
                 #{fid}
@@ -191,13 +132,8 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
     List<WbOfflineFlowIndex> findByGroupAndFlowIds(@Param("groupId") Long groupId,
                                                    @Param("flowIds") List<String> flowIds);
 
-    @Select("""
-            <script>
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
+    @Select("<script>SELECT " + SELECT_COLUMNS + """
+             FROM wb_offline_flow_index
             WHERE group_id = #{groupId} AND branch = #{branch} AND flow_id IN
             <foreach collection="flowIds" item="fid" open="(" separator="," close=")">
                 #{fid}
@@ -208,13 +144,8 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
                                                             @Param("branch") String branch,
                                                             @Param("flowIds") List<String> flowIds);
 
-    @Select("""
-            <script>
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
+    @Select("<script>SELECT " + SELECT_COLUMNS + """
+             FROM wb_offline_flow_index
             WHERE id IN
             <foreach collection="ids" item="id" open="(" separator="," close=")">
                 #{id}
@@ -223,14 +154,7 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
             """)
     List<WbOfflineFlowIndex> findByIds(@Param("ids") List<Long> ids);
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId} AND flow_path LIKE #{prefixLike} ESCAPE '\\\\'
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId} AND flow_path LIKE #{prefixLike} ESCAPE '\\\\'")
     List<WbOfflineFlowIndex> findByGroupAndPathPrefixLike(@Param("groupId") Long groupId,
                                                           @Param("prefixLike") String prefixLike);
 
@@ -238,14 +162,7 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
         return findByGroupAndPathPrefixLike(groupId, escapeLikeValue(prefix) + "%");
     }
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId} AND branch = #{branch} AND flow_path LIKE #{prefixLike} ESCAPE '\\\\'
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId} AND branch = #{branch} AND flow_path LIKE #{prefixLike} ESCAPE '\\\\'")
     List<WbOfflineFlowIndex> findByGroupAndBranchAndPathPrefixLike(@Param("groupId") Long groupId,
                                                                    @Param("branch") String branch,
                                                                    @Param("prefixLike") String prefixLike);
@@ -254,13 +171,8 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
         return findByGroupAndBranchAndPathPrefixLike(groupId, branch, escapeLikeValue(prefix) + "%");
     }
 
-    @Select("""
-            <script>
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
+    @Select("<script>SELECT " + SELECT_COLUMNS + """
+             FROM wb_offline_flow_index
             WHERE group_id = #{groupId} AND branch = #{branch}
             <if test="keywordLike != null and keywordLike != ''">
               AND (LOWER(COALESCE(flow_id, '')) LIKE #{keywordLike} ESCAPE '\\\\'
@@ -285,13 +197,8 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
                                                 @Param("unassignedOnly") boolean unassignedOnly,
                                                 @Param("limit") int limit);
 
-    @Select("""
-            <script>
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
+    @Select("<script>SELECT " + SELECT_COLUMNS + """
+             FROM wb_offline_flow_index
             WHERE parse_status = 'OK'
               AND flow_id IS NOT NULL
               <if test="excludeGroupId != null and excludeFlowId != null">
@@ -345,25 +252,11 @@ public interface WbOfflineFlowIndexMapper extends BaseMapper<WbOfflineFlowIndex>
                                                         @Param("excludeFlowId") String excludeFlowId,
                                                         @Param("limit") int limit);
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId} AND owner_user_id = #{ownerUserId}
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId} AND owner_user_id = #{ownerUserId}")
     List<WbOfflineFlowIndex> findByGroupAndOwnerUserId(@Param("groupId") Long groupId,
                                                        @Param("ownerUserId") Long ownerUserId);
 
-    @Select("""
-            SELECT id, group_id, branch, flow_path, parent_dir, flow_id, owner_user_id, parse_status,
-                   has_schedule, schedule_enabled, schedule_period, schedule_cron, schedule_timezone,
-                   cross_group_dependency, failure_policy, dependency_count,
-                   file_mtime_ms, file_size, updated_at
-            FROM wb_offline_flow_index
-            WHERE group_id = #{groupId} AND branch = #{branch} AND owner_user_id = #{ownerUserId}
-            """)
+    @Select("SELECT " + SELECT_COLUMNS + " FROM wb_offline_flow_index WHERE group_id = #{groupId} AND branch = #{branch} AND owner_user_id = #{ownerUserId}")
     List<WbOfflineFlowIndex> findByGroupAndBranchAndOwnerUserId(@Param("groupId") Long groupId,
                                                                 @Param("branch") String branch,
                                                                 @Param("ownerUserId") Long ownerUserId);

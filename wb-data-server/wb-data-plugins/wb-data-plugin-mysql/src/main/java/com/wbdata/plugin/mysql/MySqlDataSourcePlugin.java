@@ -178,17 +178,7 @@ public final class MySqlDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
                 "mysql"
         );
         String sql = "SHOW CREATE TABLE " + quoteBacktick(resolvedDb) + "." + quoteBacktick(tableName);
-        try (Connection connection = getConnection(connectionInfo);
-             Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery(sql)) {
-            if (rs.next()) {
-                return emptyIfNull(rs.getString(2));
-            }
-            return "";
-        } catch (DataSourceException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new DataSourceException("获取 MySQL 建表语句失败: " + resolvedDb + "." + tableName, e);
-        }
+        return executeShowCreateTableDdl(
+                connectionInfo, sql, 2, false, "获取 MySQL 建表语句失败: " + resolvedDb + "." + tableName);
     }
 }

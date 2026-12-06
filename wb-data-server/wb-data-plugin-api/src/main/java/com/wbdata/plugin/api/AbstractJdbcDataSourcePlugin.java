@@ -920,6 +920,32 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     }
 
     /** 内存分页：JDBC 元数据接口无原生分页，全量取回后切页。 */
+    protected String executeShowCreateTableDdl(DataSourceConnectionInfo connectionInfo,
+                                               String sql,
+                                               int ddlColumnIndex,
+                                               boolean joinMultipleRows,
+                                               String errorMessage) {
+        try (Connection connection = getConnection(connectionInfo);
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(sql)) {
+            if (!joinMultipleRows) {
+                return rs.next() ? emptyIfNull(rs.getString(ddlColumnIndex)) : "";
+            }
+            List<String> lines = new ArrayList<>();
+            while (rs.next()) {
+                String line = rs.getString(ddlColumnIndex);
+                if (line != null) {
+                    lines.add(line);
+                }
+            }
+            return String.join("\n", lines);
+        } catch (DataSourceException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new DataSourceException(errorMessage, e);
+        }
+    }
+
     protected static PageResult<TableSummary> filterAndPaginateTables(
             List<TableSummary> allTables, String keyword, int page, int size) {
         if (allTables == null || allTables.isEmpty()) {

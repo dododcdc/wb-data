@@ -13,8 +13,6 @@ import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -231,72 +229,15 @@ public class GitCommandService extends GitRepositoryOperations {
     }
 
     private Map<String, String> readBlobsBatch(Path repoPath, List<GitBlobRef> blobs) {
-        Process process;
-        try {
-            process = new ProcessBuilder("git", "-C", repoPath.toString(), "cat-file", "--batch")
-                    .start();
-        } catch (IOException ex) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行失败: " + ex.getMessage(), ex);
-        }
-
-        CompletableFuture<Void> stdinFuture = CompletableFuture.runAsync(() -> {
-            try (OutputStream stdin = process.getOutputStream()) {
-                for (GitBlobRef blob : blobs) {
-                    stdin.write((blob.sha() + "\n").getBytes(StandardCharsets.US_ASCII));
-                }
-                stdin.flush();
-            } catch (IOException ex) {
-                throw new IllegalStateException("写入 git cat-file --batch 输入失败", ex);
-            }
-        });
-        CompletableFuture<byte[]> stderrFuture = CompletableFuture.supplyAsync(() -> {
-            try (InputStream stderr = process.getErrorStream()) {
-                return stderr.readAllBytes();
-            } catch (IOException ex) {
-                return new byte[0];
-            }
-        });
-
+        List<GitBatchBlobReader.BlobRequest> requests = blobs.stream()
+                .map(blob -> new GitBatchBlobReader.BlobRequest(blob.path(), blob.sha()))
+                .toList();
+        List<String> loaded = GitBatchBlobReader.readBlobs(repoPath, requests, 30, true);
         Map<String, String> contents = new LinkedHashMap<>(blobs.size());
-        try (BufferedInputStream stdout = new BufferedInputStream(process.getInputStream())) {
-            for (GitBlobRef blob : blobs) {
-                String header = readAsciiLine(stdout);
-                if (header == null) {
-                    throw new IllegalStateException("git cat-file --batch 输出提前结束: " + blob.path());
-                }
-                String[] parts = header.split("\\s+");
-                if (parts.length < 3 || "missing".equals(parts[1])) {
-                    throw new GitException("Git 提交中缺少对象: " + blob.path() + " (" + blob.sha() + ")");
-                }
-                int size = Integer.parseInt(parts[2]);
-                byte[] bytes = stdout.readNBytes(size);
-                if (bytes.length != size) {
-                    throw new IllegalStateException("读取 Git 对象内容不完整: " + blob.path());
-                }
-                int trailingNewline = stdout.read();
-                if (trailingNewline != '\n') {
-                    throw new IllegalStateException("git cat-file --batch 对象分隔符异常: " + blob.path());
-                }
-                contents.put(blob.path(), new String(bytes, StandardCharsets.UTF_8));
-            }
-            if (!process.waitFor(30, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行超时");
-            }
-            stdinFuture.join();
-            byte[] stderr = stderrFuture.join();
-            if (process.exitValue() != 0) {
-                throw new GitException(sanitizeGitOutput(new String(stderr, StandardCharsets.UTF_8).trim(), Map.of()));
-            }
-            return Collections.unmodifiableMap(contents);
-        } catch (IOException ex) {
-            process.destroyForcibly();
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行失败: " + ex.getMessage(), ex);
-        } catch (InterruptedException ex) {
-            process.destroyForcibly();
-            Thread.currentThread().interrupt();
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令被中断", ex);
+        for (int i = 0; i < blobs.size(); i++) {
+            contents.put(blobs.get(i).path(), loaded.get(i));
         }
+        return Collections.unmodifiableMap(contents);
     }
 
     private byte[] runGitRawStdout(Path repoPath, String... args) {
@@ -333,22 +274,6 @@ public class GitCommandService extends GitRepositoryOperations {
             Thread.currentThread().interrupt();
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令被中断", ex);
         }
-    }
-
-    private String readAsciiLine(BufferedInputStream in) throws IOException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream(64);
-        int b;
-        boolean readAny = false;
-        while ((b = in.read()) != -1) {
-            readAny = true;
-            if (b == '\n') {
-                break;
-            }
-            if (b != '\r') {
-                buffer.write(b);
-            }
-        }
-        return readAny ? buffer.toString(StandardCharsets.US_ASCII) : null;
     }
 
     private record GitBlobRef(String path, String sha) {

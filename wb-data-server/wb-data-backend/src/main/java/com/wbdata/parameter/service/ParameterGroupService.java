@@ -334,62 +334,43 @@ public class ParameterGroupService {
 
     @Transactional
     public ParameterGroupResponse create(Long groupId, Long userId, CreateParameterGroupRequest request) {
-        String code = normalizeCode(request.code());
-        ensureCodeAvailable(SCOPE_GROUP, groupId, code);
-        List<CanonicalDefinition> definitions = normalizeDefinitions(request.definitions());
-        Long targetOwnerId = request.ownerUserId() != null ? request.ownerUserId() : userId;
-        GroupOwnerInfo ownerInfo = groupOwnerService.requireAssignableOwner(groupId, targetOwnerId);
-
-        WbParameterGroup group = new WbParameterGroup();
-        group.setScope(SCOPE_GROUP);
-        group.setGroupId(groupId);
-        group.setScopeGroupId(groupId);
-        group.setCode(code);
-        group.setName(normalizeRequired(request.name(), "参数组名称不能为空"));
-        group.setDescription(blankToNull(request.description()));
-        group.setVersion(1);
-        group.setRevision(1);
-        group.setStatus(ACTIVE);
-        group.setVisibility(VISIBILITY_PRIVATE);
-        group.setOwnerUserId(ownerInfo.userId());
-        group.setCreatedBy(userId);
-        group.setUpdatedBy(userId);
-        try {
-            groupMapper.insert(group);
-        } catch (DuplicateKeyException ex) {
-            throw conflict("参数组代码已存在: " + code);
-        }
-
-        List<WbParameterDefinition> saved = insertDefinitions(group.getId(), definitions);
-        return buildResponse(group, saved, ownerInfo);
+        return createScoped(groupId, userId, request);
     }
 
     @Transactional
     public ParameterGroupResponse createGlobal(Long userId, CreateParameterGroupRequest request) {
+        return createScoped(null, userId, request);
+    }
+
+    private ParameterGroupResponse createScoped(@Nullable Long groupId, Long userId, CreateParameterGroupRequest request) {
+        boolean isGlobal = groupId == null;
+        String scope = isGlobal ? SCOPE_GLOBAL : SCOPE_GROUP;
         String code = normalizeCode(request.code());
-        ensureCodeAvailable(SCOPE_GLOBAL, null, code);
+        ensureCodeAvailable(scope, groupId, code);
         List<CanonicalDefinition> definitions = normalizeDefinitions(request.definitions());
         Long targetOwnerId = request.ownerUserId() != null ? request.ownerUserId() : userId;
-        GroupOwnerInfo ownerInfo = requireGlobalAdminOwner(targetOwnerId);
+        GroupOwnerInfo ownerInfo = isGlobal
+                ? requireGlobalAdminOwner(targetOwnerId)
+                : groupOwnerService.requireAssignableOwner(groupId, targetOwnerId);
 
         WbParameterGroup group = new WbParameterGroup();
-        group.setScope(SCOPE_GLOBAL);
-        group.setGroupId(null);
-        group.setScopeGroupId(0L);
+        group.setScope(scope);
+        group.setGroupId(groupId);
+        group.setScopeGroupId(isGlobal ? 0L : groupId);
         group.setCode(code);
         group.setName(normalizeRequired(request.name(), "参数组名称不能为空"));
         group.setDescription(blankToNull(request.description()));
         group.setVersion(1);
         group.setRevision(1);
         group.setStatus(ACTIVE);
-        group.setVisibility(VISIBILITY_ALL_GROUPS);
+        group.setVisibility(isGlobal ? VISIBILITY_ALL_GROUPS : VISIBILITY_PRIVATE);
         group.setOwnerUserId(ownerInfo.userId());
         group.setCreatedBy(userId);
         group.setUpdatedBy(userId);
         try {
             groupMapper.insert(group);
         } catch (DuplicateKeyException ex) {
-            throw conflict("公共参数组代码已存在: " + code);
+            throw conflict((isGlobal ? "公共参数组代码已存在: " : "参数组代码已存在: ") + code);
         }
 
         List<WbParameterDefinition> saved = insertDefinitions(group.getId(), definitions);
@@ -473,8 +454,23 @@ public class ParameterGroupService {
 
     @Transactional
     public ParameterGroupResponse update(Long groupId, Long id, Long userId, UpdateParameterGroupRequest request) {
-        WbParameterGroup group = requireGroup(groupId, id);
-        assertCanMutateGroupParameter(groupId, group, userId);
+        return updateScoped(groupId, id, userId, request);
+    }
+
+    @Transactional
+    public ParameterGroupResponse updateGlobal(Long id, Long userId, UpdateParameterGroupRequest request) {
+        return updateScoped(null, id, userId, request);
+    }
+
+    private ParameterGroupResponse updateScoped(@Nullable Long groupId,
+                                                Long id,
+                                                Long userId,
+                                                UpdateParameterGroupRequest request) {
+        boolean isGlobal = groupId == null;
+        WbParameterGroup group = isGlobal ? requireGlobalGroup(id) : requireGroup(groupId, id);
+        if (!isGlobal) {
+            assertCanMutateGroupParameter(groupId, group, userId);
+        }
         if (ARCHIVED.equalsIgnoreCase(group.getStatus())) {
             throw badRequest("已归档的参数组不可编辑，请先恢复");
         }
@@ -496,11 +492,15 @@ public class ParameterGroupService {
                 && !Objects.equals(group.getOwnerUserId(), request.ownerUserId());
         GroupOwnerInfo nextOwnerInfo = null;
         if (ownerChanged) {
-            if (!Objects.equals(group.getOwnerUserId(), userId)
-                    && !groupOwnerService.canManageOthersOwnership(groupId, userId)) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅项目组管理员或当前负责人可变更参数组负责人");
+            if (isGlobal) {
+                nextOwnerInfo = requireGlobalAdminOwner(request.ownerUserId());
+            } else {
+                if (!Objects.equals(group.getOwnerUserId(), userId)
+                        && !groupOwnerService.canManageOthersOwnership(groupId, userId)) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅项目组管理员或当前负责人可变更参数组负责人");
+                }
+                nextOwnerInfo = groupOwnerService.requireAssignableOwner(groupId, request.ownerUserId());
             }
-            nextOwnerInfo = groupOwnerService.requireAssignableOwner(groupId, request.ownerUserId());
         }
 
         boolean metadataChanged = !Objects.equals(group.getName(), name)
@@ -514,13 +514,17 @@ public class ParameterGroupService {
 
         UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
                 .eq("id", id)
-                .eq("group_id", groupId)
                 .eq("revision", request.expectedRevision())
                 .set("name", name)
                 .set("description", description)
                 .set("updated_by", userId)
                 .set("version", nextVersion)
                 .set("revision", nextRevision);
+        if (isGlobal) {
+            update.eq("scope", SCOPE_GLOBAL);
+        } else {
+            update.eq("group_id", groupId);
+        }
         if (ownerChanged) {
             update.set("owner_user_id", nextOwnerInfo.userId());
         }
@@ -543,76 +547,6 @@ public class ParameterGroupService {
         GroupOwnerInfo responseOwner = ownerChanged
                 ? nextOwnerInfo
                 : resolveSingleOwner(groupId, group.getOwnerUserId());
-        return buildResponse(group, saved, responseOwner);
-    }
-
-    @Transactional
-    public ParameterGroupResponse updateGlobal(Long id, Long userId, UpdateParameterGroupRequest request) {
-        WbParameterGroup group = requireGlobalGroup(id);
-        if (ARCHIVED.equalsIgnoreCase(group.getStatus())) {
-            throw badRequest("已归档的参数组不可编辑，请先恢复");
-        }
-        if (!group.getRevision().equals(request.expectedRevision())) {
-            throw concurrentModification();
-        }
-
-        List<WbParameterDefinition> existing = selectDefinitions(id);
-        List<CanonicalDefinition> currentDefinitions = existing.stream()
-                .map(this::fromEntity)
-                .sorted(canonicalOrder())
-                .toList();
-        List<CanonicalDefinition> requestedDefinitions = normalizeDefinitions(request.definitions());
-        boolean definitionsChanged = !currentDefinitions.equals(requestedDefinitions);
-        String name = normalizeRequired(request.name(), "参数组名称不能为空");
-        String description = blankToNull(request.description());
-
-        boolean ownerChanged = request.ownerUserId() != null
-                && !Objects.equals(group.getOwnerUserId(), request.ownerUserId());
-        GroupOwnerInfo nextOwnerInfo = null;
-        if (ownerChanged) {
-            nextOwnerInfo = requireGlobalAdminOwner(request.ownerUserId());
-        }
-
-        boolean metadataChanged = !Objects.equals(group.getName(), name)
-                || !Objects.equals(group.getDescription(), description)
-                || ownerChanged;
-        if (!definitionsChanged && !metadataChanged) {
-            return buildResponse(group, existing, resolveSingleOwner(null, group.getOwnerUserId()));
-        }
-        int nextVersion = definitionsChanged ? group.getVersion() + 1 : group.getVersion();
-        int nextRevision = group.getRevision() + 1;
-
-        UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
-                .eq("id", id)
-                .eq("scope", SCOPE_GLOBAL)
-                .eq("revision", request.expectedRevision())
-                .set("name", name)
-                .set("description", description)
-                .set("updated_by", userId)
-                .set("version", nextVersion)
-                .set("revision", nextRevision);
-        if (ownerChanged) {
-            update.set("owner_user_id", nextOwnerInfo.userId());
-        }
-        if (groupMapper.update(null, update) != 1) {
-            throw concurrentModification();
-        }
-
-        List<WbParameterDefinition> saved = existing;
-        if (definitionsChanged) {
-            saved = replaceDefinitions(id, requestedDefinitions);
-        }
-        group.setName(name);
-        group.setDescription(description);
-        if (ownerChanged) {
-            group.setOwnerUserId(nextOwnerInfo.userId());
-        }
-        group.setUpdatedBy(userId);
-        group.setVersion(nextVersion);
-        group.setRevision(nextRevision);
-        GroupOwnerInfo responseOwner = ownerChanged
-                ? nextOwnerInfo
-                : resolveSingleOwner(null, group.getOwnerUserId());
         return buildResponse(group, saved, responseOwner);
     }
 
@@ -850,17 +784,32 @@ public class ParameterGroupService {
     }
 
     private ParameterGroupResponse changeStatus(Long groupId, Long id, Long userId, String status) {
-        WbParameterGroup group = requireGroup(groupId, id);
-        assertCanMutateGroupParameter(groupId, group, userId);
+        return changeStatusScoped(groupId, id, userId, status);
+    }
+
+    private ParameterGroupResponse changeGlobalStatus(Long id, Long userId, String status) {
+        return changeStatusScoped(null, id, userId, status);
+    }
+
+    private ParameterGroupResponse changeStatusScoped(@Nullable Long groupId, Long id, Long userId, String status) {
+        boolean isGlobal = groupId == null;
+        WbParameterGroup group = isGlobal ? requireGlobalGroup(id) : requireGroup(groupId, id);
+        if (!isGlobal) {
+            assertCanMutateGroupParameter(groupId, group, userId);
+        }
         if (!status.equals(group.getStatus())) {
             int nextRevision = group.getRevision() + 1;
             UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
                     .eq("id", id)
-                    .eq("group_id", groupId)
                     .eq("revision", group.getRevision())
                     .set("status", status)
                     .set("updated_by", userId)
                     .set("revision", nextRevision);
+            if (isGlobal) {
+                update.eq("scope", SCOPE_GLOBAL);
+            } else {
+                update.eq("group_id", groupId);
+            }
             if (groupMapper.update(null, update) != 1) {
                 throw concurrentModification();
             }
@@ -869,27 +818,6 @@ public class ParameterGroupService {
             group.setRevision(nextRevision);
         }
         return buildResponse(group, selectDefinitions(id), resolveSingleOwner(groupId, group.getOwnerUserId()));
-    }
-
-    private ParameterGroupResponse changeGlobalStatus(Long id, Long userId, String status) {
-        WbParameterGroup group = requireGlobalGroup(id);
-        if (!status.equals(group.getStatus())) {
-            int nextRevision = group.getRevision() + 1;
-            UpdateWrapper<WbParameterGroup> update = new UpdateWrapper<WbParameterGroup>()
-                    .eq("id", id)
-                    .eq("scope", SCOPE_GLOBAL)
-                    .eq("revision", group.getRevision())
-                    .set("status", status)
-                    .set("updated_by", userId)
-                    .set("revision", nextRevision);
-            if (groupMapper.update(null, update) != 1) {
-                throw concurrentModification();
-            }
-            group.setStatus(status);
-            group.setUpdatedBy(userId);
-            group.setRevision(nextRevision);
-        }
-        return buildResponse(group, selectDefinitions(id), resolveSingleOwner(null, group.getOwnerUserId()));
     }
 
     private void assertCanMutateGroupParameter(Long groupId, WbParameterGroup group, Long userId) {
