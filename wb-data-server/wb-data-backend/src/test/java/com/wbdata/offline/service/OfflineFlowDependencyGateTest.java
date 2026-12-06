@@ -268,7 +268,7 @@ class OfflineFlowDependencyGateTest {
 
         String scheduledPause = support.applySchedule(
                 unscheduledPause,
-                new OfflineFlowSchedule("0 2 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY));
+                new OfflineFlowSchedule("0 2 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY, false, null, null));
         List<Map<String, Object>> scheduledTasks =
                 (List<Map<String, Object>>) yaml.<Map<String, Object>>load(scheduledPause).get("tasks");
         assertThat(scheduledTasks.stream().map(task -> task.get("id")))
@@ -308,7 +308,7 @@ class OfflineFlowDependencyGateTest {
                 List.of(),
                 Map.of());
         source = support.applySchedule(source,
-                new OfflineFlowSchedule("0 2 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY));
+                new OfflineFlowSchedule("0 2 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY, false, null, null));
         return support.applyDependencyConfig(source,
                 List.of(new OfflineFlowDependencyRef(3L, "ods_user"), new OfflineFlowDependencyRef(5L, "ods_order")),
                 OfflineFailurePolicy.PAUSE, OfflineCrossGroupDependency.ALLOW);
@@ -323,7 +323,7 @@ class OfflineFlowDependencyGateTest {
                 List.of(),
                 Map.of());
         source = support.applySchedule(source,
-                new OfflineFlowSchedule("0 2 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY));
+                new OfflineFlowSchedule("0 2 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY, false, null, null));
         return support.applyDependencyConfig(source,
                 List.of(),
                 OfflineFailurePolicy.PAUSE, OfflineCrossGroupDependency.ALLOW);

@@ -47,8 +47,24 @@ class OfflineFlowDocumentStoreTest {
 
     private DocumentSnapshot snapshot(String hash, long updatedAt) {
         OfflineFlowDocumentResponse response = new OfflineFlowDocumentResponse(
-                1L, "_flows/demo/flow.yaml", "demo", "pg-1", hash, updatedAt,
-                List.of(), List.of(), Map.of(), null, null, "Asia/Shanghai", null);
+                1L,
+                "_flows/demo/flow.yaml",
+                "demo",
+                "pg-1",
+                hash,
+                updatedAt,
+                List.of(),
+                List.of(),
+                Map.of(),
+                null,
+                null,
+                "Asia/Shanghai",
+                null,
+                null,
+                null,
+                null,
+                null
+        );
         return new DocumentSnapshot(response, Map.of(), Set.of(), List.of(), List.of());
     }
 

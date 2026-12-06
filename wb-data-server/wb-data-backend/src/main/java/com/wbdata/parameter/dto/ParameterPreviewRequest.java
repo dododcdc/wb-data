@@ -12,11 +12,4 @@ public record ParameterPreviewRequest(
         Map<String, String> overrides,
         String envCode
 ) {
-    public ParameterPreviewRequest(
-            LocalDateTime executionStartTime,
-            LocalDateTime plannedTime,
-            String runtimeTimezone,
-            Map<String, String> overrides) {
-        this(executionStartTime, plannedTime, runtimeTimezone, overrides, null);
-    }
 }

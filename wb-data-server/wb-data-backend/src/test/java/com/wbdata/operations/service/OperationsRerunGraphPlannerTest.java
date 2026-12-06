@@ -212,12 +212,21 @@ class OperationsRerunGraphPlannerTest {
 
     private static KestraExecutionSnapshot executionWithRuns(List<KestraTaskRunSnapshot> taskRuns) {
         return new KestraExecutionSnapshot(
-                "exec-1", "g4-main", "diamond", "FAILED",
+                "exec-1",
+                "g4-main",
+                "diamond",
+                "FAILED",
                 Instant.parse("2026-06-07T00:00:00Z"),
                 Instant.parse("2026-06-07T00:00:01Z"),
                 Instant.parse("2026-06-07T00:00:02Z"),
                 Instant.parse("2026-06-07T00:01:00Z"),
-                taskRuns, Map.of(), Map.of(), Map.of()
+                taskRuns,
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                null,
+                null,
+                null
         );
     }
 }

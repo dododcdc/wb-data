@@ -152,9 +152,20 @@ class WorkspaceSummaryServiceTest {
 
         when(parameterGroupMapper.selectCount(any())).thenReturn(6L);
         when(gitSyncConfigService.listConfigs(1L)).thenReturn(List.of(new GitSyncConfigResponse(
-                11L, 1L, "main", "g1-main", "sync-flows-g1-main", true,
-                LocalDateTime.of(2026, 11, 25, 22, 10), "SUCCESS", "ok", "abc1234",
-                LocalDateTime.of(2026, 11, 25, 22, 10), "CONFIRMED"
+                11L,
+                1L,
+                "main",
+                "main".equals("main") ? "prod" : "dev",
+                "main".equals("main") ? "生产环境" : "测试环境",
+                "g1-main",
+                "sync-flows-g1-main",
+                true,
+                LocalDateTime.of(2026, 11, 25, 22, 10),
+                "SUCCESS",
+                "ok",
+                "abc1234",
+                LocalDateTime.of(2026, 11, 25, 22, 10),
+                "CONFIRMED"
         )));
         when(projectGroupMemberMapper.selectCount(any())).thenReturn(5L);
 
@@ -379,10 +390,29 @@ class WorkspaceSummaryServiceTest {
                 .thenReturn(new WbOfflineFlowIndexMapper.GroupBranchStats(0L, 0L));
 
         OperationsExecutionListItem masterItem = new OperationsExecutionListItem(
-                "exec-master", "g1-master", "daily_job", "master", "SUCCESS",
-                Instant.parse("2026-11-25T12:00:00Z"), Instant.parse("2026-11-25T12:00:00Z"),
-                Instant.parse("2026-11-25T12:00:00Z"), Instant.parse("2026-11-25T12:05:00Z"),
-                300_000L, true, false, false
+                "exec-master",
+                "g1-master",
+                "daily_job",
+                "master",
+                "SUCCESS",
+                Instant.parse("2026-11-25T12:00:00Z"),
+                Instant.parse("2026-11-25T12:00:00Z"),
+                Instant.parse("2026-11-25T12:00:00Z"),
+                Instant.parse("2026-11-25T12:05:00Z"),
+                300_000L,
+                true,
+                false,
+                false,
+                false ? "MANUAL" : "NONE",
+                null,
+                false,
+                null,
+                null,
+                false,
+                null,
+                null,
+                null,
+                null
         );
         when(operationsExecutionService.listExecutions(eq(1L), any())).thenReturn(new OperationsExecutionListResponse(
                 List.of("master", "dev"), "master", Instant.now().minusSeconds(3600), Instant.now(),
@@ -590,9 +620,29 @@ class WorkspaceSummaryServiceTest {
 
     private static OperationsExecutionListItem executionItem(String id, String flowId, String status, Instant startDate) {
         return new OperationsExecutionListItem(
-                id, "g1-main", flowId, "main", status,
-                startDate, startDate, startDate, null, 1200L,
-                "FAILED".equals(status), "RUNNING".equals(status), false
+                id,
+                "g1-main",
+                flowId,
+                "main",
+                status,
+                startDate,
+                startDate,
+                startDate,
+                null,
+                1200L,
+                "FAILED".equals(status),
+                "RUNNING".equals(status),
+                false,
+                false ? "MANUAL" : "NONE",
+                null,
+                false,
+                null,
+                null,
+                false,
+                null,
+                null,
+                null,
+                null
         );
     }
 }

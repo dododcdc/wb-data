@@ -59,7 +59,7 @@ class AbstractJdbcDataSourcePluginQueryTest {
         stubState.columns = List.of(new StubColumn("id", "id", "INT"));
         stubState.rows = List.of(List.of(1), List.of(2), List.of(3));
 
-        QueryResult result = plugin.executeQuery(new QueryRequest(connectionInfo("analytics"), "SELECT id FROM t", 2));
+        QueryResult result = plugin.executeQuery(new QueryRequest(connectionInfo("analytics"), "SELECT id FROM t", 2, null));
 
         assertEquals(3, stubState.maxRowsSet);
         assertTrue(result.truncated());
@@ -73,7 +73,7 @@ class AbstractJdbcDataSourcePluginQueryTest {
         stubState.columns = List.of(new StubColumn("id", "id", "INT"));
         stubState.rows = List.of(List.of(1), List.of(2));
 
-        QueryResult result = plugin.executeQuery(new QueryRequest(connectionInfo("analytics"), "SELECT id FROM t", 2));
+        QueryResult result = plugin.executeQuery(new QueryRequest(connectionInfo("analytics"), "SELECT id FROM t", 2, null));
 
         assertEquals(3, stubState.maxRowsSet);
         assertFalse(result.truncated());
@@ -90,7 +90,7 @@ class AbstractJdbcDataSourcePluginQueryTest {
         );
         stubState.rows = List.of(List.of(10L, 20L, 30L));
 
-        QueryResult result = plugin.executeQuery(new QueryRequest(connectionInfo("analytics"), "SELECT 1", 10));
+        QueryResult result = plugin.executeQuery(new QueryRequest(connectionInfo("analytics"), "SELECT 1", 10, null));
 
         assertEquals(List.of("user_id", "id", "id_2"),
                 result.columns().stream().map(ColumnMetadata::name).toList());
@@ -102,7 +102,7 @@ class AbstractJdbcDataSourcePluginQueryTest {
         stubState.columns = List.of(new StubColumn("ok", "ok", "INT"));
         stubState.rows = List.of(List.of(1));
 
-        plugin.executeQuery(new QueryRequest(connectionInfo("analytics"), "SELECT 1", 10));
+        plugin.executeQuery(new QueryRequest(connectionInfo("analytics"), "SELECT 1", 10, null));
         assertEquals(AbstractJdbcDataSourcePlugin.DEFAULT_QUERY_TIMEOUT_SECONDS, stubState.timeoutSet);
 
         plugin.executeQuery(new QueryRequest(connectionInfo("analytics"), "SELECT 1", 10, 25));
@@ -119,7 +119,7 @@ class AbstractJdbcDataSourcePluginQueryTest {
         stubState.columns = List.of(new StubColumn("ok", "ok", "INT"));
         stubState.rows = List.of(List.of(1));
 
-        plugin.executeQuery(new QueryRequest(connectionInfo("target_db"), "SELECT 1", 10));
+        plugin.executeQuery(new QueryRequest(connectionInfo("target_db"), "SELECT 1", 10, null));
 
         assertEquals(List.of("target_db", "default_db"), stubState.catalogHistory);
         assertEquals("default_db", stubState.currentCatalog);

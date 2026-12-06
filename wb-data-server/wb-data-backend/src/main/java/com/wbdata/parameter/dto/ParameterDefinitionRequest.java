@@ -16,15 +16,4 @@ public record ParameterDefinitionRequest(
         @Size(max = 255) String description,
         Integer sortOrder
 ) {
-    public ParameterDefinitionRequest(
-            String key,
-            String valueSource,
-            String constantValue,
-            String timeBasis,
-            String format,
-            Integer offsetDays,
-            String description,
-            Integer sortOrder) {
-        this(key, valueSource, constantValue, null, timeBasis, format, offsetDays, description, sortOrder);
-    }
 }

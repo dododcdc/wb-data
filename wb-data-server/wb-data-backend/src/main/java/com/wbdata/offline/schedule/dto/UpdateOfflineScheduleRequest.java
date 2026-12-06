@@ -15,14 +15,4 @@ public record UpdateOfflineScheduleRequest(
         Integer retryCount,
         Integer retryIntervalMinutes
 ) {
-    public UpdateOfflineScheduleRequest(
-            Long groupId,
-            String path,
-            String cron,
-            OfflineSchedulePeriod period,
-            String contentHash,
-            long fileUpdatedAt
-    ) {
-        this(groupId, path, cron, period, contentHash, fileUpdatedAt, null, null, null);
-    }
 }

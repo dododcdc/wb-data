@@ -56,12 +56,26 @@ class FlowParameterCompilerTest {
     @Test
     void rejectsSystemTimeWhenFlowTimezoneIsMissing() {
         assertThatThrownBy(() -> compiler.compile(
-                new FlowParameterSnapshot(2, null, "daily_common", 3, List.of(
+                new FlowParameterSnapshot(
+                        2,
+                        null,
+                        "daily_common",
+                        3,
+                        List.of(
                         new FlowParameterDefinitionSnapshot(
-                                "v_day", "SYSTEM_TIME", null, "yyyyMMdd",
-                                0, null, 0, "PLANNED_TIME"
+                                "v_day",
+                                "SYSTEM_TIME",
+                                null,
+                                null,
+                                "yyyyMMdd",
+                                0,
+                                null,
+                                0,
+                                "PLANNED_TIME"
                         )
-                )),
+                ),
+                        null
+                ),
                 List.of(sqlNode("query")),
                 Map.of("scripts/query.sql", "select * from users where day=^[v_day]"), Map.of()
         ))
@@ -72,9 +86,16 @@ class FlowParameterCompilerTest {
     @Test
     void compilesDayOffsetInFlowTimezoneForDstCalendarSemantics() {
         FlowParameterCompiler.Compilation result = compiler.compile(
-                new FlowParameterSnapshot(2, "America/New_York", "daily_common", 3, List.of(
+                new FlowParameterSnapshot(
+                        2,
+                        "America/New_York",
+                        "daily_common",
+                        3,
+                        List.of(
                         systemTime("v_local_time", "PLANNED_TIME", "yyyy-MM-dd HH:mm XXX", 1, 0)
-                )),
+                ),
+                        null
+                ),
                 List.of(sqlNode("query")),
                 Map.of("scripts/query.sql", "select ^[v_local_time]"), Map.of()
         );
@@ -233,9 +254,15 @@ class FlowParameterCompilerTest {
 
     @Test
     void transferReusesJdbcPlannedAndStartTimeExpressionsInFlowTimezone() {
-        var result = compiler.compile(new FlowParameterSnapshot(2, "America/New_York", "daily_common", 3,
-                        List.of(systemTime("plan", "PLANNED_TIME", "yyyyMMdd", -1, 0),
-                                systemTime("start", "EXECUTION_START_TIME", "yyyy-MM-dd HH:mm", 0, 1))),
+        var result = compiler.compile(new FlowParameterSnapshot(
+                2,
+                "America/New_York",
+                "daily_common",
+                3,
+                List.of(systemTime("plan", "PLANNED_TIME", "yyyyMMdd", -1, 0),
+                                systemTime("start", "EXECUTION_START_TIME", "yyyy-MM-dd HH:mm", 0, 1)),
+                null
+        ),
                 List.of(sqlNode("query"), transferNode("transfer")),
                 Map.of("scripts/query.sql", "select ^[plan], ^[start]"),
                 Map.of("transfer", transfer(null, "prefix-^[plan]-^[start]-suffix", "id", null, null)));
@@ -278,8 +305,13 @@ class FlowParameterCompilerTest {
                         identifier(location, "sourceTable"), null, null, null, null),
                 new TransferEndpointConfig(2L, "HIVE", identifier(location, "targetDatabase"),
                         identifier(location, "targetTable"), null, TransferWriteMode.APPEND, null, null),
-                List.of(new TransferFieldMapping(identifier(location, "targetField"), TransferMappingKind.SOURCE_FIELD,
-                        identifier(location, "sourceField"), null)),
+                List.of(new TransferFieldMapping(
+                        identifier(location, "targetField"),
+                        TransferMappingKind.SOURCE_FIELD,
+                        identifier(location, "sourceField"),
+                        null,
+                        null
+                )),
                 List.of(new TransferPartitionMapping(identifier(location, "partitionField"),
                         TransferMappingKind.STATIC_VALUE, null, null, "20260101")));
         assertThatThrownBy(() -> compiler.compile(snapshot(List.of(constant("name", "x", 0))),
@@ -290,12 +322,19 @@ class FlowParameterCompilerTest {
     @Test
     void compilesEnvSensitiveConstantsWithDynamicKvExpressionAndEnvInput() {
         FlowParameterCompiler.Compilation result = compiler.compile(
-                new FlowParameterSnapshot(3, "Asia/Shanghai", "dw", 1, List.of(
+                new FlowParameterSnapshot(
+                        3,
+                        "Asia/Shanghai",
+                        "dw",
+                        1,
+                        List.of(
                         new FlowParameterDefinitionSnapshot(
                                 "ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads", "uat", "uat_ads"),
                                 null, 0, null, 0, null),
                         constant("region", "CN", 1)
-                )),
+                ),
+                        null
+                ),
                 List.of(new OfflineFlowNode("hive_1", "HIVE_SQL", "scripts/task.hql", null, null, null)),
                 Map.of("scripts/task.hql", "select * from ^[ADS].orders where region = ^[region]"),
                 Map.of()
@@ -330,7 +369,7 @@ class FlowParameterCompilerTest {
                 new TransferEndpointConfig(1L, "MYSQL", "sales", "orders", where, null, null, null),
                 new TransferEndpointConfig(2L, "MYSQL", "warehouse", "orders", null, TransferWriteMode.APPEND, pre, post),
                 List.of(new TransferFieldMapping("label", TransferMappingKind.STATIC_VALUE, null, null, fixed),
-                        new TransferFieldMapping("id", TransferMappingKind.SOURCE_EXPRESSION, null, expression)), List.of());
+                        new TransferFieldMapping("id", TransferMappingKind.SOURCE_EXPRESSION, null, expression, null)), List.of());
     }
 
     private OfflineFlowNode transferNode(String taskId) {
@@ -338,14 +377,23 @@ class FlowParameterCompilerTest {
     }
 
     private FlowParameterSnapshot snapshot(List<FlowParameterDefinitionSnapshot> definitions) {
-        return new FlowParameterSnapshot(2, "Asia/Shanghai", "daily_common", 3, definitions);
+        return new FlowParameterSnapshot(2, "Asia/Shanghai", "daily_common", 3, definitions, null);
     }
 
     private FlowParameterDefinitionSnapshot constant(String key,
                                                      String value,
                                                      int order) {
         return new FlowParameterDefinitionSnapshot(
-                key, "CONSTANT", value, null, 0, null, order, null);
+                key,
+                "CONSTANT",
+                value,
+                null,
+                null,
+                0,
+                null,
+                order,
+                null
+        );
     }
 
     private FlowParameterDefinitionSnapshot systemTime(String key,
@@ -354,7 +402,16 @@ class FlowParameterCompilerTest {
                                                        int offset,
                                                        int order) {
         return new FlowParameterDefinitionSnapshot(
-                key, "SYSTEM_TIME", null, format, offset, null, order, timeBasis);
+                key,
+                "SYSTEM_TIME",
+                null,
+                null,
+                format,
+                offset,
+                null,
+                order,
+                timeBasis
+        );
     }
 
     private OfflineFlowNode sqlNode(String taskId) {

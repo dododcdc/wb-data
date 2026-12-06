@@ -159,7 +159,7 @@ class TransferExecutionRenderServiceTest {
         TransferConfig config = new TransferConfig(
                 new TransferEndpointConfig(1L, "MYSQL", "sales", "orders", null, null, null, null),
                 new TransferEndpointConfig(2L, "MYSQL", "warehouse", "dwd_orders", null, TransferWriteMode.APPEND, null, null),
-                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null)),
+                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null)),
                 List.of());
         return new TransferRenderRequest(4L, config.source(), config.target(), config.fieldMappings(), config.partitions());
     }
@@ -168,7 +168,7 @@ class TransferExecutionRenderServiceTest {
         TransferConfig config = new TransferConfig(
                 new TransferEndpointConfig(1L, "MYSQL", "sales", "orders", null, null, null, null),
                 new TransferEndpointConfig(2L, "HIVE", "warehouse", "dwd_orders", null, TransferWriteMode.APPEND, null, null),
-                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "order_id", null)),
+                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "order_id", null, null)),
                 List.of());
         return new TransferRenderRequest(4L, config.source(), config.target(), config.fieldMappings(), config.partitions());
     }

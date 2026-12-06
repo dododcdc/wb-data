@@ -56,14 +56,24 @@ class RuntimeEnvironmentServiceTest {
     @Test
     void createRejectsInvalidCodeAndDuplicate() {
         assertThatThrownBy(() -> service.create(1L, new CreateRuntimeEnvironmentRequest(
-                "UAT", "大写非法", null, 20)))
+                "UAT",
+                "大写非法",
+                null,
+                20,
+                false
+        )))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("环境编码");
 
         WbRuntimeEnvironment existing = env(2L, "dev", false, true, true, "ACTIVE");
         when(environmentMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(existing);
         assertThatThrownBy(() -> service.create(1L, new CreateRuntimeEnvironmentRequest(
-                "dev", "重复", null, 20)))
+                "dev",
+                "重复",
+                null,
+                20,
+                false
+        )))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("已存在");
     }

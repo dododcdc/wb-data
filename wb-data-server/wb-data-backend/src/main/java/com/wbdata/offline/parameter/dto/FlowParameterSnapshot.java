@@ -10,11 +10,4 @@ public record FlowParameterSnapshot(
         List<FlowParameterDefinitionSnapshot> definitions,
         List<FlowParameterGroupBindingSnapshot> groups
 ) {
-    public FlowParameterSnapshot(int schemaVersion,
-                                 String runtimeTimezone,
-                                 String groupCode,
-                                 int groupVersion,
-                                 List<FlowParameterDefinitionSnapshot> definitions) {
-        this(schemaVersion, runtimeTimezone, groupCode, groupVersion, definitions, null);
-    }
 }

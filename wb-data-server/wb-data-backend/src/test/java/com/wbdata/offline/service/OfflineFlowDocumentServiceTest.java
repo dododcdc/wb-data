@@ -124,8 +124,8 @@ class OfflineFlowDocumentServiceTest {
         DocumentEndpointFixture fixture = new DocumentEndpointFixture();
         fixture.save(1L, "upstream", runtimeSchedule(), null, 1L);
         var settings = new OfflineFlowDependencySettings(List.of(new OfflineFlowDependencyRef(1L, "upstream")), null, null);
-        var hourly = new OfflineFlowSchedule("0 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.HOURLY);
-        var custom = new OfflineFlowSchedule("*/5 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.CUSTOM);
+        var hourly = new OfflineFlowSchedule("0 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.HOURLY, false, null, null);
+        var custom = new OfflineFlowSchedule("*/5 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.CUSTOM, false, null, null);
         fixture.save(1L, "custom_upstream", custom, null, 1L);
         fixture.save(1L, "downstream", hourly, null, 1L);
         // 标准频率之间切换（HOURLY -> DAILY）并添加依赖，一次保存即可通过
@@ -140,7 +140,7 @@ class OfflineFlowDocumentServiceTest {
                 .isInstanceOfSatisfying(ResponseStatusException.class, ex -> assertThat(ex.getStatusCode().value()).isEqualTo(422));
 
         assertThat(fixture.files()).isEqualTo(before);
-        var later = new OfflineFlowSchedule("0 9 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY);
+        var later = new OfflineFlowSchedule("0 9 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY, false, null, null);
         assertThat(fixture.save(1L, "downstream", later, null, 1L).schedule()).isEqualTo(later);
     }
 
@@ -151,7 +151,7 @@ class OfflineFlowDocumentServiceTest {
         fixture.save(2L, "private_downstream", runtimeSchedule(),
                 new OfflineFlowDependencySettings(List.of(new OfflineFlowDependencyRef(1L, "upstream")), null, null), 1L, 2L);
         var before = fixture.files();
-        var custom = new OfflineFlowSchedule("*/5 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.CUSTOM);
+        var custom = new OfflineFlowSchedule("*/5 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.CUSTOM, false, null, null);
 
         assertThatThrownBy(() -> fixture.save(1L, "upstream", custom, null, 1L))
                 .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
@@ -166,7 +166,7 @@ class OfflineFlowDocumentServiceTest {
                 });
         assertThat(fixture.files()).isEqualTo(before);
         assertThat(fixture.dependencies.findDependents(1L, "_flows/upstream/flow.yaml", fixture.groups(1L))).isEmpty();
-        var later = new OfflineFlowSchedule("0 9 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY);
+        var later = new OfflineFlowSchedule("0 9 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY, false, null, null);
         assertThat(fixture.save(1L, "upstream", later, null, 1L).schedule()).isEqualTo(later);
     }
 
@@ -247,11 +247,29 @@ class OfflineFlowDocumentServiceTest {
             OfflineFlowController controller = new OfflineFlowController(content, documents, dependencies, authContextService);
             int version = revision.incrementAndGet();
             controller.saveFlowDocument(context, new SaveOfflineFlowDocumentRequest(
-                    999L, "_flows/" + name + "/flow.yaml", null, 0L,
+                    999L,
+                    "_flows/" + name + "/flow.yaml",
+                    null,
+                    0L,
                     List.of(new SaveOfflineFlowStageRequest("main", List.of(new SaveOfflineFlowNodeRequest(
-                            "node", "echo " + version, "SHELL", "scripts/" + name + "/node.sh", null, null)))),
-                    List.of(), Map.of("node", new NodePosition(version, 20)), schedule,
-                    null, null, "Asia/Shanghai", settings));
+                            "node",
+                            "echo " + version,
+                            "SHELL",
+                            "scripts/" + name + "/node.sh",
+                            null,
+                            null,
+                            null,
+                            null
+                    )))),
+                    List.of(),
+                    Map.of("node", new NodePosition(version, 20)),
+                    schedule,
+                    null,
+                    null,
+                    "Asia/Shanghai",
+                    settings,
+                    null
+            ));
             return documents.getFlowDocument(groupId, "_flows/" + name + "/flow.yaml");
         }
 
@@ -285,12 +303,15 @@ class OfflineFlowDocumentServiceTest {
                 "* * * * *",
                 "Asia/Singapore",
                 true,
-                OfflineSchedulePeriod.CUSTOM
+                OfflineSchedulePeriod.CUSTOM,
+                false,
+                null,
+                null
         )));
 
         assertThat(response.schedule())
                 .usingRecursiveComparison()
-                .isEqualTo(new OfflineFlowSchedule("* * * * *", "Asia/Singapore", true, OfflineSchedulePeriod.CUSTOM));
+                .isEqualTo(new OfflineFlowSchedule("* * * * *", "Asia/Singapore", true, OfflineSchedulePeriod.CUSTOM, false, null, null));
 
         Path repoPath = properties.resolveRepoPath(1L);
         String flowYaml = Files.readString(repoPath.resolve("_flows/example/flow.yaml"));
@@ -346,6 +367,8 @@ class OfflineFlowDocumentServiceTest {
                                         "SHELL",
                                         "scripts/example/node_1.sh",
                                         null,
+                                        null,
+                                        null,
                                         null
                                 ),
                                 new SaveOfflineFlowNodeRequest(
@@ -355,7 +378,8 @@ class OfflineFlowDocumentServiceTest {
                                         null,
                                         null,
                                         null,
-                                        transfer
+                                        transfer,
+                                        null
                                 )
                         )
                 )),
@@ -365,6 +389,7 @@ class OfflineFlowDocumentServiceTest {
                 null,
                 null,
                 "Asia/Shanghai",
+                null,
                 null
         ));
 
@@ -549,6 +574,7 @@ class OfflineFlowDocumentServiceTest {
                 null,
                 null,
                 "Asia/Shanghai",
+                null,
                 null
         );
 
@@ -674,7 +700,10 @@ class OfflineFlowDocumentServiceTest {
                 unsavedDraft.edges(),
                 unsavedDraft.layout(),
                 List.of("query"),
-                "SELECTED"
+                "SELECTED",
+                Map.of(),
+                null,
+                null
         ));
 
         Map<String, Object> root = new Yaml().load(compiled.content());
@@ -719,9 +748,20 @@ class OfflineFlowDocumentServiceTest {
         assertThat(Files.readString(repo.resolve(".wb-data/kestra-flows/example.yaml"))).isEqualTo(savedYaml);
 
         SaveOfflineFlowDocumentRequest draft = transferParameterRequest("^[v_day]", null);
-        var compiled = service.compileFlowDraft(new DebugDocumentExecutionRequest(1L, "_flows/example/flow.yaml",
-                saved.documentHash(), saved.documentUpdatedAt(), draft.stages(), draft.edges(), draft.layout(),
-                List.of("transfer_1"), "SELECTED"));
+        var compiled = service.compileFlowDraft(new DebugDocumentExecutionRequest(
+                1L,
+                "_flows/example/flow.yaml",
+                saved.documentHash(),
+                saved.documentUpdatedAt(),
+                draft.stages(),
+                draft.edges(),
+                draft.layout(),
+                List.of("transfer_1"),
+                "SELECTED",
+                Map.of(),
+                null,
+                null
+        ));
         Map<String, Object> root = new Yaml().load(compiled.content());
         assertThat((List<Map<String, Object>>) root.get("inputs")).extracting(input -> input.get("id"))
                 .containsExactly("name", "v_day", "wbdata_planned_time", "wbdata_rerun_tasks");
@@ -734,9 +774,20 @@ class OfflineFlowDocumentServiceTest {
                 .contains("select ^[v_day]");
 
         SaveOfflineFlowDocumentRequest invalidDraft = transferParameterRequest("^[missing]", null);
-        assertThatThrownBy(() -> service.compileFlowDraft(new DebugDocumentExecutionRequest(1L, "_flows/example/flow.yaml",
-                saved.documentHash(), saved.documentUpdatedAt(), invalidDraft.stages(), invalidDraft.edges(), invalidDraft.layout(),
-                List.of("transfer_1"), "SELECTED"))).hasMessageContaining("transfer_1").hasMessageContaining("missing");
+        assertThatThrownBy(() -> service.compileFlowDraft(new DebugDocumentExecutionRequest(
+                1L,
+                "_flows/example/flow.yaml",
+                saved.documentHash(),
+                saved.documentUpdatedAt(),
+                invalidDraft.stages(),
+                invalidDraft.edges(),
+                invalidDraft.layout(),
+                List.of("transfer_1"),
+                "SELECTED",
+                Map.of(),
+                null,
+                null
+        ))).hasMessageContaining("transfer_1").hasMessageContaining("missing");
         assertThat(Files.readString(flow)).isEqualTo(savedYaml);
         assertThat(Files.readString(sidecar)).isEqualTo(savedSidecar);
         assertThat(Files.readString(repo.resolve("_flows/example/.parameters.json"))).isEqualTo(savedSnapshot);
@@ -777,7 +828,9 @@ class OfflineFlowDocumentServiceTest {
                                 "MYSQL",
                                 "scripts/test/test2/mysql_node_1.sql",
                                 null,
-                                "MYSQL"
+                                "MYSQL",
+                                null,
+                                null
                         ))
                 )),
                 List.of(),
@@ -786,6 +839,7 @@ class OfflineFlowDocumentServiceTest {
                 null,
                 null,
                 "Asia/Shanghai",
+                null,
                 null
         );
 
@@ -820,10 +874,30 @@ class OfflineFlowDocumentServiceTest {
                         List.of("select ^[name]"), List.of("select " + postValue)),
                 List.of(new TransferFieldMapping("order_id", TransferMappingKind.STATIC_VALUE, null, null, "prefix-^[name]")),
                 List.of());
-        return new SaveOfflineFlowDocumentRequest(1L, "_flows/example/flow.yaml", null, 0L,
+        return new SaveOfflineFlowDocumentRequest(
+                1L,
+                "_flows/example/flow.yaml",
+                null,
+                0L,
                 List.of(new SaveOfflineFlowStageRequest("main", List.of(new SaveOfflineFlowNodeRequest(
-                        "transfer_1", null, "TRANSFER", null, null, null, transfer)))),
-                List.of(), Map.of(), runtimeSchedule(), binding, null, "Asia/Shanghai", null);
+                        "transfer_1",
+                        null,
+                        "TRANSFER",
+                        null,
+                        null,
+                        null,
+                        transfer,
+                        null
+                )))),
+                List.of(),
+                Map.of(),
+                runtimeSchedule(),
+                binding,
+                null,
+                "Asia/Shanghai",
+                null,
+                null
+        );
     }
 
     private OfflineProperties offlineProperties() {
@@ -904,6 +978,8 @@ class OfflineFlowDocumentServiceTest {
                                 "SHELL",
                                 "scripts/example/node_1.sh",
                                 null,
+                                null,
+                                null,
                                 null
                         ))
                 )),
@@ -913,27 +989,62 @@ class OfflineFlowDocumentServiceTest {
                 parameterBinding,
                 null,
                 schedule == null ? "Asia/Shanghai" : schedule.timezone(),
+                null,
                 null
         );
     }
 
     private SaveOfflineFlowDocumentRequest transferOnlyRequest(String taskId) {
         return new SaveOfflineFlowDocumentRequest(
-                1L, "_flows/example/flow.yaml", null, 0L,
+                1L,
+                "_flows/example/flow.yaml",
+                null,
+                0L,
                 List.of(new SaveOfflineFlowStageRequest("main", List.of(new SaveOfflineFlowNodeRequest(
-                        taskId, null, "TRANSFER", null, null, null, validTransfer()
+                        taskId,
+                        null,
+                        "TRANSFER",
+                        null,
+                        null,
+                        null,
+                        validTransfer(),
+                        null
                 )))),
-                List.of(), Map.of(), null, null, null, "Asia/Shanghai", null
+                List.of(),
+                Map.of(),
+                null,
+                null,
+                null,
+                "Asia/Shanghai",
+                null,
+                null
         );
     }
 
     private SaveOfflineFlowDocumentRequest scriptOnlyRequest() {
         return new SaveOfflineFlowDocumentRequest(
-                1L, "_flows/example/flow.yaml", null, 0L,
+                1L,
+                "_flows/example/flow.yaml",
+                null,
+                0L,
                 List.of(new SaveOfflineFlowStageRequest("main", List.of(new SaveOfflineFlowNodeRequest(
-                        "node_1", "echo 1", "SHELL", "scripts/example/node_1.sh", null, null
+                        "node_1",
+                        "echo 1",
+                        "SHELL",
+                        "scripts/example/node_1.sh",
+                        null,
+                        null,
+                        null,
+                        null
                 )))),
-                List.of(), Map.of(), null, null, null, "Asia/Shanghai", null
+                List.of(),
+                Map.of(),
+                null,
+                null,
+                null,
+                "Asia/Shanghai",
+                null,
+                null
         );
     }
 
@@ -947,7 +1058,14 @@ class OfflineFlowDocumentServiceTest {
                 List.of(new SaveOfflineFlowStageRequest(
                         "main",
                         List.of(new SaveOfflineFlowNodeRequest(
-                                "query", sql, "SQL", "scripts/example/query.sql", 1L, "MYSQL"
+                                "query",
+                                sql,
+                                "SQL",
+                                "scripts/example/query.sql",
+                                1L,
+                                "MYSQL",
+                                null,
+                                null
                         ))
                 )),
                 List.of(),
@@ -956,12 +1074,13 @@ class OfflineFlowDocumentServiceTest {
                 parameterBinding,
                 null,
                 runtimeSchedule().timezone(),
+                null,
                 null
         );
     }
 
     private OfflineFlowSchedule runtimeSchedule() {
-        return new OfflineFlowSchedule("0 2 * * *", "Asia/Shanghai", false, OfflineSchedulePeriod.DAILY);
+        return new OfflineFlowSchedule("0 2 * * *", "Asia/Shanghai", false, OfflineSchedulePeriod.DAILY, false, null, null);
     }
 
     private TransferConfig validTransfer() {
@@ -973,6 +1092,7 @@ class OfflineFlowDocumentServiceTest {
                         "order_id",
                         TransferMappingKind.SOURCE_FIELD,
                         "id",
+                        null,
                         null
                 )),
                 List.of()
@@ -982,23 +1102,51 @@ class OfflineFlowDocumentServiceTest {
     private ParameterGroupResponse parameterGroup(int version, String status) {
         return new ParameterGroupResponse(
                 12L,
+                "GROUP",
+                null,
+                null,
                 "daily_common",
                 "每日公共参数",
                 null,
                 version,
                 1,
                 status,
+                "PRIVATE",
+                0,
+                List.of(),
+                null,
+                null,
+                null,
+                null,
                 8L,
                 9L,
                 null,
                 null,
                 List.of(
                         new ParameterDefinitionResponse(
-                                1L, "name", "CONSTANT", "小明",
-                                null, null, 0, null, 0),
+                                1L,
+                                "name",
+                                "CONSTANT",
+                                "小明",
+                                Map.of(),
+                                null,
+                                null,
+                                0,
+                                null,
+                                0
+                        ),
                         new ParameterDefinitionResponse(
-                                2L, "v_day", "SYSTEM_TIME", null,
-                                "PLANNED_TIME", "yyyyMMdd", 0, null, 1)
+                                2L,
+                                "v_day",
+                                "SYSTEM_TIME",
+                                null,
+                                Map.of(),
+                                "PLANNED_TIME",
+                                "yyyyMMdd",
+                                0,
+                                null,
+                                1
+                        )
                 )
         );
     }
@@ -1017,12 +1165,13 @@ class OfflineFlowDocumentServiceTest {
                 0L,
                 List.of(new SaveOfflineFlowStageRequest(
                         "stage_1",
-                        List.of(new SaveOfflineFlowNodeRequest("node_1", "echo 1", "SHELL", "scripts/example/node_1.sh", null, null, null))
+                        List.of(new SaveOfflineFlowNodeRequest("node_1", "echo 1", "SHELL", "scripts/example/node_1.sh", null, null, null, null))
                 )),
                 List.of(),
                 Map.of("node_1", new NodePosition(100, 100)),
                 null,
                 new FlowParameterBindingRequest(12L, 3),
+                null,
                 null,
                 null,
                 null
@@ -1044,7 +1193,7 @@ class OfflineFlowDocumentServiceTest {
                 0L,
                 List.of(new SaveOfflineFlowStageRequest(
                         "stage_1",
-                        List.of(new SaveOfflineFlowNodeRequest("node_1", "echo 1", "SHELL", "scripts/example/node_1.sh", null, null, null))
+                        List.of(new SaveOfflineFlowNodeRequest("node_1", "echo 1", "SHELL", "scripts/example/node_1.sh", null, null, null, null))
                 )),
                 List.of(),
                 Map.of("node_1", new NodePosition(100, 100)),
@@ -1052,6 +1201,7 @@ class OfflineFlowDocumentServiceTest {
                 null,
                 null,
                 "Asia/Kolkata",
+                null,
                 null
         ));
 
@@ -1076,8 +1226,15 @@ class OfflineFlowDocumentServiceTest {
                 List.of(new SaveOfflineFlowStageRequest(
                         "main",
                         List.of(new SaveOfflineFlowNodeRequest(
-                                "node_1", "echo 1", "SHELL", "scripts/example/node_1.sh",
-                                null, null, null))
+                                "node_1",
+                                "echo 1",
+                                "SHELL",
+                                "scripts/example/node_1.sh",
+                                null,
+                                null,
+                                null,
+                                null
+                        ))
                 )),
                 List.of(),
                 Map.of("node_1", new NodePosition(10, 20)),
@@ -1085,6 +1242,7 @@ class OfflineFlowDocumentServiceTest {
                 null,
                 null,
                 "Asia/Singapore",
+                null,
                 null
         );
 
@@ -1108,15 +1266,23 @@ class OfflineFlowDocumentServiceTest {
                 List.of(new SaveOfflineFlowStageRequest(
                         "stage_1",
                         List.of(new SaveOfflineFlowNodeRequest(
-                                "node_1", "echo 1", "SHELL", "scripts/example/node_1.sh",
-                                null, null, null))
+                                "node_1",
+                                "echo 1",
+                                "SHELL",
+                                "scripts/example/node_1.sh",
+                                null,
+                                null,
+                                null,
+                                null
+                        ))
                 )),
                 List.of(),
                 Map.of("node_1", new NodePosition(100, 100)),
-                new OfflineFlowSchedule("0 2 * * *", "Asia/Singapore", true, OfflineSchedulePeriod.DAILY),
+                new OfflineFlowSchedule("0 2 * * *", "Asia/Singapore", true, OfflineSchedulePeriod.DAILY, false, null, null),
                 null,
                 null,
                 "Asia/Kolkata",
+                null,
                 null
         ));
 
@@ -1138,38 +1304,58 @@ class OfflineFlowDocumentServiceTest {
         // Group 1: biz_core (version 1) - has :target_table = "orders_v1", :biz_date
         ParameterGroupResponse group1 = new ParameterGroupResponse(
                 101L,
+                "GROUP",
+                null,
+                null,
                 "biz_core",
                 "业务核心参数",
                 "核心参数",
                 1,
                 1,
                 "ACTIVE",
+                "PRIVATE",
+                0,
+                List.of(),
+                null,
+                null,
+                null,
+                null,
                 7L,
                 7L,
                 null,
                 null,
                 List.of(
-                        new ParameterDefinitionResponse(1L, "target_table", "CONSTANT", "orders_v1", "PLANNED_TIME", null, 0, "目标表", 0),
-                        new ParameterDefinitionResponse(2L, "biz_date", "SYSTEM_TIME", null, "PLANNED_TIME", "yyyyMMdd", -1, "业务日期", 1)
+                        new ParameterDefinitionResponse(1L, "target_table", "CONSTANT", "orders_v1", Map.of(), "PLANNED_TIME", null, 0, "目标表", 0),
+                        new ParameterDefinitionResponse(2L, "biz_date", "SYSTEM_TIME", null, Map.of(), "PLANNED_TIME", "yyyyMMdd", -1, "业务日期", 1)
                 )
         );
 
         // Group 2: global_common (version 2) - has :target_table = "global_default", :env = "prod"
         ParameterGroupResponse group2 = new ParameterGroupResponse(
                 102L,
+                "GROUP",
+                null,
+                null,
                 "global_common",
                 "全局通用参数",
                 "通用参数",
                 2,
                 1,
                 "ACTIVE",
+                "PRIVATE",
+                0,
+                List.of(),
+                null,
+                null,
+                null,
+                null,
                 7L,
                 7L,
                 null,
                 null,
                 List.of(
-                        new ParameterDefinitionResponse(3L, "target_table", "CONSTANT", "global_default", "PLANNED_TIME", null, 0, "全局默认表", 0),
-                        new ParameterDefinitionResponse(4L, "env", "CONSTANT", "prod", "PLANNED_TIME", null, 0, "环境", 1)
+                        new ParameterDefinitionResponse(3L, "target_table", "CONSTANT", "global_default", Map.of(), "PLANNED_TIME", null, 0, "全局默认表", 0),
+                        new ParameterDefinitionResponse(4L, "env", "CONSTANT", "prod", Map.of(), "PLANNED_TIME", null, 0, "环境", 1)
                 )
         );
 
@@ -1187,7 +1373,7 @@ class OfflineFlowDocumentServiceTest {
                 0L,
                 List.of(new SaveOfflineFlowStageRequest(
                         "stage_1",
-                        List.of(new SaveOfflineFlowNodeRequest("node_1", "echo 1", "SHELL", "scripts/example/node_1.sh", null, null, null))
+                        List.of(new SaveOfflineFlowNodeRequest("node_1", "echo 1", "SHELL", "scripts/example/node_1.sh", null, null, null, null))
                 )),
                 List.of(),
                 Map.of("node_1", new NodePosition(100, 100)),
@@ -1198,6 +1384,7 @@ class OfflineFlowDocumentServiceTest {
                         new FlowParameterBindingRequest(102L, 2)
                 ),
                 "Asia/Singapore",
+                null,
                 null
         ));
 
@@ -1274,6 +1461,7 @@ class OfflineFlowDocumentServiceTest {
                 null,
                 null,
                 "Asia/Shanghai",
+                null,
                 null
         ));
 
@@ -1320,6 +1508,7 @@ class OfflineFlowDocumentServiceTest {
                         List.of("hive_1"),
                         "ALL",
                         Map.of(),
+                        null,
                         null
                 )
         );
@@ -1352,6 +1541,7 @@ class OfflineFlowDocumentServiceTest {
                 null,
                 null,
                 "Asia/Shanghai",
+                null,
                 null
         ));
         assertThat(findNodeInResponse(cleared, "hive_1").hiveConf()).isNull();
@@ -1406,6 +1596,7 @@ class OfflineFlowDocumentServiceTest {
                 null,
                 null,
                 "Asia/Shanghai",
+                null,
                 null
         ));
 
@@ -1424,6 +1615,7 @@ class OfflineFlowDocumentServiceTest {
                                 "scripts/hive_legacy/hive_1.sql",
                                 2L,
                                 "HIVE",
+                                null,
                                 null
                         ))
                 )),
@@ -1433,6 +1625,7 @@ class OfflineFlowDocumentServiceTest {
                 null,
                 null,
                 "Asia/Shanghai",
+                null,
                 null
         ));
 
@@ -1507,6 +1700,8 @@ class OfflineFlowDocumentServiceTest {
                                 "SHELL",
                                 badScriptPath,
                                 null,
+                                null,
+                                null,
                                 null
                         ))
                 )),
@@ -1516,6 +1711,7 @@ class OfflineFlowDocumentServiceTest {
                 null,
                 null,
                 "Asia/Shanghai",
+                null,
                 null
         );
 

@@ -280,9 +280,21 @@ class GitSyncConfigServiceTest {
         when(mapper.selectById(10L)).thenReturn(config);
         when(gitConfigService.requireDecryptedConfig(4L)).thenReturn(gitConfig(99L));
         KestraExecutionSnapshot snapshot = new KestraExecutionSnapshot(
-                "exec-healed-1", "system", syncFlowId, "CREATED",
-                null, Instant.now(), Instant.now(), null,
-                List.of(), Map.of(), Map.of(), Map.of()
+                "exec-healed-1",
+                "system",
+                syncFlowId,
+                "CREATED",
+                null,
+                Instant.now(),
+                Instant.now(),
+                null,
+                List.of(),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                null,
+                null,
+                null
         );
         when(kestraClient.createExecution(GitSyncFlowSourceBuilder.SYSTEM_NAMESPACE, syncFlowId))
                 .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "Flow not found"))

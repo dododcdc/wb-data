@@ -58,17 +58,36 @@ class OfflineFlowSnapshotMetadataTest {
                 2,
                 "CURRENT",
                 List.of(new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", 0, null, 0, "PLANNED_TIME"
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        0,
+                        null,
+                        0,
+                        "PLANNED_TIME"
                 )),
                 List.of(new FlowParameterBindingItemResponse(
                         11L,
+                        "GROUP",
+                        null,
+                        null,
                         "ext_group",
                         "扩展参数",
                         1,
                         1,
                         "CURRENT",
                         List.of(new FlowParameterDefinitionSnapshot(
-                                "hive_dt", "SYSTEM_TIME", null, "yyyy-MM-dd", 0, null, 1, "PLANNED_TIME"
+                                "hive_dt",
+                                "SYSTEM_TIME",
+                                null,
+                                null,
+                                "yyyy-MM-dd",
+                                0,
+                                null,
+                                1,
+                                "PLANNED_TIME"
                         ))
                 ))
         );
@@ -77,7 +96,7 @@ class OfflineFlowSnapshotMetadataTest {
                 new TransferEndpointConfig(1L, "MYSQL", "src_db", "orders", "dt = ^[v_day]", null, null, null),
                 new TransferEndpointConfig(2L, "MYSQL", "tgt_db", "dwd_orders", null, TransferWriteMode.APPEND,
                         List.of("DELETE FROM dwd_orders WHERE dt = ^[hive_dt]"), null),
-                List.of(new TransferFieldMapping("id", TransferMappingKind.SOURCE_FIELD, "id", null)),
+                List.of(new TransferFieldMapping("id", TransferMappingKind.SOURCE_FIELD, "id", null, null)),
                 List.of()
         );
 
@@ -92,16 +111,56 @@ class OfflineFlowSnapshotMetadataTest {
                         "stage_1",
                         false,
                         List.of(
-                                new OfflineFlowNodeResponse("sql_node", "SQL", "scripts/demo/sql_node.sql",
-                                        "SELECT * FROM orders WHERE dt = ^[v_day]", 1L, "MYSQL"),
-                                new OfflineFlowNodeResponse("shell_node", "SHELL", "scripts/demo/shell_node.sh",
-                                        "echo \"^[v_day]\"", null, null),
-                                new OfflineFlowNodeResponse("hive_node", "HIVE_SQL", "scripts/demo/hive_node.sql",
-                                        "SELECT * FROM logs WHERE dt = ^[hive_dt]", 3L, "HIVE"),
-                                new OfflineFlowNodeResponse("transfer_node", "TRANSFER", null,
-                                        null, null, null, transferConfig),
-                                new OfflineFlowNodeResponse("broken_sql", "SQL", "scripts/demo/broken.sql",
-                                        "SELECT '^[v_day]'", 1L, "MYSQL")
+                                new OfflineFlowNodeResponse(
+                                        "sql_node",
+                                        "SQL",
+                                        "scripts/demo/sql_node.sql",
+                                        "SELECT * FROM orders WHERE dt = ^[v_day]",
+                                        1L,
+                                        "MYSQL",
+                                        null,
+                                        null
+                                ),
+                                new OfflineFlowNodeResponse(
+                                        "shell_node",
+                                        "SHELL",
+                                        "scripts/demo/shell_node.sh",
+                                        "echo \"^[v_day]\"",
+                                        null,
+                                        null,
+                                        null,
+                                        null
+                                ),
+                                new OfflineFlowNodeResponse(
+                                        "hive_node",
+                                        "HIVE_SQL",
+                                        "scripts/demo/hive_node.sql",
+                                        "SELECT * FROM logs WHERE dt = ^[hive_dt]",
+                                        3L,
+                                        "HIVE",
+                                        null,
+                                        null
+                                ),
+                                new OfflineFlowNodeResponse(
+                                        "transfer_node",
+                                        "TRANSFER",
+                                        null,
+                                        null,
+                                        null,
+                                        null,
+                                        transferConfig,
+                                        null
+                                ),
+                                new OfflineFlowNodeResponse(
+                                        "broken_sql",
+                                        "SQL",
+                                        "scripts/demo/broken.sql",
+                                        "SELECT '^[v_day]'",
+                                        1L,
+                                        "MYSQL",
+                                        null,
+                                        null
+                                )
                         )
                 )),
                 List.of(),
@@ -109,6 +168,10 @@ class OfflineFlowSnapshotMetadataTest {
                 null,
                 binding,
                 "Asia/Shanghai",
+                null,
+                null,
+                null,
+                null,
                 null
         );
 

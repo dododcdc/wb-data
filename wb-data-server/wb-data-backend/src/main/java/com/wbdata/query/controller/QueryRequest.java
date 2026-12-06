@@ -9,7 +9,4 @@ public record QueryRequest(
         Integer page,
         Integer pageSize
 ) {
-    public QueryRequest(String sql, String database) {
-        this(sql, database, null, null);
-    }
 }

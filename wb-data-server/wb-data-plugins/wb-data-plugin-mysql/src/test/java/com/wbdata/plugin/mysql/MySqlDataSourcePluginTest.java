@@ -196,7 +196,9 @@ class MySqlDataSourcePluginTest {
                 new com.wbdata.plugin.api.QueryRequest(
                         new DataSourceConnectionInfo(1L, "MYSQL", "localhost", 3306, "crm_demo", "root", "root", Map.of()),
                         "SELECT 1",
-                        100),
+                        100,
+                        null
+                ),
                 new com.wbdata.plugin.api.QueryRowHandler() {
                     @Override
                     public void onColumns(List<com.wbdata.plugin.api.ColumnMetadata> columns) {

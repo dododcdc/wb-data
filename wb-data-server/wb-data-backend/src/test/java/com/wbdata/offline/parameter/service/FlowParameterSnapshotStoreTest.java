@@ -29,7 +29,17 @@ class FlowParameterSnapshotStoreTest {
                 "daily_common",
                 3,
                 List.of(new FlowParameterDefinitionSnapshot(
-                        "name", "CONSTANT", "小明", null, 0, null, 0, null))
+                        "name",
+                        "CONSTANT",
+                        "小明",
+                        null,
+                        null,
+                        0,
+                        null,
+                        0,
+                        null
+                )),
+                null
         );
 
         store.write(tempDir, "_flows/example/flow.yaml", snapshot);

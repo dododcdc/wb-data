@@ -52,10 +52,11 @@ class OfflineFlowDependencyIndexModeTest {
                 List.of(),
                 List.of(),
                 null,
-                new OfflineFlowSchedule("0 3 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY),
+                new OfflineFlowSchedule("0 3 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY, false, null, null),
                 null,
                 null,
                 "Asia/Shanghai",
+                null,
                 null
         );
 
@@ -145,10 +146,21 @@ class OfflineFlowDependencyIndexModeTest {
         // Saving a different nested path with the same folder/flowId "up" must fail
         assertThatThrownBy(() -> services.dependencyService.saveDocument(
                 new SaveOfflineFlowDocumentRequest(
-                        1L, "_flows/nested/up/flow.yaml", null, 0L,
-                        List.of(), List.of(), null, null, null, null, null,
+                        1L,
+                        "_flows/nested/up/flow.yaml",
+                        null,
+                        0L,
+                        List.of(),
+                        List.of(),
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
                         new OfflineFlowDependencySettings(List.of(), OfflineFailurePolicy.CONTINUE,
-                                OfflineCrossGroupDependency.ALLOW)),
+                                OfflineCrossGroupDependency.ALLOW),
+                        null
+                ),
                 groups(1L),
                 () -> "should-not-save"))
                 .isInstanceOfSatisfying(ResponseStatusException.class,

@@ -229,7 +229,7 @@ class TransferSeatunnelConfigBuilderTest {
                 List.of(new TransferPartitionMapping("dt", TransferMappingKind.STATIC_VALUE, null, null, "^[day]")), true);
         TransferConfig config = new TransferConfig(base.transferConfig().source(), base.transferConfig().target(),
                 List.of(new TransferFieldMapping("order_id", TransferMappingKind.STATIC_VALUE, null, null, "prefix-^[value]"),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null)), base.transferConfig().partitions());
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null, null)), base.transferConfig().partitions());
         String rendered = builder.build(new TransferRenderInput(config, base.sourceDataSource(), base.targetDataSource(),
                 base.sourceTableDetail(), base.targetTableDetail(), Map.of("day", "2026-07-19", "value", "中文'")));
 
@@ -292,8 +292,8 @@ class TransferSeatunnelConfigBuilderTest {
                 new TransferEndpointConfig(1L, sourceType, "sales", "orders", "status = 'paid'", null, null, null),
                 new TransferEndpointConfig(2L, targetType, "warehouse", "dwd_orders", null, writeMode, null, null),
                 List.of(
-                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null)),
+                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null),
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null, null)),
                 partitions);
         return new TransferRenderInput(config, dataSource(sourceType, "source-db", "source_default", "source_user", "source-password"),
                 dataSource(targetType, "target-db", "target_default", "target_user", "target-password"),
@@ -311,8 +311,8 @@ class TransferSeatunnelConfigBuilderTest {
                 source,
                 target,
                 List.of(
-                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null)),
+                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null),
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null, null)),
                 List.of());
         return new TransferRenderInput(config, sourceDataSource, targetDataSource,
                 new TableDetail(List.of(column("id"), column("amount")), List.of(), false),

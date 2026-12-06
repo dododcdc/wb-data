@@ -60,12 +60,37 @@ class ExecutionParameterResolverTest {
 
     @Test
     void resolvesFinalValuesAndSourcesFromOriginalExecutionTime() {
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "name", "CONSTANT", "小明", null, 0, null, 0, null),
+                        "name",
+                        "CONSTANT",
+                        "小明",
+                        null,
+                        null,
+                        0,
+                        null,
+                        0,
+                        null
+                ),
                 new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", -1, null, 1, "PLANNED_TIME")
-        ));
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        -1,
+                        null,
+                        1,
+                        "PLANNED_TIME"
+                )
+        ),
+                null
+        );
 
         var resolution = resolver.resolveExecution(
                 snapshot,
@@ -88,12 +113,37 @@ class ExecutionParameterResolverTest {
 
     @Test
     void resolvesEachSystemTimeFromItsOwnExplicitClock() {
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "UTC", "daily", 3, List.of(
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                2,
+                "UTC",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "v_plan_day", "SYSTEM_TIME", null, "yyyyMMdd", 0, null, 0, "PLANNED_TIME"),
+                        "v_plan_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        0,
+                        null,
+                        0,
+                        "PLANNED_TIME"
+                ),
                 new FlowParameterDefinitionSnapshot(
-                        "v_start_day", "SYSTEM_TIME", null, "yyyyMMdd", 0, null, 1, "EXECUTION_START_TIME")
-        ));
+                        "v_start_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        0,
+                        null,
+                        1,
+                        "EXECUTION_START_TIME"
+                )
+        ),
+                null
+        );
 
         var resolution = resolver.resolveExecution(
                 snapshot,
@@ -113,14 +163,37 @@ class ExecutionParameterResolverTest {
 
     @Test
     void resolvesDayOffsetsAsCalendarDaysAcrossDstBoundaries() {
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "America/New_York", "daily", 3, List.of(
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                2,
+                "America/New_York",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "spring_forward", "SYSTEM_TIME", null, "yyyy-MM-dd HH:mm XXX",
-                        1, null, 0, "PLANNED_TIME"),
+                        "spring_forward",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyy-MM-dd HH:mm XXX",
+                        1,
+                        null,
+                        0,
+                        "PLANNED_TIME"
+                ),
                 new FlowParameterDefinitionSnapshot(
-                        "fall_back", "SYSTEM_TIME", null, "yyyy-MM-dd HH:mm XXX",
-                        1, null, 1, "EXECUTION_START_TIME")
-        ));
+                        "fall_back",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyy-MM-dd HH:mm XXX",
+                        1,
+                        null,
+                        1,
+                        "EXECUTION_START_TIME"
+                )
+        ),
+                null
+        );
 
         var resolution = resolver.resolveExecution(
                 snapshot,
@@ -142,10 +215,26 @@ class ExecutionParameterResolverTest {
 
     @Test
     void rejectsSystemTimeWhenFlowTimezoneIsMissing() {
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, null, "daily", 3, List.of(
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                2,
+                null,
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", 0, null, 0, "PLANNED_TIME")
-        ));
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        0,
+                        null,
+                        0,
+                        "PLANNED_TIME"
+                )
+        ),
+                null
+        );
 
         assertThatThrownBy(() -> resolver.resolveExecution(
                 snapshot,
@@ -162,14 +251,21 @@ class ExecutionParameterResolverTest {
 
     @Test
     void resolvesConstantEnvValuesWithProdFallbackAndOverridePrecedence() {
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(3, "Asia/Shanghai", "dw", 1, List.of(
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                3,
+                "Asia/Shanghai",
+                "dw",
+                1,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
                         "ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads"),
                         null, 0, null, 0, null),
                 new FlowParameterDefinitionSnapshot(
                         "region", "CONSTANT", "CN", null,
                         null, 0, null, 1, null)
-        ));
+        ),
+                null
+        );
 
         var devRes = resolver.resolveExecution(snapshot, Map.of("wbdata_env", "dev"), null, Set.of(), "dev");
         assertThat(devRes.parameters()).extracting(p -> p.key() + "=" + p.value() + ":" + p.source())
@@ -187,10 +283,26 @@ class ExecutionParameterResolverTest {
 
     @Test
     void reportsPendingForOnlyTheMissingClockWithoutImplicitFallback() {
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "UTC", "daily", 3, List.of(
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                2,
+                "UTC",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", 0, null, 0, "PLANNED_TIME")
-        ));
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        0,
+                        null,
+                        0,
+                        "PLANNED_TIME"
+                )
+        ),
+                null
+        );
 
         var resolution = resolver.resolveExecution(
                 snapshot,
@@ -204,17 +316,33 @@ class ExecutionParameterResolverTest {
     }
 
     private FlowParameterSnapshot snapshot() {
-        return new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+        return new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                3,
+                List.of(
                 definition("name", "STRING"),
                 definition("count", "INTEGER"),
                 definition("enabled", "BOOLEAN"),
                 definition("run_date", "DATE"),
                 definition("run_time", "DATETIME")
-        ));
+        ),
+                null
+        );
     }
 
     private FlowParameterDefinitionSnapshot definition(String key, String dataType) {
         return new FlowParameterDefinitionSnapshot(
-                key, "CONSTANT", "unused", null, 0, null, 0, null);
+                key,
+                "CONSTANT",
+                "unused",
+                null,
+                null,
+                0,
+                null,
+                0,
+                null
+        );
     }
 }

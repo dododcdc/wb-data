@@ -1,6 +1,7 @@
 package com.wbdata.offline.exception;
 
 import com.wbdata.common.GlobalExceptionHandler;
+import com.wbdata.offline.repo.dto.DirtyFlowChangeResponse;
 import com.wbdata.offline.repo.dto.DirtyWorkingTreeResponse;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -24,7 +25,8 @@ class OfflineExceptionHandlerTest {
         DirtyWorkingTreeResponse details = new DirtyWorkingTreeResponse(
                 List.of("_flows/example/flow.yaml"),
                 List.of("_flows/example/flow.yaml", "README.md"),
-                1
+                1,
+                List.of(new DirtyFlowChangeResponse("_flows/example/flow.yaml", "MODIFIED"))
         );
 
         var response = handler.handleDirtyWorkingTreeException(new DirtyWorkingTreeException(details));
@@ -59,7 +61,8 @@ class OfflineExceptionHandlerTest {
             throw new DirtyWorkingTreeException(new DirtyWorkingTreeResponse(
                     List.of("_flows/example/flow.yaml"),
                     List.of("_flows/example/flow.yaml", "README.md"),
-                    1
+                    1,
+                    List.of(new DirtyFlowChangeResponse("_flows/example/flow.yaml", "MODIFIED"))
             ));
         }
     }

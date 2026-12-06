@@ -312,9 +312,21 @@ public class OperationsInstanceDiagnosisService {
             flowSource = getFlowSourceCached(upstreamNamespace, dependency.flowId(), flowSourceCache);
         } catch (ResponseStatusException ex) {
             if (ex.getStatusCode() == HttpStatus.NOT_FOUND) {
-                return new OperationsInstanceUpstreamItem(dependency.groupId(),
-                        groupNames.get(dependency.groupId()), dependency.flowId(), upstreamNamespace,
-                        downstreamScheduleKey, STATE_UNSYNCED, false, accessible, null);
+                return new OperationsInstanceUpstreamItem(
+                        dependency.groupId(),
+                        groupNames.get(dependency.groupId()),
+                        dependency.flowId(),
+                        upstreamNamespace,
+                        downstreamScheduleKey,
+                        STATE_UNSYNCED,
+                        false,
+                        accessible,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null
+                );
             }
             throw ex;
         }
@@ -322,9 +334,21 @@ public class OperationsInstanceDiagnosisService {
         OfflineFlowInspector.InspectedSchedule upstreamSchedule = upstreamFlow.schedule();
         if (upstreamSchedule == null || upstreamSchedule.period() == null
                 || upstreamSchedule.period() == OfflineSchedulePeriod.CUSTOM) {
-            return new OperationsInstanceUpstreamItem(dependency.groupId(),
-                    groupNames.get(dependency.groupId()), dependency.flowId(), upstreamNamespace,
-                    downstreamScheduleKey, STATE_UNSYNCED, false, accessible, null);
+            return new OperationsInstanceUpstreamItem(
+                    dependency.groupId(),
+                    groupNames.get(dependency.groupId()),
+                    dependency.flowId(),
+                    upstreamNamespace,
+                    downstreamScheduleKey,
+                    STATE_UNSYNCED,
+                    false,
+                    accessible,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+            );
         }
         ZoneId upstreamZone = upstreamSchedule.timezone() == null || upstreamSchedule.timezone().isBlank()
                 ? ZoneId.of("UTC") : ZoneId.of(upstreamSchedule.timezone().trim());
@@ -333,9 +357,21 @@ public class OperationsInstanceDiagnosisService {
                 upstreamSchedule.period().toStandardPeriod(), upstreamSchedule.cron(), upstreamZone,
                 OperationsScheduleWindows.CRON_FIRE_LOOKUP);
         if (targetOpt.isEmpty()) {
-            return new OperationsInstanceUpstreamItem(dependency.groupId(),
-                    groupNames.get(dependency.groupId()), dependency.flowId(), upstreamNamespace,
-                    downstreamScheduleKey, STATE_UNSYNCED, false, accessible, null);
+            return new OperationsInstanceUpstreamItem(
+                    dependency.groupId(),
+                    groupNames.get(dependency.groupId()),
+                    dependency.flowId(),
+                    upstreamNamespace,
+                    downstreamScheduleKey,
+                    STATE_UNSYNCED,
+                    false,
+                    accessible,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+            );
         }
         DependencyAlignment.Target target = targetOpt.get();
         String upstreamScheduleKey = target.upstreamScheduleKey();

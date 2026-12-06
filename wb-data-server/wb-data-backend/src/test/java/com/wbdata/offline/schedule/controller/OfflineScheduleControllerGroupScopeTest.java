@@ -45,7 +45,10 @@ class OfflineScheduleControllerGroupScopeTest {
                 "* * * * *",
                 OfflineSchedulePeriod.CUSTOM,
                 "hash",
-                100L
+                100L,
+                null,
+                null,
+                null
         ));
 
         ArgumentCaptor<UpdateOfflineScheduleRequest> captor = ArgumentCaptor.forClass(UpdateOfflineScheduleRequest.class);
@@ -108,6 +111,9 @@ class OfflineScheduleControllerGroupScopeTest {
                 "Asia/Singapore",
                 true,
                 OfflineSchedulePeriod.CUSTOM,
+                false,
+                null,
+                null,
                 "hash",
                 100L
         );

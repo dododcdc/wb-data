@@ -168,7 +168,8 @@ final class OfflineFlowDocumentStore {
                             null,
                             null,
                             null,
-                            transfer
+                            transfer,
+                            null
                     ));
                 } else {
                     Path scriptFile = resolveRepoFile(repoPath, node.scriptPath());

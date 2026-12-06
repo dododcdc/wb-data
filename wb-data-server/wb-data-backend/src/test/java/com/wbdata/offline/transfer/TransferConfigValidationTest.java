@@ -34,7 +34,8 @@ class TransferConfigValidationTest {
                 null,
                 null,
                 null,
-                validTransfer()
+                validTransfer(),
+                null
         );
 
         assertThat(validator.validate(request)).isEmpty();
@@ -46,6 +47,7 @@ class TransferConfigValidationTest {
                 "transfer_node_01",
                 null,
                 "TRANSFER",
+                null,
                 null,
                 null,
                 null,
@@ -64,7 +66,8 @@ class TransferConfigValidationTest {
                 null,
                 null,
                 null,
-                validTransfer()
+                validTransfer(),
+                null
         );
 
         assertThat(validator.validate(request)).isEmpty();
@@ -79,7 +82,8 @@ class TransferConfigValidationTest {
                 null,
                 null,
                 null,
-                validTransfer()
+                validTransfer(),
+                null
         );
 
         assertThat(validator.validate(request))
@@ -93,6 +97,7 @@ class TransferConfigValidationTest {
                 "shell_node_01",
                 null,
                 "SHELL",
+                null,
                 null,
                 null,
                 null,
@@ -118,7 +123,8 @@ class TransferConfigValidationTest {
                 null,
                 null,
                 null,
-                transfer
+                transfer,
+                null
         );
 
         assertThat(validator.validate(request)).extracting(violation -> violation.getPropertyPath().toString())
@@ -143,8 +149,13 @@ class TransferConfigValidationTest {
         TransferConfig transfer = new TransferConfig(
                 new TransferEndpointConfig(1L, "MYSQL", "source_db", "orders", "id = 1;", null, null, null),
                 new TransferEndpointConfig(2L, "HIVE", "target_db", "orders", null, TransferWriteMode.APPEND, null, null),
-                List.of(new TransferFieldMapping("dayno", TransferMappingKind.SOURCE_EXPRESSION, null,
-                        "select current_date")),
+                List.of(new TransferFieldMapping(
+                        "dayno",
+                        TransferMappingKind.SOURCE_EXPRESSION,
+                        null,
+                        "select current_date",
+                        null
+                )),
                 List.of()
         );
 
@@ -262,7 +273,7 @@ class TransferConfigValidationTest {
         return new TransferConfig(
                 new TransferEndpointConfig(1L, "MYSQL", "source_db", "orders", "id > 0", null, null, null),
                 new TransferEndpointConfig(2L, "HIVE", "target_db", "dwd_orders", null, TransferWriteMode.APPEND, null, null),
-                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null)),
+                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null)),
                 List.of()
         );
     }

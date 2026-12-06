@@ -436,7 +436,7 @@ public class WorkspaceSummaryService {
         try {
             OperationsExecutionListResponse response = operationsExecutionService.listExecutions(
                     groupId,
-                    new OperationsExecutionQuery(selectedBranch, null, null, from, to, 1, OPERATIONS_FETCH_SIZE)
+                    new OperationsExecutionQuery(selectedBranch, null, null, from, to, 1, OPERATIONS_FETCH_SIZE, null)
             );
             List<String> syncedBranches = normalizeBranches(
                     response != null ? response.branches() : null
@@ -451,7 +451,7 @@ public class WorkspaceSummaryService {
                 branchSynced = true;
                 response = operationsExecutionService.listExecutions(
                         groupId,
-                        new OperationsExecutionQuery(effectiveBranch, null, null, from, to, 1, OPERATIONS_FETCH_SIZE)
+                        new OperationsExecutionQuery(effectiveBranch, null, null, from, to, 1, OPERATIONS_FETCH_SIZE, null)
                 );
             }
 

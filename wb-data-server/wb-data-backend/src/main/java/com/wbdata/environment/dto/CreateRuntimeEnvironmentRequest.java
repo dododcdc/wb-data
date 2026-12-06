@@ -10,7 +10,4 @@ public record CreateRuntimeEnvironmentRequest(
         Integer sortOrder,
         Boolean isDefaultDebug
 ) {
-    public CreateRuntimeEnvironmentRequest(String code, String name, String description, Integer sortOrder) {
-        this(code, name, description, sortOrder, false);
-    }
 }

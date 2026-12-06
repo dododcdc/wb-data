@@ -172,7 +172,10 @@ class OperationsInstanceDiagnosisServiceTest {
                         List.of(),
                         Map.of(),
                         Map.of(),
-                        Map.of()
+                        Map.of(),
+                        null,
+                        null,
+                        null
                 )));
 
         OperationsInstanceDiagnosisResponse response = fixture.service.diagnose(
@@ -413,12 +416,22 @@ class OperationsInstanceDiagnosisServiceTest {
                 execution("exec-a-prev-1", "g4-main", "task_a", "RETRIED", "2026-10-05T02:00:00Z",
                         "2026-10-05T02:00:05Z", List.of(), Map.of()),
                 new KestraExecutionSnapshot(
-                        "exec-a-prev-2", "g4-main", "task_a", "FAILED",
+                        "exec-a-prev-2",
+                        "g4-main",
+                        "task_a",
+                        "FAILED",
                         Instant.parse("2026-10-05T02:00:00Z"),
                         Instant.parse("2026-10-05T02:05:05Z"),
                         Instant.parse("2026-10-05T02:05:05Z"),
-                        null, List.of(), Map.of(), Map.of(), Map.of(),
-                        "exec-a-prev-1", 2)));
+                        null,
+                        List.of(),
+                        Map.of(),
+                        Map.of(),
+                        Map.of(),
+                        "exec-a-prev-1",
+                        2,
+                        null
+                )));
 
         OperationsInstanceDiagnosisResponse exhausted = fixture.service.diagnose(
                 4L, "main", "task_a", "2026-10-06", fixture.accessibleGroups());
@@ -433,12 +446,22 @@ class OperationsInstanceDiagnosisServiceTest {
                 execution("exec-1", "g4-main", "task_a", "RETRIED", "2026-10-06T02:00:00Z",
                         "2026-10-06T02:00:05Z", List.of(), Map.of()),
                 new KestraExecutionSnapshot(
-                        "exec-2", "g4-main", "task_a", "FAILED",
+                        "exec-2",
+                        "g4-main",
+                        "task_a",
+                        "FAILED",
                         Instant.parse("2026-10-06T02:00:00Z"),
                         Instant.parse("2026-10-06T02:05:05Z"),
                         Instant.parse("2026-10-06T02:05:05Z"),
-                        null, List.of(), Map.of(), Map.of(), Map.of(),
-                        "exec-1", 2),
+                        null,
+                        List.of(),
+                        Map.of(),
+                        Map.of(),
+                        Map.of(),
+                        "exec-1",
+                        2,
+                        null
+                ),
                 execution("exec-3", "g4-main", "task_a", "SUCCESS", null,
                         "2026-10-06T05:00:00Z", List.of(),
                         Map.of(ExecutionTimeContext.PLANNED_TIME_INPUT, "2026-10-06T02:00:00Z"))));
@@ -465,7 +488,10 @@ class OperationsInstanceDiagnosisServiceTest {
         Fixture fixture = new Fixture();
         fixture.stubOwnFlow(dailyFlowYaml(null, null, false));
         KestraExecutionSnapshot partialManual = new KestraExecutionSnapshot(
-                "exec-partial", "g4-main", "task_a", "SUCCESS",
+                "exec-partial",
+                "g4-main",
+                "task_a",
+                "SUCCESS",
                 Instant.parse("2026-10-07T02:00:00Z"),
                 Instant.parse("2026-10-07T02:05:00Z"),
                 Instant.parse("2026-10-07T02:05:01Z"),
@@ -475,7 +501,8 @@ class OperationsInstanceDiagnosisServiceTest {
                 Map.of("wbdataRerunSelectedCount", "2", "wbdataRerunTotalCount", "4"),
                 Map.of(),
                 "exec-partial",
-                1
+                1,
+                null
         );
         fixture.stubExecutions("g4-main", "task_a", List.of(partialManual));
         WbOperationExecutionAction manualAction = new WbOperationExecutionAction();
@@ -500,7 +527,10 @@ class OperationsInstanceDiagnosisServiceTest {
         Fixture fixture = new Fixture(Instant.parse("2026-10-07T03:00:00Z"));
         fixture.stubOwnFlow(dailyFlowYaml("2:task_b", "PAUSE", false));
         KestraExecutionSnapshot curExec = new KestraExecutionSnapshot(
-                "exec-a-cur", "g4-main", "task_a", "SUCCESS",
+                "exec-a-cur",
+                "g4-main",
+                "task_a",
+                "SUCCESS",
                 Instant.parse("2026-10-06T02:00:00Z"),
                 Instant.parse("2026-10-06T02:00:05Z"),
                 Instant.parse("2026-10-06T02:00:06Z"),
@@ -508,10 +538,16 @@ class OperationsInstanceDiagnosisServiceTest {
                 List.of(taskRun("wb_upstream_gate", "SUCCESS"), taskRun("load", "FAILED")),
                 Map.of(),
                 Map.of(OperationsForceSuccess.LABEL_FORCE_SUCCESS, "true"),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
         KestraExecutionSnapshot prevForced = new KestraExecutionSnapshot(
-                "exec-a-prev", "g4-main", "task_a", "SUCCESS",
+                "exec-a-prev",
+                "g4-main",
+                "task_a",
+                "SUCCESS",
                 Instant.parse("2026-10-05T02:00:00Z"),
                 Instant.parse("2026-10-05T02:00:05Z"),
                 Instant.parse("2026-10-05T02:00:06Z"),
@@ -519,13 +555,19 @@ class OperationsInstanceDiagnosisServiceTest {
                 List.of(),
                 Map.of(),
                 Map.of(OperationsForceSuccess.LABEL_FORCE_SUCCESS, "true"),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
         fixture.stubExecutions("g4-main", "task_a", List.of(curExec, prevForced));
         fixture.stubUpstreamFlow("g2-main", "task_b");
         fixture.stubExecutions("g2-main", "task_b", List.of(
                 new KestraExecutionSnapshot(
-                        "exec-b-forced", "g2-main", "task_b", "SUCCESS",
+                        "exec-b-forced",
+                        "g2-main",
+                        "task_b",
+                        "SUCCESS",
                         Instant.parse("2026-10-06T01:00:00Z"),
                         Instant.parse("2026-10-06T01:00:05Z"),
                         Instant.parse("2026-10-06T01:00:06Z"),
@@ -533,7 +575,10 @@ class OperationsInstanceDiagnosisServiceTest {
                         List.of(),
                         Map.of(),
                         Map.of(OperationsForceSuccess.LABEL_FORCE_SUCCESS, "true"),
-                        Map.of()
+                        Map.of(),
+                        null,
+                        null,
+                        null
                 )
         ));
 
@@ -555,7 +600,10 @@ class OperationsInstanceDiagnosisServiceTest {
                 execution("exec-b-organic", "g2-main", "task_b", "SUCCESS",
                         "2026-10-06T01:00:00Z", "2026-10-06T01:05:00Z", List.of(), Map.of()),
                 new KestraExecutionSnapshot(
-                        "exec-b-forced", "g2-main", "task_b", "SUCCESS",
+                        "exec-b-forced",
+                        "g2-main",
+                        "task_b",
+                        "SUCCESS",
                         Instant.parse("2026-10-06T01:00:00Z"),
                         Instant.parse("2026-10-06T01:00:05Z"),
                         Instant.parse("2026-10-06T01:00:06Z"),
@@ -563,7 +611,10 @@ class OperationsInstanceDiagnosisServiceTest {
                         List.of(),
                         Map.of(),
                         Map.of(OperationsForceSuccess.LABEL_FORCE_SUCCESS, "true"),
-                        Map.of()
+                        Map.of(),
+                        null,
+                        null,
+                        null
                 )
         ));
 
@@ -763,7 +814,10 @@ class OperationsInstanceDiagnosisServiceTest {
                 taskRuns,
                 inputs,
                 Map.of(),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
     }
 
@@ -826,8 +880,21 @@ class OperationsInstanceDiagnosisServiceTest {
 
         private static GitSyncConfigResponse syncConfig(String branch, String namespace) {
             return new GitSyncConfigResponse(
-                    1L, 4L, branch, namespace, "sync-flows-" + namespace, true,
-                    LocalDateTime.parse("2026-06-07T00:00:00"), null, null, null, null, null);
+                    1L,
+                    4L,
+                    branch,
+                    "main".equals(branch) ? "prod" : "dev",
+                    "main".equals(branch) ? "生产环境" : "测试环境",
+                    namespace,
+                    "sync-flows-" + namespace,
+                    true,
+                    LocalDateTime.parse("2026-06-07T00:00:00"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+            );
         }
     }
 }

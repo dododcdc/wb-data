@@ -27,45 +27,4 @@ public record DebugDocumentExecutionRequest(
         LocalDateTime plannedTime,
         String envCode
 ) {
-    public DebugDocumentExecutionRequest(Long groupId,
-                                         String flowPath,
-                                         String documentHash,
-                                         long documentUpdatedAt,
-                                         List<SaveOfflineFlowStageRequest> stages,
-                                         List<SaveOfflineFlowEdgeRequest> edges,
-                                         Map<String, NodePosition> layout,
-                                         List<String> selectedTaskIds,
-                                         String mode) {
-        this(groupId, flowPath, documentHash, documentUpdatedAt, stages, edges, layout,
-                selectedTaskIds, mode, Map.of(), null, null);
-    }
-
-    public DebugDocumentExecutionRequest(Long groupId,
-                                         String flowPath,
-                                         String documentHash,
-                                         long documentUpdatedAt,
-                                         List<SaveOfflineFlowStageRequest> stages,
-                                         List<SaveOfflineFlowEdgeRequest> edges,
-                                         Map<String, NodePosition> layout,
-                                         List<String> selectedTaskIds,
-                                         String mode,
-                                         Map<String, String> parameterOverrides) {
-        this(groupId, flowPath, documentHash, documentUpdatedAt, stages, edges, layout,
-                selectedTaskIds, mode, parameterOverrides, null, null);
-    }
-
-    public DebugDocumentExecutionRequest(Long groupId,
-                                         String flowPath,
-                                         String documentHash,
-                                         long documentUpdatedAt,
-                                         List<SaveOfflineFlowStageRequest> stages,
-                                         List<SaveOfflineFlowEdgeRequest> edges,
-                                         Map<String, NodePosition> layout,
-                                         List<String> selectedTaskIds,
-                                         String mode,
-                                         Map<String, String> parameterOverrides,
-                                         LocalDateTime plannedTime) {
-        this(groupId, flowPath, documentHash, documentUpdatedAt, stages, edges, layout,
-                selectedTaskIds, mode, parameterOverrides, plannedTime, null);
-    }
 }

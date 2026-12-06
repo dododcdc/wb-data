@@ -82,7 +82,7 @@ class TransferConfigFileServiceTest {
                 new TransferEndpointConfig(1L, "MYSQL", "source_db", "orders", null, null, null, null),
                 new TransferEndpointConfig(2L, "HIVE", "target_db", "dwd_orders", null,
                         TransferWriteMode.OVERWRITE_PARTITION, null, null),
-                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null)),
+                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null)),
                 List.of(new TransferPartitionMapping(
                         "dt", TransferMappingKind.STATIC_VALUE, null, null, "2026-07-19"
                 ))

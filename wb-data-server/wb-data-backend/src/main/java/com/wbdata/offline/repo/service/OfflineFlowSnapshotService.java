@@ -128,7 +128,11 @@ public class OfflineFlowSnapshotService {
                 document.schedule(),
                 sanitizeBinding(document.parameterBinding()),
                 document.runtimeTimezone(),
-                document.dependencyConfig()
+                document.dependencyConfig(),
+                null,
+                null,
+                null,
+                null
         );
     }
 
@@ -138,7 +142,17 @@ public class OfflineFlowSnapshotService {
         }
         List<FlowParameterBindingItemResponse> bindings = binding.bindings() == null ? null : binding.bindings().stream()
                 .map(item -> new FlowParameterBindingItemResponse(
-                        item.parameterGroupId(), item.code(), item.name(), item.boundVersion(), null, null, item.definitions()))
+                        item.parameterGroupId(),
+                        "GROUP",
+                        null,
+                        null,
+                        item.code(),
+                        item.name(),
+                        item.boundVersion(),
+                        null,
+                        null,
+                        item.definitions()
+                ))
                 .toList();
         return new FlowParameterBindingResponse(
                 binding.parameterGroupId(), binding.code(), binding.name(), binding.boundVersion(),

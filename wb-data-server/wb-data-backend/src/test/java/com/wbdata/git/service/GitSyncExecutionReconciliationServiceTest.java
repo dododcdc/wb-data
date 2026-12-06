@@ -304,7 +304,10 @@ class GitSyncExecutionReconciliationServiceTest {
                 List.of(),
                 Map.of(),
                 Map.of(),
-                outputs
+                outputs,
+                null,
+                null,
+                null
         );
     }
 

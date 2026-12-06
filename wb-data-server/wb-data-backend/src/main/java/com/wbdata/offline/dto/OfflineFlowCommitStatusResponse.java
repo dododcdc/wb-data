@@ -6,7 +6,4 @@ public record OfflineFlowCommitStatusResponse(
         boolean dirty,
         boolean ahead
 ) {
-    public OfflineFlowCommitStatusResponse(Long groupId, String flowPath, boolean dirty) {
-        this(groupId, flowPath, dirty, false);
-    }
 }

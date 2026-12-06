@@ -16,27 +16,4 @@ public record SavedDebugExecutionRequest(
         LocalDateTime plannedTime,
         String envCode
 ) {
-    public SavedDebugExecutionRequest(Long groupId,
-                                      String flowPath,
-                                      List<String> selectedTaskIds,
-                                      String mode) {
-        this(groupId, flowPath, selectedTaskIds, mode, Map.of(), null, null);
-    }
-
-    public SavedDebugExecutionRequest(Long groupId,
-                                      String flowPath,
-                                      List<String> selectedTaskIds,
-                                      String mode,
-                                      Map<String, String> parameterOverrides) {
-        this(groupId, flowPath, selectedTaskIds, mode, parameterOverrides, null, null);
-    }
-
-    public SavedDebugExecutionRequest(Long groupId,
-                                      String flowPath,
-                                      List<String> selectedTaskIds,
-                                      String mode,
-                                      Map<String, String> parameterOverrides,
-                                      LocalDateTime plannedTime) {
-        this(groupId, flowPath, selectedTaskIds, mode, parameterOverrides, plannedTime, null);
-    }
 }

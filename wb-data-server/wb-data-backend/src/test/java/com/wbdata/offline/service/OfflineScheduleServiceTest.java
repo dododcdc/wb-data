@@ -54,7 +54,10 @@ class OfflineScheduleServiceTest {
                 "* * * * *",
                 OfflineSchedulePeriod.CUSTOM,
                 initial.contentHash(),
-                initial.fileUpdatedAt()
+                initial.fileUpdatedAt(),
+                null,
+                null,
+                null
         ));
 
         assertThat(enabled.enabled()).isTrue();
@@ -141,26 +144,58 @@ class OfflineScheduleServiceTest {
         ));
 
         var rangeStep = scheduleService.updateSchedule(new UpdateOfflineScheduleRequest(
-                1L, "_flows/hourly/flow.yaml", "15 8-22/2 * * *",
-                OfflineSchedulePeriod.HOURLY, initial.contentHash(), initial.fileUpdatedAt()));
+                1L,
+                "_flows/hourly/flow.yaml",
+                "15 8-22/2 * * *",
+                OfflineSchedulePeriod.HOURLY,
+                initial.contentHash(),
+                initial.fileUpdatedAt(),
+                null,
+                null,
+                null
+        ));
         assertThat(rangeStep.period()).isEqualTo(OfflineSchedulePeriod.HOURLY);
         assertThat(rangeStep.cron()).isEqualTo("15 8-22/2 * * *");
 
         var discrete = scheduleService.updateSchedule(new UpdateOfflineScheduleRequest(
-                1L, "_flows/hourly/flow.yaml", "15 1,3,14 * * *",
-                OfflineSchedulePeriod.HOURLY, rangeStep.contentHash(), rangeStep.fileUpdatedAt()));
+                1L,
+                "_flows/hourly/flow.yaml",
+                "15 1,3,14 * * *",
+                OfflineSchedulePeriod.HOURLY,
+                rangeStep.contentHash(),
+                rangeStep.fileUpdatedAt(),
+                null,
+                null,
+                null
+        ));
         assertThat(discrete.period()).isEqualTo(OfflineSchedulePeriod.HOURLY);
         assertThat(discrete.cron()).isEqualTo("15 1,3,14 * * *");
 
         assertThatThrownBy(() -> scheduleService.updateSchedule(new UpdateOfflineScheduleRequest(
-                1L, "_flows/hourly/flow.yaml", "0 14 * * *",
-                OfflineSchedulePeriod.HOURLY, discrete.contentHash(), discrete.fileUpdatedAt())))
+                1L,
+                "_flows/hourly/flow.yaml",
+                "0 14 * * *",
+                OfflineSchedulePeriod.HOURLY,
+                discrete.contentHash(),
+                discrete.fileUpdatedAt(),
+                null,
+                null,
+                null
+        )))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         ex -> assertThat(ex.getReason()).contains("小时调度 Cron 不合法"));
 
         assertThatThrownBy(() -> scheduleService.updateSchedule(new UpdateOfflineScheduleRequest(
-                1L, "_flows/hourly/flow.yaml", "0 22-6 * * *",
-                OfflineSchedulePeriod.HOURLY, discrete.contentHash(), discrete.fileUpdatedAt())))
+                1L,
+                "_flows/hourly/flow.yaml",
+                "0 22-6 * * *",
+                OfflineSchedulePeriod.HOURLY,
+                discrete.contentHash(),
+                discrete.fileUpdatedAt(),
+                null,
+                null,
+                null
+        )))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         ex -> assertThat(ex.getReason()).contains("小时调度 Cron 不合法"));
     }
@@ -196,8 +231,16 @@ class OfflineScheduleServiceTest {
 
         // Legacy 6-arg update without retry fields preserves existing retry config
         var timeUpdated = scheduleService.updateSchedule(new UpdateOfflineScheduleRequest(
-                1L, "_flows/retry/flow.yaml", "30 3 * * *", OfflineSchedulePeriod.DAILY,
-                withRetry.contentHash(), withRetry.fileUpdatedAt()));
+                1L,
+                "_flows/retry/flow.yaml",
+                "30 3 * * *",
+                OfflineSchedulePeriod.DAILY,
+                withRetry.contentHash(),
+                withRetry.fileUpdatedAt(),
+                null,
+                null,
+                null
+        ));
         assertThat(timeUpdated.retryEnabled()).isTrue();
         assertThat(timeUpdated.retryCount()).isEqualTo(4);
         assertThat(timeUpdated.retryIntervalMinutes()).isEqualTo(15);

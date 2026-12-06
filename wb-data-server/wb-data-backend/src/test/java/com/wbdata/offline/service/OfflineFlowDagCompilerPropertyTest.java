@@ -104,7 +104,14 @@ class OfflineFlowDagCompilerPropertyTest {
         String base = support.buildEmptyFlowYaml("demo_flow", "pg-4");
         String withGraph = support.compileGraph(base, dag.nodes(), dag.edges(), Map.of());
         String scheduled = support.applySchedule(withGraph, new OfflineFlowSchedule(
-                "0 2 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY));
+                "0 2 * * *",
+                "Asia/Shanghai",
+                true,
+                OfflineSchedulePeriod.DAILY,
+                false,
+                null,
+                null
+        ));
         List<OfflineFlowDependencyRef> deps = hasDep
                 ? List.of(new OfflineFlowDependencyRef(4L, "ods_src"))
                 : List.of();

@@ -10,8 +10,4 @@ public record OfflineRepoTreeResponse(
     public OfflineRepoTreeResponse {
         recentFlowPaths = recentFlowPaths == null ? List.of() : List.copyOf(recentFlowPaths);
     }
-
-    public OfflineRepoTreeResponse(Long groupId, OfflineRepoTreeNodeResponse root) {
-        this(groupId, root, List.of());
-    }
 }

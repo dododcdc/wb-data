@@ -80,9 +80,14 @@ class TransferParametersTest {
                         List.of("select ^[pre] -- ^[ignored_pre]\n"), List.of("select ^[post], ^[filter]")),
                 List.of(
                         new TransferFieldMapping("label", TransferMappingKind.STATIC_VALUE, null, "^[unused]", "^[fixed]-^[fixed]"),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_EXPRESSION, null,
-                                "coalesce(^[expression], id) /* ^[ignored_expression] */"),
-                        new TransferFieldMapping("id", TransferMappingKind.SOURCE_FIELD, "id", "^[unused]")),
+                        new TransferFieldMapping(
+                                "amount",
+                                TransferMappingKind.SOURCE_EXPRESSION,
+                                null,
+                                "coalesce(^[expression], id) /* ^[ignored_expression] */",
+                                null
+                        ),
+                        new TransferFieldMapping("id", TransferMappingKind.SOURCE_FIELD, "id", "^[unused]", null)),
                 List.of());
     }
 }

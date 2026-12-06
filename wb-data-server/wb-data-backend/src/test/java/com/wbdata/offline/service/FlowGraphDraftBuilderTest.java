@@ -87,7 +87,15 @@ class FlowGraphDraftBuilderTest {
     @Test
     void prepareAcceptsUnconfiguredTransferNodeWithoutFailing() throws Exception {
         var transferNode = new SaveOfflineFlowNodeRequest(
-                "transfer_1", "", "TRANSFER", "transfers/example/transfer_1.transfer.json", null, null, null);
+                "transfer_1",
+                "",
+                "TRANSFER",
+                "transfers/example/transfer_1.transfer.json",
+                null,
+                null,
+                null,
+                null
+        );
         var draft = builder.prepare(1L, "_flows/example/flow.yaml",
                 List.of(new SaveOfflineFlowStageRequest("main", List.of(transferNode))),
                 List.of());
@@ -123,8 +131,16 @@ class FlowGraphDraftBuilderTest {
     }
 
     private SaveOfflineFlowNodeRequest node(String taskId, String kind, Long dataSourceId) {
-        return new SaveOfflineFlowNodeRequest(taskId, "select 1", kind,
-                "scripts/example/" + taskId + ".sql", dataSourceId, "HIVE_SQL".equals(kind) ? "HIVE" : "MYSQL");
+        return new SaveOfflineFlowNodeRequest(
+                taskId,
+                "select 1",
+                kind,
+                "scripts/example/" + taskId + ".sql",
+                dataSourceId,
+                "HIVE_SQL".equals(kind) ? "HIVE" : "MYSQL",
+                null,
+                null
+        );
     }
 
     private DataSource dataSource(Long id, Long groupId) {

@@ -75,26 +75,26 @@ class OfflineFlowRollbackServiceTest {
         TransferConfig transfer = new TransferConfig(
                 new TransferEndpointConfig(10L, "MYSQL", "src_db", "orders", null, null, null, null),
                 new TransferEndpointConfig(11L, "HIVE", "dw", "dwd_orders", null, TransferWriteMode.APPEND, null, null),
-                List.of(new TransferFieldMapping("id", TransferMappingKind.SOURCE_FIELD, "id", null)),
+                List.of(new TransferFieldMapping("id", TransferMappingKind.SOURCE_FIELD, "id", null, null)),
                 List.of()
         );
         f.save(GROUP_ID, "example", List.of(
-                new SaveOfflineFlowNodeRequest("sql_1", "SELECT 1;", "MYSQL", "scripts/example/sql_1.sql", 10L, "MYSQL"),
+                new SaveOfflineFlowNodeRequest("sql_1", "SELECT 1;", "MYSQL", "scripts/example/sql_1.sql", 10L, "MYSQL", null, null),
                 new SaveOfflineFlowNodeRequest("hive_1", "SELECT 2;", "HIVE_SQL", "scripts/example/hive_1.sql", 11L, "HIVE", null, Map.of("hive.exec.dynamic.partition", "true")),
-                new SaveOfflineFlowNodeRequest("tx_1", null, "TRANSFER", null, null, null, transfer)
+                new SaveOfflineFlowNodeRequest("tx_1", null, "TRANSFER", null, null, null, transfer, null)
         ), List.of(new SaveOfflineFlowEdgeRequest("sql_1", "tx_1")), Map.of("sql_1", new NodePosition(100, 120)), null, null, null);
         String v1Sha = f.commit(GROUP_ID, "v1");
 
         // v2 removes hive_1 + tx_1, adds sql_2, changes script content + layout
         f.save(GROUP_ID, "example", List.of(
-                new SaveOfflineFlowNodeRequest("sql_1", "SELECT 99;", "MYSQL", "scripts/example/sql_1.sql", 10L, "MYSQL"),
-                new SaveOfflineFlowNodeRequest("sql_2", "SELECT 100;", "MYSQL", "scripts/example/sql_2.sql", 10L, "MYSQL")
+                new SaveOfflineFlowNodeRequest("sql_1", "SELECT 99;", "MYSQL", "scripts/example/sql_1.sql", 10L, "MYSQL", null, null),
+                new SaveOfflineFlowNodeRequest("sql_2", "SELECT 100;", "MYSQL", "scripts/example/sql_2.sql", 10L, "MYSQL", null, null)
         ), List.of(), Map.of("sql_2", new NodePosition(300, 200)), null, null, null);
         String v2Sha = f.commit(GROUP_ID, "v2");
 
         // Uncommitted dirty draft in worktree
         f.save(GROUP_ID, "example", List.of(
-                new SaveOfflineFlowNodeRequest("sql_2", "SELECT 999;", "MYSQL", "scripts/example/sql_2.sql", 10L, "MYSQL")
+                new SaveOfflineFlowNodeRequest("sql_2", "SELECT 999;", "MYSQL", "scripts/example/sql_2.sql", 10L, "MYSQL", null, null)
         ), List.of(), Map.of("sql_2", new NodePosition(400, 240)), null, null, null);
 
         RollbackOfflineFlowResponse response = f.rollback(GROUP_ID, FLOW_PATH, v1Sha);
@@ -123,7 +123,7 @@ class OfflineFlowRollbackServiceTest {
     void rollback_rejectsOptimisticLockMismatchWorktreeInvalidShaAndMissingFlow() throws Exception {
         RollbackFixture f = new RollbackFixture();
         f.save(GROUP_ID, "example", List.of(
-                new SaveOfflineFlowNodeRequest("s1", "echo 1", "SHELL", "scripts/example/s1.sh", null, null)
+                new SaveOfflineFlowNodeRequest("s1", "echo 1", "SHELL", "scripts/example/s1.sh", null, null, null, null)
         ), List.of(), Map.of(), null, null, null);
         String v1Sha = f.commit(GROUP_ID, "v1");
 
@@ -154,13 +154,13 @@ class OfflineFlowRollbackServiceTest {
         TransferConfig transfer = new TransferConfig(
                 new TransferEndpointConfig(10L, "MYSQL", "src_db", "orders", null, null, null, null),
                 new TransferEndpointConfig(11L, "HIVE", "dw", "dwd_orders", null, TransferWriteMode.APPEND, null, null),
-                List.of(new TransferFieldMapping("id", TransferMappingKind.SOURCE_FIELD, "id", null)),
+                List.of(new TransferFieldMapping("id", TransferMappingKind.SOURCE_FIELD, "id", null, null)),
                 List.of()
         );
         f.save(GROUP_ID, "example", List.of(
-                new SaveOfflineFlowNodeRequest("sql_1", "SELECT 1;", "MYSQL", "scripts/example/sql_1.sql", 10L, "MYSQL"),
-                new SaveOfflineFlowNodeRequest("hive_1", "SELECT 2;", "HIVE_SQL", "scripts/example/hive_1.sql", 11L, "HIVE"),
-                new SaveOfflineFlowNodeRequest("tx_1", null, "TRANSFER", null, null, null, transfer)
+                new SaveOfflineFlowNodeRequest("sql_1", "SELECT 1;", "MYSQL", "scripts/example/sql_1.sql", 10L, "MYSQL", null, null),
+                new SaveOfflineFlowNodeRequest("hive_1", "SELECT 2;", "HIVE_SQL", "scripts/example/hive_1.sql", 11L, "HIVE", null, null),
+                new SaveOfflineFlowNodeRequest("tx_1", null, "TRANSFER", null, null, null, transfer, null)
         ), List.of(), Map.of(), null, null, null);
         String v1Sha = f.commit(GROUP_ID, "v1");
 
@@ -193,27 +193,68 @@ class OfflineFlowRollbackServiceTest {
     void rollback_restoresArchivedMissingAndOutdatedParameterSnapshots() throws Exception {
         RollbackFixture f = new RollbackFixture();
         ParameterGroupResponse groupV1 = new ParameterGroupResponse(
-                50L, "biz_date", "业务日期", "", 1, 1, "PUBLISHED",
-                1L, 1L, LocalDateTime.now(), LocalDateTime.now(),
-                List.of(new ParameterDefinitionResponse(1L, "dt", "CONSTANT", "20261101", null, null, 0, "", 0)));
+                50L,
+                "GROUP",
+                null,
+                null,
+                "biz_date",
+                "业务日期",
+                "",
+                1,
+                1,
+                "PUBLISHED",
+                "PRIVATE",
+                0,
+                List.of(),
+                null,
+                null,
+                null,
+                null,
+                1L,
+                1L,
+                LocalDateTime.now(),
+                LocalDateTime.now(),
+                List.of(new ParameterDefinitionResponse(1L, "dt", "CONSTANT", "20261101", Map.of(), null, null, 0, "", 0))
+        );
         when(f.parameterGroupService.getAccessible(GROUP_ID, 50L)).thenReturn(groupV1);
         when(f.parameterGroupService.findByCode(GROUP_ID, "biz_date")).thenReturn(Optional.of(groupV1));
 
         f.save(GROUP_ID, "example", List.of(
-                new SaveOfflineFlowNodeRequest("s1", "echo ${dt}", "SHELL", "scripts/example/s1.sh", null, null)
+                new SaveOfflineFlowNodeRequest("s1", "echo ${dt}", "SHELL", "scripts/example/s1.sh", null, null, null, null)
         ), List.of(), Map.of(), null, List.of(new FlowParameterBindingRequest(50L, 1)), null);
         String v1Sha = f.commit(GROUP_ID, "v1");
 
         // Remove parameter binding in v2
         f.save(GROUP_ID, "example", List.of(
-                new SaveOfflineFlowNodeRequest("s1", "echo plain", "SHELL", "scripts/example/s1.sh", null, null)
+                new SaveOfflineFlowNodeRequest("s1", "echo plain", "SHELL", "scripts/example/s1.sh", null, null, null, null)
         ), List.of(), Map.of(), null, List.of(), null);
         f.commit(GROUP_ID, "v2");
 
         // Case 1: parameter group updated (OUTDATED)
         ParameterGroupResponse groupV2 = new ParameterGroupResponse(
-                50L, "biz_date", "业务日期", "", 2, 2, "PUBLISHED",
-                1L, 1L, LocalDateTime.now(), LocalDateTime.now(), groupV1.definitions());
+                50L,
+                "GROUP",
+                null,
+                null,
+                "biz_date",
+                "业务日期",
+                "",
+                2,
+                2,
+                "PUBLISHED",
+                "PRIVATE",
+                0,
+                List.of(),
+                null,
+                null,
+                null,
+                null,
+                1L,
+                1L,
+                LocalDateTime.now(),
+                LocalDateTime.now(),
+                groupV1.definitions()
+        );
         when(f.parameterGroupService.findByCode(GROUP_ID, "biz_date")).thenReturn(Optional.of(groupV2));
         RollbackOfflineFlowResponse outdatedRes = f.rollback(GROUP_ID, FLOW_PATH, v1Sha);
         assertThat(outdatedRes.document().parameterBinding().status()).isEqualTo("OUTDATED");
@@ -223,8 +264,29 @@ class OfflineFlowRollbackServiceTest {
 
         // Case 2: parameter group archived (ARCHIVED)
         ParameterGroupResponse archived = new ParameterGroupResponse(
-                50L, "biz_date", "业务日期", "", 2, 2, "ARCHIVED",
-                1L, 1L, LocalDateTime.now(), LocalDateTime.now(), groupV1.definitions());
+                50L,
+                "GROUP",
+                null,
+                null,
+                "biz_date",
+                "业务日期",
+                "",
+                2,
+                2,
+                "ARCHIVED",
+                "PRIVATE",
+                0,
+                List.of(),
+                null,
+                null,
+                null,
+                null,
+                1L,
+                1L,
+                LocalDateTime.now(),
+                LocalDateTime.now(),
+                groupV1.definitions()
+        );
         when(f.parameterGroupService.findByCode(GROUP_ID, "biz_date")).thenReturn(Optional.of(archived));
         RollbackOfflineFlowResponse archivedRes = f.rollback(GROUP_ID, FLOW_PATH, v1Sha);
         assertThat(archivedRes.document().parameterBinding().status()).isEqualTo("ARCHIVED");
@@ -240,8 +302,8 @@ class OfflineFlowRollbackServiceTest {
     @Test
     void rollback_softRecoversMissingUpstreamDependencyAndBlocksDownstreamViolationOrCycle() throws Exception {
         RollbackFixture f = new RollbackFixture();
-        OfflineFlowSchedule daily = new OfflineFlowSchedule("0 1 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY);
-        OfflineFlowSchedule hourly = new OfflineFlowSchedule("0 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.HOURLY);
+        OfflineFlowSchedule daily = new OfflineFlowSchedule("0 1 * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.DAILY, false, null, null);
+        OfflineFlowSchedule hourly = new OfflineFlowSchedule("0 * * * *", "Asia/Shanghai", true, OfflineSchedulePeriod.HOURLY, false, null, null);
 
         // Soft recovery: missing upstream in v1 + ordinary save without touching deps succeeds
         f.save(GROUP_ID, "up_old", List.of(node("u1")), List.of(), Map.of(), daily, null, null);
@@ -265,7 +327,7 @@ class OfflineFlowRollbackServiceTest {
 
         // Ordinary edit (script change only, schedule/deps unchanged) is not blocked by legacy missing upstream
         OfflineFlowDocumentResponse edited = f.saveWithDeps(GROUP_ID, "example", List.of(
-                new SaveOfflineFlowNodeRequest("e1", "echo updated", "SHELL", "scripts/example/e1.sh", null, null)
+                new SaveOfflineFlowNodeRequest("e1", "echo updated", "SHELL", "scripts/example/e1.sh", null, null, null, null)
         ), daily, softRes.document().dependencyConfig(), 1L);
         assertThat(edited.stages().getFirst().nodes().getFirst().scriptContent()).isEqualTo("echo updated");
 
@@ -309,7 +371,7 @@ class OfflineFlowRollbackServiceTest {
     }
 
     private SaveOfflineFlowNodeRequest node(String taskId) {
-        return new SaveOfflineFlowNodeRequest(taskId, "echo " + taskId, "SHELL", "scripts/node/" + taskId + ".sh", null, null);
+        return new SaveOfflineFlowNodeRequest(taskId, "echo " + taskId, "SHELL", "scripts/node/" + taskId + ".sh", null, null, null, null);
     }
 
     private class RollbackFixture {
@@ -406,7 +468,8 @@ class OfflineFlowRollbackServiceTest {
                     null,
                     parameterBindings,
                     "Asia/Shanghai",
-                    dependencyConfig
+                    dependencyConfig,
+                    null
             );
             return dependencies.saveDocument(req, groups(groupId), () -> documents.saveFlowDocument(req));
         }
@@ -429,7 +492,8 @@ class OfflineFlowRollbackServiceTest {
                     null,
                     null,
                     "Asia/Shanghai",
-                    dependencyConfig
+                    dependencyConfig,
+                    null
             );
             return dependencies.saveDocument(req, groups(accessible), () -> documents.saveFlowDocument(req));
         }

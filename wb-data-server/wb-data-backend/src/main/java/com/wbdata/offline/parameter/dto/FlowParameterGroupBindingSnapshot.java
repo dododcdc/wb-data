@@ -10,10 +10,4 @@ public record FlowParameterGroupBindingSnapshot(
         int groupVersion,
         List<FlowParameterDefinitionSnapshot> definitions
 ) {
-    public FlowParameterGroupBindingSnapshot(
-            String groupCode,
-            int groupVersion,
-            List<FlowParameterDefinitionSnapshot> definitions) {
-        this("GROUP", null, null, groupCode, groupVersion, definitions);
-    }
 }

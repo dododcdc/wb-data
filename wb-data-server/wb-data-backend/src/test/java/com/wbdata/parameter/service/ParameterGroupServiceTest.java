@@ -118,7 +118,8 @@ class ParameterGroupServiceTest {
                 List.of(
                         new ParameterDefinitionRequest("ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads"), null, null, null, "ADS 库", 1),
                         systemTime("v_day", "PLANNED_TIME", "yyyyMMdd", -1, 2)
-                )
+                ),
+                null
         ));
 
         assertThat(response.id()).isEqualTo(12L);
@@ -145,15 +146,21 @@ class ParameterGroupServiceTest {
         when(groupMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
 
         assertThatThrownBy(() -> service.create(4L, 9L, new CreateParameterGroupRequest(
-                "daily_common", "每日参数", null,
-                List.of(constant("name", "小明", 0), constant("name", "小红", 1))
+                "daily_common",
+                "每日参数",
+                null,
+                List.of(constant("name", "小明", 0), constant("name", "小红", 1)),
+                null
         )))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("参数键重复");
 
         assertThatThrownBy(() -> service.create(4L, 9L, new CreateParameterGroupRequest(
-                "daily_common", "每日参数", null,
-                List.of(constant("wbdata_internal", "x", 0))
+                "daily_common",
+                "每日参数",
+                null,
+                List.of(constant("wbdata_internal", "x", 0)),
+                null
         )))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("保留给系统");
@@ -169,8 +176,12 @@ class ParameterGroupServiceTest {
         when(groupMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
 
         ParameterGroupResponse response = service.update(4L, 12L, 9L, new UpdateParameterGroupRequest(
-                4, "每日参数", null,
-                List.of(new ParameterDefinitionRequest("ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads"), null, null, null, null, 0))));
+                4,
+                "每日参数",
+                null,
+                List.of(new ParameterDefinitionRequest("ADS", "CONSTANT", "ads", Map.of("dev", "dev_ads"), null, null, null, null, 0)),
+                null
+        ));
 
         assertThat(response.version()).isEqualTo(2);
         assertThat(response.revision()).isEqualTo(5);
@@ -186,7 +197,12 @@ class ParameterGroupServiceTest {
         when(groupOwnerService.canManageOthersOwnership(4L, 9L)).thenReturn(false);
 
         assertThatThrownBy(() -> service.update(4L, 12L, 9L, new UpdateParameterGroupRequest(
-                4, "改名", null, List.of(constant("name", "小红", 0)))))
+                4,
+                "改名",
+                null,
+                List.of(constant("name", "小红", 0)),
+                null
+        )))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("仅项目组管理员或当前负责人");
 
@@ -222,7 +238,12 @@ class ParameterGroupServiceTest {
         when(groupMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
 
         ParameterGroupResponse response = service.update(4L, 12L, 9L, new UpdateParameterGroupRequest(
-                7, "新名称", "新描述", List.of(constant("name", "小明", 0))));
+                7,
+                "新名称",
+                "新描述",
+                List.of(constant("name", "小明", 0)),
+                null
+        ));
 
         assertThat(response.version()).isEqualTo(3);
         assertThat(response.revision()).isEqualTo(8);
@@ -239,7 +260,12 @@ class ParameterGroupServiceTest {
                 .thenReturn(List.of(constantEntity(12L, "name", "小明", 0)));
 
         ParameterGroupResponse response = service.update(4L, 12L, 9L, new UpdateParameterGroupRequest(
-                7, "每日参数", null, List.of(constant("name", "小明", 0))));
+                7,
+                "每日参数",
+                null,
+                List.of(constant("name", "小明", 0)),
+                null
+        ));
 
         assertThat(response.version()).isEqualTo(3);
         assertThat(response.revision()).isEqualTo(7);
@@ -252,7 +278,12 @@ class ParameterGroupServiceTest {
         when(groupMapper.selectById(12L)).thenReturn(group(4L, 12L, 4, 9, 9L));
 
         assertThatThrownBy(() -> service.update(4L, 12L, 9L, new UpdateParameterGroupRequest(
-                3, "每日参数", null, List.of(constant("name", "小明", 0)))))
+                3,
+                "每日参数",
+                null,
+                List.of(constant("name", "小明", 0)),
+                null
+        )))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("已被其他操作修改");
 
@@ -308,7 +339,9 @@ class ParameterGroupServiceTest {
                 LocalDateTime.parse("2026-08-15T16:30:00"),
                 null,
                 "Asia/Shanghai",
-                Map.of())))
+                Map.of(),
+                null
+        )))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("计划时间不能为空");
     }
@@ -324,7 +357,8 @@ class ParameterGroupServiceTest {
                 null,
                 LocalDateTime.parse("2026-08-15T02:00:00"),
                 "Asia/Shanghai",
-                Map.of()
+                Map.of(),
+                null
         ));
 
         assertThat(response.executionStartTime()).isNull();
@@ -342,7 +376,8 @@ class ParameterGroupServiceTest {
                 null,
                 LocalDateTime.parse("2026-03-08T02:30:00"),
                 "America/New_York",
-                Map.of()
+                Map.of(),
+                null
         )))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("计划时间在任务运行时区中不存在");
@@ -359,7 +394,8 @@ class ParameterGroupServiceTest {
                 LocalDateTime.parse("2026-11-01T01:30:00"),
                 null,
                 "America/New_York",
-                Map.of()
+                Map.of(),
+                null
         )))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("执行开始时间在任务运行时区中不唯一");
@@ -375,12 +411,21 @@ class ParameterGroupServiceTest {
         }).when(groupMapper).insert(any(WbParameterGroup.class));
 
         ParameterGroupResponse response = service.create(4L, 9L, new CreateParameterGroupRequest(
-                "daily_common", "每日参数", null, List.of(constant("empty_value", "", 0))));
+                "daily_common",
+                "每日参数",
+                null,
+                List.of(constant("empty_value", "", 0)),
+                null
+        ));
         assertThat(response.definitions().get(0).constantValue()).isEmpty();
 
         assertThatThrownBy(() -> service.create(4L, 9L, new CreateParameterGroupRequest(
-                "another_group", "每日参数", null,
-                List.of(systemTime("v_day", "NOW", "yyyyMMdd", 0, 0)))))
+                "another_group",
+                "每日参数",
+                null,
+                List.of(systemTime("v_day", "NOW", "yyyyMMdd", 0, 0)),
+                null
+        )))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("时间基准不支持");
     }
@@ -458,7 +503,12 @@ class ParameterGroupServiceTest {
         }).when(groupMapper).insert(any(WbParameterGroup.class));
 
         ParameterGroupResponse global = service.createGlobal(1L, new CreateParameterGroupRequest(
-                "dw_common", "数仓公共", null, List.of(constant("ODS", "ods", 0))));
+                "dw_common",
+                "数仓公共",
+                null,
+                List.of(constant("ODS", "ods", 0)),
+                null
+        ));
         assertThat(global.scope()).isEqualTo("GLOBAL");
         assertThat(global.sourceGroupId()).isNull();
         assertThat(global.visibility()).isEqualTo("ALL_GROUPS");
@@ -543,7 +593,7 @@ class ParameterGroupServiceTest {
         when(groupMapper.selectById(21L)).thenReturn(archived);
 
         assertThatThrownBy(() -> service.update(4L, 21L, 1L,
-                new UpdateParameterGroupRequest(5, "新名称", null, List.of(constant("k", "v", 0)))))
+                new UpdateParameterGroupRequest(5, "新名称", null, List.of(constant("k", "v", 0)), null)))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("已归档");
 
@@ -588,7 +638,16 @@ class ParameterGroupServiceTest {
 
     private ParameterDefinitionRequest constant(String key, String value, int sortOrder) {
         return new ParameterDefinitionRequest(
-                key, "CONSTANT", value, null, null, null, null, sortOrder);
+                key,
+                "CONSTANT",
+                value,
+                null,
+                null,
+                null,
+                null,
+                null,
+                sortOrder
+        );
     }
 
     private ParameterDefinitionRequest systemTime(String key,
@@ -597,7 +656,16 @@ class ParameterGroupServiceTest {
                                                   int offset,
                                                   int sortOrder) {
         return new ParameterDefinitionRequest(
-                key, "SYSTEM_TIME", null, timeBasis, format, offset, null, sortOrder);
+                key,
+                "SYSTEM_TIME",
+                null,
+                null,
+                timeBasis,
+                format,
+                offset,
+                null,
+                sortOrder
+        );
     }
 
     private WbParameterDefinition constantEntity(Long groupId, String key, String value, int sortOrder) {

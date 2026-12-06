@@ -165,7 +165,9 @@ class HiveDataSourcePluginTest {
         QueryResult result = plugin.executeQuery(new QueryRequest(
                 new DataSourceConnectionInfo(1L, "HIVE", "hive.internal", 10000, "dm_crm", "hive", "", Map.of()),
                 "CREATE TABLE if NOT EXISTS dm_crm.dwd_article_code_all_d (id string) stored as orc ; ",
-                500));
+                500,
+                null
+        ));
 
         assertThat(executedSql).containsExactly("CREATE TABLE if NOT EXISTS dm_crm.dwd_article_code_all_d (id string) stored as orc");
         assertThat(result.message()).isEqualTo("Affected rows: 0");
@@ -191,7 +193,9 @@ class HiveDataSourcePluginTest {
         plugin.executeQuery(new QueryRequest(
                 new DataSourceConnectionInfo(1L, "HIVE", "hive.internal", 10000, "dm_crm", "hive", "", Map.of()),
                 "SELECT 1 ; ; ",
-                500));
+                500,
+                null
+        ));
         assertThat(executedSql).containsExactly("SELECT 1");
 
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> plugin.getTables(

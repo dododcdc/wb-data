@@ -9,7 +9,4 @@ public record UpdateRuntimeEnvironmentRequest(
         Integer sortOrder,
         Boolean isDefaultDebug
 ) {
-    public UpdateRuntimeEnvironmentRequest(String name, String description, Integer sortOrder) {
-        this(name, description, sortOrder, null);
-    }
 }

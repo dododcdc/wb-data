@@ -7,9 +7,6 @@ public record ParameterGroupReferencesResponse(
         List<String> sampleFlows,
         List<GroupReferenceSummary> groupBreakdown
 ) {
-    public ParameterGroupReferencesResponse(int totalCount, List<String> sampleFlows) {
-        this(totalCount, sampleFlows, List.of());
-    }
 
     public record GroupReferenceSummary(
             Long groupId,

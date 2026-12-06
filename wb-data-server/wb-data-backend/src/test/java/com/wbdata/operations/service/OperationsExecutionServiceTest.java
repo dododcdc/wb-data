@@ -505,7 +505,10 @@ class OperationsExecutionServiceTest {
                         "date", "2026-06-07",
                         ExecutionTimeContext.PLANNED_TIME_INPUT, "2026-06-06T23:30:00Z"),
                 Map.of("env", "prod"),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
         when(kestraClient.getExecution("exec-main")).thenReturn(execution);
 
@@ -546,14 +549,42 @@ class OperationsExecutionServiceTest {
                 Map.of(
                         ExecutionParameterSnapshotRegistry.LABEL_KEY, "snapshot-1",
                         "wbdataParameterOverrideKeys", "__none__"),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "name", "CONSTANT", "小明", null, 0, null, 0, null),
+                        "name",
+                        "CONSTANT",
+                        "小明",
+                        null,
+                        null,
+                        0,
+                        null,
+                        0,
+                        null
+                ),
                 new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", -1, null, 1, "PLANNED_TIME")
-        ));
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        -1,
+                        null,
+                        1,
+                        "PLANNED_TIME"
+                )
+        ),
+                null
+        );
         when(kestraClient.getExecution("exec-scheduled")).thenReturn(scheduled);
         when(registry.find(4L, "snapshot-1")).thenReturn(java.util.Optional.of(snapshot));
 
@@ -673,14 +704,42 @@ class OperationsExecutionServiceTest {
                 Map.of(
                         ExecutionParameterSnapshotRegistry.LABEL_KEY, "snapshot-1",
                         "wbdataParameterOverrideKeys", "name"),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "name", "CONSTANT", "小明", null, 0, null, 0, null),
+                        "name",
+                        "CONSTANT",
+                        "小明",
+                        null,
+                        null,
+                        0,
+                        null,
+                        0,
+                        null
+                ),
                 new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", -1, null, 1, "PLANNED_TIME")
-        ));
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        -1,
+                        null,
+                        1,
+                        "PLANNED_TIME"
+                )
+        ),
+                null
+        );
         when(kestraClient.getExecution("exec-main")).thenReturn(original);
         when(kestraClient.getFlowSource("g4-main", "daily")).thenReturn("""
                 id: daily
@@ -794,7 +853,10 @@ class OperationsExecutionServiceTest {
                 gitSyncConfigService, kestraClient, actionMapper, registry);
         when(gitSyncConfigService.listEnabledSyncConfigs(4L)).thenReturn(List.of(syncConfig("main", "g4-main")));
         KestraExecutionSnapshot original = new KestraExecutionSnapshot(
-                "exec-main", "g4-main", "daily", "FAILED",
+                "exec-main",
+                "g4-main",
+                "daily",
+                "FAILED",
                 Instant.parse("2026-06-07T00:00:00Z"),
                 Instant.parse("2026-06-07T00:00:01Z"),
                 Instant.parse("2026-06-07T00:00:02Z"),
@@ -804,12 +866,41 @@ class OperationsExecutionServiceTest {
                 Map.of(
                         ExecutionParameterSnapshotRegistry.LABEL_KEY, "snapshot-1",
                         "wbdataParameterOverrideKeys", "name"),
-                Map.of());
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+                Map.of(),
+                null,
+                null,
+                null
+        );
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "name", "CONSTANT", "小明", null, 0, null, 0, null),
+                        "name",
+                        "CONSTANT",
+                        "小明",
+                        null,
+                        null,
+                        0,
+                        null,
+                        0,
+                        null
+                ),
                 new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", -1, null, 1, "PLANNED_TIME")));
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        -1,
+                        null,
+                        1,
+                        "PLANNED_TIME"
+                )),
+                null
+        );
         when(kestraClient.getExecution("exec-main")).thenReturn(original);
         when(kestraClient.getFlowSource("g4-main", "daily")).thenReturn("""
                 id: daily
@@ -849,17 +940,41 @@ class OperationsExecutionServiceTest {
                 gitSyncConfigService, kestraClient, actionMapper, registry);
         when(gitSyncConfigService.listEnabledSyncConfigs(4L)).thenReturn(List.of(syncConfig("main", "g4-main")));
         KestraExecutionSnapshot original = new KestraExecutionSnapshot(
-                "exec-main", "g4-main", "daily", "FAILED",
+                "exec-main",
+                "g4-main",
+                "daily",
+                "FAILED",
                 Instant.parse("2026-06-07T00:00:00Z"),
                 Instant.parse("2026-06-07T00:00:01Z"),
                 Instant.parse("2026-06-07T00:00:02Z"),
                 Instant.parse("2026-06-07T00:01:00Z"),
-                List.of(), Map.of("name", "小明"),
+                List.of(),
+                Map.of("name", "小明"),
                 Map.of(ExecutionParameterSnapshotRegistry.LABEL_KEY, "snapshot-old"),
-                Map.of());
-        FlowParameterSnapshot currentSnapshot = new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 4, List.of(
+                Map.of(),
+                null,
+                null,
+                null
+        );
+        FlowParameterSnapshot currentSnapshot = new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                4,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", -1, null, 0, "PLANNED_TIME")));
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        -1,
+                        null,
+                        0,
+                        "PLANNED_TIME"
+                )),
+                null
+        );
         when(kestraClient.getExecution("exec-main")).thenReturn(original);
         when(kestraClient.getFlowSource("g4-main", "daily")).thenReturn("""
                 id: daily
@@ -1068,25 +1183,73 @@ class OperationsExecutionServiceTest {
         when(gitSyncConfigService.listEnabledSyncConfigs(4L)).thenReturn(List.of(syncConfig("main", "g4-main")));
 
         KestraExecutionSnapshot firstAttempt = new KestraExecutionSnapshot(
-                "exec-1", "g4-main", "daily_job", "RETRIED", null,
-                Instant.parse("2026-06-07T01:00:00Z"), Instant.parse("2026-06-07T01:00:01Z"),
-                Instant.parse("2026-06-07T01:00:05Z"), List.of(), Map.of(), Map.of(), Map.of(),
-                "exec-1", 1);
+                "exec-1",
+                "g4-main",
+                "daily_job",
+                "RETRIED",
+                null,
+                Instant.parse("2026-06-07T01:00:00Z"),
+                Instant.parse("2026-06-07T01:00:01Z"),
+                Instant.parse("2026-06-07T01:00:05Z"),
+                List.of(),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                "exec-1",
+                1,
+                null
+        );
         KestraExecutionSnapshot autoRetry = new KestraExecutionSnapshot(
-                "exec-2", "g4-main", "daily_job", "FAILED", null,
-                Instant.parse("2026-06-07T01:05:00Z"), Instant.parse("2026-06-07T01:05:01Z"),
-                Instant.parse("2026-06-07T01:05:05Z"), List.of(), Map.of(), Map.of(), Map.of(),
-                "exec-1", 2);
+                "exec-2",
+                "g4-main",
+                "daily_job",
+                "FAILED",
+                null,
+                Instant.parse("2026-06-07T01:05:00Z"),
+                Instant.parse("2026-06-07T01:05:01Z"),
+                Instant.parse("2026-06-07T01:05:05Z"),
+                List.of(),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                "exec-1",
+                2,
+                null
+        );
         KestraExecutionSnapshot manualRerun = new KestraExecutionSnapshot(
-                "exec-3", "g4-main", "daily_job", "RETRIED", null,
-                Instant.parse("2026-06-07T01:10:00Z"), Instant.parse("2026-06-07T01:10:01Z"),
-                Instant.parse("2026-06-07T01:10:05Z"), List.of(), Map.of(), Map.of(), Map.of(),
-                "exec-3", 1);
+                "exec-3",
+                "g4-main",
+                "daily_job",
+                "RETRIED",
+                null,
+                Instant.parse("2026-06-07T01:10:00Z"),
+                Instant.parse("2026-06-07T01:10:01Z"),
+                Instant.parse("2026-06-07T01:10:05Z"),
+                List.of(),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                "exec-3",
+                1,
+                null
+        );
         KestraExecutionSnapshot autoRetryAfterManual = new KestraExecutionSnapshot(
-                "exec-4", "g4-main", "daily_job", "SUCCESS", null,
-                Instant.parse("2026-06-07T01:15:00Z"), Instant.parse("2026-06-07T01:15:01Z"),
-                Instant.parse("2026-06-07T01:15:05Z"), List.of(), Map.of(), Map.of(), Map.of(),
-                "exec-3", 2);
+                "exec-4",
+                "g4-main",
+                "daily_job",
+                "SUCCESS",
+                null,
+                Instant.parse("2026-06-07T01:15:00Z"),
+                Instant.parse("2026-06-07T01:15:01Z"),
+                Instant.parse("2026-06-07T01:15:05Z"),
+                List.of(),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                "exec-3",
+                2,
+                null
+        );
 
         stubPagedSearch(kestraClient, List.of(firstAttempt, autoRetry, manualRerun, autoRetryAfterManual));
         when(kestraClient.getExecution("exec-2")).thenReturn(autoRetry);
@@ -1239,7 +1402,10 @@ class OperationsExecutionServiceTest {
 
         // Created partial rerun detail & list expose partial counts and keep parameterResolutionStatus NONE
         KestraExecutionSnapshot createdPartial = new KestraExecutionSnapshot(
-                "rerun-partial", "g4-main", "daily_job", "SUCCESS",
+                "rerun-partial",
+                "g4-main",
+                "daily_job",
+                "SUCCESS",
                 Instant.parse("2026-06-07T00:00:00Z"),
                 Instant.parse("2026-06-07T01:10:00Z"),
                 Instant.parse("2026-06-07T01:10:01Z"),
@@ -1247,7 +1413,10 @@ class OperationsExecutionServiceTest {
                 List.of(taskRun("extract", "SKIPPED"), taskRun("transform", "SUCCESS"), taskRun("load", "SUCCESS")),
                 Map.of("wbdata_planned_time", "2026-06-07T00:00:00Z", "wbdata_rerun_tasks", "transform,load"),
                 Map.of("wbdataRerunSelectedCount", "2", "wbdataRerunTotalCount", "3"),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
         WbOperationExecutionAction partialAction = new WbOperationExecutionAction();
         partialAction.setActionType("RERUN");
@@ -1277,7 +1446,10 @@ class OperationsExecutionServiceTest {
         when(gitSyncConfigService.listEnabledSyncConfigs(4L)).thenReturn(List.of(syncConfig("main", "g4-main")));
 
         KestraExecutionSnapshot failed = new KestraExecutionSnapshot(
-                "exec-fail", "g4-main", "daily_job", "FAILED",
+                "exec-fail",
+                "g4-main",
+                "daily_job",
+                "FAILED",
                 Instant.parse("2026-06-07T00:00:00Z"),
                 Instant.parse("2026-06-07T01:00:00Z"),
                 Instant.parse("2026-06-07T01:00:01Z"),
@@ -1285,7 +1457,10 @@ class OperationsExecutionServiceTest {
                 List.of(taskRun("step_a", "SUCCESS"), taskRun("step_b", "FAILED")),
                 Map.of(),
                 Map.of("wbdataParameterOverrideKeys", "__none__", "system.correlationId", "exec-fail"),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
         when(kestraClient.getExecution("exec-fail")).thenReturn(failed);
         when(actionMapper.insert(Mockito.any())).thenReturn(1);
@@ -1331,7 +1506,10 @@ class OperationsExecutionServiceTest {
                             ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
         }
         KestraExecutionSnapshot alreadyForced = new KestraExecutionSnapshot(
-                "exec-forced", "g4-main", "daily_job", "SUCCESS",
+                "exec-forced",
+                "g4-main",
+                "daily_job",
+                "SUCCESS",
                 Instant.parse("2026-06-07T00:00:00Z"),
                 Instant.parse("2026-06-07T01:00:00Z"),
                 Instant.parse("2026-06-07T01:00:01Z"),
@@ -1339,7 +1517,10 @@ class OperationsExecutionServiceTest {
                 List.of(taskRun("step_b", "FAILED")),
                 Map.of(),
                 Map.of(OperationsForceSuccess.LABEL_FORCE_SUCCESS, "true"),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
         when(kestraClient.getExecution("exec-forced")).thenReturn(alreadyForced);
         assertThatThrownBy(() -> service.markExecutionSuccess(4L, 9L, "admin", "exec-forced"))
@@ -1356,7 +1537,10 @@ class OperationsExecutionServiceTest {
 
         Instant forcedAt = Instant.parse("2026-06-07T01:15:00Z");
         KestraExecutionSnapshot forcedExec = new KestraExecutionSnapshot(
-                "exec-forced", "g4-main", "daily_job", "SUCCESS",
+                "exec-forced",
+                "g4-main",
+                "daily_job",
+                "SUCCESS",
                 Instant.parse("2026-06-07T00:00:00Z"),
                 Instant.parse("2026-06-07T01:00:00Z"),
                 Instant.parse("2026-06-07T01:00:01Z"),
@@ -1371,7 +1555,10 @@ class OperationsExecutionServiceTest {
                         OperationsForceSuccess.LABEL_FORCE_SUCCESS_BY, "系统管理员",
                         OperationsForceSuccess.LABEL_FORCE_SUCCESS_AT, String.valueOf(forcedAt.toEpochMilli())
                 ),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
         KestraExecutionSnapshot organicSuccess = execution("exec-ok", "g4-main", "daily_job", "SUCCESS", "2026-06-07T01:05:00Z");
         KestraExecutionSnapshot failedExec = execution("exec-fail", "g4-main", "daily_job", "FAILED", "2026-06-07T01:10:00Z");
@@ -1462,7 +1649,7 @@ class OperationsExecutionServiceTest {
                                                       Instant to,
                                                       Integer page,
                                                       Integer pageSize) {
-        return new OperationsExecutionQuery(branch, flowId, status, from, to, page, pageSize);
+        return new OperationsExecutionQuery(branch, flowId, status, from, to, page, pageSize, null);
     }
 
     private static GitSyncConfigResponse syncConfig(String branch, String namespace) {
@@ -1470,6 +1657,8 @@ class OperationsExecutionServiceTest {
                 1L,
                 4L,
                 branch,
+                "main".equals(branch) ? "prod" : "dev",
+                "main".equals(branch) ? "生产环境" : "测试环境",
                 namespace,
                 "sync-flows-" + namespace,
                 true,
@@ -1614,7 +1803,10 @@ class OperationsExecutionServiceTest {
                 taskRuns,
                 Map.of(),
                 Map.of(),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
     }
 
@@ -1776,7 +1968,8 @@ class OperationsExecutionServiceTest {
                 "Asia/Shanghai",
                 "sales_etl",
                 1,
-                List.of(new FlowParameterDefinitionSnapshot("biz_date", "CONSTANT", "2026-06-06", null, 0, null, 0, null))
+                List.of(new FlowParameterDefinitionSnapshot("biz_date", "CONSTANT", "2026-06-06", null, null, 0, null, 0, null)),
+                null
         );
         when(registry.find(4L, "snap-1")).thenReturn(Optional.of(paramSnapshot));
 
@@ -1854,13 +2047,21 @@ class OperationsExecutionServiceTest {
         when(kestraClient.getFlowSource("g4-main", "sales_etl")).thenReturn(flowLatest);
 
         KestraExecutionSnapshot syncExec = new KestraExecutionSnapshot(
-                "sync-1", "system", GitSyncFlowSourceBuilder.buildSyncFlowId(4L, "main"),
-                "SUCCESS", null,
+                "sync-1",
+                "system",
+                GitSyncFlowSourceBuilder.buildSyncFlowId(4L, "main"),
+                "SUCCESS",
+                null,
                 Instant.parse("2026-06-06T23:55:00Z"),
                 Instant.parse("2026-06-06T23:55:01Z"),
                 Instant.parse("2026-06-06T23:55:15Z"),
-                List.of(), Map.of(), Map.of(),
-                Map.of("start_sha", shaExec, "end_sha", shaExec)
+                List.of(),
+                Map.of(),
+                Map.of(),
+                Map.of("start_sha", shaExec, "end_sha", shaExec),
+                null,
+                null,
+                null
         );
         when(kestraClient.searchExecutionsPage(Mockito.anyMap(), Mockito.eq(1), Mockito.eq(5), Mockito.eq("state.startDate:desc")))
                 .thenReturn(new KestraExecutionPage(List.of(syncExec), 1));

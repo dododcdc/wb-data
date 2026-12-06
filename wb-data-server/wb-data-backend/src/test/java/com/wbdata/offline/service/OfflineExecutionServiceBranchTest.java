@@ -106,12 +106,37 @@ class OfflineExecutionServiceBranchTest {
                 new FlowParameterSnapshotStore(new ObjectMapper()),
                 registry
         );
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "name", "CONSTANT", "小明", null, 0, null, 0, null),
+                        "name",
+                        "CONSTANT",
+                        "小明",
+                        null,
+                        null,
+                        0,
+                        null,
+                        0,
+                        null
+                ),
                 new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", -1, null, 1, "PLANNED_TIME")
-        ));
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        -1,
+                        null,
+                        1,
+                        "PLANNED_TIME"
+                )
+        ),
+                null
+        );
         when(registry.find(1L, "snapshot-1")).thenReturn(java.util.Optional.of(snapshot));
         when(kestraClient.getExecution("exec-parameter")).thenReturn(new KestraExecutionSnapshot(
                 "exec-parameter",
@@ -133,7 +158,10 @@ class OfflineExecutionServiceBranchTest {
                         ExecutionParameterSnapshotRegistry.LABEL_KEY, "snapshot-1",
                         "wbdataParameterOverrideKeys", "name"
                 ),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         ));
 
         var detail = service.getExecution(1L, "exec-parameter");
@@ -155,10 +183,26 @@ class OfflineExecutionServiceBranchTest {
                 new FlowParameterSnapshotStore(new ObjectMapper()),
                 registry
         );
-        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+        FlowParameterSnapshot snapshot = new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", -1, null, 0, "PLANNED_TIME")
-        ));
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        -1,
+                        null,
+                        0,
+                        "PLANNED_TIME"
+                )
+        ),
+                null
+        );
         when(registry.find(1L, "snapshot-offset")).thenReturn(java.util.Optional.of(snapshot));
         when(kestraClient.getExecution("exec-offset")).thenReturn(new KestraExecutionSnapshot(
                 "exec-offset",
@@ -177,7 +221,10 @@ class OfflineExecutionServiceBranchTest {
                         "wbdataSelectedTaskIds", "t1---t1---t2",
                         ExecutionParameterSnapshotRegistry.LABEL_KEY, "snapshot-offset"
                 ),
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         ));
 
         var detail = service.getExecution(1L, "exec-offset");
@@ -273,7 +320,10 @@ class OfflineExecutionServiceBranchTest {
                             scriptPath: scripts/example/hive_1.sql
                         """,
                 List.of("hive_1"),
-                "SELECTED"
+                "SELECTED",
+                Map.of(),
+                null,
+                null
         );
         when(kestraClient.supportsTaskType("io.wbdata.kestra.hive.Query")).thenReturn(false);
 
@@ -360,7 +410,9 @@ class OfflineExecutionServiceBranchTest {
                 "id: example\nnamespace: pg-1\ntasks: []\n",
                 List.of(),
                 "ALL",
-                Map.of("count", " 002 ", "name", "李雷")
+                Map.of("count", " 002 ", "name", "李雷"),
+                null,
+                null
         );
 
         service.createDebugExecution(request, 7L);
@@ -390,7 +442,9 @@ class OfflineExecutionServiceBranchTest {
                 "id: example\nnamespace: pg-1\ntasks: []\n",
                 List.of(),
                 "ALL",
-                Map.of("missing", "1")
+                Map.of("missing", "1"),
+                null,
+                null
         );
 
         assertThatThrownBy(() -> service.createDebugExecution(request, 7L))
@@ -416,6 +470,7 @@ class OfflineExecutionServiceBranchTest {
                 List.of("query"),
                 "SELECTED",
                 Map.of(),
+                null,
                 null
         );
 
@@ -444,7 +499,8 @@ class OfflineExecutionServiceBranchTest {
                 List.of("query"),
                 "SELECTED",
                 Map.of(),
-                LocalDateTime.parse("2026-01-01T02:00:00")
+                LocalDateTime.parse("2026-01-01T02:00:00"),
+                null
         );
 
         service.createDebugExecution(
@@ -548,7 +604,10 @@ class OfflineExecutionServiceBranchTest {
                                 - scripts/run.sh
                         """,
                 List.of("run_sh"),
-                "SELECTED"
+                "SELECTED",
+                Map.of(),
+                null,
+                null
         );
 
         service.createDebugExecution(shellRequest, 7L);
@@ -605,7 +664,10 @@ class OfflineExecutionServiceBranchTest {
                             sql: "SELECT 1"
                         """,
                 List.of("q1"),
-                "SELECTED"
+                "SELECTED",
+                Map.of(),
+                null,
+                null
         );
         assertThatThrownBy(() -> service.createDebugExecution(crossGroupRequest, 7L))
                 .isInstanceOf(ResponseStatusException.class)
@@ -629,7 +691,10 @@ class OfflineExecutionServiceBranchTest {
                               - "cat .git/config"
                         """,
                 List.of("sh1"),
-                "SELECTED"
+                "SELECTED",
+                Map.of(),
+                null,
+                null
         );
         assertThatThrownBy(() -> service.createDebugExecution(gitReadRequest, 7L))
                 .isInstanceOf(ResponseStatusException.class)
@@ -715,19 +780,60 @@ class OfflineExecutionServiceBranchTest {
     }
 
     private FlowParameterSnapshot parameterSnapshot() {
-        return new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+        return new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "name", "CONSTANT", "小明", null, 0, null, 0, null),
+                        "name",
+                        "CONSTANT",
+                        "小明",
+                        null,
+                        null,
+                        0,
+                        null,
+                        0,
+                        null
+                ),
                 new FlowParameterDefinitionSnapshot(
-                        "count", "CONSTANT", "1", null, 0, null, 1, null)
-        ));
+                        "count",
+                        "CONSTANT",
+                        "1",
+                        null,
+                        null,
+                        0,
+                        null,
+                        1,
+                        null
+                )
+        ),
+                null
+        );
     }
 
     private FlowParameterSnapshot plannedParameterSnapshot() {
-        return new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+        return new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "v_day", "SYSTEM_TIME", null, "yyyyMMdd", 0, null, 0, "PLANNED_TIME")
-        ));
+                        "v_day",
+                        "SYSTEM_TIME",
+                        null,
+                        null,
+                        "yyyyMMdd",
+                        0,
+                        null,
+                        0,
+                        "PLANNED_TIME"
+                )
+        ),
+                null
+        );
     }
 
     private String plannedParameterFlow() {
@@ -774,7 +880,10 @@ class OfflineExecutionServiceBranchTest {
                 "_flows/example/flow.yaml",
                 "id: example\nnamespace: pg-1\ntasks: []\n",
                 List.of(),
-                "ALL"
+                "ALL",
+                Map.of(),
+                null,
+                null
         );
     }
 
@@ -797,7 +906,10 @@ class OfflineExecutionServiceBranchTest {
                               type: io.kestra.plugin.scripts.runner.docker.Docker
                         """,
                 List.of("transfer_orders"),
-                "SELECTED"
+                "SELECTED",
+                Map.of(),
+                null,
+                null
         );
     }
 
@@ -818,7 +930,10 @@ class OfflineExecutionServiceBranchTest {
                 List.of(),
                 Map.of(),
                 labels,
-                Map.of()
+                Map.of(),
+                null,
+                null,
+                null
         );
     }
 }

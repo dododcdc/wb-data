@@ -7,7 +7,4 @@ public record CreateGitSyncConfigRequest(
         String envCode,
         Boolean replaceExisting
 ) {
-    public CreateGitSyncConfigRequest(String branch) {
-        this(branch, null, false);
-    }
 }

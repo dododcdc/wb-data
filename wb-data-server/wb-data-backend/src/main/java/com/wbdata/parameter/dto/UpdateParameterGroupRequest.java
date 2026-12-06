@@ -16,11 +16,4 @@ public record UpdateParameterGroupRequest(
         @NotEmpty @Size(max = 200) List<@Valid ParameterDefinitionRequest> definitions,
         Long ownerUserId
 ) {
-    public UpdateParameterGroupRequest(
-            Integer expectedRevision,
-            String name,
-            String description,
-            List<ParameterDefinitionRequest> definitions) {
-        this(expectedRevision, name, description, definitions, null);
-    }
 }

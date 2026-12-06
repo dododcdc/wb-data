@@ -267,11 +267,19 @@ public class OfflineRepoTreeService {
         GroupOwnerInfo ownerInfo = ownerUserId == null ? null : ownerMap.get(ownerUserId);
         if (!OfflineFlowIndexService.PARSE_STATUS_OK.equals(indexed.getParseStatus())) {
             return new OfflineRepoTreeNodeResponse(
-                    path, "FLOW", name, path, List.of(), "NONE", null, 0,
+                    path,
+                    "FLOW",
+                    name,
+                    path,
+                    List.of(),
+                    "NONE",
+                    null,
+                    0,
                     ownerUserId,
                     ownerInfo != null ? ownerInfo.effectiveName() : null,
                     ownerInfo != null ? ownerInfo.username() : null,
-                    ownerInfo != null ? ownerInfo.status() : null
+                    ownerInfo != null ? ownerInfo.status() : null,
+                    (List.of()) != null && !(List.of()).isEmpty()
             );
         }
         String scheduleState = !Boolean.TRUE.equals(indexed.getHasSchedule())
@@ -279,12 +287,19 @@ public class OfflineRepoTreeService {
                 : Boolean.TRUE.equals(indexed.getScheduleEnabled()) ? "ENABLED" : "DISABLED";
         int dependencyCount = indexed.getDependencyCount() == null ? 0 : indexed.getDependencyCount();
         return new OfflineRepoTreeNodeResponse(
-                path, "FLOW", name, path, List.of(),
-                scheduleState, indexed.getSchedulePeriod(), dependencyCount,
+                path,
+                "FLOW",
+                name,
+                path,
+                List.of(),
+                scheduleState,
+                indexed.getSchedulePeriod(),
+                dependencyCount,
                 ownerUserId,
                 ownerInfo != null ? ownerInfo.effectiveName() : null,
                 ownerInfo != null ? ownerInfo.username() : null,
-                ownerInfo != null ? ownerInfo.status() : null
+                ownerInfo != null ? ownerInfo.status() : null,
+                (List.of()) != null && !(List.of()).isEmpty()
         );
     }
 

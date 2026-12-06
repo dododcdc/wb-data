@@ -12,7 +12,4 @@ public record TransferFieldMapping(
                 message = "Transfer expression must be a SQL fragment") String expression,
         String value
 ) {
-    public TransferFieldMapping(String target, TransferMappingKind kind, String source, String expression) {
-        this(target, kind, source, expression, null);
-    }
 }

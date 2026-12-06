@@ -13,7 +13,4 @@ public record OfflineFlowSchedule(
         Integer retryCount,
         Integer retryIntervalMinutes
 ) {
-    public OfflineFlowSchedule(String cron, String timezone, boolean enabled, OfflineSchedulePeriod period) {
-        this(cron, timezone, enabled, period, false, null, null);
-    }
 }

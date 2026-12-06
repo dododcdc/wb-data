@@ -124,7 +124,7 @@ public final class TransferSqlBuilder {
                 .map(ColumnMetadata::name)
                 .filter(target::equals)
                 .findFirst()
-                .map(source -> new TransferFieldMapping(target, TransferMappingKind.SOURCE_FIELD, source, null))
+                .map(source -> new TransferFieldMapping(target, TransferMappingKind.SOURCE_FIELD, source, null, null))
                 .orElse(null);
     }
 

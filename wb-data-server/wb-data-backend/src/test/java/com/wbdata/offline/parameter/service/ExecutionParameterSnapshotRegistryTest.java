@@ -35,9 +35,25 @@ class ExecutionParameterSnapshotRegistryTest {
     }
 
     private FlowParameterSnapshot snapshot() {
-        return new FlowParameterSnapshot(2, "Asia/Shanghai", "daily", 3, List.of(
+        return new FlowParameterSnapshot(
+                2,
+                "Asia/Shanghai",
+                "daily",
+                3,
+                List.of(
                 new FlowParameterDefinitionSnapshot(
-                        "name", "CONSTANT", "小明", null, 0, null, 0, null)
-        ));
+                        "name",
+                        "CONSTANT",
+                        "小明",
+                        null,
+                        null,
+                        0,
+                        null,
+                        0,
+                        null
+                )
+        ),
+                null
+        );
     }
 }

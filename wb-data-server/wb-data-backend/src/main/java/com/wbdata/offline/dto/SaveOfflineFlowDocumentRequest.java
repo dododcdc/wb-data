@@ -26,34 +26,4 @@ public record SaveOfflineFlowDocumentRequest(
         OfflineFlowDependencySettings dependencyConfig,
         @Nullable Long ownerUserId
 ) {
-    public SaveOfflineFlowDocumentRequest(
-            Long groupId,
-            String path,
-            String documentHash,
-            long documentUpdatedAt,
-            List<SaveOfflineFlowStageRequest> stages,
-            List<SaveOfflineFlowEdgeRequest> edges,
-            Map<String, NodePosition> layout,
-            OfflineFlowSchedule schedule,
-            FlowParameterBindingRequest parameterBinding,
-            List<FlowParameterBindingRequest> parameterBindings,
-            String runtimeTimezone,
-            OfflineFlowDependencySettings dependencyConfig
-    ) {
-        this(
-                groupId,
-                path,
-                documentHash,
-                documentUpdatedAt,
-                stages,
-                edges,
-                layout,
-                schedule,
-                parameterBinding,
-                parameterBindings,
-                runtimeTimezone,
-                dependencyConfig,
-                null
-        );
-    }
 }

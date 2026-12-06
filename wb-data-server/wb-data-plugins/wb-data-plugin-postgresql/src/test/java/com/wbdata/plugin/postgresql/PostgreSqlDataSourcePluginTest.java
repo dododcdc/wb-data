@@ -306,7 +306,9 @@ class PostgreSqlDataSourcePluginTest {
                 new com.wbdata.plugin.api.QueryRequest(
                         new DataSourceConnectionInfo(1L, "POSTGRESQL", "pg.internal", 5432, "analytics", "postgres", "pw", Map.of()),
                         "SELECT 1",
-                        100),
+                        100,
+                        null
+                ),
                 new com.wbdata.plugin.api.QueryRowHandler() {
                     @Override
                     public void onColumns(List<com.wbdata.plugin.api.ColumnMetadata> columns) {

@@ -29,8 +29,8 @@ class TransferSqlBuilderTest {
     void buildsMysqlSourceSqlFromTargetFieldsAndMappings() {
         TransferConfig config = config(
                 List.of(
-                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_EXPRESSION, null, "price * quantity")),
+                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null),
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_EXPRESSION, null, "price * quantity", null)),
                 List.of(), TransferWriteMode.APPEND);
 
         assertThat(builder.buildSourceSql(config, detail(false)))
@@ -43,7 +43,7 @@ class TransferSqlBuilderTest {
                 new TransferEndpointConfig(1L, "POSTGRESQL", "sales", "order\"line", "active = true", null, null, null),
                 new TransferEndpointConfig(2L, "MYSQL", "warehouse", "dwd_orders", null, TransferWriteMode.APPEND, null, null),
                 List.of(
-                        new TransferFieldMapping("order\"id", TransferMappingKind.SOURCE_FIELD, "source\"id", null),
+                        new TransferFieldMapping("order\"id", TransferMappingKind.SOURCE_FIELD, "source\"id", null, null),
                         new TransferFieldMapping("amount", TransferMappingKind.STATIC_VALUE, null, null, "0")),
                 List.of());
 
@@ -56,8 +56,8 @@ class TransferSqlBuilderTest {
     void addsDynamicHivePartitionMappingsToSourceSqlAndHiveWriteSql() {
         TransferConfig config = config(
                 List.of(
-                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null)),
+                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null),
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null, null)),
                 List.of(new TransferPartitionMapping("dt", TransferMappingKind.SOURCE_FIELD, "order_day", null, null)),
                 TransferWriteMode.OVERWRITE_PARTITION);
 
@@ -68,7 +68,7 @@ class TransferSqlBuilderTest {
     @Test
     void defaultsMissingMappingsToSameNamedSourceColumnsWhenSourceMetadataHasThem() {
         TransferConfig config = config(
-                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null)),
+                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null)),
                 List.of(), TransferWriteMode.APPEND);
 
         assertThat(builder.buildSourceSql(config, sourceDetail("id", "amount"), detail(false)))
@@ -79,8 +79,8 @@ class TransferSqlBuilderTest {
     void createsStaticHivePartitionAssignmentInWriteSql() {
         TransferConfig config = config(
                 List.of(
-                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null)),
+                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null),
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null, null)),
                 List.of(new TransferPartitionMapping("dt", TransferMappingKind.STATIC_VALUE, null, null, "2026-07-19")),
                 TransferWriteMode.OVERWRITE_PARTITION);
 
@@ -91,7 +91,7 @@ class TransferSqlBuilderTest {
     @Test
     void rejectsMissingTargetNonPartitionFieldMapping() {
         TransferConfig config = config(
-                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null)),
+                List.of(new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null)),
                 List.of(), TransferWriteMode.APPEND);
 
         assertThatIllegalArgumentException()
@@ -103,8 +103,8 @@ class TransferSqlBuilderTest {
     void rejectsMissingHivePartitionMappingForOverwritePartition() {
         TransferConfig config = config(
                 List.of(
-                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null)),
+                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null),
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null, null)),
                 List.of(), TransferWriteMode.OVERWRITE_PARTITION);
 
         assertThatIllegalArgumentException()
@@ -116,8 +116,8 @@ class TransferSqlBuilderTest {
     void rejectsOverwritePartitionForNonPartitionedHiveTarget() {
         TransferConfig config = config(
                 List.of(
-                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null)),
+                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null),
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null, null)),
                 List.of(new TransferPartitionMapping("dt", TransferMappingKind.STATIC_VALUE,
                         null, null, "2026-07-19")),
                 TransferWriteMode.OVERWRITE_PARTITION);
@@ -131,8 +131,8 @@ class TransferSqlBuilderTest {
     void rejectsHivePartitionMappingThatIsNotInTargetMetadata() {
         TransferConfig config = config(
                 List.of(
-                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null)),
+                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null),
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null, null)),
                 List.of(new TransferPartitionMapping("configured_dt", TransferMappingKind.STATIC_VALUE,
                         null, null, "2026-07-19")),
                 TransferWriteMode.APPEND);
@@ -146,8 +146,8 @@ class TransferSqlBuilderTest {
     void rejectsOverwriteTableForPartitionedHiveTarget() {
         TransferConfig config = config(
                 List.of(
-                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null)),
+                        new TransferFieldMapping("order_id", TransferMappingKind.SOURCE_FIELD, "id", null, null),
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null, null)),
                 List.of(), TransferWriteMode.OVERWRITE_TABLE);
 
         assertThatIllegalArgumentException()
@@ -166,7 +166,7 @@ class TransferSqlBuilderTest {
                         TransferWriteMode.OVERWRITE_PARTITION, null, null),
                 List.of(new TransferFieldMapping("order_id", TransferMappingKind.STATIC_VALUE,
                                 null, null, "prefix-^[value]-suffix"),
-                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_EXPRESSION, null, "concat('?', ^[value])")),
+                        new TransferFieldMapping("amount", TransferMappingKind.SOURCE_EXPRESSION, null, "concat('?', ^[value])", null)),
                 List.of(new TransferPartitionMapping("dt", TransferMappingKind.STATIC_VALUE, null, null, "^[value]")));
         String quote = "POSTGRESQL".equals(type) ? "\"" : "`";
         String literal = literal(type, value);
@@ -183,7 +183,7 @@ class TransferSqlBuilderTest {
     void legacyOverloadsDoNotSupplyParameterValues() {
         TransferConfig config = config(List.of(
                 new TransferFieldMapping("order_id", TransferMappingKind.STATIC_VALUE, null, null, "^[value]"),
-                new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null)),
+                new TransferFieldMapping("amount", TransferMappingKind.SOURCE_FIELD, "amount", null, null)),
                 List.of(), TransferWriteMode.APPEND);
         assertThatIllegalArgumentException().isThrownBy(() -> builder.buildSourceSql(config, detail(false)))
                 .withMessageContaining("未提供的参数: value");

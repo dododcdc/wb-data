@@ -14,15 +14,4 @@ public record OperationsExecutionQuery(
         Integer pageSize,
         @Nullable Long ownerUserId
 ) {
-    public OperationsExecutionQuery(
-            String branch,
-            String flowId,
-            String status,
-            Instant from,
-            Instant to,
-            Integer page,
-            Integer pageSize
-    ) {
-        this(branch, flowId, status, from, to, page, pageSize, null);
-    }
 }

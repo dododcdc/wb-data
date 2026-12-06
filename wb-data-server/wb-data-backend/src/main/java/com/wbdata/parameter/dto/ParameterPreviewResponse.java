@@ -12,13 +12,4 @@ public record ParameterPreviewResponse(
         OffsetDateTime executionStartTime,
         List<ParameterPreviewValueResponse> values
 ) {
-    public ParameterPreviewResponse(
-            Long parameterGroupId,
-            Integer version,
-            String runtimeTimezone,
-            OffsetDateTime plannedTime,
-            OffsetDateTime executionStartTime,
-            List<ParameterPreviewValueResponse> values) {
-        this(parameterGroupId, version, "prod", runtimeTimezone, plannedTime, executionStartTime, values);
-    }
 }

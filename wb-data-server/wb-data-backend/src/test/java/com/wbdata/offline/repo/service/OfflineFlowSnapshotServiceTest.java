@@ -89,6 +89,7 @@ class OfflineFlowSnapshotServiceTest {
                 null,
                 null,
                 "Asia/Shanghai",
+                null,
                 null
         );
     }
@@ -99,6 +100,8 @@ class OfflineFlowSnapshotServiceTest {
                 content,
                 "SHELL",
                 "scripts/example/" + taskId + ".sh",
+                null,
+                null,
                 null,
                 null
         );

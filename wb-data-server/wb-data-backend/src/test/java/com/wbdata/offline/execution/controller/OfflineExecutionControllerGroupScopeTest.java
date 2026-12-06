@@ -43,7 +43,9 @@ class OfflineExecutionControllerGroupScopeTest {
                 """,
                 List.of(),
                 "ALL",
-                Map.of("name", "李雷")
+                Map.of("name", "李雷"),
+                null,
+                null
         ));
 
         ArgumentCaptor<DebugExecutionRequest> captor = ArgumentCaptor.forClass(DebugExecutionRequest.class);
@@ -78,7 +80,9 @@ class OfflineExecutionControllerGroupScopeTest {
                 Map.of(),
                 List.of(),
                 "ALL",
-                Map.of("name", "李雷")
+                Map.of("name", "李雷"),
+                null,
+                null
         ));
 
         ArgumentCaptor<DebugDocumentExecutionRequest> captor = ArgumentCaptor.forClass(DebugDocumentExecutionRequest.class);

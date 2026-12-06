@@ -161,7 +161,7 @@ class TransferSqlExecutionServiceTest {
                 new TransferEndpointConfig(1L, "MYSQL", "source_db", "orders", "id = ^[where]", null, null, null),
                 new TransferEndpointConfig(2L, "MYSQL", "selected_db", "orders", null, TransferWriteMode.APPEND,
                         List.of("delete from orders where id = ^[pre]"), List.of("insert into audit values (^[post])")),
-                List.of(new TransferFieldMapping("id", TransferMappingKind.SOURCE_EXPRESSION, null, "^[expression]"),
+                List.of(new TransferFieldMapping("id", TransferMappingKind.SOURCE_EXPRESSION, null, "^[expression]", null),
                         new TransferFieldMapping("label", TransferMappingKind.STATIC_VALUE, null, null, "^[fixed]")), List.of());
         Map<String, String> parameters = new java.util.HashMap<>(Map.of(
                 "where", "1", "fixed", "x", "expression", "2", "pre", "3", "post", "4"));

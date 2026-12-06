@@ -18,15 +18,7 @@ public record SaveOfflineFlowNodeRequest(
         @Valid TransferConfig transfer,
         Map<String, String> hiveConf
 ) {
-    public SaveOfflineFlowNodeRequest(String taskId, String scriptContent, String kind, String scriptPath,
-                                      Long dataSourceId, String dataSourceType) {
-        this(taskId, scriptContent, kind, scriptPath, dataSourceId, dataSourceType, null, null);
-    }
 
-    public SaveOfflineFlowNodeRequest(String taskId, String scriptContent, String kind, String scriptPath,
-                                      Long dataSourceId, String dataSourceType, TransferConfig transfer) {
-        this(taskId, scriptContent, kind, scriptPath, dataSourceId, dataSourceType, transfer, null);
-    }
 
     @AssertTrue(message = "Script nodes require scriptPath and scriptContent")
     public boolean isValidForNodeKind() {

@@ -54,11 +54,21 @@ class OfflineFlowControllerTest {
         );
 
         controller.saveFlowDocument(context, new SaveOfflineFlowDocumentRequest(
-                999L, "_flows/example/flow.yaml", "hash", 1L,
-                List.of(), List.of(), Map.of(), null, null, bindings, "Asia/Singapore",
+                999L,
+                "_flows/example/flow.yaml",
+                "hash",
+                1L,
+                List.of(),
+                List.of(),
+                Map.of(),
+                null,
+                null,
+                bindings,
+                "Asia/Singapore",
                 new com.wbdata.offline.schedule.dto.OfflineFlowDependencySettings(List.of(),
                         com.wbdata.offline.enums.OfflineFailurePolicy.PAUSE,
-                        com.wbdata.offline.enums.OfflineCrossGroupDependency.DENY)
+                        com.wbdata.offline.enums.OfflineCrossGroupDependency.DENY),
+                null
         ));
 
         ArgumentCaptor<SaveOfflineFlowDocumentRequest> captor =
@@ -140,8 +150,24 @@ class OfflineFlowControllerTest {
                         .apply(validator));
 
         OfflineFlowDocumentResponse doc = new OfflineFlowDocumentResponse(
-                4L, "_flows/example/flow.yaml", "example", "pg-4", "hash-2", 200L,
-                List.of(), List.of(), Map.of(), null, null, "Asia/Shanghai", null);
+                4L,
+                "_flows/example/flow.yaml",
+                "example",
+                "pg-4",
+                "hash-2",
+                200L,
+                List.of(),
+                List.of(),
+                Map.of(),
+                null,
+                null,
+                "Asia/Shanghai",
+                null,
+                null,
+                null,
+                null,
+                null
+        );
         RollbackOfflineFlowResponse expected = new RollbackOfflineFlowResponse(
                 doc, List.of("warn-upstream"), Map.of("t1", "missing ds"));
         when(snapshotService.rollbackFlow(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(validator)))
