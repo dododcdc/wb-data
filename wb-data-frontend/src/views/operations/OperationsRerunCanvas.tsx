@@ -1,16 +1,7 @@
-import '@xyflow/react/dist/style.css';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-    Background,
-    BackgroundVariant,
-    Controls,
     Handle,
-    MarkerType,
     Position,
-    ReactFlow,
-    ReactFlowProvider,
-    useNodesInitialized,
-    useReactFlow,
     type Edge,
     type Node,
     type NodeProps,
@@ -18,6 +9,8 @@ import {
 import { Check, CheckSquare, Info, Lock, RotateCcw, Undo2 } from 'lucide-react';
 import type { OfflineFlowNodeKind } from '../../api/offline';
 import type { OperationsRerunGraphEdge, OperationsRerunGraphNode } from '../../api/operations';
+import { buildDagLayoutKey } from '../../components/dag/dagCanvasConfig';
+import { buildDagEdgeMarker, ReadOnlyDagCanvas } from '../../components/dag/ReadOnlyDagCanvas';
 import {
     getExecutionStatusLabel,
     getTaskStatusIcon,
@@ -143,142 +136,6 @@ const RERUN_NODE_TYPES = {
     rerunNode: RerunCanvasNode,
 };
 
-function RerunCanvasInner({
-    nodes: graphNodes,
-    edges: graphEdges,
-    selectedTaskIds,
-    requiredTaskIds,
-    disabled,
-    fitTrigger,
-    onToggleNode,
-}: {
-    nodes: OperationsRerunGraphNode[];
-    edges: OperationsRerunGraphEdge[];
-    selectedTaskIds: ReadonlySet<string>;
-    requiredTaskIds: ReadonlySet<string>;
-    disabled: boolean;
-    fitTrigger: number;
-    onToggleNode: (taskId: string) => void;
-}) {
-    const reactFlow = useReactFlow();
-    const nodesInitialized = useNodesInitialized();
-    const hasInitialFitRef = useRef(false);
-    const prevLayoutKeyRef = useRef<string | null>(null);
-
-    const layoutKey = useMemo(
-        () => `${graphNodes.map((n) => n.taskId).join(',')}::${graphEdges.map((e) => `${e.source}->${e.target}`).join(',')}`,
-        [graphEdges, graphNodes],
-    );
-
-    const positions = useMemo(
-        () => computeRerunCanvasLayout(graphNodes, graphEdges),
-        [graphEdges, graphNodes],
-    );
-
-    const rfNodes = useMemo<Node<RerunCanvasNodeData>[]>(() => (
-        graphNodes.map((node) => ({
-            id: node.taskId,
-            type: 'rerunNode',
-            position: positions[node.taskId] ?? { x: 0, y: 0 },
-            draggable: false,
-            selectable: false,
-            connectable: false,
-            style: { pointerEvents: 'all' },
-            data: {
-                taskId: node.taskId,
-                kind: resolveNodeKind(node.kind),
-                executionStatus: node.executionStatus,
-                selected: selectedTaskIds.has(node.taskId),
-                locked: requiredTaskIds.has(node.taskId),
-                disabled,
-                onToggle: () => onToggleNode(node.taskId),
-            },
-        }))
-    ), [disabled, graphNodes, onToggleNode, positions, requiredTaskIds, selectedTaskIds]);
-
-    const rfEdges = useMemo<Edge[]>(() => (
-        graphEdges.map((edge) => {
-            const sourceSelected = selectedTaskIds.has(edge.source);
-            const targetSelected = selectedTaskIds.has(edge.target);
-            const bothSelected = sourceSelected && targetSelected;
-            const stroke = bothSelected
-                ? 'var(--color-brand)'
-                : targetSelected
-                    ? 'rgba(166, 106, 71, 0.36)'
-                    : 'rgba(140, 130, 120, 0.25)';
-            return {
-                id: `${edge.source}->${edge.target}`,
-                source: edge.source,
-                target: edge.target,
-                type: 'default',
-                markerEnd: {
-                    type: MarkerType.ArrowClosed,
-                    width: 13,
-                    height: 13,
-                    color: stroke,
-                },
-                style: {
-                    stroke,
-                    strokeWidth: bothSelected ? 2 : 1.4,
-                    strokeDasharray: !sourceSelected ? '4 3' : undefined,
-                },
-            };
-        })
-    ), [graphEdges, selectedTaskIds]);
-
-    const fit = useCallback((duration: number) => {
-        void Promise.resolve(reactFlow.fitView?.({ ...RERUN_FIT_VIEW_OPTIONS, duration }));
-    }, [reactFlow]);
-
-    useEffect(() => {
-        if (!nodesInitialized) return;
-        const layoutChanged = prevLayoutKeyRef.current !== layoutKey;
-        if (!hasInitialFitRef.current || layoutChanged) {
-            let raf2 = 0;
-            const raf1 = window.requestAnimationFrame(() => {
-                raf2 = window.requestAnimationFrame(() => {
-                    hasInitialFitRef.current = true;
-                    prevLayoutKeyRef.current = layoutKey;
-                    fit(0);
-                });
-            });
-            return () => {
-                window.cancelAnimationFrame(raf1);
-                if (raf2) window.cancelAnimationFrame(raf2);
-            };
-        }
-    }, [fit, layoutKey, nodesInitialized]);
-
-    useEffect(() => {
-        if (fitTrigger === 0) return;
-        fit(200);
-    }, [fit, fitTrigger]);
-
-    return (
-        <div className="operations-rerun-reactflow-wrap">
-            <ReactFlow
-                nodes={rfNodes}
-                edges={rfEdges}
-                nodeTypes={RERUN_NODE_TYPES}
-                proOptions={{ hideAttribution: true }}
-                fitView
-                fitViewOptions={RERUN_FIT_VIEW_OPTIONS}
-                nodesDraggable={false}
-                nodesConnectable={false}
-                elementsSelectable={false}
-            >
-                <Background
-                    variant={BackgroundVariant.Dots}
-                    gap={20}
-                    size={1.4}
-                    color="rgba(120, 100, 80, 0.2)"
-                />
-                <Controls showInteractive={false} />
-            </ReactFlow>
-        </div>
-    );
-}
-
 export function OperationsRerunCanvas({
     nodes,
     edges,
@@ -296,6 +153,62 @@ export function OperationsRerunCanvas({
     const selectedCount = selectedTaskIds.size;
     const isPartial = partialRerunSupported && selectedCount > 0 && selectedCount < totalCount;
     const canSelectPartial = partialRerunSupported && totalCount > 1;
+
+    const layoutKey = useMemo(
+        () => buildDagLayoutKey(nodes.map((node) => node.taskId), edges),
+        [edges, nodes],
+    );
+
+    const positions = useMemo(
+        () => computeRerunCanvasLayout(nodes, edges),
+        [edges, nodes],
+    );
+
+    const rfNodes = useMemo<Node<RerunCanvasNodeData>[]>(() => (
+        nodes.map((node) => ({
+            id: node.taskId,
+            type: 'rerunNode',
+            position: positions[node.taskId] ?? { x: 0, y: 0 },
+            draggable: false,
+            selectable: false,
+            connectable: false,
+            style: { pointerEvents: 'all' },
+            data: {
+                taskId: node.taskId,
+                kind: resolveNodeKind(node.kind),
+                executionStatus: node.executionStatus,
+                selected: selectedTaskIds.has(node.taskId),
+                locked: requiredTaskIds.has(node.taskId),
+                disabled,
+                onToggle: () => onToggleNode(node.taskId),
+            },
+        }))
+    ), [disabled, nodes, onToggleNode, positions, requiredTaskIds, selectedTaskIds]);
+
+    const rfEdges = useMemo<Edge[]>(() => (
+        edges.map((edge) => {
+            const sourceSelected = selectedTaskIds.has(edge.source);
+            const targetSelected = selectedTaskIds.has(edge.target);
+            const bothSelected = sourceSelected && targetSelected;
+            const stroke = bothSelected
+                ? 'var(--color-brand)'
+                : targetSelected
+                    ? 'rgba(166, 106, 71, 0.36)'
+                    : 'rgba(140, 130, 120, 0.25)';
+            return {
+                id: `${edge.source}->${edge.target}`,
+                source: edge.source,
+                target: edge.target,
+                type: 'default',
+                markerEnd: buildDagEdgeMarker(stroke, 13),
+                style: {
+                    stroke,
+                    strokeWidth: bothSelected ? 2 : 1.4,
+                    strokeDasharray: !sourceSelected ? '4 3' : undefined,
+                },
+            };
+        })
+    ), [edges, selectedTaskIds]);
 
     return (
         <div className="operations-rerun-canvas-shell">
@@ -364,17 +277,15 @@ export function OperationsRerunCanvas({
                 </div>
             ) : null}
 
-            <ReactFlowProvider>
-                <RerunCanvasInner
-                    nodes={nodes}
-                    edges={edges}
-                    selectedTaskIds={selectedTaskIds}
-                    requiredTaskIds={requiredTaskIds}
-                    disabled={disabled}
-                    fitTrigger={fitTrigger}
-                    onToggleNode={onToggleNode}
-                />
-            </ReactFlowProvider>
+            <ReadOnlyDagCanvas
+                wrapperClassName="operations-rerun-reactflow-wrap"
+                nodes={rfNodes}
+                edges={rfEdges}
+                nodeTypes={RERUN_NODE_TYPES}
+                layoutKey={layoutKey}
+                fitTrigger={fitTrigger}
+                fitViewOptions={RERUN_FIT_VIEW_OPTIONS}
+            />
         </div>
     );
 }

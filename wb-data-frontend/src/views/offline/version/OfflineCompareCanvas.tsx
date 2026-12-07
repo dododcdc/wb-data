@@ -4,11 +4,9 @@ import {
     BackgroundVariant,
     Controls,
     Handle,
-    MarkerType,
     Position,
     ReactFlow,
     ReactFlowProvider,
-    useNodesInitialized,
     useReactFlow,
     type Edge,
     type Node,
@@ -16,6 +14,9 @@ import {
     type Viewport,
 } from '@xyflow/react';
 import { AlertCircle, Crosshair, RotateCcw } from 'lucide-react';
+import { DAG_BACKGROUND_DEFAULTS } from '../../../components/dag/dagCanvasConfig';
+import { buildDagEdgeMarker } from '../../../components/dag/ReadOnlyDagCanvas';
+import { useDagAutoFit } from '../../../components/dag/useDagAutoFit';
 import type {
     NodePosition,
     OfflineFlowNode,
@@ -454,7 +455,6 @@ function CompareCanvasPane({
     onInspectNode,
 }: CompareCanvasPaneProps) {
     const reactFlow = useReactFlow();
-    const nodesInitialized = useNodesInitialized();
     const isProgrammaticRef = useRef(false);
     const programmaticTimerRef = useRef<number | null>(null);
     const lastViewportRef = useRef<Viewport>({ x: 0, y: 0, zoom: 1 });
@@ -462,8 +462,6 @@ function CompareCanvasPane({
     const followerAnchorRef = useRef<{ gestureId: number; viewport: Viewport } | null>(null);
     const syncViewportRef = useRef(syncViewport);
     syncViewportRef.current = syncViewport;
-    const hasInitialFitRef = useRef(false);
-    const prevLayoutKeyRef = useRef<string | null>(null);
 
     const positions = alignedLayout;
 
@@ -524,12 +522,7 @@ function CompareCanvasPane({
                 target: edge.target,
                 type: 'default',
                 animated: highlighted,
-                markerEnd: {
-                    type: MarkerType.ArrowClosed,
-                    width: 14,
-                    height: 14,
-                    color: strokeColor,
-                },
+                markerEnd: buildDagEdgeMarker(strokeColor, 14),
                 style: {
                     stroke: strokeColor,
                     strokeWidth: highlighted ? 2.2 : 1.75,
@@ -563,25 +556,13 @@ function CompareCanvasPane({
         });
     }, [reactFlow]);
 
-    // Wait two animation frames so ReactFlow commits updated aligned node coordinates before fitting
-    useEffect(() => {
-        if (!nodesInitialized) return;
-        const layoutChanged = prevLayoutKeyRef.current !== layoutKey;
-        if (!hasInitialFitRef.current || layoutChanged) {
-            let raf2 = 0;
-            const raf1 = window.requestAnimationFrame(() => {
-                raf2 = window.requestAnimationFrame(() => {
-                    hasInitialFitRef.current = true;
-                    prevLayoutKeyRef.current = layoutKey;
-                    runProgrammaticFit(0);
-                });
-            });
-            return () => {
-                window.cancelAnimationFrame(raf1);
-                if (raf2) window.cancelAnimationFrame(raf2);
-            };
-        }
-    }, [layoutKey, nodesInitialized, runProgrammaticFit]);
+    useDagAutoFit({
+        layoutKey,
+        fitTrigger,
+        fitViewOptions: COMPARE_FIT_VIEW_OPTIONS,
+        animatedDuration: 220,
+        onFit: runProgrammaticFit,
+    });
 
     // Center on target node when focusTrigger changes without clobbering the peer pane
     useEffect(() => {
@@ -611,12 +592,6 @@ function CompareCanvasPane({
             }, 50);
         });
     }, [focusTrigger, positions, reactFlow]);
-
-    // Fit entire graph independently in both panes when user clicks "重置视图"
-    useEffect(() => {
-        if (fitTrigger === 0) return;
-        runProgrammaticFit(220);
-    }, [fitTrigger, runProgrammaticFit]);
 
     // Apply gesture-scoped relative delta imperatively without triggering parent React re-renders
     useEffect(() => {
@@ -756,7 +731,7 @@ function CompareCanvasPane({
                 >
                     <Background
                         variant={BackgroundVariant.Dots}
-                        gap={20}
+                        gap={DAG_BACKGROUND_DEFAULTS.gap}
                         size={1.5}
                         color="rgba(120, 100, 80, 0.22)"
                     />

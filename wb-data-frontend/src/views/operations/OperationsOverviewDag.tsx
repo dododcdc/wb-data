@@ -1,16 +1,7 @@
-import '@xyflow/react/dist/style.css';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-    Background,
-    BackgroundVariant,
-    Controls,
     Handle,
-    MarkerType,
     Position,
-    ReactFlow,
-    ReactFlowProvider,
-    useNodesInitialized,
-    useReactFlow,
     type Edge,
     type Node,
     type NodeProps,
@@ -18,6 +9,8 @@ import {
 import { Code2, RotateCcw, Terminal } from 'lucide-react';
 import type { OfflineFlowNodeKind } from '../../api/offline';
 import type { OperationsExecutionGraphNode, OperationsRerunGraphEdge } from '../../api/operations';
+import { buildDagLayoutKey } from '../../components/dag/dagCanvasConfig';
+import { buildDagEdgeMarker, ReadOnlyDagCanvas } from '../../components/dag/ReadOnlyDagCanvas';
 import {
     getExecutionPresentation,
     getExecutionStatusLabel,
@@ -130,149 +123,6 @@ const OVERVIEW_NODE_TYPES = {
     overviewNode: OverviewDagNode,
 };
 
-function OverviewDagInner({
-    nodes: graphNodes,
-    edges: graphEdges,
-    blockedUpstreamIds,
-    isExecutionActive,
-    selectedTaskId,
-    fitTrigger,
-    onSelectTask,
-}: {
-    nodes: OperationsExecutionGraphNode[];
-    edges: OperationsRerunGraphEdge[];
-    blockedUpstreamIds: ReadonlySet<string>;
-    isExecutionActive: boolean;
-    selectedTaskId: string | null;
-    fitTrigger: number;
-    onSelectTask: (taskId: string) => void;
-}) {
-    const reactFlow = useReactFlow();
-    const nodesInitialized = useNodesInitialized();
-    const hasInitialFitRef = useRef(false);
-    const prevLayoutKeyRef = useRef<string | null>(null);
-
-    const layoutKey = useMemo(
-        () => `${graphNodes.map((n) => n.taskId).join(',')}::${graphEdges.map((e) => `${e.source}->${e.target}`).join(',')}`,
-        [graphEdges, graphNodes],
-    );
-
-    const positions = useMemo(
-        () => computeRerunCanvasLayout(graphNodes, graphEdges),
-        [graphEdges, graphNodes],
-    );
-
-    const nodeStatusById = useMemo(
-        () => new Map(graphNodes.map((node) => [node.taskId, node.status])),
-        [graphNodes],
-    );
-
-    const rfNodes = useMemo<Node<OverviewDagNodeData>[]>(() => (
-        graphNodes.map((node) => ({
-            id: node.taskId,
-            type: 'overviewNode',
-            position: positions[node.taskId] ?? { x: 0, y: 0 },
-            draggable: false,
-            selectable: false,
-            connectable: false,
-            style: { pointerEvents: 'all' },
-            data: {
-                taskId: node.taskId,
-                kind: resolveNodeKind(node.kind),
-                status: node.status,
-                durationLabel: formatDurationCompact(node.durationMs),
-                blockedByUpstream: blockedUpstreamIds.has(node.taskId),
-                isExecutionActive,
-                selected: selectedTaskId === node.taskId,
-                onSelect: () => onSelectTask(node.taskId),
-            },
-        }))
-    ), [blockedUpstreamIds, graphNodes, isExecutionActive, onSelectTask, positions, selectedTaskId]);
-
-    const rfEdges = useMemo<Edge[]>(() => (
-        graphEdges.map((edge) => {
-            const sourceStatus = nodeStatusById.get(edge.source) ?? 'NOT_RUN';
-            const targetStatus = nodeStatusById.get(edge.target) ?? 'NOT_RUN';
-            const sourceTone = resolveStatusTone(sourceStatus);
-            const targetNotRun = targetStatus === 'NOT_RUN';
-            const stroke = sourceTone === 'failed'
-                ? 'var(--color-error)'
-                : targetNotRun
-                    ? 'rgba(140, 130, 120, 0.35)'
-                    : 'var(--color-brand)';
-            return {
-                id: `${edge.source}->${edge.target}`,
-                source: edge.source,
-                target: edge.target,
-                type: 'default',
-                markerEnd: {
-                    type: MarkerType.ArrowClosed,
-                    width: 13,
-                    height: 13,
-                    color: stroke,
-                },
-                style: {
-                    stroke,
-                    strokeWidth: sourceTone === 'failed' || !targetNotRun ? 1.8 : 1.4,
-                    strokeDasharray: targetNotRun ? '5 4' : undefined,
-                },
-            };
-        })
-    ), [graphEdges, nodeStatusById]);
-
-    const fit = useCallback((duration: number) => {
-        void Promise.resolve(reactFlow.fitView?.({ ...OVERVIEW_FIT_VIEW_OPTIONS, duration }));
-    }, [reactFlow]);
-
-    useEffect(() => {
-        if (!nodesInitialized) return;
-        const layoutChanged = prevLayoutKeyRef.current !== layoutKey;
-        if (!hasInitialFitRef.current || layoutChanged) {
-            let raf2 = 0;
-            const raf1 = window.requestAnimationFrame(() => {
-                raf2 = window.requestAnimationFrame(() => {
-                    hasInitialFitRef.current = true;
-                    prevLayoutKeyRef.current = layoutKey;
-                    fit(0);
-                });
-            });
-            return () => {
-                window.cancelAnimationFrame(raf1);
-                if (raf2) window.cancelAnimationFrame(raf2);
-            };
-        }
-    }, [fit, layoutKey, nodesInitialized]);
-
-    useEffect(() => {
-        if (fitTrigger === 0) return;
-        fit(200);
-    }, [fit, fitTrigger]);
-
-    return (
-        <div className="operations-overview-dag-flow">
-            <ReactFlow
-                nodes={rfNodes}
-                edges={rfEdges}
-                nodeTypes={OVERVIEW_NODE_TYPES}
-                proOptions={{ hideAttribution: true }}
-                fitView
-                fitViewOptions={OVERVIEW_FIT_VIEW_OPTIONS}
-                nodesDraggable={false}
-                nodesConnectable={false}
-                elementsSelectable={false}
-            >
-                <Background
-                    variant={BackgroundVariant.Dots}
-                    gap={20}
-                    size={1.4}
-                    color="rgba(120, 100, 80, 0.2)"
-                />
-                <Controls showInteractive={false} />
-            </ReactFlow>
-        </div>
-    );
-}
-
 export function OperationsOverviewDag({
     nodes,
     edges,
@@ -295,6 +145,71 @@ export function OperationsOverviewDag({
             ?? nodes.find((node) => node.status !== 'NOT_RUN')
             ?? nodes[0];
     }, [nodes, selectedTaskId]);
+
+    const selectedTaskIdResolved = activeNode?.taskId ?? null;
+
+    const layoutKey = useMemo(
+        () => buildDagLayoutKey(nodes.map((node) => node.taskId), edges),
+        [edges, nodes],
+    );
+
+    const positions = useMemo(
+        () => computeRerunCanvasLayout(nodes, edges),
+        [edges, nodes],
+    );
+
+    const nodeStatusById = useMemo(
+        () => new Map(nodes.map((node) => [node.taskId, node.status])),
+        [nodes],
+    );
+
+    const rfNodes = useMemo<Node<OverviewDagNodeData>[]>(() => (
+        nodes.map((node) => ({
+            id: node.taskId,
+            type: 'overviewNode',
+            position: positions[node.taskId] ?? { x: 0, y: 0 },
+            draggable: false,
+            selectable: false,
+            connectable: false,
+            style: { pointerEvents: 'all' },
+            data: {
+                taskId: node.taskId,
+                kind: resolveNodeKind(node.kind),
+                status: node.status,
+                durationLabel: formatDurationCompact(node.durationMs),
+                blockedByUpstream: blockedUpstreamIds.has(node.taskId),
+                isExecutionActive,
+                selected: selectedTaskIdResolved === node.taskId,
+                onSelect: () => onSelectTask(node.taskId),
+            },
+        }))
+    ), [blockedUpstreamIds, isExecutionActive, nodes, onSelectTask, positions, selectedTaskIdResolved]);
+
+    const rfEdges = useMemo<Edge[]>(() => (
+        edges.map((edge) => {
+            const sourceStatus = nodeStatusById.get(edge.source) ?? 'NOT_RUN';
+            const targetStatus = nodeStatusById.get(edge.target) ?? 'NOT_RUN';
+            const sourceTone = resolveStatusTone(sourceStatus);
+            const targetNotRun = targetStatus === 'NOT_RUN';
+            const stroke = sourceTone === 'failed'
+                ? 'var(--color-error)'
+                : targetNotRun
+                    ? 'rgba(140, 130, 120, 0.35)'
+                    : 'var(--color-brand)';
+            return {
+                id: `${edge.source}->${edge.target}`,
+                source: edge.source,
+                target: edge.target,
+                type: 'default',
+                markerEnd: buildDagEdgeMarker(stroke, 13),
+                style: {
+                    stroke,
+                    strokeWidth: sourceTone === 'failed' || !targetNotRun ? 1.8 : 1.4,
+                    strokeDasharray: targetNotRun ? '5 4' : undefined,
+                },
+            };
+        })
+    ), [edges, nodeStatusById]);
 
     const statusSummary = useMemo(() => {
         let failed = 0;
@@ -332,17 +247,15 @@ export function OperationsOverviewDag({
                 </button>
             </div>
 
-            <ReactFlowProvider>
-                <OverviewDagInner
-                    nodes={nodes}
-                    edges={edges}
-                    blockedUpstreamIds={blockedUpstreamIds}
-                    isExecutionActive={isExecutionActive}
-                    selectedTaskId={activeNode?.taskId ?? null}
-                    fitTrigger={fitTrigger}
-                    onSelectTask={onSelectTask}
-                />
-            </ReactFlowProvider>
+            <ReadOnlyDagCanvas
+                wrapperClassName="operations-overview-dag-flow"
+                nodes={rfNodes}
+                edges={rfEdges}
+                nodeTypes={OVERVIEW_NODE_TYPES}
+                layoutKey={layoutKey}
+                fitTrigger={fitTrigger}
+                fitViewOptions={OVERVIEW_FIT_VIEW_OPTIONS}
+            />
 
             {activeNode ? (
                 <div className="operations-overview-dag-inspector" aria-label="选中节点摘要">

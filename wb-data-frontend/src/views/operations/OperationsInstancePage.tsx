@@ -1,24 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-    ArrowLeft,
     CheckCheck,
-    ChevronRight,
-    Code2,
-    ExternalLink,
-    GitBranch,
     Info,
     LayoutList,
-    Lock,
     Network,
-    RefreshCw,
-    RotateCcw,
     Search,
     SlidersHorizontal,
-    Square,
     Terminal,
     TriangleAlert,
-    X,
 } from 'lucide-react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
@@ -37,57 +27,39 @@ import {
     type OperationsInstanceUpstreamItem,
     type OperationsRerunGraphEdge,
 } from '../../api/operations';
-import { useOperationFeedback } from '../../hooks/useOperationFeedback';
-import { useDelayedBusy } from '../../hooks/useDelayedBusy';
-import { formatBrowserDateTime, formatDurationCompact as formatDuration } from '../../lib/dateTime';
-import { useAuthStore } from '../../utils/auth';
 import {
     computeLogLevelCounts,
     getExecutionPresentation,
-    getExecutionStatusLabel,
     getRerunBadgeMeta,
-    getTaskStatusIcon,
     isActiveStatus,
     isMarkableSuccess,
-    isRunningStatus,
     isStoppable,
     isUserTaskId,
 } from '../../components/execution/executionPresentation';
-import LogViewer, { type LogViewerItem } from '../../components/execution/LogViewer';
-import { NodeKindIcon } from '../../components/execution/NodeKindIcon';
-import { isOfflineFlowNodeKind } from '../../components/execution/offlineNodeKinds';
+import type { LogViewerItem } from '../../components/execution/LogViewer';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
-import { ListShell } from '../../components/ui/list/ListShell';
+import { useDelayedBusy } from '../../hooks/useDelayedBusy';
+import { useOperationFeedback } from '../../hooks/useOperationFeedback';
+import { formatBrowserDateTime, formatDurationCompact as formatDuration } from '../../lib/dateTime';
+import { useAuthStore } from '../../utils/auth';
 import {
     computeNodeTimelineSpans,
-    getInstanceStateLabel,
     getInstanceStateTone,
-    getNodeInspectButtonLabel,
     isActiveInstanceState,
 } from './instancePresentation';
+import { OperationsInstanceHeader } from './OperationsInstanceHeader';
+import { OperationsInstanceLogsTab } from './OperationsInstanceLogsTab';
+import { OperationsInstanceOverviewTab } from './OperationsInstanceOverviewTab';
+import { OperationsInstanceParametersTab } from './OperationsInstanceParametersTab';
+import { DetailMetric, InstanceStatusPill, type InstanceTrailEntry } from './OperationsInstanceStatusPill';
+import { OperationsNodeSnapshotDialog } from './OperationsNodeSnapshotDialog';
+import { OperationsRerunDialog } from './OperationsRerunDialog';
+import { OperationsUpstreamDrawer } from './OperationsUpstreamDrawer';
 import './OperationsExecutionDetailPage.css';
 import './OperationsInstancePage.css';
-import { OperationsNodeSnapshotDialog } from './OperationsNodeSnapshotDialog';
-import { OperationsOverviewDag } from './OperationsOverviewDag';
-import { OperationsRerunDialog } from './OperationsRerunDialog';
 
 const LEVELS = ['ERROR', 'WARN', 'INFO'] as const;
 const EMPTY_LOGS: OperationsExecutionLogEntry[] = [];
-
-const PARAMETER_SOURCE_LABEL: Record<string, { label: string; tone: string }> = {
-    MANUAL_OVERRIDE: { label: '手动覆盖', tone: 'warning' },
-    SYSTEM_TIME: { label: '系统时间', tone: 'info' },
-    EXPLICIT_INPUT: { label: '外部传入', tone: 'info' },
-    RERUN: { label: '重跑沿用', tone: 'neutral' },
-    CONSTANT: { label: '固定值', tone: 'neutral' },
-};
-
-interface TrailEntry {
-    group: number;
-    branch: string;
-    flowId: string;
-    period: string;
-}
 
 function pickDefaultTaskId(taskRuns: OperationsExecutionTaskRun[]) {
     const failedTask = taskRuns.find((task) => getExecutionPresentation(task.status).dotTone === 'failed');
@@ -96,37 +68,6 @@ function pickDefaultTaskId(taskRuns: OperationsExecutionTaskRun[]) {
     if (activeTask) return activeTask.taskId;
     const executedTask = taskRuns.find((task) => task.status !== 'SKIPPED');
     return executedTask?.taskId ?? taskRuns[0]?.taskId ?? undefined;
-}
-
-function StatusPill({ state, label }: { state: string | null | undefined; label?: string }) {
-    const tone = getInstanceStateTone(state);
-    const Icon = getTaskStatusIcon(state);
-    const spinning = isRunningStatus(state) || state === 'WAITING_UPSTREAM';
-    return (
-        <span className={`operations-execution-status operations-execution-status--${tone}`}>
-            <Icon size={14} className={spinning ? 'operations-execution-spin' : undefined} />
-            {label ?? getInstanceStateLabel(state)}
-        </span>
-    );
-}
-
-function DetailMetric({
-    label,
-    value,
-    emphasized = false,
-}: {
-    label: string;
-    value: React.ReactNode;
-    emphasized?: boolean;
-}) {
-    return (
-        <div className="operations-execution-metric">
-            <span className="operations-execution-metric__label">{label}</span>
-            <strong className={`operations-execution-metric__value${emphasized ? ' is-emphasized' : ''}`}>
-                {value}
-            </strong>
-        </div>
-    );
 }
 
 export default function OperationsInstancePage() {
@@ -149,7 +90,7 @@ export default function OperationsInstancePage() {
     const hasInstanceAddress = Boolean(branch && flowId && period);
     const locatorExecutionId = routeExecutionId ?? (hasInstanceAddress ? null : executionParam);
 
-    const [trail, setTrail] = useState<TrailEntry[]>([]);
+    const [trail, setTrail] = useState<InstanceTrailEntry[]>([]);
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [selectedTaskId, setSelectedTaskId] = useState<string | undefined>(undefined);
     const [activeLevels, setActiveLevels] = useState<Set<string>>(new Set());
@@ -162,6 +103,10 @@ export default function OperationsInstancePage() {
     const [rerunDialogOpen, setRerunDialogOpen] = useState(false);
     const [stopDialogOpen, setStopDialogOpen] = useState(false);
     const [markSuccessDialogOpen, setMarkSuccessDialogOpen] = useState(false);
+
+    const handleCloseDrawer = useCallback(() => {
+        setDrawerOpen(false);
+    }, []);
 
     const locateQuery = useQuery({
         queryKey: ['operations-instance-locate', groupId, locatorExecutionId],
@@ -381,7 +326,10 @@ export default function OperationsInstancePage() {
     const canMarkSuccess = Boolean(detail && (detail.markableSuccess ?? isMarkableSuccess(detail.status)) && canOperate);
     const canRerun = Boolean(detail?.rerunnable && canOperate);
     const isForceSuccess = Boolean(detail && (detail.forceSuccess || detail.status === 'FORCE_SUCCESS'));
-    const rawInputsEntries = detail ? Object.entries(detail.inputs ?? {}) : [];
+    const rawInputsEntries = useMemo(
+        () => (detail ? Object.entries(detail.inputs ?? {}) : []),
+        [detail],
+    );
     const parameterCount = detail
         ? (detail.parameters.length > 0
             ? detail.parameters.length
@@ -427,18 +375,6 @@ export default function OperationsInstancePage() {
             period: target.period,
         });
     };
-
-    useEffect(() => {
-        if (!drawerOpen) return;
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                event.stopPropagation();
-                setDrawerOpen(false);
-            }
-        };
-        document.addEventListener('keydown', handleKeyDown, true);
-        return () => document.removeEventListener('keydown', handleKeyDown, true);
-    }, [drawerOpen]);
 
     const pageBusy = useDelayedBusy(
         (locatorExecutionId != null && locateQuery.isLoading) || (hasInstanceAddress && diagnosisQuery.isLoading),
@@ -514,149 +450,38 @@ export default function OperationsInstancePage() {
 
     return (
         <div className="operations-execution-detail-page operations-instance-page">
-            <header className="operations-execution-detail-header">
-                <div className="operations-instance-header-identity">
-                    <button
-                        type="button"
-                        className="operations-execution-detail-back"
-                        onClick={() => navigate('/operations')}
-                        aria-label="返回运维中心"
-                    >
-                        <ArrowLeft size={16} />
-                        <span>返回列表</span>
-                    </button>
-
-                    <span className="operations-instance-header-divider" aria-hidden="true" />
-
-                    <div className="operations-execution-detail-heading">
-                        {trail.length > 0 && (
-                            <nav className="operations-instance-trail" aria-label="钻取路径">
-                                {trail.map((entry, index) => (
-                                    <span key={`${entry.group}-${entry.flowId}-${entry.period}`} className="operations-instance-trail-item">
-                                        <button
-                                            type="button"
-                                            className="operations-instance-trail-link"
-                                            onClick={() => jumpToTrailEntry(index)}
-                                        >
-                                            {entry.flowId}
-                                        </button>
-                                        <ChevronRight size={13} aria-hidden="true" />
-                                    </span>
-                                ))}
-                                <span className="operations-instance-trail-current">{diagnosis.flowId}</span>
-                            </nav>
-                        )}
-                        <div className="operations-execution-title-row">
-                            <h1 title={diagnosis.flowId}>{diagnosis.flowId}</h1>
-                            <StatusPill state={diagnosis.state} />
-                        </div>
-                        <div className="operations-instance-meta" aria-label="实例摘要">
-                            <span className="operations-instance-meta__item">
-                                <GitBranch size={12} aria-hidden="true" />
-                                <code title={diagnosis.branch}>{diagnosis.branch}</code>
-                            </span>
-                            <span className="operations-instance-meta__sep" aria-hidden="true">·</span>
-                            <span className="operations-instance-meta__item">
-                                <span>Cron</span>
-                                <code title={diagnosis.cron ?? ''}>{diagnosis.cron ?? '—'}</code>
-                            </span>
-                            <span className="operations-instance-meta__sep" aria-hidden="true">·</span>
-                            <span className="operations-instance-meta__item">{diagnosis.timezone ?? '—'}</span>
-                            <span className="operations-instance-meta__sep" aria-hidden="true">·</span>
-                            <span className="operations-instance-meta__item">
-                                <span>调度</span>
-                                <span className={`operations-instance-schedule-flag${diagnosis.scheduleEnabled ? ' is-enabled' : ''}`}>
-                                    {diagnosis.scheduleEnabled ? '已启用' : '已停用'}
-                                </span>
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                <div className="operations-execution-detail-actions">
-                    {resolvedFlowPath ? (
-                        <button
-                            type="button"
-                            className="operations-instance-upstream-button"
-                            disabled={isCrossGroup}
-                            title={isCrossGroup ? '跨项目组任务，请先切换至对应项目组' : '在离线开发中打开该任务'}
-                            onClick={() => {
-                                const params = new URLSearchParams();
-                                params.set('flowPath', resolvedFlowPath);
-                                if (diagnosis.branch) {
-                                    params.set('branch', diagnosis.branch);
-                                }
-                                navigate(`/offline?${params.toString()}`);
-                            }}
-                        >
-                            <ExternalLink size={15} />
-                            在离线开发中打开
-                        </button>
-                    ) : null}
-                    <button
-                        type="button"
-                        className="operations-instance-upstream-button"
-                        onClick={() => setDrawerOpen(true)}
-                    >
-                        <GitBranch size={15} />
-                        上游实例{diagnosis.upstreams.length > 0 ? ` (${diagnosis.upstreams.length})` : ''}
-                    </button>
-                    {isLivePolling && (
-                        <button
-                            type="button"
-                            className={`operations-execution-live-toggle${autoRefresh ? ' is-active' : ''}`}
-                            aria-pressed={autoRefresh}
-                            title={autoRefresh ? '每 5 秒自动刷新运行状态和日志，点击暂停' : '自动刷新已暂停，点击恢复'}
-                            onClick={() => setAutoRefresh((current) => !current)}
-                        >
-                            <span className="operations-execution-live-toggle__dot" aria-hidden="true" />
-                            {autoRefresh ? '自动刷新 5s' : '自动刷新已暂停'}
-                        </button>
-                    )}
-                    <button
-                        type="button"
-                        className="operations-execution-icon-button"
-                        onClick={refreshAll}
-                        aria-label="刷新当前实例"
-                        title="刷新当前实例"
-                    >
-                        <RefreshCw size={15} className={isRefreshing ? 'operations-execution-spin' : undefined} />
-                    </button>
-                    {canStop && (
-                        <button
-                            type="button"
-                            className="operations-execution-stop"
-                            onClick={() => setStopDialogOpen(true)}
-                            disabled={stopMutation.isPending}
-                        >
-                            <Square size={14} />
-                            停止任务
-                        </button>
-                    )}
-                    {canMarkSuccess && (
-                        <button
-                            type="button"
-                            className="operations-execution-mark-success"
-                            onClick={() => setMarkSuccessDialogOpen(true)}
-                            disabled={markSuccessMutation.isPending}
-                        >
-                            <CheckCheck size={15} />
-                            置成功
-                        </button>
-                    )}
-                    {canRerun && (
-                        <button
-                            type="button"
-                            className="operations-execution-rerun"
-                            onClick={() => setRerunDialogOpen(true)}
-                            disabled={rerunMutation.isPending}
-                        >
-                            <RotateCcw size={15} className={rerunMutation.isPending ? 'operations-execution-spin' : undefined} />
-                            重跑任务
-                        </button>
-                    )}
-                </div>
-            </header>
+            <OperationsInstanceHeader
+                diagnosis={diagnosis}
+                trail={trail}
+                resolvedFlowPath={resolvedFlowPath}
+                isCrossGroup={isCrossGroup}
+                isLivePolling={isLivePolling}
+                autoRefresh={autoRefresh}
+                isRefreshing={isRefreshing}
+                canStop={canStop}
+                canMarkSuccess={canMarkSuccess}
+                canRerun={canRerun}
+                stopPending={stopMutation.isPending}
+                markSuccessPending={markSuccessMutation.isPending}
+                rerunPending={rerunMutation.isPending}
+                onBack={() => navigate('/operations')}
+                onJumpToTrail={jumpToTrailEntry}
+                onOpenInOffline={() => {
+                    if (!resolvedFlowPath) return;
+                    const params = new URLSearchParams();
+                    params.set('flowPath', resolvedFlowPath);
+                    if (diagnosis.branch) {
+                        params.set('branch', diagnosis.branch);
+                    }
+                    navigate(`/offline?${params.toString()}`);
+                }}
+                onOpenUpstreams={() => setDrawerOpen(true)}
+                onToggleAutoRefresh={() => setAutoRefresh((current) => !current)}
+                onRefreshAll={refreshAll}
+                onOpenStopDialog={() => setStopDialogOpen(true)}
+                onOpenMarkSuccessDialog={() => setMarkSuccessDialogOpen(true)}
+                onOpenRerunDialog={() => setRerunDialogOpen(true)}
+            />
 
             <main className="operations-execution-detail-main">
                 {diagnosis.reason && executions.length > 0 && (
@@ -689,7 +514,7 @@ export default function OperationsInstancePage() {
                                     <span className="operations-instance-execution-chip-time">
                                         {formatBrowserDateTime(item.createdAt)}
                                     </span>
-                                    <StatusPill state={item.status} />
+                                    <InstanceStatusPill state={item.status} />
                                     {rerunBadge ? (
                                         <span
                                             className={`operations-instance-rerun-badge operations-instance-rerun-badge--${rerunBadge.kind}`}
@@ -706,7 +531,7 @@ export default function OperationsInstancePage() {
 
                 {executions.length === 0 ? (
                     <section className="operations-instance-empty" aria-label="无执行实例">
-                        <StatusPill state={diagnosis.state} />
+                        <InstanceStatusPill state={diagnosis.state} />
                         <p>{diagnosis.reason ?? '本期尚未产生执行。'}</p>
                         {diagnosis.plannedFireAt && (
                             <p className="operations-instance-empty-fire">
@@ -758,7 +583,7 @@ export default function OperationsInstancePage() {
                         })()}
                         <section className="operations-execution-summary" aria-label="执行摘要">
                             {showExecutionStatusMetric && (
-                                <DetailMetric label="状态" value={<StatusPill state={detail.status} />} />
+                                <DetailMetric label="状态" value={<InstanceStatusPill state={detail.status} />} />
                             )}
                             {hasDistinctExecutionPlannedAt ? (
                                 <>
@@ -774,10 +599,7 @@ export default function OperationsInstancePage() {
                             <DetailMetric label="开始时间" value={formatBrowserDateTime(detail.startDate)} />
                             <DetailMetric label="结束时间" value={formatBrowserDateTime(detail.endDate)} />
                             <DetailMetric label="耗时" value={formatDuration(detail.durationMs)} emphasized />
-                            <DetailMetric
-                                label="节点数"
-                                value={nodeCountDisplay}
-                            />
+                            <DetailMetric label="节点数" value={nodeCountDisplay} />
                         </section>
 
                         <section className="operations-execution-board">
@@ -891,395 +713,50 @@ export default function OperationsInstancePage() {
                             </div>
 
                             {activeTab === 'overview' ? (
-                                <section
-                                    className={`operations-overview-panel${overviewMode === 'dag' && hasOverviewDag ? ' is-dag' : ''}`}
-                                    role="tabpanel"
-                                    aria-label="运行概览"
-                                >
-                                    {overviewNodes.length === 0 ? (
-                                        <div className="operations-execution-params__empty">暂无节点执行记录。</div>
-                                    ) : overviewMode === 'dag' && hasOverviewDag ? (
-                                        <OperationsOverviewDag
-                                            nodes={overviewNodes}
-                                            edges={overviewEdges}
-                                            blockedUpstreamIds={blockedUpstreamIds}
-                                            isExecutionActive={isExecutionActive}
-                                            selectedTaskId={dagSelectedTaskId}
-                                            onSelectTask={setDagSelectedTaskId}
-                                            onInspectNode={setSnapshotTaskId}
-                                            onViewLogs={(taskId) => {
-                                                setSelectedTaskId(taskId);
-                                                setActiveTab('logs');
-                                            }}
-                                        />
-                                    ) : (
-                                        <div className="operations-overview-table-wrap">
-                                            <table className="operations-overview-table" aria-label="节点运行情况">
-                                                <thead>
-                                                    <tr>
-                                                        <th>节点</th>
-                                                        <th>状态</th>
-                                                        <th>开始时间</th>
-                                                        <th>结束时间</th>
-                                                        <th className="is-right">耗时</th>
-                                                        <th>时间分布</th>
-                                                        <th className="is-right">操作</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody>
-                                                    {overviewNodes.map((task) => {
-                                                        const tone = getExecutionPresentation(task.status).dotTone;
-                                                        const Icon = getTaskStatusIcon(task.status);
-                                                        const isSkipped = task.status === 'SKIPPED';
-                                                        const isNotRun = task.status === 'NOT_RUN';
-                                                        const span = timelineSpans.get(task.taskId);
-                                                        const statusLabel = isNotRun
-                                                            ? (blockedUpstreamIds.has(task.taskId)
-                                                                ? '未执行（上游失败）'
-                                                                : isExecutionActive
-                                                                    ? '等待执行'
-                                                                    : '未执行')
-                                                            : getExecutionStatusLabel(task.status);
-                                                        return (
-                                                            <tr
-                                                                key={task.taskId}
-                                                                className={`${isSkipped ? 'is-skipped ' : ''}${isNotRun ? 'is-not-run ' : ''}${tone === 'failed' ? 'is-failed' : ''}`.trim() || undefined}
-                                                            >
-                                                                <td>
-                                                                    <span className="operations-overview-node-cell">
-                                                                        {hasOverviewDag ? (
-                                                                            <NodeKindIcon
-                                                                                kind={isOfflineFlowNodeKind(task.kind) ? task.kind : 'SHELL'}
-                                                                                size={14}
-                                                                                decorative
-                                                                            />
-                                                                        ) : null}
-                                                                        <span className="operations-overview-node-id" title={task.taskId}>
-                                                                            {task.taskId}
-                                                                        </span>
-                                                                    </span>
-                                                                </td>
-                                                                <td>
-                                                                    <span className={`operations-execution-status operations-execution-status--${tone}`}>
-                                                                        <Icon size={13} className={isRunningStatus(task.status) ? 'operations-execution-spin' : undefined} />
-                                                                        {statusLabel}
-                                                                    </span>
-                                                                </td>
-                                                                <td className="is-mono">{formatBrowserDateTime(task.startDate)}</td>
-                                                                <td className="is-mono">{formatBrowserDateTime(task.endDate)}</td>
-                                                                <td className="is-mono is-right">{formatDuration(task.durationMs)}</td>
-                                                                <td>
-                                                                    {span?.hasBar ? (
-                                                                        <div
-                                                                            className="operations-timeline-track"
-                                                                            title={`${formatBrowserDateTime(task.startDate)} → ${formatBrowserDateTime(task.endDate)} (${formatDuration(task.durationMs)})`}
-                                                                        >
-                                                                            <span
-                                                                                className={`operations-timeline-bar operations-timeline-bar--${tone}`}
-                                                                                style={{
-                                                                                    left: `${span.leftPct}%`,
-                                                                                    width: `${span.widthPct}%`,
-                                                                                }}
-                                                                            />
-                                                                        </div>
-                                                                    ) : (
-                                                                        <span className="operations-timeline-empty">—</span>
-                                                                    )}
-                                                                </td>
-                                                                <td className="is-right">
-                                                                    <div className="operations-overview-actions">
-                                                                        {task.hasCodeSnapshot ? (
-                                                                            <button
-                                                                                type="button"
-                                                                                className="operations-overview-log-btn"
-                                                                                onClick={() => setSnapshotTaskId(task.taskId)}
-                                                                            >
-                                                                                <Code2 size={13} aria-hidden="true" />
-                                                                                {getNodeInspectButtonLabel(task.kind)}
-                                                                            </button>
-                                                                        ) : null}
-                                                                        <button
-                                                                            type="button"
-                                                                            className="operations-overview-log-btn"
-                                                                            disabled={isNotRun}
-                                                                            title={isNotRun ? '该节点未执行，暂无日志' : undefined}
-                                                                            aria-label={`查看 ${task.taskId} 日志`}
-                                                                            onClick={() => {
-                                                                                setSelectedTaskId(task.taskId);
-                                                                                setActiveTab('logs');
-                                                                            }}
-                                                                        >
-                                                                            <Terminal size={13} aria-hidden="true" />
-                                                                            查看日志
-                                                                        </button>
-                                                                    </div>
-                                                                </td>
-                                                            </tr>
-                                                        );
-                                                    })}
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    )}
-                                </section>
+                                <OperationsInstanceOverviewTab
+                                    overviewMode={overviewMode}
+                                    hasOverviewDag={hasOverviewDag}
+                                    overviewNodes={overviewNodes}
+                                    overviewEdges={overviewEdges}
+                                    blockedUpstreamIds={blockedUpstreamIds}
+                                    isExecutionActive={isExecutionActive}
+                                    dagSelectedTaskId={dagSelectedTaskId}
+                                    timelineSpans={timelineSpans}
+                                    onSelectDagTask={setDagSelectedTaskId}
+                                    onInspectNode={setSnapshotTaskId}
+                                    onViewLogs={(taskId) => {
+                                        setSelectedTaskId(taskId);
+                                        setActiveTab('logs');
+                                    }}
+                                />
                             ) : activeTab === 'logs' ? (
-                                <div className="operations-execution-logs-split" role="tabpanel" aria-label="执行日志">
-                                    <aside className="operations-execution-tasks" aria-label="节点列表">
-                                        <div className="operations-execution-tasks-header">
-                                            <span>执行节点</span>
-                                            <span className="operations-execution-tasks-count">{visibleTaskRuns.length}</span>
-                                        </div>
-                                        <ListShell
-                                            state={visibleTaskRuns.length === 0 ? 'empty' : 'ready'}
-                                            className="operations-instance-list-shell"
-                                            emptyTitle="暂无节点"
-                                        >
-                                            <div className="operations-execution-task-list">
-                                                {visibleTaskRuns.map((task) => {
-                                                    const tone = getExecutionPresentation(task.status).dotTone;
-                                                    const Icon = getTaskStatusIcon(task.status);
-                                                    const isSkipped = task.status === 'SKIPPED';
-                                                    return (
-                                                        <button
-                                                            key={task.taskId}
-                                                            type="button"
-                                                            className={`operations-execution-task${selectedTaskId === task.taskId ? ' is-active' : ''}${isSkipped ? ' is-skipped' : ''}`}
-                                                            onClick={() => {
-                                                                setSelectedTaskId(task.taskId);
-                                                            }}
-                                                            aria-label={`查看 ${task.taskId} 日志`}
-                                                        >
-                                                            <span className="operations-execution-task__main">
-                                                                <span className="operations-execution-task__name" title={task.taskId}>{task.taskId}</span>
-                                                                <span className={`operations-execution-status operations-execution-status--${tone}`}>
-                                                                    <Icon size={13} className={isRunningStatus(task.status) ? 'operations-execution-spin' : undefined} />
-                                                                    {getExecutionStatusLabel(task.status)}
-                                                                </span>
-                                                            </span>
-                                                            <span className="operations-execution-task__meta">
-                                                                <span>{formatBrowserDateTime(task.startDate)}</span>
-                                                                <span>{formatDuration(task.durationMs)}</span>
-                                                            </span>
-                                                        </button>
-                                                    );
-                                                })}
-                                            </div>
-                                        </ListShell>
-                                    </aside>
-
-                                    <div className="operations-execution-logs">
-                                        <div className="operations-execution-log-frame">
-                                            <div className="operations-execution-log-surface">
-                                                {logsQuery.isLoading || selectedTaskId === undefined ? (
-                                                    <div className="operations-execution-log-loading" role="status">
-                                                        {Array.from({ length: 8 }).map((_, index) => (
-                                                            <span key={index} />
-                                                        ))}
-                                                    </div>
-                                                ) : logsQuery.isError ? (
-                                                    <div className="operations-execution-log-error" role="alert">
-                                                        <span>日志加载失败。</span>
-                                                        <button type="button" onClick={() => void logsQuery.refetch()}>重试</button>
-                                                    </div>
-                                                ) : (
-                                                    <LogViewer
-                                                        items={logItems}
-                                                        searchQuery={searchText}
-                                                        currentMatchPosition={-1}
-                                                        hideTaskColumn
-                                                    />
-                                                )}
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
+                                <OperationsInstanceLogsTab
+                                    visibleTaskRuns={visibleTaskRuns}
+                                    selectedTaskId={selectedTaskId}
+                                    logsLoading={logsQuery.isLoading}
+                                    logsError={logsQuery.isError}
+                                    logItems={logItems}
+                                    searchText={searchText}
+                                    onSelectTask={setSelectedTaskId}
+                                    onRetryLogs={() => void logsQuery.refetch()}
+                                />
                             ) : (
-                                <section className="operations-execution-params" role="tabpanel" aria-label="运行参数">
-                                        {detail.parameterSnapshotChanged === true ? (
-                                            <div className="operations-execution-params__notice" role="alert">
-                                                <TriangleAlert size={15} className="mt-0.5 shrink-0" />
-                                                <span>原执行之后任务的参数定义已更新，下方展示本次执行时的实际解析值。</span>
-                                            </div>
-                                        ) : null}
-
-                                        {detail.parameterResolutionStatus === 'NONE' ? (
-                                            <div className="operations-execution-params__empty">本次执行未配置参数。</div>
-                                        ) : detail.parameterResolutionStatus === 'PENDING' ? (
-                                            <div className="operations-execution-params__empty">参数尚未解析完成，任务启动后将自动更新。</div>
-                                        ) : detail.parameterResolutionStatus === 'UNAVAILABLE' ? (
-                                            <>
-                                                <div className="operations-execution-params__notice" role="alert">
-                                                    <TriangleAlert size={15} className="mt-0.5 shrink-0" />
-                                                    <span>原执行的参数快照不可用，无法还原完整解析来源；以下为原始输入参数。</span>
-                                                </div>
-                                                {rawInputsEntries.length > 0 ? (
-                                                    <div className="operations-execution-params__table-wrap">
-                                                        <table className="operations-params-table">
-                                                            <thead>
-                                                                <tr>
-                                                                    <th>参数名</th>
-                                                                    <th>原始输入值</th>
-                                                                </tr>
-                                                            </thead>
-                                                            <tbody>
-                                                                {rawInputsEntries.map(([key, value]) => (
-                                                                    <tr key={key}>
-                                                                        <td><code>{key}</code></td>
-                                                                        <td><code>{value}</code></td>
-                                                                    </tr>
-                                                                ))}
-                                                            </tbody>
-                                                        </table>
-                                                    </div>
-                                                ) : (
-                                                    <div className="operations-execution-params__empty">无原始输入参数。</div>
-                                                )}
-                                            </>
-                                        ) : detail.parameters.length === 0 ? (
-                                            <div className="operations-execution-params__empty">本次执行未配置参数。</div>
-                                        ) : (
-                                            <div className="operations-execution-params__table-wrap">
-                                                <table className="operations-params-table">
-                                                    <thead>
-                                                        <tr>
-                                                            <th>参数名</th>
-                                                            <th>类型</th>
-                                                            <th>实际解析值</th>
-                                                            <th>来源</th>
-                                                        </tr>
-                                                    </thead>
-                                                    <tbody>
-                                                        {detail.parameters.map((param) => {
-                                                            const sourceMeta = PARAMETER_SOURCE_LABEL[param.source] ?? {
-                                                                label: param.source,
-                                                                tone: 'neutral',
-                                                            };
-                                                            const displayValue = param.value === null
-                                                                ? '—'
-                                                                : param.value === ''
-                                                                    ? '""'
-                                                                    : param.value;
-                                                            return (
-                                                                <tr key={param.key}>
-                                                                    <td><code>{param.key}</code></td>
-                                                                    <td><code>{param.dataType}</code></td>
-                                                                    <td><code>{displayValue}</code></td>
-                                                                    <td>
-                                                                        <span className={`operations-param-source operations-param-source--${sourceMeta.tone}`}>
-                                                                            {sourceMeta.label}
-                                                                        </span>
-                                                                    </td>
-                                                                </tr>
-                                                            );
-                                                        })}
-                                                    </tbody>
-                                                </table>
-                                            </div>
-                                        )}
-                                </section>
+                                <OperationsInstanceParametersTab
+                                    detail={detail}
+                                    rawInputsEntries={rawInputsEntries}
+                                />
                             )}
                         </section>
                     </>
                 )}
             </main>
 
-            {drawerOpen && (
-                <div
-                    className="operations-instance-drawer-overlay"
-                    onClick={() => setDrawerOpen(false)}
-                    role="presentation"
-                >
-                    <aside
-                        className="operations-instance-drawer"
-                        role="dialog"
-                        aria-label="上游实例"
-                        onClick={(event) => event.stopPropagation()}
-                    >
-                        <header className="operations-instance-drawer-header">
-                            <div className="operations-instance-drawer-title">
-                                <h2>上游实例</h2>
-                                {diagnosis.upstreams.length > 0 ? (
-                                    <span className="operations-execution-tasks-count">{diagnosis.upstreams.length}</span>
-                                ) : null}
-                            </div>
-                            <button
-                                type="button"
-                                className="operations-execution-icon-button"
-                                onClick={() => setDrawerOpen(false)}
-                                aria-label="关闭上游实例"
-                            >
-                                <X size={15} />
-                            </button>
-                        </header>
-                        <div className="operations-instance-drawer-body">
-                            <ListShell
-                                state={diagnosis.upstreams.length === 0 ? 'empty' : 'ready'}
-                                className="operations-instance-list-shell"
-                                emptyTitle="本任务没有配置上游依赖"
-                            >
-                                {diagnosis.upstreams.map((upstream) => {
-                                    const displayName = upstream.groupName
-                                        ? `${upstream.groupName} / ${upstream.flowId}`
-                                        : upstream.flowId;
-                                    return (
-                                        <button
-                                            key={`${upstream.groupId}-${upstream.flowId}`}
-                                            type="button"
-                                            className="operations-instance-upstream-row"
-                                            disabled={!upstream.accessible}
-                                            title={upstream.accessible ? `查看 ${displayName} 实例详情` : '无该项目组权限'}
-                                            onClick={() => drillToUpstream(upstream)}
-                                        >
-                                            <div className="operations-instance-upstream-head">
-                                                <div className="operations-instance-upstream-main">
-                                                    <span className="operations-instance-upstream-name" title={displayName}>
-                                                        {!upstream.accessible && <Lock size={13} aria-label="无权限" />}
-                                                        {displayName}
-                                                    </span>
-                                                    <div className="operations-instance-upstream-meta">
-                                                        <span className={`operations-instance-upstream-gate${upstream.satisfied ? ' is-satisfied' : ' is-waiting'}`}>
-                                                            {upstream.satisfied ? '已就绪' : '未就绪'}
-                                                        </span>
-                                                        {upstream.scheduleKey ? (
-                                                            <span className="operations-instance-upstream-period">
-                                                                期次 {upstream.scheduleKey}
-                                                            </span>
-                                                        ) : null}
-                                                    </div>
-                                                </div>
-                                                <div className="operations-instance-upstream-right">
-                                                    <StatusPill state={upstream.state} />
-                                                    {upstream.accessible ? (
-                                                        <ChevronRight size={14} className="operations-instance-upstream-arrow" aria-hidden="true" />
-                                                    ) : null}
-                                                </div>
-                                            </div>
-                                            <dl className="operations-instance-upstream-times">
-                                                <div>
-                                                    <dt>计划开始</dt>
-                                                    <dd>{formatBrowserDateTime(upstream.plannedAt)}</dd>
-                                                </div>
-                                                <div>
-                                                    <dt>实际开始</dt>
-                                                    <dd>{formatBrowserDateTime(upstream.startDate)}</dd>
-                                                </div>
-                                                <div>
-                                                    <dt>结束时间</dt>
-                                                    <dd>{formatBrowserDateTime(upstream.endDate)}</dd>
-                                                </div>
-                                                <div>
-                                                    <dt>耗时</dt>
-                                                    <dd>{formatDuration(upstream.durationMs)}</dd>
-                                                </div>
-                                            </dl>
-                                        </button>
-                                    );
-                                })}
-                            </ListShell>
-                        </div>
-                    </aside>
-                </div>
-            )}
+            <OperationsUpstreamDrawer
+                open={drawerOpen}
+                upstreams={diagnosis.upstreams}
+                onClose={handleCloseDrawer}
+                onDrillToUpstream={drillToUpstream}
+            />
 
             <OperationsNodeSnapshotDialog
                 open={snapshotTaskId != null}

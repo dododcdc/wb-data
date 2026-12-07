@@ -1,6 +1,11 @@
 import dagre from 'dagre';
 import type { Edge, Node } from '@xyflow/react';
 
+export interface DagEdgeLike {
+    source: string;
+    target: string;
+}
+
 /**
  * Compute deterministic Dagre coordinates for DAG nodes.
  */
@@ -42,4 +47,52 @@ export function autoLayout(
             },
         };
     });
+}
+
+/**
+ * Check if adding edge source -> target would form a cycle in the existing edge list.
+ */
+export function wouldEdgeCreateCycle(
+    edges: readonly DagEdgeLike[],
+    source: string,
+    target: string,
+): boolean {
+    if (source === target) return true;
+
+    const adj = new Map<string, string[]>();
+    for (const edge of edges) {
+        const list = adj.get(edge.source);
+        if (list) {
+            list.push(edge.target);
+        } else {
+            adj.set(edge.source, [edge.target]);
+        }
+    }
+
+    const visited = new Set<string>([target]);
+    const queue = [target];
+    while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (current === source) return true;
+        for (const neighbor of adj.get(current) ?? []) {
+            if (!visited.has(neighbor)) {
+                visited.add(neighbor);
+                queue.push(neighbor);
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * Check if adding an edge would create a cycle.
+ * Used for ReactFlow's `isValidConnection` callback.
+ */
+export function wouldCreateCycle(
+    _nodes: readonly { id: string }[],
+    edges: readonly DagEdgeLike[],
+    newSource: string,
+    newTarget: string,
+): boolean {
+    return wouldEdgeCreateCycle(edges, newSource, newTarget);
 }
