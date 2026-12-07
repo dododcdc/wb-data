@@ -334,4 +334,38 @@ describe('DataSourceForm', () => {
         expect(await screen.findByText('小明')).toBeTruthy();
         expect(screen.getByText('已停用')).toBeTruthy();
     });
+
+    it('validates invalid port numbers and requires name only on save', async () => {
+        renderForm();
+
+        fireEvent.change(await screen.findByLabelText(/HiveServer2 地址/), {
+            target: { value: 'omarchy.local' },
+        });
+        fireEvent.change(screen.getByLabelText(/用户名/), {
+            target: { value: 'hive' },
+        });
+        fireEvent.change(screen.getByLabelText(/端口/), {
+            target: { value: 'not-a-port' },
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+        expect(await screen.findByText('端口必须为数字')).toBeTruthy();
+        expect(testNewConnection).not.toHaveBeenCalled();
+
+        fireEvent.change(screen.getByLabelText(/端口/), {
+            target: { value: '99999' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+        expect(await screen.findByText('端口必须在 1-65535 之间')).toBeTruthy();
+        expect(testNewConnection).not.toHaveBeenCalled();
+
+        fireEvent.change(screen.getByLabelText(/端口/), {
+            target: { value: '10000' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+        await waitFor(() => expect(testNewConnection).toHaveBeenCalledTimes(1));
+
+        fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
+        expect(createDataSource).not.toHaveBeenCalled();
+    });
 });
