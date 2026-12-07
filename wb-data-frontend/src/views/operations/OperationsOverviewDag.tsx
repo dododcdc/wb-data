@@ -9,8 +9,8 @@ import {
 import { Code2, RotateCcw, Terminal } from 'lucide-react';
 import type { OfflineFlowNodeKind } from '../../api/offline';
 import type { OperationsExecutionGraphNode, OperationsRerunGraphEdge } from '../../api/operations';
-import { buildDagLayoutKey } from '../../components/dag/dagCanvasConfig';
-import { buildDagEdgeMarker, ReadOnlyDagCanvas } from '../../components/dag/ReadOnlyDagCanvas';
+import { buildDagEdgeMarker, buildDagLayoutKey } from '../../components/dag/dagCanvasConfig';
+import { ReadOnlyDagCanvas } from '../../components/dag/ReadOnlyDagCanvas';
 import {
     getExecutionPresentation,
     getExecutionStatusLabel,

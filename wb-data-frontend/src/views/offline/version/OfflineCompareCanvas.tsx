@@ -14,8 +14,7 @@ import {
     type Viewport,
 } from '@xyflow/react';
 import { AlertCircle, Crosshair, RotateCcw } from 'lucide-react';
-import { DAG_BACKGROUND_DEFAULTS } from '../../../components/dag/dagCanvasConfig';
-import { buildDagEdgeMarker } from '../../../components/dag/ReadOnlyDagCanvas';
+import { buildDagEdgeMarker, DAG_BACKGROUND_DEFAULTS } from '../../../components/dag/dagCanvasConfig';
 import { useDagAutoFit } from '../../../components/dag/useDagAutoFit';
 import type {
     NodePosition,

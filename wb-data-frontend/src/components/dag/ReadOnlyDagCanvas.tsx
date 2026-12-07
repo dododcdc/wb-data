@@ -4,7 +4,6 @@ import {
     Background,
     BackgroundVariant,
     Controls,
-    MarkerType,
     ReactFlow,
     ReactFlowProvider,
     type Edge,
@@ -13,15 +12,6 @@ import {
 } from '@xyflow/react';
 import { DAG_BACKGROUND_DEFAULTS, type DagFitViewOptions } from './dagCanvasConfig';
 import { useDagAutoFit } from './useDagAutoFit';
-
-export function buildDagEdgeMarker(color: string, size = 13) {
-    return {
-        type: MarkerType.ArrowClosed,
-        width: size,
-        height: size,
-        color,
-    };
-}
 
 export interface ReadOnlyDagCanvasProps<TNodeData extends Record<string, unknown>> {
     wrapperClassName: string;

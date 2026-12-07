@@ -1,3 +1,5 @@
+import { MarkerType } from '@xyflow/react';
+
 export interface DagFitViewOptions {
     padding?: number;
     maxZoom?: number;
@@ -15,4 +17,13 @@ export function buildDagLayoutKey(
     edges: readonly { source: string; target: string }[],
 ): string {
     return `${nodeIds.join(',')}::${edges.map((edge) => `${edge.source}->${edge.target}`).join(',')}`;
+}
+
+export function buildDagEdgeMarker(color: string, size = 13) {
+    return {
+        type: MarkerType.ArrowClosed,
+        width: size,
+        height: size,
+        color,
+    };
 }

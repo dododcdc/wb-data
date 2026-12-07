@@ -9,6 +9,7 @@ const { fitViewMock, state } = vi.hoisted(() => ({
 }));
 
 vi.mock('@xyflow/react', () => ({
+    MarkerType: { ArrowClosed: 'arrowclosed' },
     useNodesInitialized: () => state.nodesInitialized,
     useReactFlow: () => ({ fitView: fitViewMock }),
 }));
