@@ -1,9 +1,12 @@
 package com.wbdata.offline.service;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.offline.config.OfflineTransferProperties;
 import com.wbdata.offline.config.TransferRunner;
+import com.wbdata.offline.yaml.KestraStandardTask;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -30,9 +33,9 @@ class OfflineNodeTaskCompilerTest {
         OfflineNodeTaskCompiler compiler = new OfflineNodeTaskCompiler(transferProperties);
         String transferPath = "transfers/orders/transfer_1.transfer.json";
 
-        Map<String, Object> task = compiler.compile(null, new OfflineFlowNode(
+        Map<String, Object> task = toMap(compiler.compile(null, new OfflineFlowNode(
                 "transfer_1", "TRANSFER", null, null, null, transferPath
-        ), Map.of());
+        ), Map.of()));
 
         assertThat(task).containsEntry("type", "io.kestra.plugin.scripts.shell.Commands");
         assertThat(task).containsEntry("containerImage", "registry.example/seatunnel:custom");
@@ -78,9 +81,9 @@ class OfflineNodeTaskCompilerTest {
         OfflineNodeTaskCompiler compiler = new OfflineNodeTaskCompiler(transferProperties);
         String transferPath = "transfers/orders/transfer_1.transfer.json";
 
-        Map<String, Object> task = compiler.compile(null, new OfflineFlowNode(
+        Map<String, Object> task = toMap(compiler.compile(null, new OfflineFlowNode(
                 "transfer_1", "TRANSFER", null, null, null, transferPath
-        ), Map.of());
+        ), Map.of()));
 
         assertThat(task).containsEntry("type", "io.kestra.plugin.scripts.shell.Commands");
         assertThat(task).doesNotContainKey("containerImage");
@@ -110,13 +113,14 @@ class OfflineNodeTaskCompilerTest {
         OfflineNodeTaskCompiler compiler = new OfflineNodeTaskCompiler();
         OfflineFlowNode node = new OfflineFlowNode("transfer_1", "TRANSFER", null, null, null, "transfer.json");
         String expression = "{{ {\"name\": inputs.name} | toJson }}";
-        Map<String, Object> task = compiler.compile(null, node, Map.of(), expression, true);
+        KestraStandardTask compiledTask = compiler.compile(null, node, Map.of(), expression, true);
+        Map<String, Object> task = toMap(compiledTask);
 
         assertThat(task).containsEntry("inputFiles", Map.of("wb-data-transfer-parameters.json", expression));
         assertThat(String.join("\n", (List<String>) task.get("commands"))).doesNotContain(expression, "inputs.name");
-        Map<String, Object> unbound = compiler.compile(task, node, Map.of(), null, true);
+        Map<String, Object> unbound = toMap(compiler.compile(compiledTask, node, Map.of(), null, true));
         assertThat(unbound).containsEntry("inputFiles", Map.of("wb-data-transfer-parameters.json", "{}"));
-        assertThat(task).containsEntry("inputFiles", Map.of("wb-data-transfer-parameters.json", expression));
+        assertThat(compiledTask.getInputFiles()).isEqualTo(Map.of("wb-data-transfer-parameters.json", expression));
     }
 
     @Test
@@ -130,7 +134,7 @@ class OfflineNodeTaskCompilerTest {
         OfflineFlowNode node = new OfflineFlowNode("shell_1", "SHELL", "scripts/task_1.sh", null, null, null);
         String expression = "{{ {\"day\": inputs.day} | toJson }}";
 
-        Map<String, Object> task = compiler.compile(null, node, Map.of(), expression, true);
+        Map<String, Object> task = toMap(compiler.compile(null, node, Map.of(), expression, true));
 
         assertThat(task).containsEntry("env", Map.of(
                 "INTERNAL_BASE_URL", "http://wb-data-backend:8080",
@@ -205,8 +209,8 @@ class OfflineNodeTaskCompilerTest {
         properties.setSeatunnelHome(tempDir.toString());
         properties.setInternalBaseUrlEnv("TRANSFER_BACKEND_URL");
         properties.setInternalTokenEnv("TRANSFER_BACKEND_TOKEN");
-        Map<String, Object> task = new OfflineNodeTaskCompiler(properties).compile(null,
-                new OfflineFlowNode("transfer_1", "TRANSFER", null, null, null, "transfer.json"), Map.of());
+        Map<String, Object> task = toMap(new OfflineNodeTaskCompiler(properties).compile(null,
+                new OfflineFlowNode("transfer_1", "TRANSFER", null, null, null, "transfer.json"), Map.of()));
         String script = String.join("\n", (List<String>) task.get("commands"))
                 .replace("/tmp/wb-data-transfer", tempDir.resolve("rendered").toString());
         ProcessBuilder builder = new ProcessBuilder("/bin/sh", "-c", script)
@@ -245,9 +249,9 @@ class OfflineNodeTaskCompilerTest {
     void compile_omitsTransferRunnerVolumesWhenUnset() {
         OfflineNodeTaskCompiler compiler = new OfflineNodeTaskCompiler();
 
-        Map<String, Object> task = compiler.compile(null, new OfflineFlowNode(
+        Map<String, Object> task = toMap(compiler.compile(null, new OfflineFlowNode(
                 "transfer_1", "TRANSFER", null, null, null, "transfers/orders/transfer_1.transfer.json"
-        ), Map.of());
+        ), Map.of()));
 
         assertThat(task).containsEntry("containerImage", OfflineTransferProperties.DEFAULT_SEATUNNEL_IMAGE);
         Map<String, Object> taskRunner = (Map<String, Object>) task.get("taskRunner");
@@ -260,15 +264,15 @@ class OfflineNodeTaskCompilerTest {
         DataSource mysql = dataSource(1L, "MYSQL");
         DataSource hive = dataSource(2L, "HIVE");
 
-        Map<String, Object> sqlTask = compiler.compile(null, new OfflineFlowNode(
+        Map<String, Object> sqlTask = toMap(compiler.compile(null, new OfflineFlowNode(
                 "sql_1", "SQL", "scripts/sql_1.sql", 1L, "MYSQL", null
-        ), Map.of(1L, mysql));
-        Map<String, Object> hiveTask = compiler.compile(null, new OfflineFlowNode(
+        ), Map.of(1L, mysql)));
+        Map<String, Object> hiveTask = toMap(compiler.compile(null, new OfflineFlowNode(
                 "hive_1", "HIVE_SQL", "scripts/hive_1.hql", 2L, "HIVE", null
-        ), Map.of(2L, hive));
-        Map<String, Object> shellTask = compiler.compile(null, new OfflineFlowNode(
+        ), Map.of(2L, hive)));
+        Map<String, Object> shellTask = toMap(compiler.compile(null, new OfflineFlowNode(
                 "shell_1", "SHELL", "scripts/shell_1.sh", null, null, null
-        ), Map.of());
+        ), Map.of()));
 
         assertThat(sqlTask).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "id", "sql_1",
@@ -317,7 +321,8 @@ class OfflineNodeTaskCompilerTest {
         OfflineFlowNode hiveNode = new OfflineFlowNode(
                 "hive_1", "HIVE_SQL", "scripts/hive_1.hql", 2L, "HIVE", null);
 
-        Map<String, Object> hiveTask = compiler.compile(null, hiveNode, Map.of(2L, hive), expression, true);
+        KestraStandardTask compiledHiveTask = compiler.compile(null, hiveNode, Map.of(2L, hive), expression, true);
+        Map<String, Object> hiveTask = toMap(compiledHiveTask);
 
         assertThat(hiveTask).containsEntry("type", "io.wbdata.kestra.hive.Query");
         assertThat(hiveTask).containsEntry("parameters", expression);
@@ -325,16 +330,16 @@ class OfflineNodeTaskCompilerTest {
         assertThat(hiveTask).containsKey("taskRunner");
         assertThat(hiveTask).doesNotContainKeys("inputFiles", "commands", "env");
 
-        Map<String, Object> shellTask = compiler.compile(null, new OfflineFlowNode(
+        Map<String, Object> shellTask = toMap(compiler.compile(null, new OfflineFlowNode(
                 "shell_1", "SHELL", "scripts/shell_1.sh", null, null, null
-        ), Map.of(), expression, true);
+        ), Map.of(), expression, true));
         String shellCommands = String.join("\n", (List<String>) shellTask.get("commands"));
         assertThat(shellCommands).contains(
                 "base64 -w 0 'scripts/shell_1.sh'",
                 "bash '/tmp/wb-data-script/shell_1.sh'");
         assertThat(shellTask).doesNotContainKey("containerImage");
 
-        Map<String, Object> cleared = compiler.compile(hiveTask, hiveNode, Map.of(2L, hive), null, true);
+        Map<String, Object> cleared = toMap(compiler.compile(compiledHiveTask, hiveNode, Map.of(2L, hive), null, true));
         assertThat(cleared).doesNotContainKeys("parameters", "inputFiles", "commands");
         assertThat(cleared).containsEntry("scriptPath", "scripts/hive_1.hql");
     }
@@ -342,27 +347,27 @@ class OfflineNodeTaskCompilerTest {
     @Test
     void compile_stripsLegacyCredentialsWhenRecompilingOrSwitchingTaskKindsWithoutMutatingSource() {
         OfflineNodeTaskCompiler compiler = new OfflineNodeTaskCompiler();
-        Map<String, Object> existingTask = new LinkedHashMap<>();
-        existingTask.put("id", "task_1");
-        existingTask.put("type", "io.kestra.plugin.jdbc.mysql.Query");
-        existingTask.put("description", "用户说明\n[wbdata-meta] dataSourceId=1;dataSourceType=MYSQL;nodeKind=SQL");
-        existingTask.put("url", "jdbc:mysql://old-host:3306/old_db");
-        existingTask.put("username", "old-user");
-        existingTask.put("password", "old-password");
-        existingTask.put("sql", "select 1");
-        existingTask.put("disabled", true);
+        KestraStandardTask existingTask = new KestraStandardTask();
+        existingTask.setId("task_1");
+        existingTask.setType("io.kestra.plugin.jdbc.mysql.Query");
+        existingTask.setDescription("用户说明\n[wbdata-meta] dataSourceId=1;dataSourceType=MYSQL;nodeKind=SQL");
+        existingTask.putExtraField("url", "jdbc:mysql://old-host:3306/old_db");
+        existingTask.putExtraField("username", "old-user");
+        existingTask.putExtraField("password", "old-password");
+        existingTask.setSql("select 1");
+        existingTask.setDisabled(true);
 
         DataSource mysql = dataSource(1L, "MYSQL");
-        Map<String, Object> recompiledSql = compiler.compile(existingTask, new OfflineFlowNode(
+        Map<String, Object> recompiledSql = toMap(compiler.compile(existingTask, new OfflineFlowNode(
                 "task_1", "MYSQL", "scripts/task_1.sql", 1L, "MYSQL", null
-        ), Map.of(1L, mysql));
+        ), Map.of(1L, mysql)));
         assertThat(recompiledSql).doesNotContainKeys("url", "username", "password", "disabled");
         assertThat(recompiledSql).containsEntry("description", "用户说明\n[wbdata-meta] dataSourceId=1;dataSourceType=MYSQL;nodeKind=MYSQL");
         assertThat(recompiledSql).containsEntry("dataSourceId", 1L);
 
-        Map<String, Object> shellTask = compiler.compile(existingTask, new OfflineFlowNode(
+        Map<String, Object> shellTask = toMap(compiler.compile(existingTask, new OfflineFlowNode(
                 "task_1", "SHELL", "scripts/task_1.sh", null, null, null
-        ), Map.of());
+        ), Map.of()));
 
         assertThat(shellTask).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "id", "task_1",
@@ -371,7 +376,7 @@ class OfflineNodeTaskCompilerTest {
                 "namespaceFiles", Map.of("enabled", true, "include", List.of("scripts/task_1.sh")),
                 "commands", List.of("bash 'scripts/task_1.sh'")
         ));
-        assertThat(existingTask).containsKeys("disabled", "url", "username", "password", "sql");
+        assertThat(toMap(existingTask)).containsKeys("disabled", "url", "username", "password", "sql");
     }
 
     @Test
@@ -385,16 +390,16 @@ class OfflineNodeTaskCompilerTest {
         mysql.setHost("localhost");
         DataSource hive = dataSource(2L, "HIVE");
 
-        Map<String, Object> sqlTask = compiler.compile(null, new OfflineFlowNode(
+        Map<String, Object> sqlTask = toMap(compiler.compile(null, new OfflineFlowNode(
                 "sql_1", "SQL", "scripts/sql_1.sql", 1L, "MYSQL", null
-        ), Map.of(1L, mysql));
+        ), Map.of(1L, mysql)));
         assertThat(sqlTask).containsEntry("internalBaseUrl", "http://backend.internal:8080");
         assertThat(sqlTask).containsEntry("internalToken", "{{ secret('CUSTOM_INTERNAL_TOKEN') }}");
         assertThat(sqlTask).doesNotContainKeys("url", "username", "password");
 
-        Map<String, Object> hiveTask = compiler.compile(null, new OfflineFlowNode(
+        Map<String, Object> hiveTask = toMap(compiler.compile(null, new OfflineFlowNode(
                 "hive_1", "HIVE_SQL", "scripts/hive_1.hql", 2L, "HIVE", null
-        ), Map.of(2L, hive));
+        ), Map.of(2L, hive)));
         assertThat(hiveTask).containsEntry("internalBaseUrl", "http://backend.internal:8080");
         assertThat(hiveTask).containsEntry("internalToken", "{{ secret('CUSTOM_INTERNAL_TOKEN') }}");
         assertThat(hiveTask).doesNotContainKeys("containerImage", "taskRunner");
@@ -407,12 +412,12 @@ class OfflineNodeTaskCompilerTest {
         DataSource postgres = dataSource(2L, "POSTGRESQL");
         postgres.setPort(5432);
 
-        Map<String, Object> mysqlTask = compiler.compile(null, new OfflineFlowNode(
+        Map<String, Object> mysqlTask = toMap(compiler.compile(null, new OfflineFlowNode(
                 "mysql_1", "MYSQL", "scripts/mysql_1.sql", 1L, "MYSQL", null
-        ), Map.of(1L, mysql));
-        Map<String, Object> postgresTask = compiler.compile(null, new OfflineFlowNode(
+        ), Map.of(1L, mysql)));
+        Map<String, Object> postgresTask = toMap(compiler.compile(null, new OfflineFlowNode(
                 "pg_1", "POSTGRESQL", "scripts/pg_1.sql", 2L, "POSTGRESQL", null
-        ), Map.of(2L, postgres));
+        ), Map.of(2L, postgres)));
 
         assertThat(mysqlTask).containsEntry("type", "io.wbdata.kestra.jdbc.mysql.Query");
         assertThat(mysqlTask).containsEntry("description",
@@ -440,13 +445,13 @@ class OfflineNodeTaskCompilerTest {
         OfflineFlowNode node = new OfflineFlowNode(
                 "hive_1", "HIVE_SQL", "scripts/hive_1.sql", 2L, "HIVE", null, hiveConf);
 
-        Map<String, Object> plain = compiler.compile(null, node, Map.of(2L, hive));
+        Map<String, Object> plain = toMap(compiler.compile(null, node, Map.of(2L, hive)));
         assertThat(plain).containsEntry("type", "io.wbdata.kestra.hive.Query");
         assertThat(plain).containsEntry("hiveConf", hiveConf);
         assertThat(plain).containsEntry("scriptPath", "scripts/hive_1.sql");
         assertThat(plain).doesNotContainKeys("commands", "password");
 
-        Map<String, Object> parameterized = compiler.compile(null, node, Map.of(2L, hive), "{\"v_day\":\"20261114\"}", true);
+        Map<String, Object> parameterized = toMap(compiler.compile(null, node, Map.of(2L, hive), "{\"v_day\":\"20261114\"}", true));
         assertThat(parameterized).containsEntry("type", "io.wbdata.kestra.hive.Query");
         assertThat(parameterized).containsEntry("hiveConf", hiveConf);
         assertThat(parameterized).containsEntry("parameters", "{\"v_day\":\"20261114\"}");
@@ -464,5 +469,11 @@ class OfflineNodeTaskCompilerTest {
         dataSource.setUsername("analyst");
         dataSource.setPassword("existing-password");
         return dataSource;
+    }
+
+    private static Map<String, Object> toMap(KestraStandardTask task) {
+        return new ObjectMapper()
+                .setSerializationInclusion(JsonInclude.Include.NON_NULL)
+                .convertValue(task, new TypeReference<>() {});
     }
 }

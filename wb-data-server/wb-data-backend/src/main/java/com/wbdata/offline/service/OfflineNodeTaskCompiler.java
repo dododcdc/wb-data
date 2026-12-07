@@ -3,7 +3,11 @@ package com.wbdata.offline.service;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.offline.config.OfflineTransferProperties;
 import com.wbdata.offline.config.TransferRunner;
+import com.wbdata.offline.yaml.KestraNamespaceFiles;
+import com.wbdata.offline.yaml.KestraStandardTask;
+import com.wbdata.offline.yaml.KestraTaskRunner;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
@@ -46,40 +50,38 @@ final class OfflineNodeTaskCompiler {
         this.transferRuntimeSettings = transferRuntimeSettings;
     }
 
-    Map<String, Object> compile(Map<String, Object> existingTask,
-                                OfflineFlowNode node,
-                                Map<Long, DataSource> dataSourceMap) {
+    KestraStandardTask compile(@Nullable KestraStandardTask existingTask,
+                               OfflineFlowNode node,
+                               Map<Long, DataSource> dataSourceMap) {
         return compile(existingTask, node, dataSourceMap, null, false);
     }
 
-    Map<String, Object> compile(Map<String, Object> existingTask,
-                                OfflineFlowNode node,
-                                Map<Long, DataSource> dataSourceMap,
-                                String parametersExpression,
-                                boolean manageParameters) {
-        Map<String, Object> task = existingTask == null
-                ? new LinkedHashMap<>()
-                : new LinkedHashMap<>(existingTask);
-        task.putIfAbsent("id", node.taskId());
-        task.remove("disabled");
+    KestraStandardTask compile(@Nullable KestraStandardTask existingTask,
+                               OfflineFlowNode node,
+                               Map<Long, DataSource> dataSourceMap,
+                               String parametersExpression,
+                               boolean manageParameters) {
+        KestraStandardTask task = existingTask == null
+                ? new KestraStandardTask()
+                : existingTask.copyPreservingExtra();
+        if (task.getId() == null || task.getId().isBlank()) {
+            task.setId(node.taskId());
+        }
+        task.setDisabled(null);
         adapterFor(node.kind()).compile(task, node, dataSourceMap);
         if ("TRANSFER".equalsIgnoreCase(node.kind())) {
-            task.put("inputFiles", Map.of("wb-data-transfer-parameters.json",
+            task.setInputFiles(Map.of("wb-data-transfer-parameters.json",
                     parametersExpression == null ? "{}" : parametersExpression));
         }
         if (manageParameters && supportsInlineParameters(task)) {
-            if (parametersExpression == null) {
-                task.remove("parameters");
-            } else {
-                task.put("parameters", parametersExpression);
-            }
+            task.setParameters(parametersExpression);
         }
         if (manageParameters && isRenderableShellScript(node.kind(), task)) {
             if (parametersExpression == null) {
-                task.remove("inputFiles");
+                task.setInputFiles(null);
                 Map<String, String> managedEnv = buildTransferEnv();
-                if (!managedEnv.isEmpty() && managedEnv.equals(task.get("env"))) {
-                    task.remove("env");
+                if (!managedEnv.isEmpty() && managedEnv.equals(task.getEnv())) {
+                    task.setEnv(null);
                 }
             } else {
                 applyScriptParameters(task, node, parametersExpression);
@@ -88,34 +90,26 @@ final class OfflineNodeTaskCompiler {
         return task;
     }
 
-    private static boolean supportsInlineParameters(Map<String, Object> task) {
-        return task.get("type") instanceof String type
-                && (isJdbcQueryTaskType(type) || HIVE_QUERY_TASK_TYPE.equals(type));
+    private static boolean supportsInlineParameters(KestraStandardTask task) {
+        String type = task.getType();
+        return type != null && (isJdbcQueryTaskType(type) || HIVE_QUERY_TASK_TYPE.equals(type));
     }
 
-    private static boolean isRenderableShellScript(String kind, Map<String, Object> task) {
-        return task.get("type") instanceof String type
-                && SHELL_COMMANDS_TASK_TYPE.equals(type)
+    private static boolean isRenderableShellScript(String kind, KestraStandardTask task) {
+        return SHELL_COMMANDS_TASK_TYPE.equals(task.getType())
                 && ("SHELL".equalsIgnoreCase(kind) || "HIVE_SQL".equalsIgnoreCase(kind));
     }
 
-    private void applyScriptParameters(Map<String, Object> task,
+    private void applyScriptParameters(KestraStandardTask task,
                                        OfflineFlowNode node,
                                        String parametersExpression) {
-        task.put("inputFiles", Map.of("wb-data-script-parameters.json", parametersExpression));
+        task.setInputFiles(Map.of("wb-data-script-parameters.json", parametersExpression));
         Map<String, String> env = buildTransferEnv();
         if (!env.isEmpty()) {
-            task.put("env", env);
+            task.setEnv(env);
         }
-        task.put("commands", buildScriptRenderCommands(node, castCommands(task.get("commands"))));
-    }
-
-    @SuppressWarnings("unchecked")
-    private List<String> castCommands(Object commands) {
-        if (commands instanceof List<?> list) {
-            return (List<String>) list;
-        }
-        return List.of();
+        List<String> existingCommands = task.getCommands() == null ? List.of() : task.getCommands();
+        task.setCommands(buildScriptRenderCommands(node, existingCommands));
     }
 
     private List<String> buildScriptRenderCommands(OfflineFlowNode node, List<String> originalCommands) {
@@ -182,55 +176,53 @@ final class OfflineNodeTaskCompiler {
     }
 
     private interface TaskAdapter {
-        void compile(Map<String, Object> task,
+        void compile(KestraStandardTask task,
                      OfflineFlowNode node,
                      Map<Long, DataSource> dataSourceMap);
     }
 
     private final class TransferTaskAdapter implements TaskAdapter {
         @Override
-        public void compile(Map<String, Object> task,
+        public void compile(KestraStandardTask task,
                             OfflineFlowNode node,
                             Map<Long, DataSource> dataSourceMap) {
-            clearJdbcTaskFields(task);
-            clearShellTaskFields(task);
-            task.put("type", SHELL_COMMANDS_TASK_TYPE);
-            task.put("description", OfflineTaskMetadataCodec.mergeTransfer(
-                    readOptionalString(task, "description"),
+            clearTaskFields(task);
+            task.setType(SHELL_COMMANDS_TASK_TYPE);
+            task.setDescription(OfflineTaskMetadataCodec.mergeTransfer(
+                    blankToNull(task.getDescription()),
                     node.transferConfigPath()
             ));
-            task.put("namespaceFiles", buildNamespaceFilesConfig(node.transferConfigPath()));
+            task.setNamespaceFiles(KestraNamespaceFiles.includeSingle(node.transferConfigPath()));
             Map<String, String> env = buildTransferEnv();
             if (!env.isEmpty()) {
-                task.put("env", env);
+                task.setEnv(env);
             }
             if (transferRuntimeSettings.runner() == TransferRunner.DOCKER) {
-                task.put("containerImage", transferRuntimeSettings.seatunnelImage());
-                task.put("taskRunner", buildDockerTaskRunner(true));
+                task.setContainerImage(transferRuntimeSettings.seatunnelImage());
+                task.setTaskRunner(buildDockerTaskRunner(true));
             }
-            task.put("commands", buildTransferCommands(node.taskId(), node.transferConfigPath()));
+            task.setCommands(buildTransferCommands(node.taskId(), node.transferConfigPath()));
         }
     }
 
     private final class SqlTaskAdapter implements TaskAdapter {
         @Override
-        public void compile(Map<String, Object> task,
+        public void compile(KestraStandardTask task,
                             OfflineFlowNode node,
                             Map<Long, DataSource> dataSourceMap) {
-            clearJdbcTaskFields(task);
-            clearShellTaskFields(task);
+            clearTaskFields(task);
             Long dataSourceId = node.dataSourceId();
             DataSource dataSource = dataSourceId == null ? null : dataSourceMap.get(dataSourceId);
             if (dataSource == null) {
-                task.put("type", SHELL_COMMANDS_TASK_TYPE);
-                task.put("description", OfflineTaskMetadataCodec.mergeDataSource(
-                        readOptionalString(task, "description"),
+                task.setType(SHELL_COMMANDS_TASK_TYPE);
+                task.setDescription(OfflineTaskMetadataCodec.mergeDataSource(
+                        blankToNull(task.getDescription()),
                         null,
                         node.dataSourceType(),
                         node.kind()
                 ));
-                task.put("namespaceFiles", buildNamespaceFilesConfig(node.scriptPath()));
-                task.put("commands", List.of("cat " + shellQuote(node.scriptPath()) + " # No data source selected"));
+                task.setNamespaceFiles(KestraNamespaceFiles.includeSingle(node.scriptPath()));
+                task.setCommands(List.of("cat " + shellQuote(node.scriptPath()) + " # No data source selected"));
                 return;
             }
 
@@ -244,39 +236,38 @@ final class OfflineNodeTaskCompiler {
             }
             OfflineRepoPaths.validateScriptPath(node.scriptPath());
             Long groupId = requireGroupId(dataSource);
-            task.put("type", resolveKestraQueryTaskType(type));
-            task.put("description", OfflineTaskMetadataCodec.mergeDataSource(
-                    readOptionalString(task, "description"),
+            task.setType(resolveKestraQueryTaskType(type));
+            task.setDescription(OfflineTaskMetadataCodec.mergeDataSource(
+                    blankToNull(task.getDescription()),
                     dataSource.getId(),
                     type,
                     OfflineFlowNodeKinds.canonicalize(node.kind(), type)
             ));
-            task.put("dataSourceId", dataSource.getId());
-            task.put("groupId", groupId);
+            task.setDataSourceId(dataSource.getId());
+            task.setGroupId(groupId);
             applyInternalCredentialRefs(task);
-            task.put("sql", String.format("{{ read('%s') }}", node.scriptPath()));
+            task.setSql(String.format("{{ read('%s') }}", node.scriptPath()));
         }
     }
 
     private final class HiveSqlTaskAdapter implements TaskAdapter {
         @Override
-        public void compile(Map<String, Object> task,
+        public void compile(KestraStandardTask task,
                             OfflineFlowNode node,
                             Map<Long, DataSource> dataSourceMap) {
-            clearJdbcTaskFields(task);
-            clearShellTaskFields(task);
+            clearTaskFields(task);
             Long dataSourceId = node.dataSourceId();
             DataSource dataSource = dataSourceId == null ? null : dataSourceMap.get(dataSourceId);
             if (dataSource == null) {
-                task.put("type", SHELL_COMMANDS_TASK_TYPE);
-                task.put("description", OfflineTaskMetadataCodec.mergeDataSource(
-                        readOptionalString(task, "description"),
+                task.setType(SHELL_COMMANDS_TASK_TYPE);
+                task.setDescription(OfflineTaskMetadataCodec.mergeDataSource(
+                        blankToNull(task.getDescription()),
                         null,
                         "HIVE",
                         "HIVE_SQL"
                 ));
-                task.put("namespaceFiles", buildNamespaceFilesConfig(node.scriptPath()));
-                task.put("commands", List.of("cat " + shellQuote(node.scriptPath()) + " # No data source selected"));
+                task.setNamespaceFiles(KestraNamespaceFiles.includeSingle(node.scriptPath()));
+                task.setCommands(List.of("cat " + shellQuote(node.scriptPath()) + " # No data source selected"));
                 return;
             }
 
@@ -289,39 +280,38 @@ final class OfflineNodeTaskCompiler {
             Map<String, String> normalizedConf = OfflineHiveConfigStore.normalizeAndValidateNodeConf(
                     "HIVE_SQL", node.hiveConf());
 
-            task.put("type", HIVE_QUERY_TASK_TYPE);
-            task.put("description", OfflineTaskMetadataCodec.mergeDataSource(
-                    readOptionalString(task, "description"),
+            task.setType(HIVE_QUERY_TASK_TYPE);
+            task.setDescription(OfflineTaskMetadataCodec.mergeDataSource(
+                    blankToNull(task.getDescription()),
                     dataSource.getId(),
                     type,
                     "HIVE_SQL"
             ));
-            task.put("dataSourceId", dataSource.getId());
-            task.put("groupId", groupId);
+            task.setDataSourceId(dataSource.getId());
+            task.setGroupId(groupId);
             applyInternalCredentialRefs(task);
-            task.put("namespaceFiles", buildNamespaceFilesConfig(node.scriptPath()));
-            task.put("scriptPath", node.scriptPath());
+            task.setNamespaceFiles(KestraNamespaceFiles.includeSingle(node.scriptPath()));
+            task.setScriptPath(node.scriptPath());
             if (!normalizedConf.isEmpty()) {
-                task.put("hiveConf", new LinkedHashMap<>(normalizedConf));
+                task.setHiveConf(normalizedConf);
             }
             if (transferRuntimeSettings.runner() == TransferRunner.DOCKER) {
-                task.put("containerImage", transferRuntimeSettings.hiveSqlImage());
-                task.put("taskRunner", buildDockerTaskRunner(false));
+                task.setContainerImage(transferRuntimeSettings.hiveSqlImage());
+                task.setTaskRunner(buildDockerTaskRunner(false));
             }
         }
     }
 
     private final class ShellTaskAdapter implements TaskAdapter {
         @Override
-        public void compile(Map<String, Object> task,
+        public void compile(KestraStandardTask task,
                             OfflineFlowNode node,
                             Map<Long, DataSource> dataSourceMap) {
             OfflineRepoPaths.validateScriptPath(node.scriptPath());
-            clearJdbcTaskFields(task);
-            clearShellTaskFields(task);
-            task.put("type", SHELL_COMMANDS_TASK_TYPE);
-            task.put("namespaceFiles", buildNamespaceFilesConfig(node.scriptPath()));
-            task.put("commands", List.of("bash " + shellQuote(node.scriptPath())));
+            clearTaskFields(task);
+            task.setType(SHELL_COMMANDS_TASK_TYPE);
+            task.setNamespaceFiles(KestraNamespaceFiles.includeSingle(node.scriptPath()));
+            task.setCommands(List.of("bash " + shellQuote(node.scriptPath())));
         }
     }
 
@@ -332,13 +322,13 @@ final class OfflineNodeTaskCompiler {
         return dataSource.getGroupId();
     }
 
-    private void applyInternalCredentialRefs(Map<String, Object> task) {
+    private void applyInternalCredentialRefs(KestraStandardTask task) {
         if (transferRuntimeSettings.internalBaseUrl() != null && !transferRuntimeSettings.internalBaseUrl().isBlank()) {
-            task.put("internalBaseUrl", transferRuntimeSettings.internalBaseUrl());
+            task.setInternalBaseUrl(transferRuntimeSettings.internalBaseUrl());
         }
         String tokenExpr = internalTokenSecretExpression();
         if (tokenExpr != null) {
-            task.put("internalToken", tokenExpr);
+            task.setInternalToken(tokenExpr);
         }
     }
 
@@ -363,11 +353,11 @@ final class OfflineNodeTaskCompiler {
         }
     }
 
-    private Map<String, Object> buildDockerTaskRunner(boolean includeVolumes) {
-        Map<String, Object> taskRunner = new LinkedHashMap<>();
-        taskRunner.put("type", "io.kestra.plugin.scripts.runner.docker.Docker");
-        taskRunner.put("networkMode", transferRuntimeSettings.dockerNetwork());
-        taskRunner.put("pullPolicy", "IF_NOT_PRESENT");
+    private KestraTaskRunner buildDockerTaskRunner(boolean includeVolumes) {
+        KestraTaskRunner runner = new KestraTaskRunner();
+        runner.setType("io.kestra.plugin.scripts.runner.docker.Docker");
+        runner.setNetworkMode(transferRuntimeSettings.dockerNetwork());
+        runner.setPullPolicy("IF_NOT_PRESENT");
         if (includeVolumes) {
             List<String> dockerVolumes = transferRuntimeSettings.dockerVolumes() == null
                     ? List.of()
@@ -375,10 +365,10 @@ final class OfflineNodeTaskCompiler {
                     .filter(volume -> volume != null && !volume.isBlank())
                     .toList();
             if (!dockerVolumes.isEmpty()) {
-                taskRunner.put("volumes", new ArrayList<>(dockerVolumes));
+                runner.setVolumes(new ArrayList<>(dockerVolumes));
             }
         }
-        return taskRunner;
+        return runner;
     }
 
     private List<String> buildTransferCommands(String taskId, String transferConfigPath) {
@@ -416,58 +406,18 @@ final class OfflineNodeTaskCompiler {
         return home + "/bin/seatunnel.sh";
     }
 
-    private Map<String, Object> buildNamespaceFilesConfig(String scriptPath) {
-        Map<String, Object> namespaceFiles = new LinkedHashMap<>();
-        namespaceFiles.put("enabled", true);
-        namespaceFiles.put("include", List.of(scriptPath));
-        return namespaceFiles;
-    }
-
     private String shellQuote(String value) {
         return "'" + (value == null ? "" : value.replace("'", "'\"'\"'")) + "'";
     }
 
-    private void clearShellTaskFields(Map<String, Object> task) {
-        task.remove("namespaceFiles");
-        task.remove("inputFiles");
-        task.remove("env");
-        task.remove("commands");
-        task.remove("containerImage");
-        task.remove("taskRunner");
-        task.remove("scriptPath");
-        task.remove("hiveConf");
-        task.remove("labels");
+    private void clearTaskFields(KestraStandardTask task) {
+        task.clearJdbcFields();
+        task.clearShellFields();
         OfflineTaskMetadataCodec.cleanup(task);
     }
 
-    private void clearJdbcTaskFields(Map<String, Object> task) {
-        task.remove("url");
-        task.remove("username");
-        task.remove("password");
-        task.remove("dataSourceId");
-        task.remove("groupId");
-        task.remove("internalBaseUrl");
-        task.remove("internalToken");
-        task.remove("sql");
-        task.remove("driverClassName");
-        task.remove("parameters");
-        task.remove("fetch");
-        task.remove("fetchOne");
-        task.remove("fetchType");
-        task.remove("fetchSize");
-        task.remove("afterSQL");
-        task.remove("timeZoneId");
-        task.remove("store");
-        task.remove("inputFile");
-        task.remove("scriptPath");
-        task.remove("hiveConf");
-        task.remove("labels");
-        OfflineTaskMetadataCodec.cleanup(task);
-    }
-
-    private String readOptionalString(Map<String, Object> source, String key) {
-        Object value = source.get(key);
-        return value instanceof String text && !text.isBlank() ? text : null;
+    private String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     private record TransferRuntimeSettings(

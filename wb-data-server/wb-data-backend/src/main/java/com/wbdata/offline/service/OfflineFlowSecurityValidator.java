@@ -1,13 +1,14 @@
 package com.wbdata.offline.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.service.DataSourceService;
+import com.wbdata.offline.yaml.KestraDagTask;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.util.Collection;
-import java.util.List;
+import java.util.Iterator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -15,10 +16,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 校验原始/待执行的 Flow YAML 的项目组隔离边界：
+ * 校验原始/待执行的 Flow YAML 的项目组隔离边界（基于 Jackson {@link JsonNode} 全树扫描，消除任何 POJO 漏扫盲区）：
  * <ul>
  *     <li>任务显式声明的 {@code groupId}、{@code dataSourceId} 与 {@code [wbdata-meta]} 中的 {@code dataSourceId} 必须属于当前授权项目组。</li>
- *     <li>禁止任意节点、变量、输入或脚本注入自定义 {@code {{ secret(...) }}} 凭据表达式或调用内部凭据接口。</li>
+ *     <li>禁止任意节点、变量、输入、未知扩展字段或脚本注入自定义 {@code {{ secret(...) }}} 凭据表达式或调用内部凭据接口。</li>
  * </ul>
  */
 final class OfflineFlowSecurityValidator {
@@ -59,13 +60,16 @@ final class OfflineFlowSecurityValidator {
         if (authorizedGroupId == null || authorizedGroupId <= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少有效的项目组 ID");
         }
-        Map<String, Object> root = yaml.loadRoot(yamlContent);
-        for (Map.Entry<String, Object> entry : root.entrySet()) {
+        JsonNode root = yaml.parseTree(yamlContent);
+        Iterator<Map.Entry<String, JsonNode>> fields = root.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> entry = fields.next();
             String key = entry.getKey();
+            rejectSecretsInText(key);
             if ("tasks".equals(key) || "errors".equals(key) || "finally".equals(key)) {
                 continue;
             }
-            rejectSecretsInValue(entry.getValue());
+            rejectSecretsInNode(entry.getValue());
         }
 
         validateTaskList(authorizedGroupId, root.get("tasks"), dataSourceService);
@@ -74,50 +78,62 @@ final class OfflineFlowSecurityValidator {
     }
 
     private void validateOptionalTaskList(Long authorizedGroupId,
-                                          @Nullable Object rawTasks,
+                                          @Nullable JsonNode rawTasks,
                                           @Nullable DataSourceService dataSourceService) {
-        if (rawTasks != null) {
+        if (rawTasks != null && !rawTasks.isNull()) {
             validateTaskList(authorizedGroupId, rawTasks, dataSourceService);
         }
     }
 
-    @SuppressWarnings("unchecked")
     private void validateTaskList(Long authorizedGroupId,
-                                  @Nullable Object rawTasks,
+                                  @Nullable JsonNode rawTasks,
                                   @Nullable DataSourceService dataSourceService) {
-        if (rawTasks == null) {
+        if (rawTasks == null || rawTasks.isNull()) {
             return;
         }
-        if (!(rawTasks instanceof List<?> list)) {
+        if (!rawTasks.isArray()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Flow YAML tasks 定义不合法");
         }
-        for (Object item : list) {
-            if (!(item instanceof Map<?, ?> rawTask)) {
+        for (JsonNode item : rawTasks) {
+            if (item == null || !item.isObject()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Flow YAML tasks 定义不合法");
             }
-            validateTask(authorizedGroupId, (Map<String, Object>) rawTask, dataSourceService);
+            validateTask(authorizedGroupId, item, dataSourceService);
         }
     }
 
-    @SuppressWarnings("unchecked")
     private void validateTask(Long authorizedGroupId,
-                              Map<String, Object> task,
+                              JsonNode task,
                               @Nullable DataSourceService dataSourceService) {
-        String taskType = yaml.readOptionalString(task, "type");
+        String taskType = readOptionalString(task, "type");
         validateTaskOwnership(authorizedGroupId, task, taskType, dataSourceService);
         validateTaskSecretsAndCommands(authorizedGroupId, task, taskType);
 
-        Object childTasks = task.get("tasks");
-        if (childTasks instanceof List<?> rawChildTasks) {
-            if (yaml.isDagTask(task)) {
-                for (Map<String, Object> wrapper : yaml.castTaskList(rawChildTasks)) {
-                    Object inner = wrapper.get("task");
-                    if (inner instanceof Map<?, ?> innerMap) {
-                        validateTask(authorizedGroupId, (Map<String, Object>) innerMap, dataSourceService);
+        JsonNode childTasks = task.get("tasks");
+        if (childTasks != null && !childTasks.isNull()) {
+            if (KestraDagTask.TYPE.equals(taskType)) {
+                if (!childTasks.isArray()) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Flow YAML tasks 定义不合法");
+                }
+                for (JsonNode wrapper : childTasks) {
+                    if (wrapper == null || !wrapper.isObject()) {
+                        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Flow YAML tasks 定义不合法");
+                    }
+                    Iterator<Map.Entry<String, JsonNode>> wrapperFields = wrapper.fields();
+                    while (wrapperFields.hasNext()) {
+                        Map.Entry<String, JsonNode> entry = wrapperFields.next();
+                        rejectSecretsInText(entry.getKey());
+                        if (!"task".equals(entry.getKey())) {
+                            rejectSecretsInNode(entry.getValue());
+                        }
+                    }
+                    JsonNode inner = wrapper.get("task");
+                    if (inner != null && inner.isObject()) {
+                        validateTask(authorizedGroupId, inner, dataSourceService);
                     }
                 }
             } else {
-                validateTaskList(authorizedGroupId, rawChildTasks, dataSourceService);
+                validateTaskList(authorizedGroupId, childTasks, dataSourceService);
             }
         }
         validateOptionalTaskList(authorizedGroupId, task.get("errors"), dataSourceService);
@@ -125,7 +141,7 @@ final class OfflineFlowSecurityValidator {
     }
 
     private void validateTaskOwnership(Long authorizedGroupId,
-                                       Map<String, Object> task,
+                                       JsonNode task,
                                        @Nullable String taskType,
                                        @Nullable DataSourceService dataSourceService) {
         Long explicitGroupId = parseOptionalLong(task.get("groupId"), "任务 groupId 不合法");
@@ -141,7 +157,7 @@ final class OfflineFlowSecurityValidator {
             assertDataSourceOwnedByGroup(authorizedGroupId, explicitDataSourceId, dataSourceService);
         }
 
-        String description = yaml.readOptionalString(task, "description");
+        String description = readOptionalString(task, "description");
         if (description != null) {
             OfflineTaskMetadataCodec.ParsedTaskMetadata meta = OfflineTaskMetadataCodec.parse(description);
             if (meta.dataSourceId() != null) {
@@ -163,13 +179,16 @@ final class OfflineFlowSecurityValidator {
     }
 
     private void validateTaskSecretsAndCommands(Long authorizedGroupId,
-                                              Map<String, Object> task,
+                                              JsonNode task,
                                               @Nullable String taskType) {
         boolean queryTask = isWbDataQueryTaskType(taskType);
         boolean compilerShellCommands = isAllowedCompilerCommandsTask(task, taskType);
 
-        for (Map.Entry<String, Object> entry : task.entrySet()) {
+        Iterator<Map.Entry<String, JsonNode>> fields = task.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> entry = fields.next();
             String field = entry.getKey();
+            rejectSecretsInText(field);
             if ("tasks".equals(field) || "errors".equals(field) || "finally".equals(field)) {
                 continue;
             }
@@ -183,24 +202,26 @@ final class OfflineFlowSecurityValidator {
             if (compilerShellCommands && "env".equals(field) && isValidEnvSecretMap(entry.getValue())) {
                 continue;
             }
-            rejectSecretsInValue(entry.getValue());
+            rejectSecretsInNode(entry.getValue());
         }
 
         rejectInternalCredentialCalls(task.get("commands"));
     }
 
-    private boolean isAllowedCompilerCommandsTask(Map<String, Object> task, @Nullable String taskType) {
+    private boolean isAllowedCompilerCommandsTask(JsonNode task, @Nullable String taskType) {
         if (!OfflineNodeTaskCompiler.SHELL_COMMANDS_TASK_TYPE.equals(taskType)) {
             return false;
         }
-        if (!(task.get("commands") instanceof List<?> rawCommands) || rawCommands.isEmpty()) {
+        JsonNode commands = task.get("commands");
+        if (commands == null || !commands.isArray() || commands.isEmpty()) {
             return false;
         }
         boolean hasRenderCurl = false;
-        for (Object item : rawCommands) {
-            if (!(item instanceof String command)) {
+        for (JsonNode item : commands) {
+            if (item == null || !item.isTextual()) {
                 return false;
             }
+            String command = item.asText();
             if (command.toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
                 return false;
             }
@@ -226,17 +247,22 @@ final class OfflineFlowSecurityValidator {
                 || RENDERED_BASH_COMMAND.matcher(command).matches();
     }
 
-    private boolean isValidEnvSecretMap(@Nullable Object envValue) {
-        if (!(envValue instanceof Map<?, ?> envMap)) {
+    private boolean isValidEnvSecretMap(@Nullable JsonNode envValue) {
+        if (envValue == null || !envValue.isObject()) {
             return false;
         }
-        for (Map.Entry<?, ?> entry : envMap.entrySet()) {
-            if (!(entry.getKey() instanceof String key) || !ENV_VAR_NAME_PATTERN.matcher(key).matches()) {
+        Iterator<Map.Entry<String, JsonNode>> fields = envValue.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> entry = fields.next();
+            String key = entry.getKey();
+            if (!ENV_VAR_NAME_PATTERN.matcher(key).matches()) {
                 return false;
             }
-            if (!(entry.getValue() instanceof String value)) {
+            JsonNode valueNode = entry.getValue();
+            if (valueNode == null || !valueNode.isTextual()) {
                 return false;
             }
+            String value = valueNode.asText();
             if (containsSecretExpression(value) && !isSimpleSecretExpression(value)) {
                 return false;
             }
@@ -248,41 +274,53 @@ final class OfflineFlowSecurityValidator {
         return value.trim().matches("^\\{\\{\\s*secret\\('[A-Za-z0-9_.-]+'\\)\\s*}}$");
     }
 
-    private void rejectInternalCredentialCalls(@Nullable Object commandsValue) {
-        if (commandsValue instanceof String text) {
-            if (text.toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
+    private void rejectInternalCredentialCalls(@Nullable JsonNode commandsValue) {
+        if (commandsValue == null || commandsValue.isNull()) {
+            return;
+        }
+        if (commandsValue.isTextual()) {
+            if (commandsValue.asText().toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "任务不允许直接调用内部凭据接口");
             }
             return;
         }
-        if (commandsValue instanceof Collection<?> collection) {
-            for (Object item : collection) {
+        if (commandsValue.isArray()) {
+            for (JsonNode item : commandsValue) {
                 rejectInternalCredentialCalls(item);
             }
         }
     }
 
-    private void rejectSecretsInValue(@Nullable Object value) {
-        if (value == null) {
+    private void rejectSecretsInNode(@Nullable JsonNode node) {
+        if (node == null || node.isNull()) {
             return;
         }
-        if (value instanceof String text) {
-            if (containsSecretExpression(text) || text.toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "任务不允许自定义 secret 凭据表达式");
+        if (node.isTextual()) {
+            rejectSecretsInText(node.asText());
+            return;
+        }
+        if (node.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> entry = fields.next();
+                rejectSecretsInText(entry.getKey());
+                rejectSecretsInNode(entry.getValue());
             }
             return;
         }
-        if (value instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                rejectSecretsInValue(entry.getKey());
-                rejectSecretsInValue(entry.getValue());
+        if (node.isArray()) {
+            for (JsonNode item : node) {
+                rejectSecretsInNode(item);
             }
+        }
+    }
+
+    private void rejectSecretsInText(@Nullable String text) {
+        if (text == null) {
             return;
         }
-        if (value instanceof Collection<?> collection) {
-            for (Object item : collection) {
-                rejectSecretsInValue(item);
-            }
+        if (containsSecretExpression(text) || text.toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "任务不允许自定义 secret 凭据表达式");
         }
     }
 
@@ -339,17 +377,28 @@ final class OfflineFlowSecurityValidator {
     }
 
     @Nullable
-    private Long parseOptionalLong(@Nullable Object raw, String errorMessage) {
-        if (raw == null) {
+    private String readOptionalString(JsonNode object, String key) {
+        JsonNode value = object.get(key);
+        if (value != null && value.isTextual()) {
+            String text = value.asText();
+            return text.isBlank() ? null : text;
+        }
+        return null;
+    }
+
+    @Nullable
+    private Long parseOptionalLong(@Nullable JsonNode raw, String errorMessage) {
+        if (raw == null || raw.isNull()) {
             return null;
         }
-        if (raw instanceof Number number) {
-            if (number instanceof Double || number instanceof Float) {
+        if (raw.isNumber()) {
+            if (raw.isFloatingPointNumber() || !raw.canConvertToLong()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, errorMessage);
             }
-            return number.longValue();
+            return raw.longValue();
         }
-        if (raw instanceof String text) {
+        if (raw.isTextual()) {
+            String text = raw.asText();
             if (text.isBlank()) {
                 return null;
             }

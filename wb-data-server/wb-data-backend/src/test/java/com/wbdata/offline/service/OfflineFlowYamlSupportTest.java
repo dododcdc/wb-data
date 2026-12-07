@@ -156,7 +156,7 @@ class OfflineFlowYamlSupportTest {
                 Map.of(1L, mysql)
         );
 
-        assertThat(yaml).contains("nodeKind=MYSQL", "dataSourceId: 1", "groupId: 1", "internalToken: '{{ secret(''WB_DATA_INTERNAL_TOKEN'') }}'");
+        assertThat(yaml).contains("nodeKind=MYSQL", "dataSourceId: 1", "groupId: 1", "internalToken: \"{{ secret('WB_DATA_INTERNAL_TOKEN') }}\"");
         assertThat(yaml).doesNotContain("secret-pw-123", "jdbc:mysql://", "analyst", "db.example", "password:");
         Map<String, Object> parsedRoot = new Yaml().load(yaml);
         List<Map<String, Object>> dagTasks = (List<Map<String, Object>>) ((List<Map<String, Object>>) parsedRoot.get("tasks")).getFirst().get("tasks");

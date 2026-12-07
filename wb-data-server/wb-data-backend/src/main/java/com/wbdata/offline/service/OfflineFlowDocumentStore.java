@@ -81,9 +81,10 @@ final class OfflineFlowDocumentStore {
         Path repoPath = offlineProperties.resolveRepoPath(groupId);
         String flowContent = fileAccess.readString(repoPath, path);
 
-        OfflineFlowYamlSupport.FlowDocument document = yamlSupport.parseDocument(flowContent);
-        OfflineFlowYamlSupport.FlowGraph graph = yamlSupport.parseGraph(flowContent);
-        OfflineFlowYamlSupport.ScheduleData scheduleData = yamlSupport.readSchedule(flowContent);
+        OfflineFlowYamlSupport.ParsedSnapshot parsedSnapshot = yamlSupport.parseSnapshot(flowContent);
+        OfflineFlowYamlSupport.FlowDocument document = parsedSnapshot.document();
+        OfflineFlowYamlSupport.FlowGraph graph = parsedSnapshot.graph();
+        OfflineFlowYamlSupport.ScheduleData scheduleData = parsedSnapshot.scheduleData();
         OfflineFlowSchedule schedule = scheduleData == null
                 ? null
                 : new OfflineFlowSchedule(

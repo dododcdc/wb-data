@@ -1,18 +1,21 @@
 package com.wbdata.offline.service;
 
+import com.wbdata.offline.yaml.KestraDagTask;
+import com.wbdata.offline.yaml.KestraDagTaskEntry;
+import com.wbdata.offline.yaml.KestraFlowModel;
+import com.wbdata.offline.yaml.KestraStandardTask;
+import com.wbdata.offline.yaml.KestraTaskModel;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
- * debug 执行流编译：改写命名空间、写 debug labels、剥除依赖闸门与触发器，
- * SELECTED 模式下未选中的节点置 disabled 并裁剪指向它们的 dependsOn。
+ * debug 执行流编译：在强类型 {@link KestraFlowModel} 上改写命名空间、写 debug labels、
+ * 剥除依赖闸门与触发器，SELECTED 模式下未选中的节点置 disabled 并裁剪指向它们的 dependsOn。
  */
 final class OfflineFlowDebugYaml {
 
@@ -62,35 +65,27 @@ final class OfflineFlowDebugYaml {
                           List<String> selectedTaskIds,
                           Set<String> parameterOverrideKeys,
                           String envCode) {
-        Map<String, Object> root = yaml.loadRoot(source);
-        root.put("namespace", debugNamespace);
-        root.remove("triggers");
-        root.remove("retry");
-        dependencyYaml.stripDependencyGate(root);
-        removeDebugRerunInput(root);
-        stripRunIf(yaml.requireTasks(root));
+        KestraFlowModel flow = yaml.parse(source);
+        flow.setNamespace(debugNamespace);
+        flow.setTriggers(null);
+        flow.setRetry(null);
+        dependencyYaml.stripDependencyGate(flow);
+        flow.removeInputById(OfflineFlowGraphYaml.RERUN_TASKS_INPUT);
+        flow.stripRunIfFromAllTasks();
 
-        Map<String, Object> labels = new LinkedHashMap<>();
-        labels.putAll(yaml.asStringObjectMap(root.get("labels")));
-        labels.put("wbdataMode", "DEBUG");
-        labels.put("wbdataFlowPath", flowPath);
-        labels.put("wbdataGroupId", String.valueOf(groupId));
-        labels.put("wbdataRequestedBy", String.valueOf(requestedBy));
-        labels.put("wbdataBranch", branch);
-        labels.put("wbdataDebugNamespace", debugNamespace);
-        labels.put("wbdataSourceRevision", sourceRevision);
-        labels.put("wbdataSelectedTaskIds", String.join("---", new LinkedHashSet<>(selectedTaskIds)));
-        if (envCode != null && !envCode.isBlank()) {
-            labels.put("wbdataEnv", envCode.trim());
-        } else {
-            labels.remove("wbdataEnv");
-        }
-        if (parameterOverrideKeys == null || parameterOverrideKeys.isEmpty()) {
-            labels.remove("wbdataParameterOverrideKeys");
-        } else {
-            labels.put("wbdataParameterOverrideKeys", String.join("---", parameterOverrideKeys));
-        }
-        root.put("labels", labels);
+        flow.setLabel("wbdataMode", "DEBUG");
+        flow.setLabel("wbdataFlowPath", flowPath);
+        flow.setLabel("wbdataGroupId", String.valueOf(groupId));
+        flow.setLabel("wbdataRequestedBy", String.valueOf(requestedBy));
+        flow.setLabel("wbdataBranch", branch);
+        flow.setLabel("wbdataDebugNamespace", debugNamespace);
+        flow.setLabel("wbdataSourceRevision", sourceRevision);
+        flow.setLabel("wbdataSelectedTaskIds", String.join("---", new LinkedHashSet<>(selectedTaskIds)));
+        flow.setLabel("wbdataEnv", envCode == null || envCode.isBlank() ? null : envCode.trim());
+        flow.setLabel("wbdataParameterOverrideKeys",
+                parameterOverrideKeys == null || parameterOverrideKeys.isEmpty()
+                        ? null
+                        : String.join("---", parameterOverrideKeys));
 
         if (!"ALL".equalsIgnoreCase(mode) && !"SELECTED".equalsIgnoreCase(mode)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "执行模式不合法");
@@ -100,113 +95,66 @@ final class OfflineFlowDebugYaml {
             if (selected.isEmpty()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择要执行的节点");
             }
-            applySelection(yaml.requireTasks(root), selected);
+            applySelection(flow.requireTasks(), selected);
         }
 
-        return yaml.dump(root);
+        return yaml.dump(flow);
     }
 
-    private boolean applySelection(List<Map<String, Object>> tasks, Set<String> selectedTaskIds) {
+    private boolean applySelection(List<KestraTaskModel> tasks, Set<String> selectedTaskIds) {
         boolean subtreeSelected = false;
-        for (Map<String, Object> task : tasks) {
-            boolean selected = selectedTaskIds.contains(yaml.requiredString(task, "id"));
+        for (KestraTaskModel task : tasks) {
+            if (task == null) {
+                continue;
+            }
+            boolean selected = selectedTaskIds.contains(task.requireId());
             boolean descendantSelected = false;
-            Object childTasks = task.get("tasks");
-            if (childTasks instanceof List<?> rawChildTasks && !rawChildTasks.isEmpty()) {
-                if (yaml.isDagTask(task)) {
-                    List<Map<String, Object>> dagChildren = yaml.castTaskList(rawChildTasks);
-                    List<Map<String, Object>> unwrappedChildren = new ArrayList<>();
-                    for (Map<String, Object> wrapper : dagChildren) {
-                        Object innerTask = wrapper.get("task");
-                        if (innerTask instanceof Map<?, ?> inner) {
-                            unwrappedChildren.add((Map<String, Object>) inner);
+
+            if (task instanceof KestraDagTask dag) {
+                List<KestraDagTaskEntry> dagChildren = dag.getDagTasks();
+                if (dagChildren != null && !dagChildren.isEmpty()) {
+                    List<KestraTaskModel> unwrappedChildren = new ArrayList<>();
+                    for (KestraDagTaskEntry entry : dagChildren) {
+                        if (entry != null && entry.getTask() != null) {
+                            unwrappedChildren.add(entry.getTask());
                         }
                     }
                     descendantSelected = applySelection(unwrappedChildren, selectedTaskIds);
                     pruneDagDependencies(dagChildren);
-                } else {
-                    descendantSelected = applySelection(yaml.castTaskList(rawChildTasks), selectedTaskIds);
                 }
-            }
-
-            boolean keepEnabled = selected || descendantSelected;
-            // For Dag containers, we keep them enabled if any descendant is selected
-            if (yaml.isDagTask(task)) {
                 if (!descendantSelected) {
-                    task.put("disabled", true);
+                    dag.setDisabled(true);
                 }
-            } else if (!selected) {
-                task.put("disabled", true);
+                subtreeSelected = subtreeSelected || selected || descendantSelected;
+            } else {
+                if (task instanceof KestraStandardTask std && std.getChildTasks() != null && !std.getChildTasks().isEmpty()) {
+                    descendantSelected = applySelection(std.getChildTasks(), selectedTaskIds);
+                }
+                if (!selected) {
+                    task.setDisabled(true);
+                }
+                subtreeSelected = subtreeSelected || selected || descendantSelected;
             }
-            subtreeSelected = subtreeSelected || keepEnabled;
         }
         return subtreeSelected;
     }
 
-    @SuppressWarnings("unchecked")
-    private void pruneDagDependencies(List<Map<String, Object>> dagTasks) {
+    private void pruneDagDependencies(List<KestraDagTaskEntry> dagTasks) {
         Set<String> enabledTaskIds = new LinkedHashSet<>();
-        for (Map<String, Object> wrapper : dagTasks) {
-            Object innerTask = wrapper.get("task");
-            if (innerTask instanceof Map<?, ?> inner && !Boolean.TRUE.equals(inner.get("disabled"))) {
-                enabledTaskIds.add(yaml.requiredString((Map<String, Object>) inner, "id"));
+        for (KestraDagTaskEntry entry : dagTasks) {
+            if (entry != null && entry.getTask() != null && !Boolean.TRUE.equals(entry.getTask().getDisabled())) {
+                enabledTaskIds.add(entry.getTask().requireId());
             }
         }
 
-        for (Map<String, Object> wrapper : dagTasks) {
-            Object dependsOn = wrapper.get("dependsOn");
-            if (!(dependsOn instanceof List<?> dependencies)) {
+        for (KestraDagTaskEntry entry : dagTasks) {
+            if (entry == null || entry.getDependsOn() == null) {
                 continue;
             }
-            List<String> retained = dependencies.stream()
-                    .filter(String.class::isInstance)
-                    .map(String.class::cast)
+            List<String> retained = entry.getDependsOn().stream()
                     .filter(enabledTaskIds::contains)
                     .toList();
-            if (retained.isEmpty()) {
-                wrapper.remove("dependsOn");
-            } else {
-                wrapper.put("dependsOn", retained);
-            }
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private void removeDebugRerunInput(Map<String, Object> root) {
-        if (!(root.get("inputs") instanceof List<?> rawInputs)) {
-            return;
-        }
-        List<Map<String, Object>> retained = new ArrayList<>();
-        for (Object rawInput : rawInputs) {
-            if (rawInput instanceof Map<?, ?> inputMap
-                    && !OfflineFlowGraphYaml.RERUN_TASKS_INPUT.equals(inputMap.get("id"))) {
-                retained.add(new LinkedHashMap<>((Map<String, Object>) inputMap));
-            }
-        }
-        if (retained.isEmpty()) {
-            root.remove("inputs");
-        } else {
-            root.put("inputs", retained);
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private void stripRunIf(List<Map<String, Object>> tasks) {
-        for (Map<String, Object> task : tasks) {
-            task.remove("runIf");
-            Object childTasks = task.get("tasks");
-            if (!(childTasks instanceof List<?> rawChildTasks) || rawChildTasks.isEmpty()) {
-                continue;
-            }
-            if (yaml.isDagTask(task)) {
-                for (Map<String, Object> wrapper : yaml.castTaskList(rawChildTasks)) {
-                    if (wrapper.get("task") instanceof Map<?, ?> innerTask) {
-                        ((Map<String, Object>) innerTask).remove("runIf");
-                    }
-                }
-            } else {
-                stripRunIf(yaml.castTaskList(rawChildTasks));
-            }
+            entry.setDependsOn(retained.isEmpty() ? null : retained);
         }
     }
 }

@@ -1,30 +1,28 @@
 package com.wbdata.offline.service;
 
 import com.wbdata.datasource.entity.DataSource;
-import com.wbdata.offline.parameter.service.ExecutionParameterSnapshotRegistry;
-
 import com.wbdata.offline.config.OfflineTransferProperties;
-import com.wbdata.offline.schedule.dto.OfflineFlowDependencyRef;
-import com.wbdata.offline.schedule.dto.OfflineFlowDependencySettings;
-import com.wbdata.offline.schedule.dto.OfflineFlowSchedule;
 import com.wbdata.offline.enums.OfflineCrossGroupDependency;
 import com.wbdata.offline.enums.OfflineFailurePolicy;
 import com.wbdata.offline.enums.OfflineSchedulePeriod;
+import com.wbdata.offline.parameter.service.ExecutionParameterSnapshotRegistry;
+import com.wbdata.offline.schedule.dto.OfflineFlowDependencyRef;
+import com.wbdata.offline.schedule.dto.OfflineFlowDependencySettings;
+import com.wbdata.offline.schedule.dto.OfflineFlowSchedule;
+import com.wbdata.offline.yaml.KestraFlowModel;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.LinkedHashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
  * Flow YAML 操作的统一入口：组合调度、依赖闸门、图编译、debug 执行流编译四个协作类，
+ * 基于强类型 {@link KestraFlowModel} IR 实现「单次解析 → 内存编排 → 单次序列化」，
  * 并持有「调度/依赖/图变更 → 闸门统一重生成」的链式收尾不变量。
- * 各领域实现见 {@link OfflineFlowScheduleYaml} / {@link OfflineFlowDependencyYaml} /
- * {@link OfflineFlowGraphYaml} / {@link OfflineFlowDebugYaml}，
- * 结构读写原语见 {@link FlowYamlCodec}。
  */
 final class OfflineFlowYamlSupport {
 
@@ -53,27 +51,50 @@ final class OfflineFlowYamlSupport {
     }
 
     String buildEmptyFlowYaml(String flowId, String namespace) {
-        Map<String, Object> root = new LinkedHashMap<>();
-        root.put("id", flowId);
-        root.put("namespace", namespace);
-        root.put("tasks", List.of());
-        return yaml.dump(root);
+        return yaml.dump(KestraFlowModel.empty(flowId, namespace));
     }
 
     FlowIdentity parseIdentity(String source) {
-        Map<String, Object> root = yaml.loadRoot(source);
-        return new FlowIdentity(yaml.requiredString(root, "namespace"), yaml.requiredString(root, "id"));
+        KestraFlowModel flow = yaml.parse(source);
+        return new FlowIdentity(flow.requireNamespace(), flow.requireId());
     }
 
     FlowIndexMetadata parseIndexMetadata(String source) {
-        Map<String, Object> root = yaml.loadRoot(source);
-        String flowId = yaml.requiredString(root, "id");
-        Long ownerUserId = parsePositiveLong(yaml.readLabelValue(root, OWNER_LABEL_KEY));
-        ScheduleData schedule = scheduleYaml.readSchedule(root);
-        List<OfflineFlowDependencyRef> dependencies = dependencyYaml.readDependencies(root);
-        OfflineFailurePolicy failurePolicy = dependencyYaml.readFailurePolicy(root);
-        OfflineCrossGroupDependency crossGroupDependency = dependencyYaml.readCrossGroupDependency(root);
+        KestraFlowModel flow = yaml.parse(source);
+        String flowId = flow.requireId();
+        Long ownerUserId = parsePositiveLong(flow.getLabel(OWNER_LABEL_KEY));
+        ScheduleData schedule = scheduleYaml.readSchedule(flow);
+        List<OfflineFlowDependencyRef> dependencies = dependencyYaml.readDependencies(flow);
+        OfflineFailurePolicy failurePolicy = dependencyYaml.readFailurePolicy(flow);
+        OfflineCrossGroupDependency crossGroupDependency = dependencyYaml.readCrossGroupDependency(flow);
         return new FlowIndexMetadata(flowId, ownerUserId, schedule, dependencies, failurePolicy, crossGroupDependency);
+    }
+
+    OfflineFlowInspector.InspectedFlow inspectFlow(String source) {
+        KestraFlowModel flow = yaml.parse(source);
+        ScheduleData schedule = scheduleYaml.readSchedule(flow);
+        return new OfflineFlowInspector.InspectedFlow(
+                flow.requireId(),
+                schedule == null ? null : new OfflineFlowInspector.InspectedSchedule(
+                        schedule.cron(),
+                        schedule.timezone(),
+                        schedule.enabled(),
+                        schedule.period(),
+                        schedule.retryEnabled(),
+                        schedule.retryCount(),
+                        schedule.retryIntervalMinutes()),
+                dependencyYaml.readDependencies(flow),
+                dependencyYaml.readFailurePolicy(flow)
+        );
+    }
+
+    ParsedSnapshot parseSnapshot(String source) {
+        KestraFlowModel flow = yaml.parse(source);
+        return new ParsedSnapshot(
+                graphYaml.parseDocument(flow),
+                graphYaml.parseGraph(flow),
+                scheduleYaml.readSchedule(flow)
+        );
     }
 
     Long readOwnerUserId(String source) {
@@ -84,20 +105,9 @@ final class OfflineFlowYamlSupport {
     }
 
     String applyOwnerUserIdLabel(String source, Long ownerUserId) {
-        Map<String, Object> root = yaml.loadRoot(source);
-        Map<String, Object> labels = new LinkedHashMap<>();
-        labels.putAll(yaml.asStringObjectMap(root.get("labels")));
-        if (ownerUserId == null || ownerUserId <= 0) {
-            labels.remove(OWNER_LABEL_KEY);
-        } else {
-            labels.put(OWNER_LABEL_KEY, String.valueOf(ownerUserId));
-        }
-        if (labels.isEmpty()) {
-            root.remove("labels");
-        } else {
-            root.put("labels", labels);
-        }
-        return yaml.dump(root);
+        KestraFlowModel flow = yaml.parse(source);
+        flow.setLabel(OWNER_LABEL_KEY, ownerUserId == null || ownerUserId <= 0 ? null : String.valueOf(ownerUserId));
+        return yaml.dump(flow);
     }
 
     private static Long parsePositiveLong(String rawValue) {
@@ -113,7 +123,7 @@ final class OfflineFlowYamlSupport {
     }
 
     String readLabel(String source, String key) {
-        return yaml.readLabelValue(yaml.loadRoot(source), key);
+        return yaml.parse(source).getLabel(key);
     }
 
     String buildDebugFlow(String source,
@@ -159,38 +169,24 @@ final class OfflineFlowYamlSupport {
     }
 
     String applyParameterSnapshotId(String source, String snapshotId) {
-        Map<String, Object> root = yaml.loadRoot(source);
-        Map<String, Object> labels = new LinkedHashMap<>();
-        labels.putAll(yaml.asStringObjectMap(root.get("labels")));
-        if (snapshotId == null || snapshotId.isBlank()) {
-            labels.remove(ExecutionParameterSnapshotRegistry.LABEL_KEY);
-        } else {
-            labels.put(ExecutionParameterSnapshotRegistry.LABEL_KEY, snapshotId);
-        }
-        if (labels.isEmpty()) {
-            root.remove("labels");
-        } else {
-            root.put("labels", labels);
-        }
-        return yaml.dump(root);
+        KestraFlowModel flow = yaml.parse(source);
+        flow.setLabel(ExecutionParameterSnapshotRegistry.LABEL_KEY, snapshotId);
+        return yaml.dump(flow);
     }
 
     String applyRuntimeTimezoneLabel(String source, String runtimeTimezone) {
         if (runtimeTimezone == null || runtimeTimezone.isBlank()) {
             return source;
         }
-        Map<String, Object> root = yaml.loadRoot(source);
-        Map<String, Object> labels = new LinkedHashMap<>();
-        labels.putAll(yaml.asStringObjectMap(root.get("labels")));
-        labels.put("wbdataRuntimeTimezone", runtimeTimezone.trim());
-        root.put("labels", labels);
-        return yaml.dump(root);
+        KestraFlowModel flow = yaml.parse(source);
+        flow.setLabel("wbdataRuntimeTimezone", runtimeTimezone.trim());
+        return yaml.dump(flow);
     }
 
     String sha256Hex(String content) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return java.util.HexFormat.of().formatHex(digest.digest(content.getBytes(StandardCharsets.UTF_8)));
+            return HexFormat.of().formatHex(digest.digest(content.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("计算内容哈希失败", ex);
         }
@@ -201,7 +197,7 @@ final class OfflineFlowYamlSupport {
     }
 
     String updateSchedule(String source, String cron, String timezone, OfflineSchedulePeriod period) {
-        return applyDependencyGate(scheduleYaml.updateSchedule(source, cron, timezone, period));
+        return updateSchedule(source, cron, timezone, period, null, null, null);
     }
 
     String updateSchedule(String source,
@@ -211,8 +207,10 @@ final class OfflineFlowYamlSupport {
                           Boolean retryEnabled,
                           Integer retryCount,
                           Integer retryIntervalMinutes) {
-        return applyDependencyGate(scheduleYaml.updateSchedule(
-                source, cron, timezone, period, retryEnabled, retryCount, retryIntervalMinutes));
+        KestraFlowModel flow = yaml.parse(source);
+        scheduleYaml.updateSchedule(flow, cron, timezone, period, retryEnabled, retryCount, retryIntervalMinutes);
+        dependencyYaml.applyDependencyGate(flow);
+        return yaml.dump(flow);
     }
 
     String updateScheduleStatus(String source, boolean enabled) {
@@ -224,7 +222,10 @@ final class OfflineFlowYamlSupport {
         if (schedule == null) {
             return source;
         }
-        return applyDependencyGate(scheduleYaml.applySchedule(source, schedule));
+        KestraFlowModel flow = yaml.parse(source);
+        scheduleYaml.applySchedule(flow, schedule);
+        dependencyYaml.applyDependencyGate(flow);
+        return yaml.dump(flow);
     }
 
     OfflineFlowDependencySettings readDependencyConfig(String source) {
@@ -273,20 +274,27 @@ final class OfflineFlowYamlSupport {
     String compileGraph(String existingSource,
                         List<OfflineFlowNode> nodes,
                         List<FlowEdge> edges,
-                        java.util.Map<Long, com.wbdata.datasource.entity.DataSource> dataSourceMap) {
+                        Map<Long, DataSource> dataSourceMap) {
         return graphYaml.compileGraph(existingSource, nodes, edges, dataSourceMap);
     }
 
     String compileGraph(String existingSource,
                         List<OfflineFlowNode> nodes,
                         List<FlowEdge> edges,
-                        java.util.Map<Long, com.wbdata.datasource.entity.DataSource> dataSourceMap,
+                        Map<Long, DataSource> dataSourceMap,
                         FlowParameterCompiler.Compilation parameterCompilation) {
         return graphYaml.compileGraph(existingSource, nodes, edges, dataSourceMap, parameterCompilation);
     }
 
     String unbindSqlDataSources(String source, Set<String> taskIds) {
         return graphYaml.unbindSqlDataSources(source, taskIds);
+    }
+
+    record ParsedSnapshot(
+            FlowDocument document,
+            FlowGraph graph,
+            ScheduleData scheduleData
+    ) {
     }
 
     record FlowIdentity(String namespace, String flowId) {
@@ -359,5 +367,4 @@ final class OfflineFlowYamlSupport {
             this(triggerId, cron, timezone, enabled, period, false, null, null);
         }
     }
-
 }

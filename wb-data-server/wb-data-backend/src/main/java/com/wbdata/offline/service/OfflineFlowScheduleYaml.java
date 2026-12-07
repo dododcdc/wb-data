@@ -1,19 +1,20 @@
 package com.wbdata.offline.service;
 
-import com.wbdata.offline.schedule.dto.OfflineFlowSchedule;
 import com.wbdata.offline.enums.OfflineSchedulePeriod;
+import com.wbdata.offline.schedule.dto.OfflineFlowSchedule;
+import com.wbdata.offline.yaml.KestraFlowModel;
+import com.wbdata.offline.yaml.KestraRetryModel;
+import com.wbdata.offline.yaml.KestraTriggerModel;
 import com.wbdata.schedule.HourlyCronHours;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Duration;
 import java.time.format.DateTimeParseException;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
- * 调度 trigger、失败重试配置与周期 label 的读写。
- * 变更方法只负责把调度写进 YAML 并返回新 source；
+ * 调度 trigger、失败重试配置与周期 label 的强类型 IR 读写。
+ * 变更方法只负责把调度写入 {@link KestraFlowModel}；
  * 依赖闸门的统一重生成由入口 {@link OfflineFlowYamlSupport} 收尾，避免闸门逻辑散落多处。
  */
 final class OfflineFlowScheduleYaml {
@@ -34,22 +35,22 @@ final class OfflineFlowScheduleYaml {
     }
 
     OfflineFlowYamlSupport.ScheduleData readSchedule(String source) {
-        return readSchedule(yaml.loadRoot(source));
+        return readSchedule(yaml.parse(source));
     }
 
-    OfflineFlowYamlSupport.ScheduleData readSchedule(Map<String, Object> root) {
-        Map<String, Object> trigger = findScheduleTrigger(root);
+    OfflineFlowYamlSupport.ScheduleData readSchedule(KestraFlowModel flow) {
+        KestraTriggerModel trigger = flow.findScheduleTrigger();
         if (trigger == null) {
             return null;
         }
-        String cron = yaml.requiredString(trigger, "cron");
-        RetryConfig retry = readRetry(root);
+        String cron = trigger.requireCron();
+        RetryConfig retry = readRetry(flow);
         return new OfflineFlowYamlSupport.ScheduleData(
-                yaml.requiredString(trigger, "id"),
+                trigger.requireId(),
                 cron,
-                yaml.readOptionalString(trigger, "timezone"),
-                !Boolean.TRUE.equals(trigger.get("disabled")),
-                readPeriod(root, cron),
+                blankToNull(trigger.getTimezone()),
+                !Boolean.TRUE.equals(trigger.getDisabled()),
+                readPeriod(flow, cron),
                 retry.enabled(),
                 retry.count(),
                 retry.intervalMinutes()
@@ -67,11 +68,23 @@ final class OfflineFlowScheduleYaml {
                           Boolean retryEnabled,
                           Integer retryCount,
                           Integer retryIntervalMinutes) {
+        KestraFlowModel flow = yaml.parse(source);
+        updateSchedule(flow, cron, timezone, period, retryEnabled, retryCount, retryIntervalMinutes);
+        return yaml.dump(flow);
+    }
+
+    void updateSchedule(KestraFlowModel flow,
+                        String cron,
+                        String timezone,
+                        OfflineSchedulePeriod period,
+                        Boolean retryEnabled,
+                        Integer retryCount,
+                        Integer retryIntervalMinutes) {
         boolean effectiveRetryEnabled;
         Integer effectiveRetryCount;
         Integer effectiveRetryIntervalMinutes;
         if (retryEnabled == null) {
-            RetryConfig existingRetry = readRetry(yaml.loadRoot(source));
+            RetryConfig existingRetry = readRetry(flow);
             effectiveRetryEnabled = existingRetry.enabled();
             effectiveRetryCount = existingRetry.count();
             effectiveRetryIntervalMinutes = existingRetry.intervalMinutes();
@@ -84,7 +97,7 @@ final class OfflineFlowScheduleYaml {
             effectiveRetryCount = null;
             effectiveRetryIntervalMinutes = null;
         }
-        return applySchedule(source, new OfflineFlowSchedule(
+        applySchedule(flow, new OfflineFlowSchedule(
                 cron,
                 timezone,
                 true,
@@ -96,20 +109,26 @@ final class OfflineFlowScheduleYaml {
     }
 
     String updateScheduleStatus(String source, boolean enabled) {
-        Map<String, Object> root = yaml.loadRoot(source);
-        Map<String, Object> trigger = findScheduleTrigger(root);
+        KestraFlowModel flow = yaml.parse(source);
+        updateScheduleStatus(flow, enabled);
+        return yaml.dump(flow);
+    }
+
+    void updateScheduleStatus(KestraFlowModel flow, boolean enabled) {
+        KestraTriggerModel trigger = flow.findScheduleTrigger();
         if (trigger == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "任务尚未配置调度");
         }
-        if (enabled) {
-            trigger.remove("disabled");
-        } else {
-            trigger.put("disabled", true);
-        }
-        return yaml.dump(root);
+        trigger.setDisabled(enabled ? null : true);
     }
 
     String applySchedule(String source, OfflineFlowSchedule schedule) {
+        KestraFlowModel flow = yaml.parse(source);
+        applySchedule(flow, schedule);
+        return yaml.dump(flow);
+    }
+
+    void applySchedule(KestraFlowModel flow, OfflineFlowSchedule schedule) {
         if (schedule.cron() == null || schedule.cron().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cron 表达式不能为空");
         }
@@ -132,77 +151,37 @@ final class OfflineFlowScheduleYaml {
             }
         }
 
-        Map<String, Object> root = yaml.loadRoot(source);
-        Map<String, Object> trigger = findScheduleTrigger(root);
-        if (trigger == null) {
-            trigger = new LinkedHashMap<>();
-            trigger.put("id", "schedule");
-            trigger.put("type", "io.kestra.plugin.core.trigger.Schedule");
-            yaml.ensureTriggers(root).add(trigger);
-        }
-
-        trigger.put("cron", schedule.cron());
-        if (schedule.timezone() == null || schedule.timezone().isBlank()) {
-            trigger.remove("timezone");
-        } else {
-            trigger.put("timezone", schedule.timezone());
-        }
-        trigger.put("recoverMissedSchedules", RECOVER_MISSED_SCHEDULES_NONE);
-        if (schedule.enabled()) {
-            trigger.remove("disabled");
-        } else {
-            trigger.put("disabled", true);
-        }
+        KestraTriggerModel trigger = flow.getOrCreateScheduleTrigger();
+        trigger.setCron(schedule.cron());
+        trigger.setTimezone(blankToNull(schedule.timezone()));
+        trigger.setRecoverMissedSchedules(RECOVER_MISSED_SCHEDULES_NONE);
+        trigger.setDisabled(schedule.enabled() ? null : true);
 
         if (schedule.retryEnabled()) {
-            Map<String, Object> retry = new LinkedHashMap<>();
-            retry.put("type", RETRY_TYPE_CONSTANT);
-            retry.put("interval", "PT" + schedule.retryIntervalMinutes() + "M");
-            retry.put("maxAttempts", schedule.retryCount() + 1);
-            retry.put("behavior", RETRY_BEHAVIOR_CREATE_NEW_EXECUTION);
-            root.put("retry", retry);
+            KestraRetryModel retry = new KestraRetryModel();
+            retry.setType(RETRY_TYPE_CONSTANT);
+            retry.setInterval("PT" + schedule.retryIntervalMinutes() + "M");
+            retry.setMaxAttempts(schedule.retryCount() + 1);
+            retry.setBehavior(RETRY_BEHAVIOR_CREATE_NEW_EXECUTION);
+            flow.setRetry(retry);
         } else {
-            root.remove("retry");
+            flow.setRetry(null);
         }
 
-        Map<String, Object> labels = new LinkedHashMap<>();
-        labels.putAll(yaml.asStringObjectMap(root.get("labels")));
-        labels.put(SCHEDULE_PERIOD_LABEL, schedule.period().name());
-        root.put("labels", labels);
-        return yaml.dump(root);
+        flow.setLabel(SCHEDULE_PERIOD_LABEL, schedule.period().name());
     }
 
-    private RetryConfig readRetry(Map<String, Object> root) {
-        if (!(root.get("retry") instanceof Map<?, ?> rawRetry)) {
+    private RetryConfig readRetry(KestraFlowModel flow) {
+        KestraRetryModel retry = flow.getRetry();
+        if (retry == null) {
             return RetryConfig.DISABLED;
         }
-        @SuppressWarnings("unchecked")
-        Map<String, Object> retry = (Map<String, Object>) rawRetry;
-        Integer maxAttempts = readPositiveInt(retry.get("maxAttempts"));
-        if (maxAttempts == null) {
-            maxAttempts = readPositiveInt(retry.get("maxAttempt"));
-        }
-        Integer intervalMinutes = readIntervalMinutes(yaml.readOptionalString(retry, "interval"));
+        Integer maxAttempts = retry.readMaxAttemptsPositiveInt();
+        Integer intervalMinutes = readIntervalMinutes(blankToNull(retry.getInterval()));
         if (maxAttempts == null || maxAttempts <= 1 || intervalMinutes == null || intervalMinutes <= 0) {
             return RetryConfig.DISABLED;
         }
         return new RetryConfig(true, maxAttempts - 1, intervalMinutes);
-    }
-
-    private static Integer readPositiveInt(Object raw) {
-        if (raw instanceof Number number) {
-            int value = number.intValue();
-            return value > 0 ? value : null;
-        }
-        if (raw instanceof String text && !text.isBlank()) {
-            try {
-                int value = Integer.parseInt(text.trim());
-                return value > 0 ? value : null;
-            } catch (NumberFormatException ignored) {
-                return null;
-            }
-        }
-        return null;
     }
 
     private static Integer readIntervalMinutes(String rawInterval) {
@@ -231,9 +210,9 @@ final class OfflineFlowScheduleYaml {
         private static final RetryConfig DISABLED = new RetryConfig(false, null, null);
     }
 
-    private OfflineSchedulePeriod readPeriod(Map<String, Object> root, String cron) {
-        String label = yaml.readLabelValue(root, SCHEDULE_PERIOD_LABEL);
-        if (label != null) {
+    private OfflineSchedulePeriod readPeriod(KestraFlowModel flow, String cron) {
+        String label = flow.getLabel(SCHEDULE_PERIOD_LABEL);
+        if (label != null && !label.isBlank()) {
             try {
                 return OfflineSchedulePeriod.valueOf(label.trim().toUpperCase());
             } catch (IllegalArgumentException ignored) {
@@ -273,13 +252,8 @@ final class OfflineFlowScheduleYaml {
         return OfflineSchedulePeriod.CUSTOM;
     }
 
-    private Map<String, Object> findScheduleTrigger(Map<String, Object> root) {
-        for (Map<String, Object> trigger : yaml.ensureTriggers(root)) {
-            if ("io.kestra.plugin.core.trigger.Schedule".equals(yaml.readOptionalString(trigger, "type"))) {
-                return trigger;
-            }
-        }
-        return null;
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     private static boolean isFixedNumber(String field) {

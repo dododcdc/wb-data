@@ -1475,7 +1475,7 @@ class OfflineFlowDocumentServiceTest {
         String flowYaml = Files.readString(repo.resolve("_flows/hive_demo/flow.yaml"));
         assertThat(flowYaml)
                 .contains("type: io.wbdata.kestra.hive.Query")
-                .contains("hive.exec.dynamic.partition: 'true'")
+                .contains("hive.exec.dynamic.partition: \"true\"")
                 .contains("hive.exec.dynamic.partition.mode: nonstrict")
                 .contains("scriptPath: scripts/hive_demo/hive_1.sql")
                 .doesNotContain("beeline", "-p ", "secret\n");
@@ -1635,7 +1635,7 @@ class OfflineFlowDocumentServiceTest {
         assertThat(repo.resolve("_flows/hive_legacy/.hive-conf.json")).exists();
         assertThat(Files.readString(repo.resolve("_flows/hive_legacy/flow.yaml")))
                 .contains("type: io.wbdata.kestra.hive.Query")
-                .contains("hive.exec.dynamic.partition: 'true'")
+                .contains("hive.exec.dynamic.partition: \"true\"")
                 .contains("scriptPath: scripts/hive_legacy/hive_1.sql");
     }
 

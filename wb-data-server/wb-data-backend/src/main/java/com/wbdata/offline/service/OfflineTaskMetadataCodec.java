@@ -1,8 +1,9 @@
 package com.wbdata.offline.service;
 
+import com.wbdata.offline.yaml.KestraTaskModel;
+
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 final class OfflineTaskMetadataCodec {
     private static final String PREFIX = "[wbdata-meta]";
@@ -89,12 +90,12 @@ final class OfflineTaskMetadataCodec {
         return appendMetadata(cleaned, metadata);
     }
 
-    static void cleanup(Map<String, Object> task) {
-        String cleaned = strip(readOptionalString(task, "description"));
+    static void cleanup(KestraTaskModel task) {
+        String cleaned = strip(task.getDescription());
         if (cleaned == null || cleaned.isBlank()) {
-            task.remove("description");
+            task.setDescription(null);
         } else {
-            task.put("description", cleaned);
+            task.setDescription(cleaned);
         }
     }
 
@@ -116,11 +117,6 @@ final class OfflineTaskMetadataCodec {
             }
         }
         return String.join("\n", preservedLines).trim();
-    }
-
-    private static String readOptionalString(Map<String, Object> source, String key) {
-        Object value = source.get(key);
-        return value instanceof String text && !text.isBlank() ? text : null;
     }
 
     record ParsedTaskMetadata(

@@ -1,20 +1,30 @@
 package com.wbdata.offline.service;
 
 import com.wbdata.datasource.entity.DataSource;
-
+import com.wbdata.offline.yaml.KestraDagTask;
+import com.wbdata.offline.yaml.KestraDagTaskEntry;
+import com.wbdata.offline.yaml.KestraFlowInput;
+import com.wbdata.offline.yaml.KestraFlowModel;
+import com.wbdata.offline.yaml.KestraNamespaceFiles;
+import com.wbdata.offline.yaml.KestraStandardTask;
+import com.wbdata.offline.yaml.KestraTaskModel;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * 画布图模型（nodes + edges）与 Kestra tasks YAML 的双向转换，
+ * 画布图模型（nodes + edges）与 Kestra tasks 强类型 IR 的双向转换，
  * 以及节点引用的 namespace 文件（脚本 / 传输配置）收集。
  * compileGraph 收尾统一重生成依赖闸门，保持「图编译 → 闸门」链式不变量。
  */
@@ -23,8 +33,8 @@ final class OfflineFlowGraphYaml {
     static final String RERUN_TASKS_INPUT = "wbdata_rerun_tasks";
     private static final Set<String> RESERVED_TASK_IDS = Set.of("flow_dag", OfflineFlowDependencyYaml.GATE_TASK_ID);
 
-    private static final java.util.regex.Pattern READ_CALL_PATTERN =
-            java.util.regex.Pattern.compile("\\{\\{\\s*read\\(\\s*['\"]([^'\"]+)['\"]\\s*\\)\\s*}}");
+    private static final Pattern READ_CALL_PATTERN =
+            Pattern.compile("\\{\\{\\s*read\\(\\s*['\"]([^'\"]+)['\"]\\s*\\)\\s*}}");
 
     private final FlowYamlCodec yaml;
     private final OfflineFlowDependencyYaml dependencyYaml;
@@ -45,44 +55,55 @@ final class OfflineFlowGraphYaml {
     }
 
     List<String> collectNamespaceFiles(String source) {
-        Map<String, Object> root = yaml.loadRoot(source);
+        return collectNamespaceFiles(yaml.parse(source));
+    }
+
+    List<String> collectNamespaceFiles(KestraFlowModel flow) {
         Set<String> files = new LinkedHashSet<>();
-        collectNamespaceFiles(yaml.requireTasks(root), files);
+        collectNamespaceFiles(flow.requireTasks(), files);
         return List.copyOf(files);
     }
 
     OfflineFlowYamlSupport.FlowDocument parseDocument(String source) {
-        Map<String, Object> root = yaml.loadRoot(source);
+        return parseDocument(yaml.parse(source));
+    }
+
+    OfflineFlowYamlSupport.FlowDocument parseDocument(KestraFlowModel flow) {
         return new OfflineFlowYamlSupport.FlowDocument(
-                yaml.requiredString(root, "id"),
-                yaml.requiredString(root, "namespace"),
-                parseStages(yaml.requireTasks(root))
+                flow.requireId(),
+                flow.requireNamespace(),
+                parseStages(flow.requireTasks())
         );
     }
 
     OfflineFlowYamlSupport.FlowGraph parseGraph(String source) {
-        Map<String, Object> root = yaml.loadRoot(source);
-        List<Map<String, Object>> tasks = yaml.requireTasks(root);
+        return parseGraph(yaml.parse(source));
+    }
+
+    OfflineFlowYamlSupport.FlowGraph parseGraph(KestraFlowModel flow) {
         List<OfflineFlowNode> nodes = new ArrayList<>();
         List<OfflineFlowYamlSupport.FlowEdge> edges = new ArrayList<>();
-        parseGraphTasks(tasks, nodes, edges);
+        parseGraphTasks(flow.requireTasks(), nodes, edges);
         return new OfflineFlowYamlSupport.FlowGraph(
-                yaml.requiredString(root, "id"),
-                yaml.requiredString(root, "namespace"),
+                flow.requireId(),
+                flow.requireNamespace(),
                 nodes,
                 edges
         );
     }
 
     OfflineFlowInspector.InspectedGraph inspectGraph(String source) {
-        Map<String, Object> root = yaml.loadRoot(source);
-        String flowId = yaml.requiredString(root, "id");
-        String namespace = yaml.requiredString(root, "namespace");
-        List<Map<String, Object>> tasks = yaml.requireTasks(root);
+        return inspectGraph(yaml.parse(source));
+    }
+
+    OfflineFlowInspector.InspectedGraph inspectGraph(KestraFlowModel flow) {
+        String flowId = flow.requireId();
+        String namespace = flow.requireNamespace();
+        List<KestraTaskModel> tasks = flow.requireTasks();
         List<OfflineFlowInspector.InspectedNode> nodes = new ArrayList<>();
         List<OfflineFlowInspector.InspectedEdge> edges = new ArrayList<>();
         boolean allLeafTasksHaveRunIf = inspectGraphTasks(tasks, nodes, edges);
-        boolean partialRerunSupported = declaresInput(root, RERUN_TASKS_INPUT)
+        boolean partialRerunSupported = flow.declaresInput(RERUN_TASKS_INPUT)
                 && !nodes.isEmpty()
                 && allLeafTasksHaveRunIf;
         return new OfflineFlowInspector.InspectedGraph(flowId, namespace, List.copyOf(nodes), List.copyOf(edges),
@@ -93,41 +114,45 @@ final class OfflineFlowGraphYaml {
         if (taskIds == null || taskIds.isEmpty()) {
             return source;
         }
-        Map<String, Object> root = yaml.loadRoot(source);
-        unbindSqlDataSourcesInTasks(yaml.requireTasks(root), taskIds);
-        return yaml.dump(root);
+        KestraFlowModel flow = yaml.parse(source);
+        unbindSqlDataSourcesInTasks(flow.requireTasks(), taskIds);
+        return yaml.dump(flow);
     }
 
-    @SuppressWarnings("unchecked")
-    private void unbindSqlDataSourcesInTasks(List<Map<String, Object>> tasks, Set<String> taskIds) {
-        for (Map<String, Object> task : tasks) {
-            if (OfflineFlowDependencyYaml.GATE_TASK_ID.equals(yaml.readOptionalString(task, "id"))) {
+    private void unbindSqlDataSourcesInTasks(List<KestraTaskModel> tasks, Set<String> taskIds) {
+        for (int i = 0; i < tasks.size(); i++) {
+            KestraTaskModel task = tasks.get(i);
+            if (task == null || task.isGateTask()) {
                 continue;
             }
-            if (yaml.isDagTask(task)) {
-                Object rawChildTasks = task.get("tasks");
-                if (rawChildTasks instanceof List<?> childTasks) {
-                    for (Map<String, Object> wrapper : yaml.castTaskList(childTasks)) {
-                        Object innerTask = wrapper.get("task");
-                        if (innerTask instanceof Map<?, ?> inner) {
-                            unbindSingleTaskDataSource((Map<String, Object>) inner, taskIds);
+            if (task instanceof KestraDagTask dag) {
+                if (dag.getDagTasks() != null) {
+                    for (KestraDagTaskEntry entry : dag.getDagTasks()) {
+                        if (entry != null && entry.getTask() instanceof KestraStandardTask inner) {
+                            KestraTaskModel unbound = tryUnbindSingleTaskDataSource(inner, taskIds);
+                            if (unbound != null) {
+                                entry.setTask(unbound);
+                            }
                         }
                     }
                 }
-            } else {
-                unbindSingleTaskDataSource(task, taskIds);
+            } else if (task instanceof KestraStandardTask std) {
+                KestraTaskModel unbound = tryUnbindSingleTaskDataSource(std, taskIds);
+                if (unbound != null) {
+                    tasks.set(i, unbound);
+                }
             }
         }
     }
 
-    private void unbindSingleTaskDataSource(Map<String, Object> task, Set<String> taskIds) {
-        String taskId = yaml.readOptionalString(task, "id");
+    private KestraTaskModel tryUnbindSingleTaskDataSource(KestraStandardTask task, Set<String> taskIds) {
+        String taskId = task.getId();
         if (taskId == null || !taskIds.contains(taskId)) {
-            return;
+            return null;
         }
         OfflineFlowNode parsed = parseLeafNode(task);
         if ("TRANSFER".equalsIgnoreCase(parsed.kind())) {
-            return;
+            return null;
         }
         OfflineFlowNode unboundNode = new OfflineFlowNode(
                 parsed.taskId(),
@@ -138,58 +163,65 @@ final class OfflineFlowGraphYaml {
                 parsed.transferConfigPath(),
                 parsed.hiveConf()
         );
-        Map<String, Object> compiled = nodeTaskCompiler.compile(task, unboundNode, Collections.emptyMap());
-        task.clear();
-        task.putAll(compiled);
+        return nodeTaskCompiler.compile(task, unboundNode, Collections.emptyMap());
     }
 
-    private void parseGraphTasks(List<Map<String, Object>> tasks,
+    private void parseGraphTasks(List<KestraTaskModel> tasks,
                                  List<OfflineFlowNode> outNodes,
                                  List<OfflineFlowYamlSupport.FlowEdge> outEdges) {
-        for (Map<String, Object> task : tasks) {
-            if (OfflineFlowDependencyYaml.GATE_TASK_ID.equals(yaml.readOptionalString(task, "id"))) {
+        for (KestraTaskModel task : tasks) {
+            if (task == null || task.isGateTask()) {
                 // 依赖闸门是基础设施 task，不是画布节点
                 continue;
             }
-            if (yaml.isDagTask(task)) {
-                // Dag: read tasks and their dependsOn
-                List<Map<String, Object>> childTasks = yaml.castTaskList((List<?>) task.get("tasks"));
-                for (Map<String, Object> dagTaskEntry : childTasks) {
-                    Map<String, Object> actualTask = (Map<String, Object>) dagTaskEntry.get("task");
-                    if (actualTask == null) continue;
-                    OfflineFlowNode childNode = parseLeafNode(actualTask);
-                    outNodes.add(childNode);
+            if (task instanceof KestraDagTask dag) {
+                List<KestraDagTaskEntry> entries = dag.getDagTasks();
+                if (entries != null) {
+                    for (KestraDagTaskEntry entry : entries) {
+                        if (entry == null || entry.getTask() == null) {
+                            continue;
+                        }
+                        OfflineFlowNode childNode = parseLeafNode(entry.getTask());
+                        outNodes.add(childNode);
 
-                    Object dependsOn = dagTaskEntry.get("dependsOn");
-                    if (dependsOn instanceof List<?> predIds) {
-                        for (Object predId : predIds) {
-                            outEdges.add(new OfflineFlowYamlSupport.FlowEdge(predId.toString(), childNode.taskId()));
+                        List<String> dependsOn = entry.getDependsOn();
+                        if (dependsOn != null) {
+                            for (String predId : dependsOn) {
+                                if (predId != null) {
+                                    outEdges.add(new OfflineFlowYamlSupport.FlowEdge(predId, childNode.taskId()));
+                                }
+                            }
                         }
                     }
                 }
             } else {
-                // Simple task (e.g. single node flow without Dag wrapper)
                 outNodes.add(parseLeafNode(task));
             }
         }
     }
 
-    /**
-     * 将画布图（nodes + edges）拓扑排序后编译为单个 flow_dag（io.kestra.plugin.core.flow.Dag）task，
-     * 按前驱关系写入 dependsOn，并在收尾统一重生成依赖闸门。
-     */
     String compileGraph(String existingSource,
                         List<OfflineFlowNode> nodes,
                         List<OfflineFlowYamlSupport.FlowEdge> edges,
-                        java.util.Map<Long, com.wbdata.datasource.entity.DataSource> dataSourceMap) {
+                        Map<Long, DataSource> dataSourceMap) {
         return compileGraph(existingSource, nodes, edges, dataSourceMap, null);
     }
 
     String compileGraph(String existingSource,
                         List<OfflineFlowNode> nodes,
                         List<OfflineFlowYamlSupport.FlowEdge> edges,
-                        java.util.Map<Long, com.wbdata.datasource.entity.DataSource> dataSourceMap,
+                        Map<Long, DataSource> dataSourceMap,
                         FlowParameterCompiler.Compilation parameterCompilation) {
+        KestraFlowModel flow = yaml.parse(existingSource);
+        compileGraph(flow, nodes, edges, dataSourceMap, parameterCompilation);
+        return yaml.dump(flow);
+    }
+
+    void compileGraph(KestraFlowModel flow,
+                      List<OfflineFlowNode> nodes,
+                      List<OfflineFlowYamlSupport.FlowEdge> edges,
+                      Map<Long, DataSource> dataSourceMap,
+                      FlowParameterCompiler.Compilation parameterCompilation) {
         Set<String> nodeIds = new LinkedHashSet<>();
         for (OfflineFlowNode n : nodes) {
             if (n == null || n.taskId() == null || n.taskId().isBlank()) {
@@ -212,10 +244,8 @@ final class OfflineFlowGraphYaml {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "DAG 中存在环，请修正连线");
         }
 
-        Map<String, Object> root = yaml.loadRoot(existingSource);
-        applyCompiledInputs(root, parameterCompilation, !nodes.isEmpty());
+        applyCompiledInputs(flow, parameterCompilation, !nodes.isEmpty());
 
-        // Build adjacency maps
         Map<String, Set<String>> successors = new LinkedHashMap<>();
         Map<String, Set<String>> predecessors = new LinkedHashMap<>();
         for (OfflineFlowNode n : nodes) {
@@ -233,9 +263,11 @@ final class OfflineFlowGraphYaml {
         for (OfflineFlowNode n : nodes) {
             inDegree.put(n.taskId(), predecessors.get(n.taskId()).size());
         }
-        java.util.Queue<String> queue = new java.util.ArrayDeque<>();
+        Queue<String> queue = new ArrayDeque<>();
         for (Map.Entry<String, Integer> entry : inDegree.entrySet()) {
-            if (entry.getValue() == 0) queue.add(entry.getKey());
+            if (entry.getValue() == 0) {
+                queue.add(entry.getKey());
+            }
         }
         while (!queue.isEmpty()) {
             String current = queue.poll();
@@ -243,76 +275,57 @@ final class OfflineFlowGraphYaml {
             for (String succ : successors.get(current)) {
                 int newDeg = inDegree.get(succ) - 1;
                 inDegree.put(succ, newDeg);
-                if (newDeg == 0) queue.add(succ);
+                if (newDeg == 0) {
+                    queue.add(succ);
+                }
             }
         }
 
-        // Build task map for looking up existing task definitions
-        Map<String, Map<String, Object>> existingTaskMap = buildExistingTaskMap(yaml.requireTasks(root));
-
-        // Build compiled tasks list
-        List<Map<String, Object>> compiledTasks = new ArrayList<>();
-        Map<String, Object> dagTask = new LinkedHashMap<>();
-        dagTask.put("id", "flow_dag");
-        dagTask.put("type", "io.kestra.plugin.core.flow.Dag");
-
-        List<Map<String, Object>> childTasks = new ArrayList<>();
+        Map<String, KestraStandardTask> existingTaskMap = buildExistingTaskMap(flow.requireTasks());
+        List<KestraDagTaskEntry> childTasks = new ArrayList<>();
         for (String taskId : sorted) {
-            Map<String, Object> taskDef = getOrCreateTaskDef(
+            KestraStandardTask taskDef = compileNodeTask(
                     existingTaskMap, taskId, nodes, dataSourceMap, parameterCompilation);
-            taskDef.put("runIf", buildRerunRunIfExpression(taskId));
+            taskDef.setRunIf(buildRerunRunIfExpression(taskId));
 
-            // Wrap in DagTask
-            Map<String, Object> dagTaskEntry = new LinkedHashMap<>();
-            dagTaskEntry.put("task", taskDef);
-
-            // Add dependsOn based on predecessors
             Set<String> preds = predecessors.get(taskId);
-            if (preds != null && !preds.isEmpty()) {
-                dagTaskEntry.put("dependsOn", new ArrayList<>(preds));
-            }
-            childTasks.add(dagTaskEntry);
+            List<String> dependsOn = preds != null && !preds.isEmpty() ? new ArrayList<>(preds) : null;
+            childTasks.add(new KestraDagTaskEntry(taskDef, dependsOn));
         }
 
-        dagTask.put("tasks", childTasks);
-        compiledTasks.add(dagTask);
-
-        root.put("tasks", compiledTasks);
-        return dependencyYaml.applyDependencyGate(yaml.dump(root));
+        flow.setTasks(List.of(KestraDagTask.create("flow_dag", childTasks)));
+        dependencyYaml.applyDependencyGate(flow);
     }
 
-    @SuppressWarnings("unchecked")
-    private Map<String, Map<String, Object>> buildExistingTaskMap(List<Map<String, Object>> tasks) {
-        Map<String, Map<String, Object>> result = new LinkedHashMap<>();
-        for (Map<String, Object> task : tasks) {
-            String id = yaml.readOptionalString(task, "id");
-            if (id != null) {
-                if (yaml.isDagTask(task)) {
-                    Object childTasks = task.get("tasks");
-                    if (childTasks instanceof List<?> rawChildren) {
-                        List<Map<String, Object>> unmarshalledChildren = new ArrayList<>();
-                        for (Map<String, Object> wrapper : yaml.castTaskList(rawChildren)) {
-                            Object innerTask = wrapper.get("task");
-                            if (innerTask instanceof Map<?, ?> inner) {
-                                unmarshalledChildren.add((Map<String, Object>) inner);
-                            }
+    private Map<String, KestraStandardTask> buildExistingTaskMap(List<KestraTaskModel> tasks) {
+        Map<String, KestraStandardTask> result = new LinkedHashMap<>();
+        for (KestraTaskModel task : tasks) {
+            if (task == null) {
+                continue;
+            }
+            if (task instanceof KestraDagTask dag) {
+                if (dag.getDagTasks() != null) {
+                    List<KestraTaskModel> unwrapped = new ArrayList<>();
+                    for (KestraDagTaskEntry entry : dag.getDagTasks()) {
+                        if (entry != null && entry.getTask() != null) {
+                            unwrapped.add(entry.getTask());
                         }
-                        result.putAll(buildExistingTaskMap(unmarshalledChildren));
                     }
-                } else {
-                    result.put(id, task);
+                    result.putAll(buildExistingTaskMap(unwrapped));
                 }
+            } else if (task instanceof KestraStandardTask std && std.getId() != null && !std.getId().isBlank()) {
+                result.put(std.getId(), std);
             }
         }
         return result;
     }
 
-    private Map<String, Object> getOrCreateTaskDef(Map<String, Map<String, Object>> existingTaskMap,
-                                                   String taskId,
-                                                   List<OfflineFlowNode> nodes,
-                                                   Map<Long, com.wbdata.datasource.entity.DataSource> dataSourceMap,
-                                                   FlowParameterCompiler.Compilation parameterCompilation) {
-        Map<String, Object> existing = existingTaskMap.get(taskId);
+    private KestraStandardTask compileNodeTask(Map<String, KestraStandardTask> existingTaskMap,
+                                               String taskId,
+                                               List<OfflineFlowNode> nodes,
+                                               Map<Long, DataSource> dataSourceMap,
+                                               FlowParameterCompiler.Compilation parameterCompilation) {
+        KestraStandardTask existing = existingTaskMap.get(taskId);
         OfflineFlowNode nodeInfo = nodes.stream()
                 .filter(n -> n.taskId().equals(taskId))
                 .findFirst()
@@ -329,12 +342,15 @@ final class OfflineFlowGraphYaml {
         );
     }
 
-    private String readSqlReadPath(Map<String, Object> task) {
-        String sql = yaml.readOptionalString(task, "sql");
+    private String readSqlReadPath(KestraTaskModel task) {
+        if (!(task instanceof KestraStandardTask std)) {
+            return null;
+        }
+        String sql = std.getSql();
         if (sql == null || sql.isBlank()) {
             return null;
         }
-        java.util.regex.Matcher matcher = READ_CALL_PATTERN.matcher(sql);
+        Matcher matcher = READ_CALL_PATTERN.matcher(sql);
         if (matcher.find()) {
             return matcher.group(1);
         }
@@ -366,19 +382,25 @@ final class OfflineFlowGraphYaml {
 
         for (OfflineFlowNode n : nodes) {
             if (!visited.contains(n.taskId())) {
-                if (hasCycleDfs(n.taskId(), adj, visited, onStack)) return false;
+                if (hasCycleDfs(n.taskId(), adj, visited, onStack)) {
+                    return false;
+                }
             }
         }
         return true;
     }
 
-    private boolean hasCycleDfs(String node, Map<String, Set<String>> adj,
-                                Set<String> visited, Set<String> onStack) {
+    private boolean hasCycleDfs(String node,
+                                Map<String, Set<String>> adj,
+                                Set<String> visited,
+                                Set<String> onStack) {
         visited.add(node);
         onStack.add(node);
         for (String neighbor : adj.getOrDefault(node, Set.of())) {
             if (!visited.contains(neighbor)) {
-                if (hasCycleDfs(neighbor, adj, visited, onStack)) return true;
+                if (hasCycleDfs(neighbor, adj, visited, onStack)) {
+                    return true;
+                }
             } else if (onStack.contains(neighbor)) {
                 return true;
             }
@@ -387,36 +409,40 @@ final class OfflineFlowGraphYaml {
         return false;
     }
 
-    private void collectNamespaceFiles(List<Map<String, Object>> tasks, Set<String> files) {
-        for (Map<String, Object> task : tasks) {
-            Map<String, Object> actualTask = task;
-            Object wrappedTask = task.get("task");
-            if (wrappedTask instanceof Map<?, ?> innerTask) {
-                actualTask = (Map<String, Object>) innerTask;
+    private void collectNamespaceFiles(List<KestraTaskModel> tasks, Set<String> files) {
+        for (KestraTaskModel task : tasks) {
+            if (task == null) {
+                continue;
             }
-            files.addAll(readNamespaceIncludePathsFromTask(actualTask));
-            Object childTasks = actualTask.get("tasks");
-            if (childTasks instanceof List<?> rawChildTasks && !rawChildTasks.isEmpty()) {
-                collectNamespaceFiles(yaml.castTaskList(rawChildTasks), files);
+            files.addAll(readNamespaceIncludePathsFromTask(task));
+            if (task instanceof KestraDagTask dag && dag.getDagTasks() != null) {
+                List<KestraTaskModel> unwrapped = new ArrayList<>();
+                for (KestraDagTaskEntry entry : dag.getDagTasks()) {
+                    if (entry != null && entry.getTask() != null) {
+                        unwrapped.add(entry.getTask());
+                    }
+                }
+                collectNamespaceFiles(unwrapped, files);
+            } else if (task instanceof KestraStandardTask std && std.getChildTasks() != null) {
+                collectNamespaceFiles(std.getChildTasks(), files);
             }
         }
     }
 
-    private List<OfflineFlowYamlSupport.FlowStage> parseStages(List<Map<String, Object>> tasks) {
+    private List<OfflineFlowYamlSupport.FlowStage> parseStages(List<KestraTaskModel> tasks) {
         List<OfflineFlowYamlSupport.FlowStage> stages = new ArrayList<>();
-        for (Map<String, Object> task : tasks) {
-            if (OfflineFlowDependencyYaml.GATE_TASK_ID.equals(yaml.readOptionalString(task, "id"))) {
+        for (KestraTaskModel task : tasks) {
+            if (task == null || task.isGateTask()) {
                 // 依赖闸门是基础设施 task，不是画布节点
                 continue;
             }
-            if (yaml.isDagTask(task)) {
-                Object rawChildTasks = task.get("tasks");
-                if (rawChildTasks instanceof List<?> childTasks && !childTasks.isEmpty()) {
+            if (task instanceof KestraDagTask dag) {
+                List<KestraDagTaskEntry> entries = dag.getDagTasks();
+                if (entries != null && !entries.isEmpty()) {
                     List<OfflineFlowNode> unwrappedNodes = new ArrayList<>();
-                    for (Map<String, Object> wrapper : yaml.castTaskList(childTasks)) {
-                        Object innerTask = wrapper.get("task");
-                        if (innerTask instanceof Map<?, ?> inner) {
-                            unwrappedNodes.add(parseLeafNode((Map<String, Object>) inner));
+                    for (KestraDagTaskEntry entry : entries) {
+                        if (entry != null && entry.getTask() != null) {
+                            unwrappedNodes.add(parseLeafNode(entry.getTask()));
                         }
                     }
                     stages.add(new OfflineFlowYamlSupport.FlowStage(
@@ -427,13 +453,13 @@ final class OfflineFlowGraphYaml {
                 }
             } else {
                 stages.add(new OfflineFlowYamlSupport.FlowStage(
-                        yaml.requiredString(task, "id"), false, List.of(parseLeafNode(task))));
+                        task.requireId(), false, List.of(parseLeafNode(task))));
             }
         }
         return stages;
     }
 
-    private OfflineFlowNode parseLeafNode(Map<String, Object> task) {
+    private OfflineFlowNode parseLeafNode(KestraTaskModel task) {
         NodeDescriptor descriptor = parseTaskDescriptor(task, true);
         return new OfflineFlowNode(
                 descriptor.taskId(),
@@ -445,7 +471,7 @@ final class OfflineFlowGraphYaml {
         );
     }
 
-    private OfflineFlowInspector.InspectedNode parseInspectedNode(Map<String, Object> task) {
+    private OfflineFlowInspector.InspectedNode parseInspectedNode(KestraTaskModel task) {
         NodeDescriptor descriptor = parseTaskDescriptor(task, false);
         return new OfflineFlowInspector.InspectedNode(
                 descriptor.taskId(),
@@ -457,10 +483,10 @@ final class OfflineFlowGraphYaml {
         );
     }
 
-    private NodeDescriptor parseTaskDescriptor(Map<String, Object> task, boolean requireScriptPath) {
-        String taskId = yaml.requiredString(task, "id");
+    private NodeDescriptor parseTaskDescriptor(KestraTaskModel task, boolean requireScriptPath) {
+        String taskId = task.requireId();
         OfflineTaskMetadataCodec.ParsedTaskMetadata metadata = OfflineTaskMetadataCodec.parse(
-                yaml.readOptionalString(task, "description")
+                blankToNull(task.getDescription())
         );
         Long dataSourceId = metadata.dataSourceId();
         String dataSourceType = metadata.dataSourceType();
@@ -470,8 +496,8 @@ final class OfflineFlowGraphYaml {
                 : (requireScriptPath ? readScriptPath(task) : readOptionalScriptPath(task));
 
         // Backward compatibility for older YAML that stored datasource metadata on labels.
-        if (dataSourceId == null && task.get("labels") instanceof Map<?, ?> labelMap) {
-            Object dsIdObj = labelMap.get("wbdataDataSourceId");
+        if (dataSourceId == null && task instanceof KestraStandardTask std && std.getLabels() != null) {
+            Object dsIdObj = std.getLabels().get("wbdataDataSourceId");
             if (dsIdObj != null) {
                 try {
                     dataSourceId = Long.parseLong(dsIdObj.toString());
@@ -481,7 +507,7 @@ final class OfflineFlowGraphYaml {
             }
         }
 
-        String typeAttr = yaml.readOptionalString(task, "type");
+        String typeAttr = blankToNull(task.getType());
         if (typeAttr != null && (dataSourceType == null || dataSourceType.isBlank())) {
             if (OfflineNodeTaskCompiler.isJdbcQueryTaskType(typeAttr)) {
                 String prefix = typeAttr.startsWith(OfflineNodeTaskCompiler.WB_DATA_JDBC_TASK_PREFIX)
@@ -531,66 +557,53 @@ final class OfflineFlowGraphYaml {
     ) {
     }
 
-    @SuppressWarnings("unchecked")
-    private void applyCompiledInputs(Map<String, Object> root,
+    private void applyCompiledInputs(KestraFlowModel flow,
                                      FlowParameterCompiler.Compilation parameterCompilation,
                                      boolean includeRerunTasksInput) {
-        List<Map<String, Object>> inputs = new ArrayList<>();
+        List<KestraFlowInput> inputs = new ArrayList<>();
         if (parameterCompilation != null) {
             for (Map<String, Object> input : parameterCompilation.inputs()) {
                 if (input != null && !RERUN_TASKS_INPUT.equals(input.get("id"))) {
-                    inputs.add(new LinkedHashMap<>(input));
+                    inputs.add(KestraFlowInput.fromMap(input));
                 }
             }
-        } else if (root.get("inputs") instanceof List<?> existingInputs) {
-            for (Object rawInput : existingInputs) {
-                if (rawInput instanceof Map<?, ?> rawMap && !RERUN_TASKS_INPUT.equals(rawMap.get("id"))) {
-                    inputs.add(new LinkedHashMap<>((Map<String, Object>) rawMap));
+        } else if (flow.getInputs() != null) {
+            for (KestraFlowInput input : flow.getInputs()) {
+                if (input != null && !RERUN_TASKS_INPUT.equals(input.getId())) {
+                    inputs.add(input);
                 }
             }
         }
         if (includeRerunTasksInput) {
-            Map<String, Object> rerunInput = new LinkedHashMap<>();
-            rerunInput.put("id", RERUN_TASKS_INPUT);
-            rerunInput.put("type", "STRING");
-            rerunInput.put("required", false);
-            inputs.add(rerunInput);
+            inputs.add(KestraFlowInput.optionalString(RERUN_TASKS_INPUT));
         }
-        if (inputs.isEmpty()) {
-            root.remove("inputs");
-        } else {
-            root.put("inputs", List.copyOf(inputs));
-        }
+        flow.setInputs(inputs.isEmpty() ? null : inputs);
     }
 
-    @SuppressWarnings("unchecked")
-    private boolean inspectGraphTasks(List<Map<String, Object>> tasks,
+    private boolean inspectGraphTasks(List<KestraTaskModel> tasks,
                                       List<OfflineFlowInspector.InspectedNode> outNodes,
                                       List<OfflineFlowInspector.InspectedEdge> outEdges) {
         boolean allLeafTasksHaveRunIf = true;
-        for (Map<String, Object> task : tasks) {
-            if (OfflineFlowDependencyYaml.GATE_TASK_ID.equals(yaml.readOptionalString(task, "id"))) {
+        for (KestraTaskModel task : tasks) {
+            if (task == null || task.isGateTask()) {
                 continue;
             }
-            if (yaml.isDagTask(task)) {
-                Object rawChildTasks = task.get("tasks");
-                if (rawChildTasks instanceof List<?> rawList) {
-                    for (Map<String, Object> dagTaskEntry : yaml.castTaskList(rawList)) {
-                        Object rawInner = dagTaskEntry.get("task");
-                        if (!(rawInner instanceof Map<?, ?> innerMap)) {
+            if (task instanceof KestraDagTask dag) {
+                if (dag.getDagTasks() != null) {
+                    for (KestraDagTaskEntry entry : dag.getDagTasks()) {
+                        if (entry == null || entry.getTask() == null) {
                             continue;
                         }
-                        Map<String, Object> actualTask = (Map<String, Object>) innerMap;
+                        KestraTaskModel actualTask = entry.getTask();
                         OfflineFlowInspector.InspectedNode node = parseInspectedNode(actualTask);
                         outNodes.add(node);
                         allLeafTasksHaveRunIf &= hasRerunRunIf(actualTask);
 
-                        Object dependsOn = dagTaskEntry.get("dependsOn");
-                        if (dependsOn instanceof List<?> predIds) {
-                            for (Object predId : predIds) {
+                        List<String> dependsOn = entry.getDependsOn();
+                        if (dependsOn != null) {
+                            for (String predId : dependsOn) {
                                 if (predId != null) {
-                                    outEdges.add(new OfflineFlowInspector.InspectedEdge(
-                                            predId.toString(), node.taskId()));
+                                    outEdges.add(new OfflineFlowInspector.InspectedEdge(predId, node.taskId()));
                                 }
                             }
                         }
@@ -604,30 +617,17 @@ final class OfflineFlowGraphYaml {
         return allLeafTasksHaveRunIf;
     }
 
-    private String readOptionalScriptPath(Map<String, Object> task) {
+    private String readOptionalScriptPath(KestraTaskModel task) {
         List<String> includePaths = readNamespaceIncludePathsFromTask(task);
         return includePaths.isEmpty() ? null : includePaths.getFirst();
     }
 
-    private boolean hasRerunRunIf(Map<String, Object> task) {
-        String runIf = yaml.readOptionalString(task, "runIf");
+    private boolean hasRerunRunIf(KestraTaskModel task) {
+        String runIf = blankToNull(task.getRunIf());
         return runIf != null && runIf.contains(RERUN_TASKS_INPUT);
     }
 
-    private boolean declaresInput(Map<String, Object> root, String inputId) {
-        if (!(root.get("inputs") instanceof List<?> rawInputs)) {
-            return false;
-        }
-        for (Object rawInput : rawInputs) {
-            if (rawInput instanceof Map<?, ?> inputMap && inputId.equals(inputMap.get("id"))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    @SuppressWarnings("unchecked")
-    private String readScriptPath(Map<String, Object> task) {
+    private String readScriptPath(KestraTaskModel task) {
         List<String> includePaths = readNamespaceIncludePathsFromTask(task);
         if (includePaths.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前仅支持带脚本文件的 SQL / HiveSQL / Shell 节点");
@@ -635,40 +635,35 @@ final class OfflineFlowGraphYaml {
         return includePaths.getFirst();
     }
 
-    @SuppressWarnings("unchecked")
-    private List<String> readNamespaceIncludePathsFromTask(Map<String, Object> task) {
+    private List<String> readNamespaceIncludePathsFromTask(KestraTaskModel task) {
+        if (!(task instanceof KestraStandardTask std)) {
+            return List.of();
+        }
         LinkedHashSet<String> paths = new LinkedHashSet<>();
 
-        Object namespaceFiles = task.get("namespaceFiles");
-        if (namespaceFiles instanceof Map<?, ?> rawNamespaceFiles) {
-            paths.addAll(readNamespaceIncludePathsFromConfig((Map<String, Object>) rawNamespaceFiles));
+        KestraNamespaceFiles namespaceFiles = std.getNamespaceFiles();
+        if (namespaceFiles != null && namespaceFiles.getInclude() != null) {
+            for (String scriptPath : namespaceFiles.getInclude()) {
+                if (scriptPath != null && !scriptPath.isBlank()) {
+                    paths.add(scriptPath);
+                }
+            }
         }
 
-        String sqlPath = readSqlReadPath(task);
+        String sqlPath = readSqlReadPath(std);
         if (sqlPath != null) {
             paths.add(sqlPath);
         }
 
-        String hiveScriptPath = yaml.readOptionalString(task, "scriptPath");
-        if (hiveScriptPath != null && !hiveScriptPath.isBlank()) {
+        String hiveScriptPath = blankToNull(std.getScriptPath());
+        if (hiveScriptPath != null) {
             paths.add(hiveScriptPath);
         }
 
         return List.copyOf(paths);
     }
 
-    private List<String> readNamespaceIncludePathsFromConfig(Map<String, Object> namespaceFiles) {
-        Object include = namespaceFiles.get("include");
-        if (!(include instanceof List<?> rawInclude) || rawInclude.isEmpty()) {
-            return Collections.emptyList();
-        }
-
-        List<String> paths = new ArrayList<>();
-        for (Object item : rawInclude) {
-            if (item instanceof String scriptPath && !scriptPath.isBlank()) {
-                paths.add(scriptPath);
-            }
-        }
-        return paths;
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 }

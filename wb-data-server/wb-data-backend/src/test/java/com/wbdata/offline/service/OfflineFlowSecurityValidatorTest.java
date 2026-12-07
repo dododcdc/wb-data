@@ -3,6 +3,8 @@ package com.wbdata.offline.service;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.offline.config.OfflineTransferProperties;
+import com.wbdata.offline.yaml.KestraFlowModel;
+import com.wbdata.offline.yaml.KestraStandardTask;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.web.server.ResponseStatusException;
@@ -135,6 +137,31 @@ class OfflineFlowSecurityValidatorTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
                 .isEqualTo(403);
+
+        String extraFieldsSecretYaml = """
+                id: extra_exfil
+                namespace: pg-1
+                customMeta:
+                  nested: "{{ secret('WB_DATA_INTERNAL_TOKEN') }}"
+                tasks:
+                  - id: flow_dag
+                    type: io.kestra.plugin.core.flow.Dag
+                    tasks:
+                      - task:
+                          id: t1
+                          type: io.kestra.plugin.scripts.shell.Commands
+                          commands:
+                            - echo ok
+                        wrapperNote: "{{ secret('WB_DATA_INTERNAL_TOKEN') }}"
+                errors:
+                  - id: err_1
+                    type: io.kestra.plugin.core.log.Log
+                    message: "{{ secret('WB_DATA_INTERNAL_TOKEN') }}"
+                """;
+        assertThatThrownBy(() -> validator.validateForGroup(1L, extraFieldsSecretYaml, null))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
+                .isEqualTo(403);
     }
 
     @Test
@@ -150,22 +177,20 @@ class OfflineFlowSecurityValidatorTest {
         ds.setGroupId(1L);
         ds.setType("MYSQL");
 
-        Map<String, Object> sqlTask = compiler.compile(null,
+        KestraStandardTask sqlTask = compiler.compile(null,
                 new OfflineFlowNode("sql_1", "MYSQL", "scripts/demo/sql_1.sql", 5L, "MYSQL", null),
                 Map.of(5L, ds));
-        Map<String, Object> transferTask = compiler.compile(null,
+        KestraStandardTask transferTask = compiler.compile(null,
                 new OfflineFlowNode("tx_1", "TRANSFER", null, null, null, "transfers/demo/tx_1.transfer.json"),
                 Map.of(), "{{ {\"dt\": inputs.dt} | toJson }}", true);
-        Map<String, Object> shellTask = compiler.compile(null,
+        KestraStandardTask shellTask = compiler.compile(null,
                 new OfflineFlowNode("sh_1", "SHELL", "scripts/demo/sh_1.sh", null, null, null),
                 Map.of(), "{{ {\"dt\": inputs.dt} | toJson }}", true);
 
         FlowYamlCodec codec = new FlowYamlCodec();
-        String compiledYaml = codec.dump(Map.of(
-                "id", "demo",
-                "namespace", "pg-1",
-                "tasks", List.of(sqlTask, transferTask, shellTask)
-        ));
+        KestraFlowModel demo = KestraFlowModel.empty("demo", "pg-1");
+        demo.setTasks(List.of(sqlTask, transferTask, shellTask));
+        String compiledYaml = codec.dump(demo);
 
         DataSourceService dataSourceService = Mockito.mock(DataSourceService.class);
         when(dataSourceService.getById(5L)).thenReturn(ds);

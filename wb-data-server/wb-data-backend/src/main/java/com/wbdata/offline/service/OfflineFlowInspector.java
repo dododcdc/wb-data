@@ -17,20 +17,7 @@ public final class OfflineFlowInspector {
     private final OfflineFlowYamlSupport yamlSupport = new OfflineFlowYamlSupport();
 
     public InspectedFlow inspect(String source) {
-        OfflineFlowYamlSupport.ScheduleData schedule = yamlSupport.readSchedule(source);
-        return new InspectedFlow(
-                yamlSupport.parseIdentity(source).flowId(),
-                schedule == null ? null : new InspectedSchedule(
-                        schedule.cron(),
-                        schedule.timezone(),
-                        schedule.enabled(),
-                        schedule.period(),
-                        schedule.retryEnabled(),
-                        schedule.retryCount(),
-                        schedule.retryIntervalMinutes()),
-                yamlSupport.readDependencies(source),
-                yamlSupport.readFailurePolicy(source)
-        );
+        return yamlSupport.inspectFlow(source);
     }
 
     public InspectedGraph inspectGraph(String source) {
