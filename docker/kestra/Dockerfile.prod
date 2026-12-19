@@ -1,0 +1,27 @@
+# syntax=docker/dockerfile:1.7
+
+ARG KESTRA_VERSION=v1.3.7
+
+FROM maven:3.9.9-eclipse-temurin-21 AS builder
+WORKDIR /build
+
+COPY pom.xml ./
+COPY wb-data-common-core/pom.xml wb-data-common-core/
+COPY wb-data-plugin-api/pom.xml wb-data-plugin-api/
+COPY wb-data-plugins/pom.xml wb-data-plugins/
+COPY wb-data-plugins/wb-data-plugin-mysql/pom.xml wb-data-plugins/wb-data-plugin-mysql/
+COPY wb-data-plugins/wb-data-plugin-postgresql/pom.xml wb-data-plugins/wb-data-plugin-postgresql/
+COPY wb-data-plugins/wb-data-plugin-hive/pom.xml wb-data-plugins/wb-data-plugin-hive/
+COPY wb-data-plugins/wb-data-plugin-clickhouse/pom.xml wb-data-plugins/wb-data-plugin-clickhouse/
+COPY wb-data-kestra-plugin/pom.xml wb-data-kestra-plugin/
+COPY wb-data-backend/pom.xml wb-data-backend/
+
+COPY wb-data-common-core wb-data-common-core
+COPY wb-data-kestra-plugin wb-data-kestra-plugin
+
+RUN mvn -B -pl wb-data-kestra-plugin -am -DskipTests package
+
+FROM kestra/kestra:${KESTRA_VERSION}
+
+USER root
+COPY --from=builder /build/wb-data-kestra-plugin/target/wb-data-kestra-plugin-*-plugin.jar /app/plugins/wb-data-kestra-plugin.jar

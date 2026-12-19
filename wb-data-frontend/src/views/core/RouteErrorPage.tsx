@@ -33,10 +33,6 @@ export default function RouteErrorPage() {
     const copy = getErrorCopy(error);
 
     useEffect(() => {
-        if (!import.meta.env.DEV) {
-            return;
-        }
-
         if (!isDynamicImportPreloadError(copy.message)) {
             return;
         }

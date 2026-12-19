@@ -3,6 +3,7 @@
 spring:
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:mysql://${WB_DATA_INFRA_HOST:omarchy.local}:3306/wb_data?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true}
+    username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:1111}
 
 wbdata:

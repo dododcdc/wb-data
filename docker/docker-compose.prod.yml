@@ -1,0 +1,173 @@
+name: wb-data-prod
+
+services:
+  mysql:
+    image: ${WB_DATA_MYSQL_IMAGE:-mysql:8.0}
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-wb_data}
+      MYSQL_USER: ${DB_USERNAME:-wbdata}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env.prod}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env.prod}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  kestra-postgres:
+    image: ${WB_DATA_KESTRA_PG_IMAGE:-postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kestra
+      POSTGRES_USER: kestra
+      POSTGRES_PASSWORD: ${WB_DATA_KESTRA_DB_PASSWORD:?Set WB_DATA_KESTRA_DB_PASSWORD in .env.prod}
+    volumes:
+      - kestra-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kestra -d kestra"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  kestra:
+    build:
+      context: ../wb-data-server
+      dockerfile: ../docker/kestra/Dockerfile.prod
+      args:
+        KESTRA_VERSION: ${WB_DATA_KESTRA_VERSION:-v1.3.7}
+    image: ${WB_DATA_KESTRA_IMAGE:-wb-data/kestra:prod-v1.3.7}
+    restart: unless-stopped
+    # Note: root + docker.sock are required only for the default SeaTunnel docker task runner.
+    # For tighter isolation, switch WB_DATA_TRANSFER_RUNNER=process on hardened Kestra workers.
+    user: root
+    command: server standalone
+    depends_on:
+      kestra-postgres:
+        condition: service_healthy
+    environment:
+      SECRET_WB_DATA_INTERNAL_TOKEN: ${WB_DATA_INTERNAL_TOKEN_B64:?Set WB_DATA_INTERNAL_TOKEN_B64 (base64 of WB_DATA_TRANSFER_INTERNAL_TOKEN)}
+      WB_DATA_INTERNAL_BASE_URL: ${WB_DATA_INTERNAL_BASE_URL:-http://backend:8080}
+      KESTRA_CONFIGURATION: |
+        datasources:
+          postgres:
+            url: jdbc:postgresql://kestra-postgres:5432/kestra
+            driverClassName: org.postgresql.Driver
+            username: kestra
+            password: ${WB_DATA_KESTRA_DB_PASSWORD:?Set WB_DATA_KESTRA_DB_PASSWORD in .env.prod}
+        kestra:
+          encryption:
+            secret-key: ${WB_DATA_KESTRA_ENCRYPTION_KEY:?Set WB_DATA_KESTRA_ENCRYPTION_KEY (base64 32-byte AES key)}
+          server:
+            basic-auth:
+              username: ${WB_DATA_KESTRA_USERNAME:-admin@kestra.io}
+              password: ${WB_DATA_KESTRA_PASSWORD:?Set WB_DATA_KESTRA_PASSWORD in .env.prod}
+          repository:
+            type: postgres
+          storage:
+            type: local
+            local:
+              base-path: /app/storage
+          queue:
+            type: postgres
+          tasks:
+            tmp-dir:
+              path: /tmp/kestra-wd
+          plugins:
+            configurations:
+              - type: io.kestra.plugin.scripts.runner.docker.Docker
+                values:
+                  volume-enabled: true
+          url: ${WB_DATA_KESTRA_PUBLIC_URL:-http://kestra:8080/}
+    volumes:
+      - kestra-data:/app/storage
+      - ${WB_DATA_KESTRA_WORK_DIR:-/tmp/wb-data-kestra-wd}:/tmp/kestra-wd
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/health > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  backend:
+    build:
+      context: ../wb-data-server
+      dockerfile: Dockerfile.backend
+    image: ${WB_DATA_BACKEND_IMAGE:-wb-data/backend:prod}
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kestra:
+        condition: service_started
+    environment:
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:mysql://mysql:3306/${DB_NAME:-wb_data}?sslMode=REQUIRED&serverTimezone=UTC&characterEncoding=utf8}
+      DB_USERNAME: ${DB_USERNAME:-wbdata}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env.prod}
+      WB_DATA_SECRET_KEY: ${WB_DATA_SECRET_KEY:?Set WB_DATA_SECRET_KEY in .env.prod}
+      WB_DATA_TRANSFER_INTERNAL_TOKEN: ${WB_DATA_TRANSFER_INTERNAL_TOKEN:?Set WB_DATA_TRANSFER_INTERNAL_TOKEN in .env.prod}
+      WB_DATA_TRANSFER_INTERNAL_BASE_URL: ${WB_DATA_INTERNAL_BASE_URL:-http://backend:8080}
+      WB_DATA_TRANSFER_RUNNER: ${WB_DATA_TRANSFER_RUNNER:-docker}
+      WB_DATA_TRANSFER_DOCKER_NETWORK: ${WB_DATA_TRANSFER_DOCKER_NETWORK:-wb-data-prod_default}
+      WB_DATA_TRANSFER_DOCKER_VOLUMES: ${WB_DATA_TRANSFER_DOCKER_VOLUMES:-}
+      WB_DATA_KESTRA_BASE_URL: http://kestra:8080
+      WB_DATA_KESTRA_TENANT: ${WB_DATA_KESTRA_TENANT:-main}
+      WB_DATA_KESTRA_USERNAME: ${WB_DATA_KESTRA_USERNAME:-admin@kestra.io}
+      WB_DATA_KESTRA_PASSWORD: ${WB_DATA_KESTRA_PASSWORD:?Set WB_DATA_KESTRA_PASSWORD in .env.prod}
+      WB_DATA_CORS_ORIGINS: ${WB_DATA_CORS_ORIGINS:?Set WB_DATA_CORS_ORIGINS in .env.prod}
+      WB_DATA_SWAGGER_ENABLED: ${WB_DATA_SWAGGER_ENABLED:-false}
+      INIT_ADMIN_USERNAME: ${INIT_ADMIN_USERNAME:-admin}
+      INIT_ADMIN_PASSWORD: ${INIT_ADMIN_PASSWORD:?Set INIT_ADMIN_PASSWORD in .env.prod}
+      WB_DATA_GIT_SYNC_CRON: ${WB_DATA_GIT_SYNC_CRON:-*/5 * * * *}
+      WB_DATA_QUERY_HISTORY_RETENTION_DAYS: ${WB_DATA_QUERY_HISTORY_RETENTION_DAYS:-90}
+      WB_DATA_LOGIN_TRUST_PROXY_HEADERS: ${WB_DATA_LOGIN_TRUST_PROXY_HEADERS:-false}
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError}
+    volumes:
+      - backend-repos:/app/data/repos
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health/readiness > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  nginx:
+    build:
+      context: ../wb-data-frontend
+      dockerfile: Dockerfile
+    image: ${WB_DATA_FRONTEND_IMAGE:-wb-data/frontend:prod}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      NGINX_SERVER_NAME: ${NGINX_SERVER_NAME:-_}
+      BACKEND_UPSTREAM: http://backend:8080
+      TLS_ENABLED: ${TLS_ENABLED:-false}
+      TRUST_CLOUDFLARE_IP: ${TRUST_CLOUDFLARE_IP:-false}
+      TLS_CERT_PATH: /etc/nginx/certs/fullchain.pem
+      TLS_KEY_PATH: /etc/nginx/certs/privkey.pem
+    volumes:
+      - ${TLS_CERT_DIR:-./certs}:/etc/nginx/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/nginx-health > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  mysql-data:
+  kestra-postgres-data:
+  kestra-data:
+  backend-repos:

@@ -1,0 +1,60 @@
+# syntax=docker/dockerfile:1.7
+
+FROM maven:3.9.9-eclipse-temurin-21 AS builder
+WORKDIR /build
+
+COPY pom.xml ./
+COPY wb-data-common-core/pom.xml wb-data-common-core/
+COPY wb-data-plugin-api/pom.xml wb-data-plugin-api/
+COPY wb-data-plugins/pom.xml wb-data-plugins/
+COPY wb-data-plugins/wb-data-plugin-mysql/pom.xml wb-data-plugins/wb-data-plugin-mysql/
+COPY wb-data-plugins/wb-data-plugin-postgresql/pom.xml wb-data-plugins/wb-data-plugin-postgresql/
+COPY wb-data-plugins/wb-data-plugin-hive/pom.xml wb-data-plugins/wb-data-plugin-hive/
+COPY wb-data-plugins/wb-data-plugin-clickhouse/pom.xml wb-data-plugins/wb-data-plugin-clickhouse/
+COPY wb-data-kestra-plugin/pom.xml wb-data-kestra-plugin/
+COPY wb-data-backend/pom.xml wb-data-backend/
+
+# Pre-warm Maven dependencies for faster incremental rebuilds.
+RUN mvn -B -q -pl wb-data-backend,wb-data-plugins/wb-data-plugin-mysql,wb-data-plugins/wb-data-plugin-postgresql,wb-data-plugins/wb-data-plugin-hive,wb-data-plugins/wb-data-plugin-clickhouse -am dependency:go-offline || true
+
+COPY wb-data-common-core wb-data-common-core
+COPY wb-data-plugin-api wb-data-plugin-api
+COPY wb-data-plugins wb-data-plugins
+COPY wb-data-backend wb-data-backend
+
+RUN mvn -B -pl wb-data-backend,wb-data-plugins/wb-data-plugin-mysql,wb-data-plugins/wb-data-plugin-postgresql,wb-data-plugins/wb-data-plugin-hive,wb-data-plugins/wb-data-plugin-clickhouse -am -DskipTests package \
+    && mkdir -p /out/plugins \
+    && cp wb-data-backend/target/wb-data-backend-*.jar /out/app.jar \
+    && find wb-data-plugins -path '*/target/*-plugin.jar' -exec cp {} /out/plugins/ \; \
+    && ls -la /out /out/plugins
+
+FROM eclipse-temurin:21-jre-jammy AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git openssh-client ca-certificates curl tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 wbdata \
+    && useradd --uid 1000 --gid 1000 --home-dir /app --create-home --shell /usr/sbin/nologin wbdata
+
+WORKDIR /app
+
+COPY --from=builder --chown=wbdata:wbdata /out/app.jar /app/app.jar
+COPY --from=builder --chown=wbdata:wbdata /out/plugins /app/plugins
+
+RUN mkdir -p /app/data/repos \
+    && chown -R wbdata:wbdata /app/data
+
+ENV TZ=UTC \
+    SERVER_PORT=8080 \
+    WB_DATA_PLUGIN_DIR=/app/plugins \
+    WB_DATA_OFFLINE_REPO_BASE_DIR=/app/data/repos \
+    JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError"
+
+USER wbdata
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
+    CMD curl -fsS "http://127.0.0.1:${SERVER_PORT}/actuator/health/readiness" > /dev/null || exit 1
+
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]
