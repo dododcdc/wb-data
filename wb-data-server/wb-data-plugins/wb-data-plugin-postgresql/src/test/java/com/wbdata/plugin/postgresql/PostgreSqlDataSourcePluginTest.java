@@ -45,6 +45,18 @@ class PostgreSqlDataSourcePluginTest {
                 1L, "POSTGRESQL", "pg.internal", 5433, "warehouse", "postgres", "pw",
                 Map.of("jdbcParams", "sslmode=verify-ca&currentSchema=dwd"))))
                 .isEqualTo("jdbc:postgresql://pg.internal:5433/warehouse?sslmode=verify-ca&currentSchema=dwd");
+
+        assertThat(plugin.buildJdbcUrl(new DataSourceConnectionInfo(
+                1L, "POSTGRESQL", "ep.neon.tech", 5432, "db01", "db01_owner", "pw",
+                Map.of("jdbcParams", "sslmode=require&channelBinding=require"))))
+                .isEqualTo("jdbc:postgresql://ep.neon.tech:5432/db01?sslmode=require&channelBinding=require");
+
+        assertThat(plugin.descriptor().fields())
+                .anySatisfy(field -> {
+                    assertThat(field.key()).isEqualTo("jdbcParams");
+                    assertThat(field.section()).isEqualTo("connectionParams");
+                    assertThat(field.required()).isFalse();
+                });
     }
 
     @ParameterizedTest

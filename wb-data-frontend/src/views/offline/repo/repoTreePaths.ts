@@ -233,7 +233,9 @@ export function buildRepoTreeEntries(
         }
     });
     return {
-        paths: [RECENT_FLOWS_DIR_PATH, ...recentItemPaths, ...allPaths],
+        paths: recentItemPaths.length > 0
+            ? [RECENT_FLOWS_DIR_PATH, ...recentItemPaths, ...allPaths]
+            : allPaths,
         nodeIndex,
     };
 }

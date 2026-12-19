@@ -139,6 +139,8 @@ export default function Layout() {
         try {
             await logout();
             clearAuth();
+            queryClient.clear();
+            navigate('/login', { replace: true, state: null });
         } catch (error) {
             // 401 is handled by the shared request interceptor (clear auth and redirect).
             if (isAxiosError(error) && error.response?.status === 401) return;

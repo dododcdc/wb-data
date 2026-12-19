@@ -212,7 +212,7 @@ describe('OfflineRepoTree with the real Trees model', () => {
     });
 
     it('expands only 最近操作/ by default and resets business directories to collapsed when scope changes', () => {
-        const view = mount();
+        const view = mount({ recentFlowPaths: ['_flows/x/task/flow.yaml'] });
         expect(directory('最近操作/').isExpanded()).toBe(true);
         expect(directory('x/').isExpanded()).toBe(false);
         expect(directory('y/').isExpanded()).toBe(false);
@@ -221,7 +221,7 @@ describe('OfflineRepoTree with the real Trees model', () => {
             directory('最近操作/').collapse();
             directory('x/').expand();
         });
-        view.rerender(<OfflineRepoTree {...view.props} dataKey="4:feature" />);
+        view.rerender(<OfflineRepoTree {...view.props} recentFlowPaths={['_flows/x/task/flow.yaml']} dataKey="4:feature" />);
         expect(directory('最近操作/').isExpanded()).toBe(true);
         expect(directory('x/').isExpanded()).toBe(false);
     });

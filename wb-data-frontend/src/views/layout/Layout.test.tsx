@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AxiosError, AxiosHeaders } from 'axios';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -133,14 +133,13 @@ describe('Layout', () => {
         vi.clearAllMocks();
     });
 
-    function renderOfflineLayout() {
-        const router = createMemoryRouter([
-            {
-                path: '/',
-                element: <Layout />,
-                children: [{ path: 'offline', element: <div>offline page</div> }],
-            },
-        ], { initialEntries: ['/offline'] });
+    function renderOfflineLayout(initialEntry = '/offline') {
+        let loginLocation: { pathname: string; state: unknown } | null = null;
+        function LoginProbe() {
+            const loc = useLocation();
+            loginLocation = { pathname: loc.pathname, state: loc.state };
+            return <div>login page</div>;
+        }
 
         const queryClient = new QueryClient({
             defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -148,9 +147,18 @@ describe('Layout', () => {
 
         render(
             <QueryClientProvider client={queryClient}>
-                <RouterProvider router={router} />
+                <MemoryRouter initialEntries={[initialEntry]}>
+                    <Routes>
+                        <Route path="/login" element={<LoginProbe />} />
+                        <Route path="/" element={<Layout />}>
+                            <Route path="offline" element={<div>offline page</div>} />
+                            <Route path="users" element={<div>users page</div>} />
+                        </Route>
+                    </Routes>
+                </MemoryRouter>
             </QueryClientProvider>,
         );
+        return { getLoginLocation: () => loginLocation };
     }
 
     it('renders the brand mark as a home link without a heading and prefetches dashboard on intent', () => {
@@ -325,6 +333,16 @@ describe('Layout', () => {
                 contextLoaded: false,
             });
             expect(showFeedbackSpy).not.toHaveBeenCalled();
+        });
+
+        it('navigates to /login with null state on logout so the next user does not inherit the previous page', async () => {
+            vi.mocked(logout).mockResolvedValueOnce(undefined);
+            const { getLoginLocation } = renderOfflineLayout('/users');
+            fireEvent.click(openAccountMenu());
+
+            await screen.findByText('login page');
+            expect(getLoginLocation()).toEqual({ pathname: '/login', state: null });
+            expect(useAuthStore.getState().token).toBeNull();
         });
 
         it.each([

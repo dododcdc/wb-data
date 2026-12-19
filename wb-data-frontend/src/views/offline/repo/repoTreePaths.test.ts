@@ -156,6 +156,16 @@ describe('flattenRepoTreePaths', () => {
         expect(isRecentFlowsTreePath('x/task-3')).toBe(false);
     });
 
+    it('omits 最近操作 directory when there are no matching recent flows', () => {
+        const emptyEntries = buildRepoTreeEntries(root([]), { recentFlowPaths: [] });
+        expect(emptyEntries.paths).toEqual([]);
+
+        const missingEntries = buildRepoTreeEntries(root([
+            flow('_flows/task-1/flow.yaml', 'task-1'),
+        ]), { recentFlowPaths: ['_flows/missing/flow.yaml'] });
+        expect(missingEntries.paths).toEqual(['task-1']);
+    });
+
     it('computes ancestor directory paths and prepends recent flows in LRU order', () => {
         expect(getAncestorDirectoryTreePaths('x/sub/leaf')).toEqual(['x/', 'x/sub/']);
         expect(getAncestorDirectoryTreePaths('root-task')).toEqual([]);

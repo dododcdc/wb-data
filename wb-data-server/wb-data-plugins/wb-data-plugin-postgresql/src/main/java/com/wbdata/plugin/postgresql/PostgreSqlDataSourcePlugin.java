@@ -116,6 +116,7 @@ public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlug
     private static final Set<String> ALLOWED_JDBC_PARAMS = Set.of(
             "ssl",
             "sslmode",
+            "channelbinding",
             "currentschema",
             "connecttimeout",
             "sockettimeout",
@@ -137,6 +138,7 @@ public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlug
                     new PluginFieldDescriptor("host", "connection", "主机名 / IP 地址", "127.0.0.1", "text", true, null),
                     new PluginFieldDescriptor("port", "connection", "端口", "5432", "text", true, "5432"),
                     new PluginFieldDescriptor("databaseName", "connection", "默认数据库", "如：postgres", "text", true, null),
+                    new PluginFieldDescriptor("jdbcParams", "connectionParams", "JDBC 连接参数", "如：sslmode=require&channelBinding=require", "text", false, null),
                     new PluginFieldDescriptor("username", "authentication", "用户名", "postgres", "text", true, null),
                     new PluginFieldDescriptor("password", "authentication", "密码", "请输入数据库密码", "password", false, null)
             )
