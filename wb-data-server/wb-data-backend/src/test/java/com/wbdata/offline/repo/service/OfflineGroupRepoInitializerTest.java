@@ -46,6 +46,39 @@ class OfflineGroupRepoInitializerTest {
         String branch = new String(process.getInputStream().readAllBytes()).trim();
         assertThat(process.waitFor()).isZero();
         assertThat(branch).isEqualTo("main");
+        Process revParse = new ProcessBuilder("git", "-C", repoPath.toString(), "rev-parse", "--verify", "refs/heads/main")
+                .redirectErrorStream(true)
+                .start();
+        assertThat(revParse.waitFor()).isZero();
+        assertThat(new String(revParse.getInputStream().readAllBytes()).trim()).matches("[0-9a-f]{40,64}");
         verify(indexService).onGroupRepoInitialized(7L, "main");
+    }
+
+    @Test
+    void createBranchWorktreeAutoInitializesLegacyUnbornMainRepo() throws Exception {
+        OfflineProperties properties = new OfflineProperties();
+        properties.setRepoBaseDir(tempDir.toString());
+        properties.setRepoDirPrefix("wb-data-");
+        Path repoPath = properties.resolveRepoPath(9L);
+        Files.createDirectories(repoPath);
+        Process init = new ProcessBuilder("git", "-C", repoPath.toString(), "init", "--initial-branch=main")
+                .redirectErrorStream(true)
+                .start();
+        assertThat(init.waitFor()).isZero();
+
+        GitWorktreeManager worktreeManager = new GitWorktreeManager(
+                properties, Mockito.mock(OfflineGitRemotePort.class), new RepoLockManager());
+        Path worktreeDir = worktreeManager.createBranchWorktree(9L, "feature/first-task", "main");
+
+        assertThat(worktreeDir).isDirectory();
+        Process branchCheck = new ProcessBuilder("git", "-C", worktreeDir.toString(), "branch", "--show-current")
+                .redirectErrorStream(true)
+                .start();
+        assertThat(branchCheck.waitFor()).isZero();
+        assertThat(new String(branchCheck.getInputStream().readAllBytes()).trim()).isEqualTo("feature/first-task");
+        Process mainCheck = new ProcessBuilder("git", "-C", repoPath.toString(), "rev-parse", "--verify", "refs/heads/main")
+                .redirectErrorStream(true)
+                .start();
+        assertThat(mainCheck.waitFor()).isZero();
     }
 }

@@ -222,6 +222,10 @@ public class GitWorktreeManager extends GitRepositoryOperations {
         if (remoteBranchExists(primaryRepo, baseBranch)) {
             return "refs/remotes/origin/" + baseBranch;
         }
+        if (OfflineBranchContext.MAIN_BRANCH.equals(baseBranch) && ensureInitialMainCommit(primaryRepo)) {
+            log.info("已为存量空仓库补做 main 初始提交: groupId={}", groupId);
+            return "refs/heads/" + baseBranch;
+        }
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "基础分支不存在: " + baseBranch);
     }
 

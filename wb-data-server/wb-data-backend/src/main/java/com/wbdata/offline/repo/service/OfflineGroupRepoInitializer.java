@@ -55,6 +55,7 @@ public class OfflineGroupRepoInitializer extends GitRepositoryOperations {
             Files.writeString(repoPath.resolve("scripts/.gitkeep"), "", StandardCharsets.UTF_8);
             OfflineKestraIgnoreSupport.ensureKestraIgnoreIfMissing(repoPath);
             runGit(repoPath, "init", "--initial-branch=main");
+            ensureInitialMainCommit(repoPath);
         } catch (IOException | GitException | ResponseStatusException ex) {
             throw new IllegalStateException("初始化本地仓库失败: " + repoPath, ex);
         }

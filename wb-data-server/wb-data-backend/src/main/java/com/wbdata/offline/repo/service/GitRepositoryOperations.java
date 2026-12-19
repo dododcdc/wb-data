@@ -1,5 +1,6 @@
 package com.wbdata.offline.repo.service;
 
+import com.wbdata.offline.config.OfflineBranchContext;
 import com.wbdata.offline.config.OfflineProperties;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -79,6 +80,62 @@ abstract class GitRepositoryOperations {
             return runGit(repoPath, "branch", "--show-current").trim();
         } catch (GitException ex) {
             return null;
+        }
+    }
+
+    protected boolean hasAnyCommit(Path repoPath) {
+        try {
+            runGit(repoPath, "rev-parse", "--verify", "HEAD");
+            return true;
+        } catch (GitException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * 为空容器环境补齐仓库级默认 Git 提交身份，避免首次提交因缺少 user.name/user.email 失败。
+     */
+    protected void ensureGitAuthorIdentity(Path repoPath) {
+        if (!hasGitConfig(repoPath, "user.name")) {
+            runGit(repoPath, "config", "--local", "user.name", "WB Data");
+        }
+        if (!hasGitConfig(repoPath, "user.email")) {
+            runGit(repoPath, "config", "--local", "user.email", "wb-data@local");
+        }
+    }
+
+    private boolean hasGitConfig(Path repoPath, String key) {
+        try {
+            String value = runGit(repoPath, "config", "--get", key);
+            return value != null && !value.isBlank();
+        } catch (GitException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * 当新项目组仓库仍处于无任何提交的 unborn main 状态时，补做一次初始提交，
+     * 避免因 main 只读且无法拉出首个开发分支造成死锁。
+     */
+    protected boolean ensureInitialMainCommit(Path repoPath) {
+        if (hasRef(repoPath, "refs/heads/" + OfflineBranchContext.MAIN_BRANCH) || hasAnyCommit(repoPath)) {
+            return false;
+        }
+        if (!OfflineBranchContext.MAIN_BRANCH.equals(getCurrentBranch(repoPath))) {
+            return false;
+        }
+        ensureGitAuthorIdentity(repoPath);
+        runGit(repoPath, "add", "-A");
+        runGit(repoPath, "commit", "--allow-empty", "-m", "chore: initialize offline repository");
+        return true;
+    }
+
+    private boolean hasRef(Path repoPath, String ref) {
+        try {
+            runGit(repoPath, "show-ref", "--verify", "--quiet", ref);
+            return true;
+        } catch (GitException ex) {
+            return false;
         }
     }
 
