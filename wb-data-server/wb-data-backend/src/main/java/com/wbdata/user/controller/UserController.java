@@ -3,6 +3,7 @@ package com.wbdata.user.controller;
 import com.wbdata.auth.context.AuthContext;
 import com.wbdata.auth.service.AuthSession;
 import com.wbdata.common.Result;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.common.dto.PageQuery;
 import com.wbdata.common.dto.PageResult;
 import com.wbdata.user.dto.CreateUserRequest;
@@ -50,7 +51,10 @@ public class UserController {
     public Result<UserResponse> create(
             @Validated @RequestBody CreateUserRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(userService.createUser(request, operator.id()));
+        UserResponse created = userService.createUser(request, operator.id());
+        SecurityAuditLogger.record("USER_CREATE", operator.id(), request.getUsername(), "SUCCESS",
+                "systemRole=" + request.getSystemRole());
+        return Result.success(created);
     }
 
     @Operation(summary = "编辑用户")
@@ -59,7 +63,10 @@ public class UserController {
             @PathVariable Long id,
             @Validated @RequestBody UpdateUserRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(userService.updateUser(id, request, operator.id()));
+        UserResponse updated = userService.updateUser(id, request, operator.id());
+        SecurityAuditLogger.record("USER_UPDATE", operator.id(), "user:" + id, "SUCCESS",
+                "systemRole=" + request.getSystemRole());
+        return Result.success(updated);
     }
 
     @Operation(summary = "修改用户状态")
@@ -69,6 +76,8 @@ public class UserController {
             @Validated @RequestBody UpdateUserStatusRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
         userService.changeStatus(id, request, operator.id());
+        SecurityAuditLogger.record("USER_STATUS_CHANGE", operator.id(), "user:" + id, "SUCCESS",
+                "status=" + request.getStatus());
         return Result.success(null);
     }
 
@@ -79,6 +88,7 @@ public class UserController {
             @Validated @RequestBody ResetPasswordRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
         userService.resetPassword(id, request, operator.id());
+        SecurityAuditLogger.record("USER_RESET_PASSWORD", operator.id(), "user:" + id, "SUCCESS", "-");
         return Result.success(null);
     }
 

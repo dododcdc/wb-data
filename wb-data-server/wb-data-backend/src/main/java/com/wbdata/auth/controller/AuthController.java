@@ -10,6 +10,7 @@ import com.wbdata.auth.service.AuthContextService;
 import com.wbdata.auth.service.AuthService;
 import com.wbdata.auth.service.AuthTokenService;
 import com.wbdata.common.Result;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -35,8 +36,8 @@ public class AuthController {
 
     @Operation(summary = "登录")
     @PostMapping("/login")
-    public Result<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
-        return Result.success(authService.login(request));
+    public Result<LoginResponse> login(@Valid @RequestBody LoginRequest request, HttpServletRequest httpRequest) {
+        return Result.success(authService.login(request, authService.resolveClientIp(httpRequest)));
     }
 
     @Operation(summary = "获取当前登录用户")
@@ -61,9 +62,13 @@ public class AuthController {
     @Operation(summary = "登出")
     @PostMapping("/logout")
     public Result<Void> logout(HttpServletRequest request) {
+        AuthSession session = AuthContext.current();
         String header = request.getHeader(HttpHeaders.AUTHORIZATION);
         if (header != null && header.startsWith("Bearer ")) {
             authTokenService.invalidateToken(header.substring(7).trim());
+        }
+        if (session != null) {
+            SecurityAuditLogger.record("LOGOUT", session.id(), session.username(), "SUCCESS", "-");
         }
         return Result.success(null);
     }

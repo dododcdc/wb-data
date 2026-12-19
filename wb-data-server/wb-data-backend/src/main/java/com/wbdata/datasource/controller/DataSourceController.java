@@ -5,6 +5,7 @@ import com.wbdata.auth.context.GroupAuthContext;
 import com.wbdata.auth.context.RequireGroupAuth;
 import com.wbdata.auth.enums.Permission;
 import com.wbdata.common.Result;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.datasource.dto.DataSourceResponse;
 import com.wbdata.datasource.dto.DataSourceSaveDTO;
 import com.wbdata.datasource.dto.DataSourceSearchQuery;
@@ -146,7 +147,12 @@ public class DataSourceController {
         dataSource.setCreatedBy(context.user().id());
         dataSource.setUpdatedBy(context.user().id());
         validateConnectionConfig(plugin, dataSource);
-        return Result.success(dataSourceService.save(dataSource));
+        boolean saved = dataSourceService.save(dataSource);
+        if (saved) {
+            SecurityAuditLogger.record("DATASOURCE_CREATE", context.user().id(),
+                    "group:" + context.groupId() + "/" + dto.getName(), "SUCCESS", "type=" + dto.getType());
+        }
+        return Result.success(saved);
     }
 
     @Operation(summary = "更新数据源")
@@ -183,6 +189,10 @@ public class DataSourceController {
         boolean updated = dataSourceService.updateById(dataSource);
         poolManager.invalidate(id);   // evict stale pool for this data source
         eventPublisher.publishEvent(new DataSourceInvalidatedEvent(id));
+        if (updated) {
+            SecurityAuditLogger.record("DATASOURCE_UPDATE", context.user().id(),
+                    "datasource:" + id, "SUCCESS", "group=" + existing.getGroupId() + " type=" + dto.getType());
+        }
         return Result.success(updated);
     }
 
@@ -194,6 +204,10 @@ public class DataSourceController {
         boolean removed = dataSourceService.removeById(id);
         poolManager.invalidate(id);   // close and evict the pool for the deleted data source
         eventPublisher.publishEvent(new DataSourceInvalidatedEvent(id));
+        if (removed) {
+            SecurityAuditLogger.record("DATASOURCE_DELETE", context.user().id(),
+                    "datasource:" + id, "SUCCESS", "group=" + context.groupId());
+        }
         return Result.success(removed);
     }
 
@@ -205,6 +219,8 @@ public class DataSourceController {
         requireDataSourceInCurrentGroup(context, id, Permission.DATASOURCE_WRITE);
         dataSourceService.updateStatus(id, request.status());
         eventPublisher.publishEvent(new DataSourceInvalidatedEvent(id));
+        SecurityAuditLogger.record("DATASOURCE_STATUS_CHANGE", context.user().id(),
+                "datasource:" + id, "SUCCESS", "group=" + context.groupId() + " status=" + request.status());
         return Result.success(null);
     }
 

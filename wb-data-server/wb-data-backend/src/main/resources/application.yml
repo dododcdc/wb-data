@@ -26,6 +26,12 @@ wbdata:
   security:
     secret-key: ${WB_DATA_SECRET_KEY:${WB_DATA_GIT_TOKEN_KEY:}}
     legacy-git-token-key: ${WB_DATA_GIT_TOKEN_KEY:}
+    login:
+      max-failures-per-username: ${WB_DATA_LOGIN_MAX_FAILURES_PER_USER:5}
+      username-lock-minutes: ${WB_DATA_LOGIN_LOCK_MINUTES:15}
+      max-failures-per-ip: ${WB_DATA_LOGIN_MAX_FAILURES_PER_IP:20}
+      ip-window-minutes: ${WB_DATA_LOGIN_IP_WINDOW_MINUTES:5}
+      trust-proxy-headers: ${WB_DATA_LOGIN_TRUST_PROXY_HEADERS:false}
   cors:
     allowed-origins: ${WB_DATA_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
   plugins:
