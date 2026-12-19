@@ -1,95 +1,148 @@
-# WB-Data 数据处理中心
+<div align="center">
 
-WB-Data 是一个面向研发与数据团队的自托管一站式数据协作平台，在以「项目组」隔离的工作区内打通 **数据源管理、自助 SQL 查询、DAG 离线开发、Git 版本发布、定时调度与运行运维**。
+# WB Data
 
-核心设计原则：**草稿自由编辑与调试，正式调度以 Git 仓库为唯一事实来源**——日常开发在工作区草稿与隔离分支内完成，只有经过「提交 → 推送远端 → 同步 Kestra」后，改动才进入正式调度。
+**一站式自托管数据协作与离线调度工作台**
+
+把 **数据源管理 · 自助 SQL 查询 · DAG 离线编排 · Git 发布管控 · 定时调度 · 运维排障** 收口进同一个工作区。<br />
+*草稿自由编辑与调试，正式调度以 Git 仓库为唯一事实来源。*
+
+<p>
+  <img alt="Java 21" src="https://img.shields.io/badge/Java-21-orange?logo=openjdk&logoColor=white" />
+  <img alt="Spring Boot 3.2" src="https://img.shields.io/badge/Spring%20Boot-3.2-6DB33F?logo=springboot&logoColor=white" />
+  <img alt="React 18" src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black" />
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript&logoColor=white" />
+  <img alt="Kestra v1.3.7" src="https://img.shields.io/badge/Kestra-v1.3.7-6366F1" />
+  <img alt="SeaTunnel 2.3.13" src="https://img.shields.io/badge/SeaTunnel-2.3.13-0EA5E9" />
+</p>
+
+<p>
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#核心能力">核心能力</a> ·
+  <a href="#系统架构与设计边界">架构设计</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#当前边界与文档">边界与文档</a>
+</p>
+
+<br />
+
+<img src="docs/assets/dashboard.png" alt="WB Data 项目组工作台总览" width="100%" />
+
+</div>
+
+---
+
+## 为什么做 WB Data
+
+中小团队做数据研发时，通常要在 **SQL 客户端、调度平台、Git 仓库、传输工具** 之间来回切换：改了线上 SQL 却没人知道哪版在跑、明文密码散落在 YAML 里、查完数据还要换个平台搭任务。
+
+WB Data 把这些环节串成了一条安全、可追溯的闭环：
+
+- **在一个工作区里闭环**：以「项目组」隔离工作区，连接数据源、验证 SQL、搭建 DAG、提交发布、排查失败实例全部在同一处完成。
+- **草稿随便改，发布要慎重**：画布自动保存草稿，调试执行编译到隔离命名空间；正式调度只认经过「提交 → 推送远端 → 同步 Kestra」的 Git 版本。
+- **凭据不落盘**：Flow YAML 与同步流中绝不保存明文数据库密码、Git PAT 或内部令牌，运行期由 Kestra 插件按需向后端回调解析。
+
+---
+
+## 界面预览
+
+### 1. 自助 SQL 查询
+基于 Monaco Editor，提供库表字段树浏览、SQL 格式化、语法分析与虚拟滚动结果集导出。
+
+<img src="docs/assets/query.png" alt="自助 SQL 查询与结果集" width="100%" />
+
+### 2. 离线开发与 DAG 编排
+基于 React Flow 编排 MySQL / PostgreSQL / ClickHouse / HiveSQL / Shell / SeaTunnel 数据传输节点；配合 Git Worktree 实现分支隔离、单任务提交与线上/开发模式切换。
+
+<img src="docs/assets/offline.png" alt="离线开发 DAG 编排画布" width="100%" />
+
+### 3. 运维中心与实例排障
+支持按分支、状态、负责人与时间范围检索执行实例；点击实例即可下钻节点耗时分布、查看当时固化的 SQL/配置与运行日志，并支持重跑、停止与置成功。
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/operations.png" alt="运维中心执行实例列表" /></td>
+    <td width="50%"><img src="docs/assets/operations-detail.png" alt="任务实例执行详情与节点耗时" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>运维中心：执行实例列表与状态速览</sub></td>
+    <td align="center"><sub>实例详情：节点状态、耗时分布与 SQL/日志下钻</sub></td>
+  </tr>
+</table>
+
+### 4. 插件化数据源管理
+统一管理 MySQL、PostgreSQL（支持 Neon 等云库 `sslmode` / `channelBinding` 参数）、Hive、ClickHouse 连接与负责人归属；驱动以独立 shaded JAR 从 `plugins/` 隔离加载。
+
+<img src="docs/assets/datasources.png" alt="数据源管理列表" width="100%" />
+
+---
 
 ## 核心能力
 
-| 模块 | 路由 | 能力说明 |
+| 模块 | 路由 | 说明 |
 | --- | --- | --- |
-| 工作台 | `/` | 当前项目组概览、任务状态摘要与最近编辑的任务入口 |
-| 数据源管理 | `/datasources` | 登记与测试数据库连接；驱动通过 `wb-data-plugin-api` SPI + 独立 ClassLoader 从 `plugins/` 隔离加载，内置 MySQL、PostgreSQL、Hive、ClickHouse |
-| 自助查询 | `/query` | 基于 Monaco Editor 的 SQL 编写、格式化、执行、虚拟滚动结果查看与导出 |
-| 离线开发 | `/offline` | React Flow DAG 编排（单任务最多 20 节点），支持 SQL（MySQL / PostgreSQL / ClickHouse）、HiveSQL、Shell、SeaTunnel 数据传输节点；支持按任务运行时区计算的标准周期调度（`HOURLY` / `DAILY` / `WEEKLY` / `MONTHLY` / `YEARLY`）与上游依赖门禁；支持草稿自动保存、隔离命名空间调试与调试环境防误操作保护 |
-| Git 分支与发布 | `/offline`、`/group-settings` | 每项目组独立 Git 仓库（`_flows/`、`scripts/`、`transfers/`），基于 Git Worktree 按用户隔离分支工作区并保护 `main` 分支；开发者可单任务提交与推送，项目组管理员负责分支切换/合并、从 `main` 同步、整仓提交推送与 Kestra 同步配置 |
-| 参数组与多环境 | `/parameters`、`/system/environments`、`/system/parameters` | 支持项目组参数组、系统全局/共享参数组、多环境参数值治理，以及项目组 Git 同步时的运行环境绑定 |
-| 运维中心 | `/operations` | 查看定时与手动执行实例、完整执行 DAG 总览、节点快照与运行日志，支持停止运行中任务、触发重跑及跨页面回跳离线画布 |
-| 权限与资产治理 | `/group-settings`、`/users`、`/groups` | 系统管理员（`SYSTEM_ADMIN`）与项目组细粒度权限（`datasource.read`、`query.use`、`offline.read`、`offline.write`、`parameter.read`、`member.read`、`group.settings`）控制入口；支持资产负责人追踪、转移与离职交接 |
+| **工作台总览** | `/` | 按分支与时间窗口展示成功率、累计执行、P95 耗时、24 小时 Cron 调度分布与数据源热度 |
+| **数据源管理** | `/datasources` | 插件化 SPI + 独立 ClassLoader 加载驱动；支持连接测试、状态启停、负责人转移及安全 JDBC 参数白名单 |
+| **自助查询** | `/query` | Monaco SQL 编辑器、元数据树、格式化、分页/虚拟滚动结果集、异步只读导出 |
+| **离线开发** | `/offline` | React Flow DAG 编排（单任务最多 20 节点）；标准周期调度与上游依赖门禁；草稿隔离调试 |
+| **Git 分支与发布** | `/offline` · `/group-settings` | 每项目组独立 Git 仓库 + 按用户 Worktree 分支隔离；开发者单任务提交推送，管理员掌控分支合并与 Kestra 同步 |
+| **参数组与多环境** | `/parameters` · `/system/*` | 项目组参数组、系统全局/共享参数组、多环境参数值治理与同步环境绑定 |
+| **运维中心** | `/operations` | 执行实例列表、节点级时间分布、快照 SQL 与日志查看、重跑/停止/置成功及跨页回跳画布 |
+| **权限与安全** | `/users` · `/groups` | 系统管理员与项目组细粒度权限；AES-256-GCM 凭据加密、登录双维度防爆破限流、`AUDIT` 审计日志、Actuator 探针与 `traceId` |
 
-## 系统架构与边界
+---
+
+## 系统架构与设计边界
 
 ```mermaid
 flowchart LR
-    UI["React 18 SPA (Vite)"] -->|/api| API["Spring Boot 3 后端 (Java 21)"]
+    UI["React 18 SPA (Vite / Nginx)"] -->|/api| API["Spring Boot 3.2 后端 (Java 21)"]
     API --> MetaDB["MySQL 8.0 元数据库 (Flyway)"]
     API --> Plugins["数据源插件 ClassLoader (plugins/)"]
     API --> Git["项目组 Git 仓库 + 用户 Worktree"]
     API -->|编译同步 / 调试触发 / 实例查询| Kestra["Kestra v1.3.7 + wb-data-kestra-plugin"]
-    Kestra -.->|运行期凭内部 Token 回调解析凭据与传输配置| API
+    Kestra -.->|运行期凭内部 Token 回调解析凭据| API
     Kestra -->|Docker / Process Runner| SeaTunnel["Apache SeaTunnel 2.3.13"]
     Plugins --> TargetDB["业务库: MySQL / PG / Hive / ClickHouse"]
     Kestra --> TargetDB
     SeaTunnel --> TargetDB
 ```
 
-关键运行边界：
-- **凭据不落盘**：Flow YAML 与 Git 同步流 YAML 不存放明文数据源密码、JDBC URL、Git PAT 或内部 Token；由 `wb-data-kestra-plugin` 在运行期凭 `{{ secret('WB_DATA_INTERNAL_TOKEN') }}` 回调后端实时解析。
-- **草稿与正式发布隔离**：画布编辑自动保存草稿，调试执行编译当前草稿到独立调试命名空间，不改动 Git 仓库与正式调度；正式调度只认远端分支同步到 Kestra 的版本。
-- **插件隔离加载**：数据源驱动打包为独立 shaded JAR 同步至 `plugins/`，避免驱动依赖与主应用冲突。
+关键工程边界：
+- **凭据不落盘**：Flow YAML 与 Git 同步流不含明文密码或 PAT，运行期凭 `{{ secret('WB_DATA_INTERNAL_TOKEN') }}` 回调后端实时解析（常量时间比对）。
+- **生产防线**：Nginx 默认屏蔽 `/actuator/` 并对 `/api/v1/auth/login` 做边缘限流；后端内置 `RequestTraceFilter`（`X-Request-Id` / MDC）、JSON 结构化日志、独立 `AUDIT` 审计日志与非 `dev` 启动占位密钥防呆校验。
+- **插件隔离**：MySQL / PostgreSQL / Hive / ClickHouse 驱动打包为独立 shaded JAR，避免依赖冲突。
 
-## 技术栈
+---
 
-| 层 | 主要技术 |
-| --- | --- |
-| 前端 | React 18、TypeScript、Vite、Tailwind CSS v4、shadcn/ui、Zustand、TanStack Query、React Flow、Monaco Editor |
-| 后端 | Java 21（Virtual Threads）、Spring Boot 3、MyBatis-Plus、Flyway、Lombok |
-| 调度与传输 | Kestra（`v1.3.7` + 自定义扩展插件）、Apache SeaTunnel（`2.3.13`） |
-| 存储与版本 | MySQL 8.0、Git（Worktree 分支隔离） |
-| 数据源插件 | MySQL、PostgreSQL、Hive、ClickHouse（`wb-data-plugin-api` SPI） |
+## 快速开始
 
-## 项目结构
+### 方式一：单机 Docker Compose 部署（推荐试用/内网生产）
 
-```text
-wb-data/
-├── wb-data-frontend/          # React 18 + TypeScript 前端
-├── wb-data-server/            # Maven 多模块后端与插件
-│   ├── wb-data-common-core/   # 纯 Java 共享内核（SQL 模板与调度周期计算）
-│   ├── wb-data-plugin-api/    # 数据源插件 SPI 定义
-│   ├── wb-data-plugins/       # 数据源插件实现（MySQL / PostgreSQL / Hive / ClickHouse）
-│   ├── wb-data-kestra-plugin/ # Kestra 扩展任务（SQL/Hive 凭据回调、WaitUpstream、Git 凭据解析）
-│   └── wb-data-backend/       # Spring Boot 主应用
-├── docker/                    # 本地 MySQL / Kestra / Hive / ClickHouse / SeaTunnel Compose 配置
-├── plugins/                   # 构建后同步的运行时插件 JAR
-├── scripts/                   # 插件同步、本地初始化与冒烟脚本
-└── docs/                      # 本地开发与测试策略文档
+仓库已内置多阶段构建的 `Backend`、`Frontend/Nginx`（支持可选内置 HTTPS 或配合 Cloudflare Tunnel / 外部网关）与 `Kestra` 生产镜像配置：
+
+```bash
+cp docker/.env.prod.example docker/.env.prod
+# 按文件内注释替换所有密码、WB_DATA_SECRET_KEY 与 WB_DATA_KESTRA_ENCRYPTION_KEY
+
+docker compose --env-file docker/.env.prod -f docker/docker-compose.prod.yml up -d --build
 ```
 
-## 快速启动
+完整说明、HTTPS 证书挂载、升级与备份清单见 **[生产部署指南（docs/production-deployment.md）](docs/production-deployment.md)**。
+
+### 方式二：本地开发启动
 
 前置依赖：**JDK 21**、**Node.js 22**、**Maven**、**Docker**。
 
-下面是最精简的本机启动路径，覆盖**管理端、数据源管理与自助查询**；如需跑离线执行、数据传输或接入局域网共享 Docker 环境，直接按 [本地开发](docs/local-development.md) 增量启动对应容器。
-
-### 1. 构建后端与运行时插件
-
 ```bash
-cd wb-data-server
-mvn clean install
-cd ..
+# 1. 构建后端与运行时插件
+cd wb-data-server && mvn clean install && cd ..
 bash scripts/prepare-plugins.sh
-```
 
-### 2. 启动本地元数据库（MySQL）
-
-```bash
+# 2. 启动本地 MySQL 元数据库
 docker compose -f docker/docker-compose.mysql.yml up -d
-```
 
-### 3. 启动后端与前端
-
-```bash
-# 后端（首次空库必须提供 INIT_ADMIN_*；本机 Docker 显式指定 WB_DATA_INFRA_HOST=localhost）
+# 3. 启动后端（空库首次需传 INIT_ADMIN_*）
 cd wb-data-server/wb-data-backend
 SPRING_PROFILES_ACTIVE=dev \
 WB_DATA_INFRA_HOST=localhost \
@@ -97,52 +150,51 @@ DB_PASSWORD=<mysql-password> \
 INIT_ADMIN_USERNAME=admin \
 INIT_ADMIN_PASSWORD=<admin-password> \
 java -jar target/wb-data-backend-0.0.1-SNAPSHOT.jar
+
+# 4. 启动前端（另开终端）
+cd wb-data-frontend && npm install && npm run dev
 ```
 
-```bash
-# 前端
-cd wb-data-frontend
-npm install
-npm run dev
+默认入口：前端 `http://127.0.0.1:5173` · 后端 `http://127.0.0.1:8080` · Swagger（仅 `dev` 默认开启）`http://127.0.0.1:8080/swagger-ui.html`。
+
+按需启动 Kestra、Hive、SeaTunnel、ClickHouse 见 **[本地开发指南（docs/local-development.md）](docs/local-development.md)**。
+
+---
+
+## 目录结构
+
+```text
+wb-data/
+├── wb-data-frontend/          # React 18 + TypeScript 前端（含 Nginx 生产镜像与限流模板）
+├── wb-data-server/            # Maven 多模块后端与运行时插件
+│   ├── wb-data-common-core/   # 纯 Java 共享内核（SQL 模板与调度周期计算）
+│   ├── wb-data-plugin-api/    # 数据源插件 SPI 定义
+│   ├── wb-data-plugins/       # MySQL / PostgreSQL / Hive / ClickHouse 插件实现
+│   ├── wb-data-kestra-plugin/ # Kestra 扩展任务（凭据回调、WaitUpstream、Git 解析）
+│   └── wb-data-backend/       # Spring Boot 3.2 主应用 + Flyway 迁移
+├── docker/                    # 本地开发与单机生产 Compose 配置（含 .env.prod.example）
+├── plugins/                   # 构建后同步的数据源插件 JAR
+├── scripts/                   # 插件同步、本地初始化与冒烟脚本
+└── docs/                      # 部署、开发、测试文档与界面截图资源
 ```
-
-默认入口：
-- 前端：`http://127.0.0.1:5173`（Vite 将 `/api` 代理到 `8080`）
-- 后端：`http://127.0.0.1:8080`
-- Swagger UI：`http://127.0.0.1:8080/swagger-ui.html`（仅 `dev` profile 默认开启，可用 `WB_DATA_SWAGGER_ENABLED` 覆盖）
-
-> 说明：`application-dev.yml` 默认 `WB_DATA_INFRA_HOST=omarchy.local`（团队局域网 Docker 宿主机），本机跑 Compose 时传入 `WB_DATA_INFRA_HOST=localhost` 即可。`wb_user` 已有数据时，`INIT_ADMIN_*` 不会新增或覆盖账号。
-
-### 按需扩展本地组件
-
-| 场景 | 额外启动 | 详细配置 |
-| --- | --- | --- |
-| 离线画布执行 / 调度 / Git 同步 | `docker/docker-compose.kestra.yml` | [启动 Kestra](docs/local-development.md#可选启动-kestra) · [离线任务怎么连库](docs/local-development.md#离线任务怎么连库) |
-| SeaTunnel 数据传输 / Hive 样例 | `docker/docker-compose.hive.yml` + `docker/docker-compose.transfer.yml` | [Hive 与传输配置](docs/local-development.md#可选hive) |
-| ClickHouse 查询 | `docker/docker-compose.clickhouse.yml` | [ClickHouse 配置](docs/local-development.md#可选clickhouse) |
-
-### 非开发环境配置边界
-
-`application.yml` 不含敏感默认值，非本地开发部署**禁止开启 `dev` profile**：
-- 显式通过环境变量注入 `DB_PASSWORD`、`WB_DATA_SECRET_KEY`、`WB_DATA_TRANSFER_INTERNAL_TOKEN`、`WB_DATA_KESTRA_BASE_URL` / `USERNAME` / `PASSWORD`、`WB_DATA_PLUGIN_DIR`、`WB_DATA_OFFLINE_REPO_BASE_DIR` 等配置。
-- 不要设置 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE`（仅用于本地容器回连宿主机），数据源填写所有运行端均可解析的真实地址。
-- 生产若在 Kestra worker 本机执行 SeaTunnel，可设置 `WB_DATA_TRANSFER_RUNNER=process`（默认 `docker`）。
 
 ## 常用验证
 
 ```bash
-# 前端检查（lint + 单测 + 构建）
+# 前端：Lint + 单测 + 生产构建
 cd wb-data-frontend && npm run lint && npm run test && npm run build
 
-# 后端全模块构建与单测
-cd wb-data-server && mvn clean install
+# 后端：全模块构建与单测
+cd wb-data-server && mvn clean verify
 ```
 
-全模块 API 冒烟与离线/传输链路集成验证见 [测试策略 · L3 冒烟怎么用](docs/testing-strategy.md#l3-冒烟怎么用)。
+---
 
-## 文档索引
+## 当前边界与文档
 
-- [产品说明（PRODUCT.md）](PRODUCT.md)：产品定位、核心工作流、领域术语与设计原则
-- [本地开发（docs/local-development.md）](docs/local-development.md)：多组件组合启动、远端/本机 Docker 拓扑、host 改写与完整环境变量说明
+> **坦诚说明当前定位**：WB Data 目前适合**中小团队单机自托管部署**。当前架构仍为单节点有状态（登录态在 Caffeine 内存、Git 仓库与导出文件在本地卷、定时任务无分布式锁，暂无内置调度失败告警 Webhook），暂不支持直接将后端水平扩容为多副本。
+
+- [生产部署指南（docs/production-deployment.md）](docs/production-deployment.md)：Docker Compose 部署、HTTPS、升级与密钥备份
+- [本地开发指南（docs/local-development.md）](docs/local-development.md)：多组件组合启动、远端/本机 Docker 拓扑与 host 改写
 - [测试策略（docs/testing-strategy.md）](docs/testing-strategy.md)：测试分层、L3 冒烟脚本与真实浏览器走查清单
-- [开发规范（AGENTS.md）](AGENTS.md)：前后端代码约定、Git 规范与 PR 验证清单
+- [产品说明（PRODUCT.md）](PRODUCT.md) · [开发规范（AGENTS.md）](AGENTS.md)
