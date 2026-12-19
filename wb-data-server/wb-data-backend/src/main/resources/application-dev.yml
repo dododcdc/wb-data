@@ -29,3 +29,8 @@ springdoc:
   swagger-ui:
     enabled: ${WB_DATA_SWAGGER_ENABLED:true}
 
+management:
+  endpoint:
+    health:
+      show-details: always
+

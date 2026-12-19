@@ -1,7 +1,9 @@
 package com.wbdata.common;
 
+import com.wbdata.common.observability.RequestTraceFilter;
 import com.wbdata.plugin.api.DataSourceException;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -102,7 +104,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(Exception.class)
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
     public Result<Void> handleAllExceptions(Exception ex) {
+        String traceId = MDC.get(RequestTraceFilter.MDC_KEY);
         log.error("Unhandled exception", ex);
-        return Result.error(HttpStatus.INTERNAL_SERVER_ERROR.value(), "服务器内部错误");
+        String message = (traceId == null || traceId.isBlank())
+                ? "服务器内部错误"
+                : "服务器内部错误（traceId: " + traceId + "）";
+        return Result.error(HttpStatus.INTERNAL_SERVER_ERROR.value(), message);
     }
 }

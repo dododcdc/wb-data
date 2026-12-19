@@ -1,6 +1,8 @@
 package com.wbdata.common;
 
 import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
+import com.wbdata.common.observability.RequestTraceFilter;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -75,6 +77,19 @@ class GlobalExceptionHandlerTest {
 
         assertThat(response.getCode()).isEqualTo(HttpStatus.NOT_FOUND.value());
         assertThat(response.getMessage()).isEqualTo("接口不存在: http://localhost/api/v1/missing");
+    }
+
+    @Test
+    void unhandledException_includesTraceIdWhenPresent() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+        MDC.put(RequestTraceFilter.MDC_KEY, "trace-123");
+        try {
+            var response = handler.handleAllExceptions(new RuntimeException("boom"));
+            assertThat(response.getCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+            assertThat(response.getMessage()).contains("trace-123");
+        } finally {
+            MDC.clear();
+        }
     }
 
     @RestController

@@ -26,8 +26,10 @@ public class WebMvcConfig implements WebMvcConfigurer {
         config.setAllowedOriginPatterns(allowedOrigins);
         config.setAllowedHeaders(List.of(
                 HttpHeaders.CONTENT_TYPE,
-                HttpHeaders.AUTHORIZATION
+                HttpHeaders.AUTHORIZATION,
+                "X-Request-Id"
         ));
+        config.setExposedHeaders(List.of("X-Request-Id"));
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"));
         config.setMaxAge(3600L);
 
