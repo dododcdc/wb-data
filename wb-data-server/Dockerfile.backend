@@ -14,15 +14,13 @@ COPY wb-data-plugins/wb-data-plugin-clickhouse/pom.xml wb-data-plugins/wb-data-p
 COPY wb-data-kestra-plugin/pom.xml wb-data-kestra-plugin/
 COPY wb-data-backend/pom.xml wb-data-backend/
 
-# Pre-warm Maven dependencies for faster incremental rebuilds.
-RUN mvn -B -q -pl wb-data-backend,wb-data-plugins/wb-data-plugin-mysql,wb-data-plugins/wb-data-plugin-postgresql,wb-data-plugins/wb-data-plugin-hive,wb-data-plugins/wb-data-plugin-clickhouse -am dependency:go-offline || true
-
 COPY wb-data-common-core wb-data-common-core
 COPY wb-data-plugin-api wb-data-plugin-api
 COPY wb-data-plugins wb-data-plugins
 COPY wb-data-backend wb-data-backend
 
-RUN mvn -B -pl wb-data-backend,wb-data-plugins/wb-data-plugin-mysql,wb-data-plugins/wb-data-plugin-postgresql,wb-data-plugins/wb-data-plugin-hive,wb-data-plugins/wb-data-plugin-clickhouse -am -DskipTests package \
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B -pl wb-data-backend,wb-data-plugins/wb-data-plugin-mysql,wb-data-plugins/wb-data-plugin-postgresql,wb-data-plugins/wb-data-plugin-hive,wb-data-plugins/wb-data-plugin-clickhouse -am -DskipTests package \
     && mkdir -p /out/plugins \
     && cp wb-data-backend/target/wb-data-backend-*.jar /out/app.jar \
     && find wb-data-plugins -path '*/target/*-plugin.jar' -exec cp {} /out/plugins/ \; \

@@ -44,7 +44,6 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     private static final Pattern HOSTNAME_OR_IPV4_PATTERN = Pattern.compile("^[A-Za-z0-9._-]+$");
     private static final Pattern BRACKETED_IPV6_PATTERN = Pattern.compile("^\\[[0-9A-Fa-f:.]+\\]$");
     private static final Pattern DATABASE_NAME_PATTERN = Pattern.compile("^[A-Za-z0-9_.$-]+$");
-    private static final Pattern JDBC_PARAM_VALUE_PATTERN = Pattern.compile("^[A-Za-z0-9_./:+\\-,%]+$");
 
     private static final Set<String> REGISTERED_DRIVERS = ConcurrentHashMap.newKeySet();
 
@@ -862,35 +861,11 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
     }
 
     protected static String validateAndNormalizeJdbcParams(String rawParams, Set<String> allowedKeysLowerCase) {
-        if (rawParams == null || rawParams.isBlank()) {
-            return null;
+        try {
+            return JdbcParamValidator.validateAndNormalize(rawParams, allowedKeysLowerCase);
+        } catch (IllegalArgumentException ex) {
+            throw new DataSourceException(ex.getMessage(), ex);
         }
-        String trimmed = rawParams.trim();
-        if (trimmed.startsWith("?")
-                || trimmed.indexOf('#') >= 0
-                || trimmed.indexOf(';') >= 0
-                || trimmed.indexOf('\0') >= 0
-                || trimmed.chars().anyMatch(Character::isWhitespace)) {
-            throw new DataSourceException("JDBC 连接参数包含非法字符");
-        }
-        String[] parts = trimmed.split("&", -1);
-        List<String> normalizedParts = new ArrayList<>(parts.length);
-        for (String part : parts) {
-            int eq = part.indexOf('=');
-            if (eq <= 0 || eq >= part.length() - 1) {
-                throw new DataSourceException("JDBC 连接参数格式应为 key=value: " + part);
-            }
-            String key = part.substring(0, eq).trim();
-            String value = part.substring(eq + 1).trim();
-            if (!allowedKeysLowerCase.contains(key.toLowerCase(Locale.ROOT))) {
-                throw new DataSourceException("不允许的 JDBC 连接参数: " + key);
-            }
-            if (!JDBC_PARAM_VALUE_PATTERN.matcher(value).matches()) {
-                throw new DataSourceException("JDBC 连接参数值包含非法字符: " + key);
-            }
-            normalizedParts.add(key + "=" + value);
-        }
-        return String.join("&", normalizedParts);
     }
 
     protected String connectionParam(Map<String, Object> params, String key) {

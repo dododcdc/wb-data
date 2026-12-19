@@ -5,6 +5,7 @@ ARG KESTRA_VERSION=v1.3.7
 FROM maven:3.9.9-eclipse-temurin-21 AS builder
 WORKDIR /build
 
+# All module pom.xml files are copied so Maven can parse the root reactor <modules> list.
 COPY pom.xml ./
 COPY wb-data-common-core/pom.xml wb-data-common-core/
 COPY wb-data-plugin-api/pom.xml wb-data-plugin-api/
@@ -19,7 +20,8 @@ COPY wb-data-backend/pom.xml wb-data-backend/
 COPY wb-data-common-core wb-data-common-core
 COPY wb-data-kestra-plugin wb-data-kestra-plugin
 
-RUN mvn -B -pl wb-data-kestra-plugin -am -DskipTests package
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B -pl wb-data-kestra-plugin -am -DskipTests package
 
 FROM kestra/kestra:${KESTRA_VERSION}
 

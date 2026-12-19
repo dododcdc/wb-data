@@ -7,6 +7,7 @@ import com.wbdata.plugin.api.DataSourceException;
 import com.wbdata.plugin.api.DataSourcePluginDescriptor;
 import com.wbdata.plugin.api.DialectMetadata;
 import com.wbdata.plugin.api.FunctionMetadata;
+import com.wbdata.plugin.api.JdbcParamValidator;
 import com.wbdata.plugin.api.PageResult;
 import com.wbdata.plugin.api.PluginFieldDescriptor;
 import com.wbdata.plugin.api.TableSummary;
@@ -113,21 +114,6 @@ public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlug
     private static final String PG_DATABASES_SQL =
             "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname";
 
-    private static final Set<String> ALLOWED_JDBC_PARAMS = Set.of(
-            "ssl",
-            "sslmode",
-            "channelbinding",
-            "currentschema",
-            "connecttimeout",
-            "sockettimeout",
-            "logintimeout",
-            "tcpkeepalive",
-            "applicationname",
-            "preparethreshold",
-            "rewritebatchedinserts",
-            "stringtype"
-    );
-
     private static final DataSourcePluginDescriptor DESCRIPTOR = new DataSourcePluginDescriptor(
             "POSTGRESQL",
             "PostgreSQL",
@@ -173,7 +159,7 @@ public final class PostgreSqlDataSourcePlugin extends AbstractJdbcDataSourcePlug
     protected String buildJdbcUrl(DataSourceConnectionInfo connectionInfo) {
         String jdbcParams = validateAndNormalizeJdbcParams(
                 connectionParam(connectionInfo.connectionParams(), "jdbcParams"),
-                ALLOWED_JDBC_PARAMS
+                JdbcParamValidator.POSTGRESQL_ALLOWED_KEYS
         );
         String suffix = jdbcParams == null ? "" : "?" + jdbcParams;
         return String.format(
