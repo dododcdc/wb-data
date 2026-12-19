@@ -1,3 +1,4 @@
+import { DataSourceTypeBadge } from '@/components/DataSourceTypeIcon';
 import { SearchAutocomplete, type SearchAutocompleteOption } from '@/components/ui/search-autocomplete';
 
 export interface DataSourceOption extends SearchAutocompleteOption {
@@ -31,16 +32,21 @@ type DataSourceSelectProps = {
 };
 
 export function DataSourceSelect(props: DataSourceSelectProps) {
+    const triggerBadgeSize = props.size === 'compact' ? 'xs' : 'sm';
+
     return (
         <SearchAutocomplete<DataSourceOption>
             {...props}
             menuContainer={props.menuContainer}
+            renderLeadingIcon={(option, { open }) => (
+                !open && option?.type
+                    ? <DataSourceTypeBadge type={option.type} size={triggerBadgeSize} decorative />
+                    : null
+            )}
             renderItem={(item) => (
                 <div className="flex items-center gap-2 overflow-hidden">
                     {item.type && (
-                        <span className={`type-badge ${item.type.toLowerCase()} shrink-0`}>
-                            {item.type.toUpperCase()}
-                        </span>
+                        <DataSourceTypeBadge type={item.type} size="sm" />
                     )}
                     <span className="truncate">{item.label}</span>
                 </div>

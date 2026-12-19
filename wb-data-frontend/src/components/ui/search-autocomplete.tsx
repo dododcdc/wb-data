@@ -50,6 +50,7 @@ export interface SearchAutocompleteProps<T extends SearchAutocompleteOption> {
     onLoadMore?: () => void;
     onOpenChange?: (open: boolean) => void;
     renderItem?: (option: T) => React.ReactNode;
+    renderLeadingIcon?: (option: T | null, state: { open: boolean }) => React.ReactNode;
     hideChevron?: boolean;
 }
 
@@ -81,6 +82,7 @@ export function SearchAutocomplete<T extends SearchAutocompleteOption>(props: Se
         onLoadMore,
         onOpenChange,
         renderItem,
+        renderLeadingIcon,
         hideChevron,
         menuContainer,
         disableClientFilter,
@@ -155,6 +157,8 @@ export function SearchAutocomplete<T extends SearchAutocompleteOption>(props: Se
         onOpenChange?.(nextOpen);
     };
 
+    const leadingIcon = renderLeadingIcon?.(activeOption, { open }) ?? null;
+
     return (
         <Combobox<T>
             items={options}
@@ -176,19 +180,32 @@ export function SearchAutocomplete<T extends SearchAutocompleteOption>(props: Se
                 theme === 'dark' && "dark",
                 className
             )}>
-                <Search
-                    className={cn(
-                        "absolute top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none",
-                        size === 'compact' ? "left-2" : "left-2.5"
-                    )}
-                    size={size === 'compact' ? 13 : 14}
-                />
+                {leadingIcon ? (
+                    <span
+                        className={cn(
+                            "absolute top-1/2 -translate-y-1/2 inline-flex items-center justify-center pointer-events-none",
+                            size === 'compact' ? "left-1.5" : "left-2"
+                        )}
+                    >
+                        {leadingIcon}
+                    </span>
+                ) : (
+                    <Search
+                        className={cn(
+                            "absolute top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none",
+                            size === 'compact' ? "left-2" : "left-2.5"
+                        )}
+                        size={size === 'compact' ? 13 : 14}
+                    />
+                )}
                 <ComboboxInput 
                     placeholder={placeholder}
                     aria-label={ariaLabel}
                     className={cn(
                         "!h-full w-full !m-0 !bg-transparent !border-0 focus-visible:ring-0 !shadow-none outline-none",
-                        size === 'compact' ? "!pl-7 !pr-7 !py-0 text-xs" : "!pl-9 !pr-8 text-sm",
+                        size === 'compact'
+                            ? (leadingIcon ? "!pl-[30px] !pr-7 !py-0 text-xs" : "!pl-7 !pr-7 !py-0 text-xs")
+                            : "!pl-9 !pr-8 text-sm",
                         triggerClassName
                     )}
                     onChange={(event) => {
