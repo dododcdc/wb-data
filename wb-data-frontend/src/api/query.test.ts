@@ -1,24 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { getMock, postMock } = vi.hoisted(() => ({
+const { getMock, postMock, deleteMock } = vi.hoisted(() => ({
     getMock: vi.fn(),
     postMock: vi.fn(),
+    deleteMock: vi.fn(),
 }));
 
 vi.mock('../utils/request', () => ({
     default: {
         get: getMock,
         post: postMock,
+        delete: deleteMock,
         defaults: { baseURL: '' },
     },
 }));
 
-import { cancelQueryExportTask, executeQuery, getMetadataColumns, getMetadataTables, getQueryResultPage } from './query';
+import {
+    cancelQueryExportTask,
+    clearQueryHistory,
+    deleteQueryHistory,
+    executeQuery,
+    getMetadataColumns,
+    getMetadataTables,
+    getQueryHistory,
+    getQueryResultPage,
+} from './query';
 
 describe('query api', () => {
     beforeEach(() => {
         getMock.mockReset();
         postMock.mockReset();
+        deleteMock.mockReset();
     });
 
     it('encodes special characters in databaseName and tableName for metadata requests', async () => {
@@ -76,5 +88,29 @@ describe('query api', () => {
 
         await cancelQueryExportTask('task/1#a');
         expect(postMock).toHaveBeenCalledWith('/api/v1/query/export/tasks/task%2F1%23a/cancel');
+    });
+
+    it('supports listing, deleting, and clearing query history with groupId scoping', async () => {
+        getMock.mockResolvedValue({ records: [], total: 0, size: 20, current: 2, pages: 0 });
+        deleteMock.mockResolvedValue(null);
+
+        await getQueryHistory({
+            groupId: 12,
+            dataSourceId: 7,
+            status: 'FAILED',
+            keyword: '  orders  ',
+            page: 2,
+            size: 20,
+        });
+        expect(getMock).toHaveBeenCalledWith(
+            '/api/v1/query/history?groupId=12&page=2&size=20&dataSourceId=7&status=FAILED&keyword=orders',
+        );
+
+        await deleteQueryHistory(88, 12);
+        expect(deleteMock).toHaveBeenCalledWith('/api/v1/query/history/88?groupId=12');
+
+        deleteMock.mockResolvedValue(5);
+        await clearQueryHistory(12);
+        expect(deleteMock).toHaveBeenCalledWith('/api/v1/query/history?groupId=12');
     });
 });

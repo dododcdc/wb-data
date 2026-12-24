@@ -90,6 +90,7 @@ vi.mock('./hooks/useQueryExecution', () => ({
 vi.mock('./hooks/useMetadata', () => ({
     useMetadata: vi.fn(() => ({
         invalidateSchemaMetadata: vi.fn(),
+        dataSources: [],
         selectedDsId: null,
         defaultDsId: null,
         dsKeyword: '',
@@ -169,6 +170,34 @@ vi.mock('./hooks/useLayoutPersistence', () => ({
 vi.mock('./hooks/useSqlCompletion', () => ({
     useSqlCompletion: vi.fn(() => ({
         registerCompletionProvider: registerCompletionProviderMock,
+    })),
+}));
+
+vi.mock('./hooks/useQueryHistory', () => ({
+    useQueryHistory: vi.fn(() => ({
+        items: [],
+        total: 0,
+        keyword: '',
+        setKeyword: vi.fn(),
+        setKeywordCommitted: vi.fn(),
+        statusFilter: 'ALL',
+        setStatusFilter: vi.fn(),
+        onlyCurrentDataSource: false,
+        setOnlyCurrentDataSource: vi.fn(),
+        hasActiveFilters: false,
+        clearFilters: vi.fn(),
+        loading: false,
+        refreshing: false,
+        loadingMore: false,
+        hasMore: false,
+        isError: false,
+        loadMore: vi.fn(),
+        refetchHistory: vi.fn(),
+        invalidateHistory: vi.fn(),
+        deletingIds: new Set<number>(),
+        clearing: false,
+        handleDeleteItem: vi.fn(),
+        handleClearAll: vi.fn(),
     })),
 }));
 

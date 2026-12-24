@@ -71,4 +71,78 @@ describe('QuerySidebar metadata error and retry states', () => {
         fireEvent.click(screen.getByRole('button', { name: '重试' }));
         expect(retryLoadColumns).toHaveBeenCalledWith('orders');
     });
+
+    it('switches between schema and history tabs when history panel props are provided', () => {
+        const onTabChange = vi.fn();
+        const historyPanelProps = {
+            items: [],
+            total: 12,
+            keyword: '',
+            setKeyword: vi.fn(),
+            setKeywordCommitted: vi.fn(),
+            statusFilter: 'ALL' as const,
+            setStatusFilter: vi.fn(),
+            onlyCurrentDataSource: false,
+            setOnlyCurrentDataSource: vi.fn(),
+            hasSelectedDataSource: true,
+            hasActiveFilters: false,
+            clearFilters: vi.fn(),
+            loading: false,
+            refreshing: false,
+            loadingMore: false,
+            hasMore: false,
+            isError: false,
+            loadMore: vi.fn(),
+            refetchHistory: vi.fn(),
+            deletingIds: new Set<number>(),
+            clearing: false,
+            onApplyHistory: vi.fn(),
+            onCopyHistorySql: vi.fn(),
+            onDeleteHistory: vi.fn(),
+            onRequestClearHistory: vi.fn(),
+        };
+
+        const { rerender } = renderSidebar({
+            activeTab: 'schema',
+            onTabChange,
+            historyPanelProps,
+            tableTotal: 5,
+        });
+
+        expect(screen.getByText('共 5 张表')).toBeTruthy();
+        fireEvent.click(screen.getByRole('tab', { name: '历史' }));
+        expect(onTabChange).toHaveBeenCalledWith('history');
+
+        rerender(
+            <QuerySidebar
+                sidebarCollapsed={false}
+                activeTab="history"
+                onTabChange={onTabChange}
+                historyPanelProps={historyPanelProps}
+                selectedDsId="1"
+                selectedDb="crm_demo"
+                tableTotal={5}
+                tableKeyword=""
+                setTableKeyword={vi.fn()}
+                setTableKeywordCommitted={vi.fn()}
+                loadingTables={false}
+                tables={[]}
+                loadingMoreTables={false}
+                tablesError={false}
+                refetchTables={vi.fn()}
+                expandedTables={new Set()}
+                columnCache={new Map()}
+                columnErrors={new Map()}
+                loadingColumns={new Set()}
+                toggleTableExpand={vi.fn()}
+                retryLoadColumns={vi.fn()}
+                handleTableScrollRef={vi.fn()}
+                tableScrollElement={null}
+                handleTableScroll={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByText('共 12 条')).toBeTruthy();
+        expect(screen.getByText('暂无查询历史')).toBeTruthy();
+    });
 });

@@ -141,6 +141,7 @@ export function useQueryDatabasesAndDialect({
             connectionDefault: effectiveConnectionDefault,
             rememberedDatabase,
             ignoreRemembered: selectionIntent.ignoreRemembered,
+            preferredDatabase: selectionIntent.preferredDatabase,
         }));
     }, [databasesQuery.data, onBackfillDataSourceDefault, selectedDs, selectedDsId, selectionIntent]);
 

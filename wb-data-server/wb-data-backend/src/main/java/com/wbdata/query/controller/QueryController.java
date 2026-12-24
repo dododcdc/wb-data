@@ -1,5 +1,7 @@
 package com.wbdata.query.controller;
 
+import com.wbdata.auth.context.GroupAuthContext;
+import com.wbdata.auth.context.RequireGroupAuth;
 import com.wbdata.auth.enums.Permission;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.common.Result;
@@ -8,10 +10,12 @@ import com.wbdata.plugin.api.PageResult;
 import com.wbdata.plugin.api.TableSummary;
 import com.wbdata.query.dto.QueryExportCreateRequest;
 import com.wbdata.query.dto.QueryExportTaskResponse;
+import com.wbdata.query.dto.QueryHistoryItemResponse;
 import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.enums.ExportFormat;
 import com.wbdata.query.service.MetadataService;
 import com.wbdata.query.service.QueryExportService;
+import com.wbdata.query.service.QueryHistoryService;
 import com.wbdata.query.service.QueryResultPageService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -40,6 +44,7 @@ public class QueryController {
     private final MetadataService metadataService;
     private final QueryResultPageService queryResultPageService;
     private final QueryExportService queryExportService;
+    private final QueryHistoryService queryHistoryService;
     private final AuthorizedDataSourceService authorizedDataSourceService;
 
     /**
@@ -140,6 +145,35 @@ public class QueryController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(download.fileName()).build().toString())
                 .contentType(MediaTypeFactory.getMediaType(download.fileName()).orElse(MediaType.APPLICATION_OCTET_STREAM))
                 .body(download.resource());
+    }
+
+    @Operation(summary = "分页获取当前用户在项目组内的自助查询历史")
+    @GetMapping("/history")
+    public Result<com.wbdata.common.dto.PageResult<QueryHistoryItemResponse>> listHistory(
+            @RequireGroupAuth(Permission.QUERY_USE) GroupAuthContext auth,
+            @RequestParam(required = false) Long dataSourceId,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "30") int size) {
+        return Result.success(queryHistoryService.listHistory(
+                auth.groupId(), auth.user().id(), dataSourceId, status, keyword, page, size));
+    }
+
+    @Operation(summary = "删除单条自助查询历史")
+    @DeleteMapping("/history/{historyId}")
+    public Result<Void> deleteHistory(
+            @RequireGroupAuth(Permission.QUERY_USE) GroupAuthContext auth,
+            @PathVariable Long historyId) {
+        queryHistoryService.deleteHistory(auth.groupId(), auth.user().id(), historyId);
+        return Result.success(null);
+    }
+
+    @Operation(summary = "清空当前用户在项目组内的自助查询历史")
+    @DeleteMapping("/history")
+    public Result<Integer> clearHistory(
+            @RequireGroupAuth(Permission.QUERY_USE) GroupAuthContext auth) {
+        return Result.success(queryHistoryService.clearHistory(auth.groupId(), auth.user().id()));
     }
 
     /**

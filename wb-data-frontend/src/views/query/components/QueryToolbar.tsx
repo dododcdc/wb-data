@@ -81,14 +81,14 @@ export function QueryToolbar({
                                 <button
                                     className={`sidebar-toggle-button toolbar-sidebar-toggle ${hasHiddenMetadataHint ? 'has-notice' : ''}`}
                                     onClick={toggleSidebar}
-                                    aria-label={sidebarCollapsed ? '展开表结构' : '收起表结构'}
+                                    aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
                                 >
                                     {sidebarCollapsed ? <PanelLeft size={16} /> : <PanelLeftClose size={16} />}
                                     {hasHiddenMetadataHint ? <span className="sidebar-toggle-notice" aria-hidden="true" /> : null}
                                 </button>
                             </TooltipTrigger>
                             <TooltipContent className="tooltip-content" side="bottom">
-                                {sidebarCollapsed ? '展开表结构' : '收起表结构'} <kbd>{isMac ? '⌘' : 'Ctrl'}+B</kbd>
+                                {sidebarCollapsed ? '展开侧栏' : '收起侧栏'} <kbd>{isMac ? '⌘' : 'Ctrl'}+B</kbd>
                             </TooltipContent>
                         </Tooltip>
                     <span className="toolbar-divider" />

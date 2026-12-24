@@ -11,6 +11,7 @@ import com.wbdata.plugin.api.ColumnMetadata;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.mapper.WbDatasourceQueryDailyMapper;
+import com.wbdata.query.service.QueryHistoryService;
 import com.wbdata.query.service.QueryResultPageService;
 import com.wbdata.query.service.QueryService;
 import lombok.extern.slf4j.Slf4j;
@@ -46,10 +47,17 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
     private final Cache<String, CachedQuerySession> sessionCache;
     @Nullable
     private WbDatasourceQueryDailyMapper queryDailyMapper;
+    @Nullable
+    private QueryHistoryService queryHistoryService;
 
     @Autowired(required = false)
     public void setQueryDailyMapper(@Nullable WbDatasourceQueryDailyMapper queryDailyMapper) {
         this.queryDailyMapper = queryDailyMapper;
+    }
+
+    @Autowired(required = false)
+    public void setQueryHistoryService(@Nullable QueryHistoryService queryHistoryService) {
+        this.queryHistoryService = queryHistoryService;
     }
 
     @Autowired
@@ -100,10 +108,19 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
         int pageSize = normalizePageSize(requestedPageSize);
         int page = requestedPage == null || requestedPage < 1 ? 1 : requestedPage;
 
-        QueryResult raw = queryService.executeQuery(dataSourceId, sql, database, interactiveFetchLimit);
+        long startNanos = System.nanoTime();
+        QueryResult raw;
+        try {
+            raw = queryService.executeQuery(dataSourceId, sql, database, interactiveFetchLimit);
+        } catch (RuntimeException ex) {
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - startNanos));
+            recordHistoryFailure(dataSource, ownerId, database, sql, elapsedMs, ex);
+            throw ex;
+        }
         recordDailyQueryCount(dataSource);
         List<ColumnMetadata> columns = raw.columns() != null ? List.copyOf(raw.columns()) : List.of();
         List<Map<String, Object>> allRows = raw.rows() != null ? List.copyOf(raw.rows()) : List.of();
+        recordHistorySuccess(dataSource, ownerId, database, sql, raw.executionTimeMs(), columns.isEmpty() ? null : allRows.size());
 
         if (columns.isEmpty() || allRows.isEmpty()) {
             return new QueryPageResponse(
@@ -176,6 +193,43 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
             log.debug("记录自助查询日级计数失败，已忽略: groupId={}, dataSourceId={}, error={}",
                     dataSource.getGroupId(), dataSource.getId(), ex.getMessage());
         }
+    }
+
+    private void recordHistorySuccess(DataSource dataSource,
+                                      Long userId,
+                                      String database,
+                                      String sql,
+                                      long executionTimeMs,
+                                      Integer rowCount) {
+        if (queryHistoryService == null || dataSource == null || dataSource.getGroupId() == null) {
+            return;
+        }
+        queryHistoryService.recordSuccess(
+                dataSource.getGroupId(), userId, dataSource, database, sql, executionTimeMs, rowCount);
+    }
+
+    private void recordHistoryFailure(DataSource dataSource,
+                                      Long userId,
+                                      String database,
+                                      String sql,
+                                      long executionTimeMs,
+                                      RuntimeException ex) {
+        if (queryHistoryService == null || dataSource == null || dataSource.getGroupId() == null) {
+            return;
+        }
+        String errorMessage = resolveErrorMessage(ex);
+        queryHistoryService.recordFailure(
+                dataSource.getGroupId(), userId, dataSource, database, sql, executionTimeMs, errorMessage);
+    }
+
+    private static String resolveErrorMessage(RuntimeException ex) {
+        if (ex instanceof ResponseStatusException rse && rse.getReason() != null && !rse.getReason().isBlank()) {
+            return rse.getReason();
+        }
+        if (ex.getMessage() != null && !ex.getMessage().isBlank()) {
+            return ex.getMessage();
+        }
+        return ex.getClass().getSimpleName();
     }
 
     private static int normalizePageSize(Integer requestedPageSize) {

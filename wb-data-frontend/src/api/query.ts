@@ -60,6 +60,39 @@ export interface QueryExportTask {
     updatedAt: string;
 }
 
+export type QueryHistoryStatus = 'SUCCESS' | 'FAILED';
+
+export interface QueryHistoryItem {
+    id: number;
+    dataSourceId: number | null;
+    dataSourceName: string;
+    dataSourceType: string | null;
+    databaseName: string | null;
+    sql: string;
+    status: QueryHistoryStatus;
+    executionTimeMs: number;
+    rowCount: number | null;
+    errorMessage: string | null;
+    executedAt: string;
+}
+
+export interface QueryHistoryPage {
+    records: QueryHistoryItem[];
+    total: number;
+    size: number;
+    current: number;
+    pages: number;
+}
+
+export interface GetQueryHistoryParams {
+    groupId: number;
+    dataSourceId?: number;
+    status?: QueryHistoryStatus;
+    keyword?: string;
+    page?: number;
+    size?: number;
+}
+
 export interface FunctionMetadata {
     name: string;
     description: string;
@@ -173,4 +206,39 @@ export const cancelQueryExportTask = (taskId: string) => {
 
 export const getQueryExportTaskDownloadUrl = (taskId: string) => {
     return `/api/v1/query/export/tasks/${encodeURIComponent(taskId)}/download`;
+};
+
+export const getQueryHistory = ({
+    groupId,
+    dataSourceId,
+    status,
+    keyword,
+    page = 1,
+    size = 30,
+}: GetQueryHistoryParams) => {
+    const params = new URLSearchParams({
+        groupId: String(groupId),
+        page: String(page),
+        size: String(size),
+    });
+    if (dataSourceId !== undefined) {
+        params.set('dataSourceId', String(dataSourceId));
+    }
+    if (status) {
+        params.set('status', status);
+    }
+    if (keyword && keyword.trim()) {
+        params.set('keyword', keyword.trim());
+    }
+    return request.get<unknown, QueryHistoryPage>(`/api/v1/query/history?${params.toString()}`);
+};
+
+export const deleteQueryHistory = (historyId: number, groupId: number) => {
+    const params = new URLSearchParams({ groupId: String(groupId) });
+    return request.delete<unknown, null>(`/api/v1/query/history/${historyId}?${params.toString()}`);
+};
+
+export const clearQueryHistory = (groupId: number) => {
+    const params = new URLSearchParams({ groupId: String(groupId) });
+    return request.delete<unknown, number>(`/api/v1/query/history?${params.toString()}`);
 };

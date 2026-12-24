@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS `wb_query_history` (
+    `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+    `group_id` BIGINT NOT NULL COMMENT '项目组 ID',
+    `user_id` BIGINT NOT NULL COMMENT '执行用户 ID',
+    `datasource_id` BIGINT NULL COMMENT '数据源 ID（数据源删除后置空，保留名称快照）',
+    `datasource_name` VARCHAR(128) NOT NULL COMMENT '执行时的数据源名称快照',
+    `datasource_type` VARCHAR(32) NULL COMMENT '执行时的数据源类型快照',
+    `database_name` VARCHAR(128) NULL COMMENT '目标数据库或 Schema',
+    `sql_text` MEDIUMTEXT NOT NULL COMMENT '执行的 SQL 语句',
+    `status` VARCHAR(16) NOT NULL COMMENT '执行状态：SUCCESS / FAILED',
+    `execution_time_ms` BIGINT NOT NULL DEFAULT 0 COMMENT '执行耗时（毫秒）',
+    `row_count` INT NULL COMMENT '返回行数（仅成功且有结果集时记录）',
+    `error_message` TEXT NULL COMMENT '失败错误信息（截断保存）',
+    `executed_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '执行时间',
+    KEY `idx_qh_group_user_executed` (`group_id`, `user_id`, `executed_at`, `id`),
+    KEY `idx_qh_group_user_ds_executed` (`group_id`, `user_id`, `datasource_id`, `executed_at`, `id`),
+    KEY `idx_qh_executed_at` (`executed_at`),
+    CONSTRAINT `fk_qh_group` FOREIGN KEY (`group_id`) REFERENCES `wb_project_group` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_qh_user` FOREIGN KEY (`user_id`) REFERENCES `wb_user` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_qh_datasource` FOREIGN KEY (`datasource_id`) REFERENCES `datasource` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自助查询执行历史';

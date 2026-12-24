@@ -78,8 +78,17 @@ export function resolveDatabaseAfterLoad(
         connectionDefault?: string;
         rememberedDatabase?: string;
         ignoreRemembered?: boolean;
+        preferredDatabase?: string;
     },
 ): string {
+    if (options.preferredDatabase?.trim()) {
+        const list = mergeDatabaseOptions(databases);
+        const normalized = options.preferredDatabase.trim().toLowerCase();
+        const explicitMatch = list.find((item) => item.toLowerCase() === normalized);
+        if (explicitMatch) {
+            return explicitMatch;
+        }
+    }
     if (options.ignoreRemembered) {
         // Switch / ignore-remembered: never consult memory — only connection default or first.
         return pickSelectedDatabase(databases, undefined, options.connectionDefault);

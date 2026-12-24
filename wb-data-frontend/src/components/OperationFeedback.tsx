@@ -9,16 +9,18 @@ const toneConfig = {
 
 export function OperationFeedback() {
     const current = useFeedbackStore((s) => s.current);
+    const dismiss = useFeedbackStore((s) => s.dismiss);
 
     if (!current) return null;
 
     const { icon: Icon, iconClass } = toneConfig[current.tone];
     const detail = current.detail?.trim();
     const showDetail = Boolean(detail && detail !== current.title.trim());
+    const action = current.action;
 
     return (
         <section
-            className="animate-ofb-toast-in fixed top-5 left-1/2 z-[var(--z-toast)] flex min-w-[200px] max-w-[min(560px,calc(100vw-32px))] -translate-x-1/2 items-start gap-2.5 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-bg-primary)] px-4 py-2.5 shadow-[var(--shadow-lg)]"
+            className="animate-ofb-toast-in fixed top-5 left-1/2 z-[var(--z-toast)] flex min-w-[200px] max-w-[min(560px,calc(100vw-32px))] -translate-x-1/2 items-center gap-3 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-bg-primary)] px-4 py-2.5 shadow-[var(--shadow-lg)]"
             role={current.tone === 'error' ? 'alert' : 'status'}
             aria-live="polite"
         >
@@ -35,6 +37,18 @@ export function OperationFeedback() {
                     )}
                 </div>
             </div>
+            {action ? (
+                <button
+                    type="button"
+                    className="shrink-0 cursor-pointer rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-bg-secondary)] px-2.5 py-1 text-[length:var(--text-sm)] font-medium text-[var(--color-accent)] transition-colors hover:border-[var(--color-accent)] hover:bg-[var(--color-accent-glow)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-accent)]"
+                    onClick={() => {
+                        dismiss();
+                        action.onClick();
+                    }}
+                >
+                    {action.label}
+                </button>
+            ) : null}
         </section>
     );
 }

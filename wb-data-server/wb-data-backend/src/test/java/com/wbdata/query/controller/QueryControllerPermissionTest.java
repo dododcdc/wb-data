@@ -1,17 +1,25 @@
 package com.wbdata.query.controller;
 
+import com.wbdata.auth.context.GroupAuthContext;
+import com.wbdata.auth.context.RequireGroupAuth;
 import com.wbdata.auth.enums.Permission;
+import com.wbdata.auth.service.AuthSession;
+import com.wbdata.common.dto.PageResult;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.query.dto.QueryExportCreateRequest;
+import com.wbdata.query.dto.QueryHistoryItemResponse;
 import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.enums.ExportFormat;
 import com.wbdata.query.service.MetadataService;
 import com.wbdata.query.service.QueryExportService;
+import com.wbdata.query.service.QueryHistoryService;
 import com.wbdata.query.service.QueryResultPageService;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.core.io.ByteArrayResource;
 
+import java.lang.reflect.Method;
+import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,9 +32,10 @@ class QueryControllerPermissionTest {
     private final MetadataService metadataService = Mockito.mock(MetadataService.class);
     private final QueryResultPageService queryResultPageService = Mockito.mock(QueryResultPageService.class);
     private final QueryExportService queryExportService = Mockito.mock(QueryExportService.class);
+    private final QueryHistoryService queryHistoryService = Mockito.mock(QueryHistoryService.class);
     private final AuthorizedDataSourceService authorizedDataSourceService = Mockito.mock(AuthorizedDataSourceService.class);
     private final QueryController controller = new QueryController(
-            metadataService, queryResultPageService, queryExportService, authorizedDataSourceService);
+            metadataService, queryResultPageService, queryExportService, queryHistoryService, authorizedDataSourceService);
 
     @Test
     void executeRequiresQueryUsePermission() {
@@ -92,5 +101,42 @@ class QueryControllerPermissionTest {
         verify(queryExportService).cancelTask("t1");
         verify(queryExportService).getDownload("t1");
         verifyNoInteractions(authorizedDataSourceService);
+    }
+
+    @Test
+    void historyEndpointsRequireQueryUseGroupAuthAndDelegateToService() throws NoSuchMethodException {
+        GroupAuthContext auth = new GroupAuthContext(
+                new AuthSession(7L, "alice", "Alice", "USER", Instant.now().plusSeconds(3600)),
+                10L,
+                "Analytics");
+        PageResult<QueryHistoryItemResponse> page = new PageResult<>();
+        page.setRecords(List.of());
+        page.setTotal(0);
+        page.setCurrent(1);
+        page.setSize(30);
+        page.setPages(0);
+        when(queryHistoryService.listHistory(10L, 7L, 3L, "SUCCESS", "orders", 2, 20)).thenReturn(page);
+        when(queryHistoryService.clearHistory(10L, 7L)).thenReturn(5);
+
+        assertThat(controller.listHistory(auth, 3L, "SUCCESS", "orders", 2, 20).getData()).isSameAs(page);
+        assertThat(controller.deleteHistory(auth, 99L).getData()).isNull();
+        assertThat(controller.clearHistory(auth).getData()).isEqualTo(5);
+
+        verify(queryHistoryService).listHistory(10L, 7L, 3L, "SUCCESS", "orders", 2, 20);
+        verify(queryHistoryService).deleteHistory(10L, 7L, 99L);
+        verify(queryHistoryService).clearHistory(10L, 7L);
+
+        assertRequireQueryUseOnFirstParam(QueryController.class.getMethod(
+                "listHistory", GroupAuthContext.class, Long.class, String.class, String.class, int.class, int.class));
+        assertRequireQueryUseOnFirstParam(QueryController.class.getMethod(
+                "deleteHistory", GroupAuthContext.class, Long.class));
+        assertRequireQueryUseOnFirstParam(QueryController.class.getMethod(
+                "clearHistory", GroupAuthContext.class));
+    }
+
+    private static void assertRequireQueryUseOnFirstParam(Method method) {
+        RequireGroupAuth annotation = method.getParameters()[0].getAnnotation(RequireGroupAuth.class);
+        assertThat(annotation).isNotNull();
+        assertThat(annotation.value()).isEqualTo(Permission.QUERY_USE);
     }
 }

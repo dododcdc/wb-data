@@ -1,10 +1,16 @@
 import { useRef, useCallback } from 'react';
-import { Search, Loader2, Database, Table, ChevronDown, ChevronRight, AlertTriangle, RefreshCw } from 'lucide-react';
+import { Search, Loader2, Database, Table, ChevronDown, ChevronRight, AlertTriangle, RefreshCw, History } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { TableSummary, ColumnMetadata } from '../../../api/query';
+import { QueryHistoryPanel, type QueryHistoryPanelProps } from './QueryHistoryPanel';
+
+export type QuerySidebarTab = 'schema' | 'history';
 
 export interface QuerySidebarProps {
     sidebarCollapsed: boolean;
+    activeTab?: QuerySidebarTab;
+    onTabChange?: (tab: QuerySidebarTab) => void;
+    historyPanelProps?: QueryHistoryPanelProps;
     selectedDsId: string | null;
     selectedDb: string | null;
     
@@ -37,6 +43,9 @@ export interface QuerySidebarProps {
 
 export function QuerySidebar({
     sidebarCollapsed,
+    activeTab = 'schema',
+    onTabChange,
+    historyPanelProps,
     selectedDsId,
     selectedDb,
     tableTotal,
@@ -77,14 +86,49 @@ export function QuerySidebar({
         overscan: 5,
     });
 
+    const showTabs = Boolean(historyPanelProps && onTabChange);
+    const currentTab: QuerySidebarTab = showTabs ? activeTab : 'schema';
+
     return (
         <aside className={`metadata-panel ${sidebarCollapsed ? 'sidebar-hidden' : 'sidebar-visible'}`}>
             <div className="metadata-header">
-                <span className="metadata-title">表结构</span>
-                {selectedDsId && selectedDb && tableTotal > 0 && (
-                    <span className="metadata-total-count">共 {tableTotal} 张表</span>
+                {showTabs ? (
+                    <div className="sidebar-tabs" role="tablist" aria-label="侧栏视图">
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={currentTab === 'schema'}
+                            className={`sidebar-tab-btn ${currentTab === 'schema' ? 'is-active' : ''}`.trim()}
+                            onClick={() => onTabChange!('schema')}
+                        >
+                            <Table size={13} aria-hidden="true" />
+                            <span>表结构</span>
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={currentTab === 'history'}
+                            className={`sidebar-tab-btn ${currentTab === 'history' ? 'is-active' : ''}`.trim()}
+                            onClick={() => onTabChange!('history')}
+                        >
+                            <History size={13} aria-hidden="true" />
+                            <span>历史</span>
+                        </button>
+                    </div>
+                ) : (
+                    <span className="metadata-title">表结构</span>
                 )}
+                {currentTab === 'schema' && selectedDsId && selectedDb && tableTotal > 0 ? (
+                    <span className="metadata-total-count">共 {tableTotal} 张表</span>
+                ) : null}
+                {currentTab === 'history' && historyPanelProps && historyPanelProps.total > 0 ? (
+                    <span className="metadata-total-count">共 {historyPanelProps.total} 条</span>
+                ) : null}
             </div>
+            {currentTab === 'history' && historyPanelProps ? (
+                <QueryHistoryPanel {...historyPanelProps} />
+            ) : (
+            <>
             {selectedDsId && selectedDb && (
                 <div className="metadata-search">
                     <Search size={14} className="metadata-search-icon" />
@@ -234,6 +278,8 @@ export function QuerySidebar({
                     </div>
                 )}
             </div>
+            </>
+            )}
         </aside>
     );
 }

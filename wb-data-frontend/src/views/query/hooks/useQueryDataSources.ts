@@ -24,6 +24,7 @@ export interface DataSourceSelectionIntent {
     epoch: number;
     dsId: string;
     connectionDefault?: string;
+    preferredDatabase?: string;
     ignoreRemembered: boolean;
 }
 
@@ -111,7 +112,11 @@ export function useQueryDataSources({
         return [preferredFetchedDs, ...pagedDataSources];
     }, [pagedDataSources, preferredFetchedDs]);
 
-    const applySelectedDataSource = useCallback((dataSourceId: string, option?: DataSource | null) => {
+    const applySelectedDataSource = useCallback((
+        dataSourceId: string,
+        option?: DataSource | null,
+        selectionOptions?: { preferredDatabase?: string },
+    ) => {
         const switchingDataSource = Boolean(selectedDsId) && Boolean(dataSourceId) && dataSourceId !== selectedDsId;
         const resolvedOption = option
             ?? dataSources.find((ds) => String(ds.id) === dataSourceId)
@@ -123,6 +128,7 @@ export function useQueryDataSources({
             epoch: selectionEpochRef.current,
             dsId: dataSourceId,
             connectionDefault: resolvedOption?.databaseName,
+            preferredDatabase: selectionOptions?.preferredDatabase?.trim() || undefined,
             ignoreRemembered: switchingDataSource,
         });
 

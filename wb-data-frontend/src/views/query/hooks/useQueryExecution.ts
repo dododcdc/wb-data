@@ -64,6 +64,8 @@ interface UseQueryExecutionParams {
     showFeedback: (payload: FeedbackPayload, durationMs?: number) => void;
     /** Optional schema invalidation callback after DDL execution */
     onSchemaChanged?: (dataSourceId: string) => void;
+    /** Optional callback fired after each server query attempt settles (success or non-canceled failure) */
+    onQuerySettled?: () => void;
 }
 
 function resolveFormatterLanguage(dataSourceType?: string): 'mysql' | 'postgresql' | 'hive' | 'sql' {
@@ -101,6 +103,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         monacoRef,
         showFeedback,
         onSchemaChanged,
+        onQuerySettled,
     } = params;
 
     const [lastExecutedSql, setLastExecutedSql] = useState('');
@@ -254,6 +257,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
             if (isDdlSql(finalSql)) {
                 onSchemaChanged?.(selectedDsId);
             }
+            onQuerySettled?.();
         } catch (error: unknown) {
             const requestError = error as QueryEditorError & { name?: string };
             if (
@@ -273,6 +277,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
                 : rawMessage;
             setQueryError(message);
             setResultPanelState(false);
+            onQuerySettled?.();
         } finally {
             if (reqSeq === queryRequestSeqRef.current) {
                 setLoadingQuery(false);
@@ -287,6 +292,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         ensureCurrentResultTab,
         getActiveDataSource,
         monacoRef,
+        onQuerySettled,
         onSchemaChanged,
         prepareForNewQuery,
         resultAutoOpen,

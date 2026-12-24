@@ -5,10 +5,16 @@ import { getErrorMessage } from '../utils/error';
 
 export type FeedbackTone = 'success' | 'error' | 'info';
 
+export interface FeedbackAction {
+    label: string;
+    onClick: () => void;
+}
+
 export interface FeedbackPayload {
     tone: FeedbackTone;
     title: string;
     detail: string;
+    action?: FeedbackAction;
 }
 
 interface FeedbackState {

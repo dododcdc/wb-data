@@ -36,6 +36,10 @@ wbdata:
     allowed-origins: ${WB_DATA_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
   plugins:
     dir: ${WB_DATA_PLUGIN_DIR}
+  query:
+    history:
+      retention-days: ${WB_DATA_QUERY_HISTORY_RETENTION_DAYS:90}
+      cleanup-cron: "${WB_DATA_QUERY_HISTORY_CLEANUP_CRON:0 30 3 * * *}"
   alert:
     enabled: ${WB_DATA_ALERT_ENABLED:true}
     scan-fixed-delay-ms: ${WB_DATA_ALERT_SCAN_FIXED_DELAY_MS:30000}

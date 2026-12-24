@@ -12,6 +12,7 @@ import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.plugin.api.ColumnMetadata;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.query.dto.QueryPageResponse;
+import com.wbdata.query.service.QueryHistoryService;
 import com.wbdata.query.service.QueryService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -227,6 +228,36 @@ class QueryResultPageServiceImplTest {
             }
         }
         assertThat(evictedCount).isGreaterThanOrEqualTo(2);
+    }
+
+    @Test
+    void executePagedQueryRecordsHistoryOnSuccessAndFailure() {
+        QueryHistoryService historyService = Mockito.mock(QueryHistoryService.class);
+        service.setQueryHistoryService(historyService);
+
+        List<ColumnMetadata> columns = List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true));
+        when(queryService.executeQuery(1L, "SELECT id FROM orders", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+                .thenReturn(new QueryResult(columns, rows(3), 45L, "Success", false, QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT));
+
+        service.executePagedQuery(1L, "SELECT id FROM orders", "db", 1, 50);
+
+        verify(historyService).recordSuccess(10L, 1L, dataSource, "db", "SELECT id FROM orders", 45L, 3);
+
+        when(queryService.executeQuery(1L, "SELECT * FROM missing_tbl", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+                .thenThrow(new IllegalStateException("Table 'db.missing_tbl' doesn't exist"));
+
+        assertThatThrownBy(() -> service.executePagedQuery(1L, "SELECT * FROM missing_tbl", "db", 1, 50))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("missing_tbl");
+
+        verify(historyService).recordFailure(
+                Mockito.eq(10L),
+                Mockito.eq(1L),
+                Mockito.same(dataSource),
+                Mockito.eq("db"),
+                Mockito.eq("SELECT * FROM missing_tbl"),
+                Mockito.anyLong(),
+                Mockito.eq("Table 'db.missing_tbl' doesn't exist"));
     }
 
     private static List<Map<String, Object>> rows(int count) {

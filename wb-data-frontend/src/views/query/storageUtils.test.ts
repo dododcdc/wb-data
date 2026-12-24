@@ -110,6 +110,24 @@ describe('resolveDatabaseAfterLoad', () => {
             }),
         ).toBe('wb_data');
     });
+
+    it('explicit preferredDatabase beats connectionDefault when present in loaded databases', () => {
+        expect(
+            resolveDatabaseAfterLoad(['wb_data', 'analytics_dw', 'mysql'], {
+                connectionDefault: 'wb_data',
+                preferredDatabase: 'ANALYTICS_DW',
+                ignoreRemembered: true,
+            }),
+        ).toBe('analytics_dw');
+
+        expect(
+            resolveDatabaseAfterLoad(['wb_data', 'mysql'], {
+                connectionDefault: 'wb_data',
+                preferredDatabase: 'removed_db',
+                ignoreRemembered: true,
+            }),
+        ).toBe('wb_data');
+    });
 });
 
 describe('shouldPreferDefaultDataSourceOnMount', () => {
