@@ -1,0 +1,91 @@
+.alert-channels-tab {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px 20px 20px;
+}
+
+.alert-channels-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.alert-channels-desc {
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: 0.85rem;
+    line-height: 1.5;
+}
+
+.alert-channels-url {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.78rem;
+    color: var(--color-text-secondary);
+    word-break: break-all;
+}
+
+.alert-channel-form {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.alert-channel-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.alert-channel-field label {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.alert-channel-field input[type='text'],
+.alert-channel-field input[type='password'],
+.alert-channel-field input[type='url'] {
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--color-bg-primary);
+    color: var(--color-text-primary);
+    font: inherit;
+    font-size: 0.86rem;
+    outline: none;
+}
+
+.alert-channel-field input:focus {
+    border-color: var(--color-focus);
+    box-shadow: 0 0 0 3px var(--color-focus-glow);
+}
+
+.alert-channel-hint {
+    margin: 0;
+    font-size: 0.76rem;
+    color: var(--color-text-muted);
+    line-height: 1.45;
+}
+
+.alert-channel-checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.84rem;
+    color: var(--color-text-primary);
+    cursor: pointer;
+    user-select: none;
+}
+
+.alert-channel-dialog-error {
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: rgba(180, 35, 24, 0.08);
+    border: 1px solid rgba(180, 35, 24, 0.16);
+    color: var(--color-error);
+    font-size: 0.82rem;
+}

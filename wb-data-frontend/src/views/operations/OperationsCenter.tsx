@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { RefreshCw, Search } from 'lucide-react';
+import { Activity, Bell, History, RefreshCw, Search } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getOfflineFlowOwners, getOfflineRepoStatus } from '../../api/offline';
 import {
@@ -24,6 +24,9 @@ import { useOperationFeedback } from '../../hooks/useOperationFeedback';
 import { formatLocalDateTime, parseLocalDateTime } from '../../lib/dateTime';
 import { useAuthStore } from '../../utils/auth';
 import './OperationsCenter.css';
+import './OperationsAlerts.css';
+import { AlertDeliveriesPanel } from './AlertDeliveriesPanel';
+import { AlertRulesPanel } from './AlertRulesPanel';
 import { OperationsRerunDialog } from './OperationsRerunDialog';
 import { OperationsTable } from './OperationsTable';
 import { OperationsTimeFilter } from './OperationsTimeFilter';
@@ -106,7 +109,7 @@ function rememberPageSize(pageSize: number) {
 export default function OperationsCenter() {
     const queryClient = useQueryClient();
     const navigate = useNavigate();
-    const [searchParams] = useSearchParams();
+    const [searchParams, setSearchParams] = useSearchParams();
     const { showSuccess, showError } = useOperationFeedback();
     const currentGroup = useAuthStore((state) => state.currentGroup);
     const userInfo = useAuthStore((state) => state.userInfo);
@@ -114,6 +117,21 @@ export default function OperationsCenter() {
     const systemAdmin = useAuthStore((state) => state.systemAdmin);
     const groupId = currentGroup?.id ?? null;
     const canOperate = systemAdmin || permissions.includes('offline.write');
+    const canManageAlerts = canOperate || permissions.includes('group.settings');
+
+    const tabParam = searchParams.get('tab');
+    const activeView: 'executions' | 'rules' | 'deliveries' =
+        tabParam === 'rules' || tabParam === 'deliveries' ? tabParam : 'executions';
+
+    const handleViewChange = (nextView: 'executions' | 'rules' | 'deliveries') => {
+        const nextParams = new URLSearchParams(searchParams);
+        if (nextView === 'executions') {
+            nextParams.delete('tab');
+        } else {
+            nextParams.set('tab', nextView);
+        }
+        setSearchParams(nextParams, { replace: true });
+    };
 
     const [branchFilter, setBranchFilter] = useState(
         () => resolveInitialBranchFilter(searchParams.get('branch')).value,
@@ -393,6 +411,14 @@ export default function OperationsCenter() {
         navigate(`/operations/instances?execution=${encodeURIComponent(executionId)}`);
     };
 
+    const syncedBranches = useMemo(() => {
+        const set = new Set<string>(executionsQuery.data?.branches ?? []);
+        if (repoStatusQuery.data?.branch) {
+            set.add(repoStatusQuery.data.branch);
+        }
+        return Array.from(set);
+    }, [executionsQuery.data?.branches, repoStatusQuery.data?.branch]);
+
     if (groupId == null) {
         return (
             <div className="operations-center">
@@ -404,6 +430,52 @@ export default function OperationsCenter() {
     return (
         <main className="operations-center" aria-label="运维中心">
             <div className="operations-center__shell">
+                <div className="operations-tabs" role="tablist" aria-label="运维中心视图切换">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeView === 'executions'}
+                        className={`operations-tabs__btn ${activeView === 'executions' ? 'is-active' : ''}`}
+                        onClick={() => handleViewChange('executions')}
+                    >
+                        <Activity size={14} />
+                        执行实例
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeView === 'rules'}
+                        className={`operations-tabs__btn ${activeView === 'rules' ? 'is-active' : ''}`}
+                        onClick={() => handleViewChange('rules')}
+                    >
+                        <Bell size={14} />
+                        告警规则
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeView === 'deliveries'}
+                        className={`operations-tabs__btn ${activeView === 'deliveries' ? 'is-active' : ''}`}
+                        onClick={() => handleViewChange('deliveries')}
+                    >
+                        <History size={14} />
+                        告警记录
+                    </button>
+                </div>
+
+                {activeView === 'rules' ? (
+                    <AlertRulesPanel
+                        groupId={groupId}
+                        canEdit={canManageAlerts}
+                        syncedBranches={syncedBranches}
+                    />
+                ) : activeView === 'deliveries' ? (
+                    <AlertDeliveriesPanel
+                        groupId={groupId}
+                        onOpenExecution={openExecutionDetail}
+                    />
+                ) : (
+                <>
                 <section className="operations-filter" aria-label="运行记录筛选">
                     <label className="operations-filter__field">
                         <span>分支</span>
@@ -600,6 +672,8 @@ export default function OperationsCenter() {
                         ariaLabel="运行记录分页导航"
                     />
                 </div>
+                </>
+                )}
             </div>
             <OperationsRerunDialog
                 open={rerunTarget != null}

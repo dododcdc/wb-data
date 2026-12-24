@@ -36,6 +36,18 @@ wbdata:
     allowed-origins: ${WB_DATA_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
   plugins:
     dir: ${WB_DATA_PLUGIN_DIR}
+  alert:
+    enabled: ${WB_DATA_ALERT_ENABLED:true}
+    scan-fixed-delay-ms: ${WB_DATA_ALERT_SCAN_FIXED_DELAY_MS:30000}
+    scan-initial-delay-ms: ${WB_DATA_ALERT_SCAN_INITIAL_DELAY_MS:15000}
+    startup-lookback-minutes: ${WB_DATA_ALERT_STARTUP_LOOKBACK_MINUTES:10}
+    delivery-retention-days: ${WB_DATA_ALERT_DELIVERY_RETENTION_DAYS:90}
+    cleanup-cron: "${WB_DATA_ALERT_CLEANUP_CRON:0 40 3 * * *}"
+    public-base-url: ${WB_DATA_ALERT_PUBLIC_BASE_URL:}
+    allow-private-network: ${WB_DATA_ALERT_ALLOW_PRIVATE_NETWORK:true}
+    connect-timeout-seconds: ${WB_DATA_ALERT_CONNECT_TIMEOUT_SECONDS:5}
+    read-timeout-seconds: ${WB_DATA_ALERT_READ_TIMEOUT_SECONDS:10}
+    max-retries: ${WB_DATA_ALERT_MAX_RETRIES:2}
   git:
     sync-cron: "${WB_DATA_GIT_SYNC_CRON:*/5 * * * *}"
   offline:

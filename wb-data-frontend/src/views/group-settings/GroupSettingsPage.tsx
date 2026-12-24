@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, UserPlus } from 'lucide-react';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
@@ -23,6 +24,7 @@ import ChangeRoleDialog from './ChangeRoleDialog';
 import GitSettingsTab from './GitSettingsTab';
 import LocalSettingsTab from './LocalSettingsTab';
 import KestraSyncSettingsTab from './KestraSyncSettingsTab';
+import AlertChannelsTab from './AlertChannelsTab';
 import {
     DEFAULT_PAGE_SIZE,
     getRoleLabel,
@@ -50,7 +52,22 @@ export default function GroupSettingsPage() {
     const [pendingRemoveTarget, setPendingRemoveTarget] = useState<MemberRecord | null>(null);
     const [pendingRemoveId, setPendingRemoveId] = useState<number | null>(null);
     const addedMemberCountRef = useRef(0);
-    const [activeTab, setActiveTab] = useState<'members' | 'git' | 'local' | 'kestra'>('members');
+    const [searchParams, setSearchParams] = useSearchParams();
+    const tabParam = searchParams.get('tab');
+    const activeTab: 'members' | 'git' | 'local' | 'kestra' | 'alerts' =
+        tabParam === 'git' || tabParam === 'local' || tabParam === 'kestra' || tabParam === 'alerts'
+            ? tabParam
+            : 'members';
+
+    const handleTabChange = (nextTab: 'members' | 'git' | 'local' | 'kestra' | 'alerts') => {
+        const nextParams = new URLSearchParams(searchParams);
+        if (nextTab === 'members') {
+            nextParams.delete('tab');
+        } else {
+            nextParams.set('tab', nextTab);
+        }
+        setSearchParams(nextParams, { replace: true });
+    };
 
     const memberTableParams = useMemo(() => (
         groupId == null ? undefined : { groupId }
@@ -187,14 +204,14 @@ export default function GroupSettingsPage() {
                         <button
                             type="button"
                             className={`gs-tab-btn ${activeTab === 'members' ? 'is-active' : ''}`}
-                            onClick={() => setActiveTab('members')}
+                            onClick={() => handleTabChange('members')}
                         >
                             成员管理
                         </button>
                         <button
                             type="button"
                             className={`gs-tab-btn ${activeTab === 'git' ? 'is-active' : ''}`}
-                            onClick={() => setActiveTab('git')}
+                            onClick={() => handleTabChange('git')}
                         >
                             远程仓库
                         </button>
@@ -202,7 +219,7 @@ export default function GroupSettingsPage() {
                             <button
                                 type="button"
                                 className={`gs-tab-btn ${activeTab === 'local' ? 'is-active' : ''}`}
-                                onClick={() => setActiveTab('local')}
+                                onClick={() => handleTabChange('local')}
                             >
                                 本地仓库
                             </button>
@@ -210,9 +227,16 @@ export default function GroupSettingsPage() {
                         <button
                             type="button"
                             className={`gs-tab-btn ${activeTab === 'kestra' ? 'is-active' : ''}`}
-                            onClick={() => setActiveTab('kestra')}
+                            onClick={() => handleTabChange('kestra')}
                         >
                             调度同步
+                        </button>
+                        <button
+                            type="button"
+                            className={`gs-tab-btn ${activeTab === 'alerts' ? 'is-active' : ''}`}
+                            onClick={() => handleTabChange('alerts')}
+                        >
+                            通知渠道
                         </button>
                     </div>
                 </div>
@@ -225,8 +249,10 @@ export default function GroupSettingsPage() {
                     <KestraSyncSettingsTab
                         groupId={groupId!}
                         canEdit={canEdit}
-                        onConfigureGit={() => setActiveTab('git')}
+                        onConfigureGit={() => handleTabChange('git')}
                     />
+                ) : activeTab === 'alerts' ? (
+                    <AlertChannelsTab groupId={groupId!} canEdit={canEdit} />
                 ) : (
                     <div className="gs-members-content">
                         <div className="gs-members-search-row">
