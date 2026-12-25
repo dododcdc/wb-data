@@ -44,6 +44,10 @@ printf '%s' "<WB_DATA_TRANSFER_INTERNAL_TOKEN>" | base64 | tr -d '\n'
 ## 4. 构建与启动
 
 ```bash
+# 如使用默认 docker 传输执行器（离线数据同步节点），先在宿主机构建本地 SeaTunnel 镜像
+docker compose -f docker/docker-compose.transfer.yml --profile build build wb-data-seatunnel
+
+# 构建并启动核心服务
 docker compose --env-file docker/.env.prod -f docker/docker-compose.prod.yml up -d --build
 ```
 
@@ -62,6 +66,8 @@ docker compose --env-file docker/.env.prod -f docker/docker-compose.prod.yml ps
 
 ```bash
 git pull
+# 若 docker/seatunnel/Dockerfile 有更新且使用 docker 传输执行器，同步重建 SeaTunnel 镜像
+docker compose -f docker/docker-compose.transfer.yml --profile build build wb-data-seatunnel
 docker compose --env-file docker/.env.prod -f docker/docker-compose.prod.yml up -d --build
 ```
 
