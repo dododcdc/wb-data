@@ -799,6 +799,68 @@ class GitCommandServiceTest {
         assertThat(diff.deletedFlowIds()).containsExactly("deleted_flow");
     }
 
+    @Test
+    void commitCurrentFlow_autoConfiguresGitAuthorIdentityWhenMissing() throws Exception {
+        OfflineProperties properties = new OfflineProperties();
+        properties.setRepoBaseDir(tempDir.toString());
+        properties.setRepoDirPrefix("wb-data-");
+        OfflineFlowDocumentService flowDocumentService = Mockito.mock(OfflineFlowDocumentService.class);
+        GitCommandService service = new GitCommandService(
+                properties, Mockito.mock(OfflineGitRemotePort.class), flowDocumentService, publishRecordService(), new RepoLockManager()) {
+            @Override
+            protected String runGitWithEnvAndInput(Path repoPath, Map<String, String> env, String stdinInput, long timeoutSeconds, String... args) {
+                Map<String, String> isolatedEnv = new java.util.LinkedHashMap<>(env);
+                isolatedEnv.put("GIT_CONFIG_GLOBAL", "/dev/null");
+                isolatedEnv.put("GIT_CONFIG_NOSYSTEM", "1");
+                return super.runGitWithEnvAndInput(repoPath, isolatedEnv, stdinInput, timeoutSeconds, args);
+            }
+        };
+
+        Path repo = properties.resolveRepoPath(1L);
+        Files.createDirectories(repo);
+        git(repo, "init", "-b", "main");
+        write(repo, "_flows/example/flow.yaml", "id: example\nnamespace: pg-1\ntasks: []\n");
+        write(repo, "scripts/example/node_1.sql", "select 1;\n");
+        when(flowDocumentService.resolveManagedFiles(1L, "_flows/example/flow.yaml"))
+                .thenReturn(List.of("_flows/example/flow.yaml", "scripts/example/node_1.sql"));
+
+        GitCommandService.CommitResult result = service.commitCurrentFlow(1L, "_flows/example/flow.yaml", "legacy repo commit");
+
+        assertThat(result.success()).isTrue();
+        assertThat(git(repo, "log", "-1", "--pretty=%s")).isEqualTo("legacy repo commit");
+        assertThat(git(repo, "config", "--local", "--get", "user.name")).isEqualTo("WB Data");
+        assertThat(git(repo, "config", "--local", "--get", "user.email")).isEqualTo("wb-data@local");
+    }
+
+    @Test
+    void commitRepo_autoConfiguresGitAuthorIdentityWhenMissing() throws Exception {
+        OfflineProperties properties = new OfflineProperties();
+        properties.setRepoBaseDir(tempDir.toString());
+        properties.setRepoDirPrefix("wb-data-");
+        GitCommandService service = new GitCommandService(
+                properties, Mockito.mock(OfflineGitRemotePort.class), Mockito.mock(OfflineFlowDocumentService.class), publishRecordService(), new RepoLockManager()) {
+            @Override
+            protected String runGitWithEnvAndInput(Path repoPath, Map<String, String> env, String stdinInput, long timeoutSeconds, String... args) {
+                Map<String, String> isolatedEnv = new java.util.LinkedHashMap<>(env);
+                isolatedEnv.put("GIT_CONFIG_GLOBAL", "/dev/null");
+                isolatedEnv.put("GIT_CONFIG_NOSYSTEM", "1");
+                return super.runGitWithEnvAndInput(repoPath, isolatedEnv, stdinInput, timeoutSeconds, args);
+            }
+        };
+
+        Path repo = properties.resolveRepoPath(1L);
+        Files.createDirectories(repo);
+        git(repo, "init", "-b", "main");
+        write(repo, "_flows/example/flow.yaml", "id: example\nnamespace: pg-1\ntasks: []\n");
+
+        GitCommandService.CommitResult result = service.commitRepo(1L, "repo commit without identity");
+
+        assertThat(result.success()).isTrue();
+        assertThat(git(repo, "log", "-1", "--pretty=%s")).isEqualTo("repo commit without identity");
+        assertThat(git(repo, "config", "--local", "--get", "user.name")).isEqualTo("WB Data");
+        assertThat(git(repo, "config", "--local", "--get", "user.email")).isEqualTo("wb-data@local");
+    }
+
     private static OfflinePublishHistoryPort publishRecordService() {
         OfflinePublishHistoryPort port = Mockito.mock(OfflinePublishHistoryPort.class);
         when(port.recordPush(

@@ -375,6 +375,7 @@ public class GitCommandService extends GitRepositoryOperations {
             return new CommitResult(true, "当前任务 暂无改动需提交");
         }
 
+        ensureGitAuthorIdentity(repoPath);
         runGitWithPaths(repoPath, List.of("add", "-A"), trackedFiles);
         runGitWithPaths(repoPath, List.of("commit", "-m", normalizeCommitMessage(commitMessage)), trackedFiles);
         return new CommitResult(true, "当前任务 版本提交成功");
@@ -528,6 +529,7 @@ public class GitCommandService extends GitRepositoryOperations {
             throw new IllegalStateException("生成 .kestraignore 失败", ex);
         }
 
+        ensureGitAuthorIdentity(repoPath);
         runGit(repoPath, "add", "-A");
 
         String message = (commitMessage == null || commitMessage.isBlank())
@@ -596,6 +598,7 @@ public class GitCommandService extends GitRepositoryOperations {
         } catch (GitException ex) {
             try {
                 rebased = true;
+                ensureGitAuthorIdentity(repoPath);
                 runRemoteGit(repoPath, gitRemotePort, groupId, "pull", "--rebase");
                 beforeSha = readOriginBranchSha(repoPath, groupId, branch);
                 runRemoteGit(repoPath, gitRemotePort, groupId, "push", "-u", "origin", "HEAD");

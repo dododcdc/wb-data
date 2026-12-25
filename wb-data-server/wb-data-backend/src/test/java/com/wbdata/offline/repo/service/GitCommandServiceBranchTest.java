@@ -566,6 +566,58 @@ class GitCommandServiceBranchTest {
         );
     }
 
+    @Test
+    void mergeAndSyncFromMain_autoConfigureGitAuthorIdentityWhenMissing() throws Exception {
+        OfflineProperties properties = properties();
+        Path repo = properties.resolveRepoPath(1L);
+        initRepo(repo);
+        write(repo, "_flows/base/flow.yaml", "id: base\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "base");
+
+        git(repo, "switch", "-c", "feature/merge-test");
+        write(repo, "_flows/feat/flow.yaml", "id: feat\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "feat commit");
+
+        git(repo, "switch", "main");
+        write(repo, "_flows/main_only/flow.yaml", "id: main_only\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "main commit");
+
+        git(repo, "config", "--local", "--unset", "user.name");
+        git(repo, "config", "--local", "--unset", "user.email");
+
+        OfflineGitRemotePort remotePort = Mockito.mock(OfflineGitRemotePort.class);
+        GitWorktreeManager worktreeManager = new GitWorktreeManager(properties, remotePort, new RepoLockManager());
+        GitBranchOperations branchOperations = new GitBranchOperations(properties, remotePort, worktreeManager) {
+            @Override
+            protected String runGitWithEnvAndInput(Path repoPath, java.util.Map<String, String> env, String stdinInput, long timeoutSeconds, String... args) {
+                java.util.Map<String, String> isolatedEnv = new java.util.LinkedHashMap<>(env);
+                isolatedEnv.put("GIT_CONFIG_GLOBAL", "/dev/null");
+                isolatedEnv.put("GIT_CONFIG_NOSYSTEM", "1");
+                return super.runGitWithEnvAndInput(repoPath, isolatedEnv, stdinInput, timeoutSeconds, args);
+            }
+        };
+
+        GitBranchOperations.SyncResult syncResult = branchOperations.syncFromMain(1L, "feature/merge-test");
+        assertThat(syncResult.upToDate()).isFalse();
+        assertThat(git(repo, "config", "--local", "--get", "user.name")).isEqualTo("WB Data");
+        assertThat(git(repo, "config", "--local", "--get", "user.email")).isEqualTo("wb-data@local");
+
+        git(repo, "config", "--local", "--unset", "user.name");
+        git(repo, "config", "--local", "--unset", "user.email");
+
+        write(repo, "_flows/main_second/flow.yaml", "id: main_second\n");
+        git(repo, "-c", "user.name=WB Test", "-c", "user.email=wb@example.com", "add", "-A");
+        git(repo, "-c", "user.name=WB Test", "-c", "user.email=wb@example.com", "commit", "-m", "main second");
+
+        GitBranchOperations.MergeResult mergeResult = branchOperations.mergeBranch(1L, "feature/merge-test", "main");
+        assertThat(mergeResult.targetBranch()).isEqualTo("main");
+        assertThat(git(repo, "config", "--local", "--get", "user.name")).isEqualTo("WB Data");
+        assertThat(git(repo, "config", "--local", "--get", "user.email")).isEqualTo("wb-data@local");
+    }
+
     private OfflineProperties properties() {
         OfflineProperties properties = new OfflineProperties();
         properties.setRepoBaseDir(tempDir.toString());
