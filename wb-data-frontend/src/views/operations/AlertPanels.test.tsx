@@ -81,11 +81,18 @@ describe('Operations Alert Panels', () => {
                 excludeGateFailed: true,
                 onTimeout: true,
                 timeoutMinutes: 45,
+                onSlaBreach: true,
+                slaDeadlineTime: '08:30',
+                onGitSyncFailed: true,
                 onRecovery: true,
                 onKilled: false,
                 channelIds: [10],
                 channels: [{ id: 10, name: '数仓飞书群', channelType: 'FEISHU', enabled: true }],
                 mentionOwner: true,
+                cooldownMinutes: 30,
+                quietHoursStart: '23:00',
+                quietHoursEnd: '08:00',
+                quietHoursTimezone: 'Asia/Shanghai',
                 createdAt: '2026-12-24T10:00:00',
                 updatedAt: '2026-12-24T10:00:00',
             },
@@ -114,11 +121,18 @@ describe('Operations Alert Panels', () => {
             excludeGateFailed: true,
             onTimeout: true,
             timeoutMinutes: 45,
+            onSlaBreach: true,
+            slaDeadlineTime: '08:30',
+            onGitSyncFailed: true,
             onRecovery: true,
             onKilled: false,
             channelIds: [10],
             channels: [{ id: 10, name: '数仓飞书群', channelType: 'FEISHU', enabled: true }],
             mentionOwner: true,
+            cooldownMinutes: 30,
+            quietHoursStart: '23:00',
+            quietHoursEnd: '08:00',
+            quietHoursTimezone: 'Asia/Shanghai',
             createdAt: '2026-12-24T10:00:00',
             updatedAt: '2026-12-24T10:00:00',
         });
@@ -128,6 +142,10 @@ describe('Operations Alert Panels', () => {
         expect(await screen.findByText('核心订单失败与超时告警')).toBeTruthy();
         expect(screen.getByText('指定 1 个任务')).toBeTruthy();
         expect(screen.getByText('超时 45m')).toBeTruthy();
+        expect(screen.getByText('SLA 08:30')).toBeTruthy();
+        expect(screen.getByText('同步失败')).toBeTruthy();
+        expect(screen.getByText('冷却 30m')).toBeTruthy();
+        expect(screen.getByText('免打扰 23:00-08:00')).toBeTruthy();
         expect(screen.getByText('恢复通知')).toBeTruthy();
 
         fireEvent.click(screen.getByRole('button', { name: '已启用' }));
@@ -149,11 +167,18 @@ describe('Operations Alert Panels', () => {
             excludeGateFailed: false,
             onTimeout: true,
             timeoutMinutes: 20,
+            onSlaBreach: true,
+            slaDeadlineTime: '08:30',
+            onGitSyncFailed: true,
             onRecovery: false,
             onKilled: false,
             channelIds: [10],
             channels: [{ id: 10, name: '数仓飞书群', channelType: 'FEISHU', enabled: true }],
             mentionOwner: true,
+            cooldownMinutes: 15,
+            quietHoursStart: '23:00',
+            quietHoursEnd: '08:00',
+            quietHoursTimezone: 'Asia/Shanghai',
             createdAt: '2026-12-24T12:00:00',
             updatedAt: '2026-12-24T12:00:00',
         });
@@ -168,6 +193,11 @@ describe('Operations Alert Panels', () => {
         fireEvent.click(flowCheckbox);
         fireEvent.click(screen.getByLabelText(/任务运行超时/));
         fireEvent.change(screen.getByLabelText('运行超时分钟数'), { target: { value: '20' } });
+        fireEvent.click(screen.getByRole('checkbox', { name: /SLA 截止时间未完成/ }));
+        fireEvent.click(screen.getByRole('checkbox', { name: /Git 同步调度失败/ }));
+        fireEvent.click(screen.getByRole('checkbox', { name: /冷却静默/ }));
+        fireEvent.change(screen.getByLabelText('冷却静默分钟数'), { target: { value: '15' } });
+        fireEvent.click(screen.getByRole('checkbox', { name: /免打扰时段/ }));
         fireEvent.click(screen.getByRole('button', { name: '保存规则' }));
 
         await waitFor(() => {
@@ -178,6 +208,13 @@ describe('Operations Alert Panels', () => {
                 onFailed: true,
                 onTimeout: true,
                 timeoutMinutes: 20,
+                onSlaBreach: true,
+                slaDeadlineTime: '08:30',
+                onGitSyncFailed: true,
+                cooldownMinutes: 15,
+                quietHoursStart: '23:00',
+                quietHoursEnd: '08:00',
+                quietHoursTimezone: 'Asia/Shanghai',
                 channelIds: [10],
             }));
         });

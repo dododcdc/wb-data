@@ -39,9 +39,8 @@ import java.util.stream.Collectors;
 /**
  * 运维告警定时巡检器：
  * - 仅扫描存在启用告警规则的项目组及其已启用的 Kestra 同步命名空间（未配置规则的项目组零 Kestra 查询开销）；
- * - 持续追踪各命名空间的活跃执行集合（ACTIVE），一旦长耗时任务离开活跃态即通过 getExecution 精确补抓其终态，
- *   彻底避免 Kestra startDate 过滤漏报耗时超过巡检周期的失败/中止/恢复执行；
- * - 配合翻页检索、启动长任务回溯窗口与 wb_alert_delivery_log.dedup_key 唯一索引保证不漏报、不重报。
+ * - 持续追踪各命名空间的活跃执行集合（ACTIVE），一旦长耗时任务离开活跃态即通过 getExecution 精确补抓其终态；
+ * - 支持 SLA 截止时间破线检查（仅在存在到期定时任务时按需查当日 SUCCESS）与 Git 同步失败检查。
  */
 @Slf4j
 @Component
@@ -52,9 +51,11 @@ public class AlertMonitorScheduler {
     private static final String SORT_START_DATE_DESC = "state.startDate:desc";
     private static final int PAGE_SIZE = 200;
     private static final int MAX_SCAN_PAGES = 5;
+    private static final int SLA_FLOW_ID_CHUNK_SIZE = 50;
     private static final Duration OVERLAP_WINDOW = Duration.ofSeconds(60);
     private static final Duration ACTIVE_LOOKBACK = Duration.ofDays(7);
     private static final Duration STARTUP_TERMINAL_START_LOOKBACK = Duration.ofHours(24);
+    private static final Duration SLA_SUCCESS_LOOKBACK = Duration.ofHours(36);
 
     private final AlertProperties alertProperties;
     private final WbAlertRuleMapper ruleMapper;
@@ -124,6 +125,15 @@ public class AlertMonitorScheduler {
         WbProjectGroup group = projectGroupMapper.selectById(groupId);
         String groupName = group == null ? ("项目组 #" + groupId) : group.getName();
 
+        boolean hasGitSyncRules = groupRules.stream().anyMatch(r -> Boolean.TRUE.equals(r.getOnGitSyncFailed()));
+        if (hasGitSyncRules) {
+            try {
+                evaluationService.evaluateGitSyncFailures(groupId, groupName, groupRules, channelMap, syncConfigs, now);
+            } catch (RuntimeException ex) {
+                log.warn("评估 Git 同步失败告警异常 groupId={}: {}", groupId, ex.getMessage());
+            }
+        }
+
         for (GitSyncConfigResponse syncConfig : syncConfigs) {
             String branch = syncConfig.branch();
             String namespace = syncConfig.namespace();
@@ -133,6 +143,7 @@ public class AlertMonitorScheduler {
 
             List<WbAlertRule> branchRules = groupRules.stream()
                     .filter(rule -> rule.getBranch() == null || rule.getBranch().isBlank() || rule.getBranch().trim().equals(branch))
+                    .filter(AlertMonitorScheduler::hasExecutionOrSlaTrigger)
                     .toList();
             if (branchRules.isEmpty()) {
                 continue;
@@ -154,72 +165,75 @@ public class AlertMonitorScheduler {
                                Map<Long, WbAlertChannel> channelMap,
                                Instant now) {
         boolean needTimeout = branchRules.stream().anyMatch(r -> Boolean.TRUE.equals(r.getOnTimeout()));
+        boolean needSla = branchRules.stream().anyMatch(r -> Boolean.TRUE.equals(r.getOnSlaBreach()));
         Set<String> terminalStates = collectNeededTerminalStates(branchRules);
+        boolean needExecutionScan = needTimeout || !terminalStates.isEmpty();
 
-        // 始终查询当前活跃实例以追踪长耗时任务生命周期；即使规则仅关注失败/恢复，离开活跃态时也可精确补抓终态
-        List<KestraExecutionSnapshot> activeExecutions = fetchExecutionsPaginated(
-                namespace, ACTIVE_STATES, now.minus(ACTIVE_LOOKBACK), now);
-        Set<String> currentActiveIds = activeExecutions.stream()
-                .map(KestraExecutionSnapshot::id)
-                .filter(id -> id != null && !id.isBlank())
-                .collect(Collectors.toCollection(LinkedHashSet::new));
+        List<KestraExecutionSnapshot> terminalExecutions = List.of();
+        List<KestraExecutionSnapshot> timeoutCandidates = List.of();
 
-        Set<String> previousActiveIds = trackedActiveByNamespace.getOrDefault(namespace, Set.of());
-        Instant previousWatermark = namespaceWatermarks.get(namespace);
-        int lookbackMinutes = Math.max(1, alertProperties.getStartupLookbackMinutes());
+        if (needExecutionScan) {
+            List<KestraExecutionSnapshot> activeExecutions = fetchExecutionsPaginated(
+                    namespace, ACTIVE_STATES, now.minus(ACTIVE_LOOKBACK), now);
+            Set<String> currentActiveIds = activeExecutions.stream()
+                    .map(KestraExecutionSnapshot::id)
+                    .filter(id -> id != null && !id.isBlank())
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
 
-        Map<String, KestraExecutionSnapshot> terminalById = new LinkedHashMap<>();
-        if (!terminalStates.isEmpty()) {
-            Instant queryStart;
-            Instant endCutoff = null;
-            if (previousWatermark == null) {
-                // 启动首轮：拉取近 24 小时内启动的终态实例，并保留在 startupLookbackMinutes 内结束的实例（覆盖停机期间结束的长任务）
-                queryStart = now.minus(STARTUP_TERMINAL_START_LOOKBACK);
-                endCutoff = now.minus(Duration.ofMinutes(lookbackMinutes));
-            } else {
-                // 常规轮询：捕捉两个巡检周期内「启动并快速结束」的短任务
-                queryStart = previousWatermark.minus(OVERLAP_WINDOW);
-            }
+            Set<String> previousActiveIds = trackedActiveByNamespace.getOrDefault(namespace, Set.of());
+            Instant previousWatermark = namespaceWatermarks.get(namespace);
+            int lookbackMinutes = Math.max(1, alertProperties.getStartupLookbackMinutes());
 
-            List<KestraExecutionSnapshot> recentTerminal = fetchExecutionsPaginated(
-                    namespace, String.join(",", terminalStates), queryStart, now);
-            for (KestraExecutionSnapshot exec : recentTerminal) {
-                if (exec == null || exec.id() == null) {
-                    continue;
+            Map<String, KestraExecutionSnapshot> terminalById = new LinkedHashMap<>();
+            if (!terminalStates.isEmpty()) {
+                Instant queryStart;
+                Instant endCutoff = null;
+                if (previousWatermark == null) {
+                    queryStart = now.minus(STARTUP_TERMINAL_START_LOOKBACK);
+                    endCutoff = now.minus(Duration.ofMinutes(lookbackMinutes));
+                } else {
+                    queryStart = previousWatermark.minus(OVERLAP_WINDOW);
                 }
-                if (endCutoff != null) {
-                    Instant eventInstant = AlertEvaluationService.resolveEventInstant(exec, now);
-                    if (eventInstant.isBefore(endCutoff)) {
+
+                List<KestraExecutionSnapshot> recentTerminal = fetchExecutionsPaginated(
+                        namespace, String.join(",", terminalStates), queryStart, now);
+                for (KestraExecutionSnapshot exec : recentTerminal) {
+                    if (exec == null || exec.id() == null) {
                         continue;
                     }
+                    if (endCutoff != null) {
+                        Instant eventInstant = AlertEvaluationService.resolveEventInstant(exec, now);
+                        if (eventInstant.isBefore(endCutoff)) {
+                            continue;
+                        }
+                    }
+                    terminalById.put(exec.id(), exec);
                 }
-                terminalById.put(exec.id(), exec);
+
+                for (String prevId : previousActiveIds) {
+                    if (currentActiveIds.contains(prevId) || terminalById.containsKey(prevId)) {
+                        continue;
+                    }
+                    try {
+                        KestraExecutionSnapshot finished = kestraClient.getExecution(prevId);
+                        if (finished != null && finished.id() != null && finished.status() != null
+                                && terminalStates.contains(finished.status().trim().toUpperCase())) {
+                            terminalById.put(finished.id(), finished);
+                        }
+                    } catch (RuntimeException ex) {
+                        log.warn("补抓已结束执行终态失败 namespace={}, executionId={}: {}", namespace, prevId, ex.getMessage());
+                    }
+                }
             }
 
-            // 补抓上一轮仍在运行、本轮已离开活跃态的长耗时任务（不受 startDate 窗口限制）
-            for (String prevId : previousActiveIds) {
-                if (currentActiveIds.contains(prevId) || terminalById.containsKey(prevId)) {
-                    continue;
-                }
-                try {
-                    KestraExecutionSnapshot finished = kestraClient.getExecution(prevId);
-                    if (finished != null && finished.id() != null && finished.status() != null
-                            && terminalStates.contains(finished.status().trim().toUpperCase())) {
-                        terminalById.put(finished.id(), finished);
-                    }
-                } catch (RuntimeException ex) {
-                    log.warn("补抓已结束执行终态失败 namespace={}, executionId={}: {}", namespace, prevId, ex.getMessage());
-                }
-            }
+            trackedActiveByNamespace.put(namespace, currentActiveIds);
+            namespaceWatermarks.put(namespace, now);
+
+            terminalExecutions = new ArrayList<>(terminalById.values());
+            timeoutCandidates = needTimeout ? activeExecutions : List.of();
         }
 
-        // 仅在 Kestra 查询成功后推进活跃集合与水位线
-        trackedActiveByNamespace.put(namespace, currentActiveIds);
-        namespaceWatermarks.put(namespace, now);
-
-        List<KestraExecutionSnapshot> terminalExecutions = new ArrayList<>(terminalById.values());
-        List<KestraExecutionSnapshot> timeoutCandidates = needTimeout ? activeExecutions : List.of();
-        if (terminalExecutions.isEmpty() && timeoutCandidates.isEmpty()) {
+        if (terminalExecutions.isEmpty() && timeoutCandidates.isEmpty() && !needSla) {
             return;
         }
 
@@ -236,21 +250,63 @@ public class AlertMonitorScheduler {
         }
         Map<Long, String> ownerNameByUserId = resolveOwnerNames(groupId, ownerIds);
 
-        evaluationService.evaluateNamespace(
-                new AlertEvaluationService.NamespaceEvalContext(
-                        groupId,
-                        groupName,
-                        branch,
-                        namespace,
-                        branchRules,
-                        channelMap,
-                        flowByFlowId,
-                        ownerNameByUserId,
-                        now
-                ),
-                terminalExecutions,
-                timeoutCandidates
+        AlertEvaluationService.NamespaceEvalContext evalCtx = new AlertEvaluationService.NamespaceEvalContext(
+                groupId,
+                groupName,
+                branch,
+                namespace,
+                branchRules,
+                channelMap,
+                flowByFlowId,
+                ownerNameByUserId,
+                now
         );
+
+        if (!terminalExecutions.isEmpty() || !timeoutCandidates.isEmpty()) {
+            evaluationService.evaluateNamespace(evalCtx, terminalExecutions, timeoutCandidates);
+        }
+
+        if (needSla) {
+            Set<String> dueSlaFlowIds = evaluationService.collectDueSlaFlowIds(branchRules, branch, flowByFlowId, now);
+            if (!dueSlaFlowIds.isEmpty()) {
+                List<KestraExecutionSnapshot> recentSuccesses = fetchSuccessExecutionsForFlows(
+                        namespace, dueSlaFlowIds, now.minus(SLA_SUCCESS_LOOKBACK), now);
+                Map<String, List<KestraExecutionSnapshot>> successByFlowId = recentSuccesses.stream()
+                        .filter(exec -> exec != null && exec.flowId() != null && !exec.flowId().isBlank())
+                        .collect(Collectors.groupingBy(KestraExecutionSnapshot::flowId));
+                evaluationService.evaluateSlaBreaches(evalCtx, successByFlowId);
+            }
+        }
+    }
+
+    private List<KestraExecutionSnapshot> fetchSuccessExecutionsForFlows(String namespace,
+                                                                         Set<String> flowIds,
+                                                                         Instant from,
+                                                                         Instant to) {
+        List<String> idList = new ArrayList<>(flowIds);
+        List<KestraExecutionSnapshot> collected = new ArrayList<>();
+        for (int start = 0; start < idList.size(); start += SLA_FLOW_ID_CHUNK_SIZE) {
+            List<String> chunk = idList.subList(start, Math.min(start + SLA_FLOW_ID_CHUNK_SIZE, idList.size()));
+            Map<String, String> filters = new LinkedHashMap<>();
+            filters.put("filters[namespace][EQUALS]", namespace);
+            filters.put("filters[state][EQUALS]", "SUCCESS");
+            if (chunk.size() == 1) {
+                filters.put("filters[flowId][EQUALS]", chunk.getFirst());
+            } else {
+                filters.put("filters[flowId][IN]", String.join(",", chunk));
+            }
+            filters.put("startDate", DateTimeFormatter.ISO_INSTANT.format(from.truncatedTo(ChronoUnit.SECONDS)));
+            filters.put("endDate", DateTimeFormatter.ISO_INSTANT.format(to.truncatedTo(ChronoUnit.SECONDS)));
+            collected.addAll(fetchPages(filters));
+        }
+        return collected;
+    }
+
+    private static boolean hasExecutionOrSlaTrigger(WbAlertRule rule) {
+        return Boolean.TRUE.equals(rule.getOnFailed())
+                || Boolean.TRUE.equals(rule.getOnTimeout())
+                || Boolean.TRUE.equals(rule.getOnKilled())
+                || Boolean.TRUE.equals(rule.getOnSlaBreach());
     }
 
     private List<KestraExecutionSnapshot> fetchExecutionsPaginated(String namespace,
@@ -262,7 +318,10 @@ public class AlertMonitorScheduler {
         filters.put("filters[state][IN]", statesCsv);
         filters.put("startDate", DateTimeFormatter.ISO_INSTANT.format(from.truncatedTo(ChronoUnit.SECONDS)));
         filters.put("endDate", DateTimeFormatter.ISO_INSTANT.format(to.truncatedTo(ChronoUnit.SECONDS)));
+        return fetchPages(filters);
+    }
 
+    private List<KestraExecutionSnapshot> fetchPages(Map<String, String> filters) {
         List<KestraExecutionSnapshot> collected = new ArrayList<>();
         for (int pageNum = 1; pageNum <= MAX_SCAN_PAGES; pageNum++) {
             KestraExecutionPage page = kestraClient.searchExecutionsPage(filters, pageNum, PAGE_SIZE, SORT_START_DATE_DESC);

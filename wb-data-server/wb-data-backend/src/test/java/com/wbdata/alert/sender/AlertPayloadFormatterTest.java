@@ -95,4 +95,25 @@ class AlertPayloadFormatterTest {
         assertThat(sender.inspectPlatformError(AlertChannelType.FEISHU, "{\"code\":0,\"msg\":\"ok\"}")).isNull();
         assertThat(sender.inspectPlatformError(AlertChannelType.WEBHOOK, "{\"code\":1}")).isNull();
     }
+
+    @Test
+    void usesContextAwareLinkLabelsForSlaAndGitSyncEvents() throws Exception {
+        AlertPayloadFormatter.PreparedRequest slaReq = formatter.format(
+                AlertChannelType.WECOM,
+                "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc",
+                null,
+                sampleMessage(AlertEventType.SLA_BREACH),
+                Instant.parse("2026-12-26T00:40:00Z")
+        );
+        assertThat(slaReq.jsonBody()).contains("查看运维中心任务记录");
+
+        AlertPayloadFormatter.PreparedRequest gitReq = formatter.format(
+                AlertChannelType.WECOM,
+                "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc",
+                null,
+                sampleMessage(AlertEventType.GIT_SYNC_FAILED),
+                Instant.parse("2026-12-26T00:40:00Z")
+        );
+        assertThat(gitReq.jsonBody()).contains("打开项目组调度同步");
+    }
 }

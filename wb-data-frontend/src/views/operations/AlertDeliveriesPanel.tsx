@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { RefreshCw, Search } from 'lucide-react';
 
 import {
+    ALERT_EVENT_TYPE_LABELS,
     getAlertChannelTypeLabel,
     getAlertEventTypeLabel,
     listAlertDeliveries,
@@ -77,9 +78,9 @@ export function AlertDeliveriesPanel({ groupId, onOpenExecution }: AlertDeliveri
             key: 'eventType',
             header: '事件类型',
             cell: (row) => {
-                const tagClass = row.eventType === 'FAILED' || row.eventType === 'KILLED'
+                const tagClass = row.eventType === 'FAILED' || row.eventType === 'KILLED' || row.eventType === 'GIT_SYNC_FAILED'
                     ? 'ops-alert-tag ops-alert-tag--danger'
-                    : row.eventType === 'TIMEOUT' || row.eventType === 'GATE_FAILED'
+                    : row.eventType === 'TIMEOUT' || row.eventType === 'GATE_FAILED' || row.eventType === 'SLA_BREACH'
                         ? 'ops-alert-tag ops-alert-tag--warning'
                         : row.eventType === 'RECOVERY'
                             ? 'ops-alert-tag ops-alert-tag--success'
@@ -179,12 +180,7 @@ export function AlertDeliveriesPanel({ groupId, onOpenExecution }: AlertDeliveri
                     className="ops-alerts-select"
                     options={[
                         { value: ALL_VALUE, label: '全部事件' },
-                        { value: 'FAILED', label: '执行失败' },
-                        { value: 'GATE_FAILED', label: '门禁阻断' },
-                        { value: 'TIMEOUT', label: '运行超时' },
-                        { value: 'RECOVERY', label: '恢复成功' },
-                        { value: 'KILLED', label: '执行中止' },
-                        { value: 'TEST', label: '测试通知' },
+                        ...Object.entries(ALERT_EVENT_TYPE_LABELS).map(([value, label]) => ({ value, label })),
                     ]}
                     onChange={(val) => {
                         setEventType(val);

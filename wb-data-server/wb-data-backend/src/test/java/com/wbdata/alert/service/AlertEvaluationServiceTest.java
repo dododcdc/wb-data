@@ -10,6 +10,7 @@ import com.wbdata.alert.enums.AlertEventType;
 import com.wbdata.alert.mapper.WbAlertDeliveryLogMapper;
 import com.wbdata.alert.sender.AlertPayloadFormatter;
 import com.wbdata.alert.sender.AlertWebhookSender;
+import com.wbdata.git.dto.GitSyncConfigResponse;
 import com.wbdata.offline.config.OfflineKestraProperties;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
 import com.wbdata.offline.kestra.KestraExecutionSnapshot;
@@ -26,6 +27,7 @@ import org.springframework.dao.DuplicateKeyException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -217,6 +219,124 @@ class AlertEvaluationServiceTest {
                 .isEqualTo(LocalDateTime.ofInstant(Instant.parse("2026-12-24T08:00:05Z"), ZoneId.systemDefault()));
         assertThat(persisted.get(1).getTriggeredAt())
                 .isEqualTo(LocalDateTime.ofInstant(Instant.parse("2026-12-24T08:00:20Z"), ZoneId.systemDefault()));
+    }
+
+    @Test
+    void suppressesDuringQuietHoursAndCooldown() {
+        WbAlertRule quietRule = baseRule("ALL_FLOWS", "[]");
+        quietRule.setId(5L);
+        quietRule.setQuietHoursStart("23:00");
+        quietRule.setQuietHoursEnd("08:00");
+        quietRule.setQuietHoursTimezone("Asia/Shanghai");
+
+        Instant midnight = ZonedDateTime.parse("2026-12-26T02:00:00+08:00").toInstant();
+        KestraExecutionSnapshot failAtNight = execution("exec-night", "g1-main", "ods-orders", "FAILED",
+                midnight.minusSeconds(60), midnight.minusSeconds(10), List.of());
+
+        int suppressedByQuiet = evaluationService.evaluateNamespace(
+                evalCtx("g1-main", List.of(quietRule), midnight),
+                List.of(failAtNight), List.of()
+        );
+        assertThat(suppressedByQuiet).isZero();
+        verify(deliveryLogMapper, never()).insert(any());
+
+        WbAlertRule cooldownRule = baseRule("ALL_FLOWS", "[]");
+        cooldownRule.setId(6L);
+        cooldownRule.setCooldownMinutes(30);
+        when(deliveryLogMapper.countRecentDeliveriesForCooldown(
+                any(), any(), any(), any(), any(), any(), any())).thenReturn(1L);
+
+        Instant morning = ZonedDateTime.parse("2026-12-26T09:00:00+08:00").toInstant();
+        KestraExecutionSnapshot failInCooldown = execution("exec-cd", "g1-main", "ods-orders", "FAILED",
+                morning.minusSeconds(60), morning.minusSeconds(10), List.of());
+
+        int suppressedByCooldown = evaluationService.evaluateNamespace(
+                evalCtx("g1-main", List.of(cooldownRule), morning),
+                List.of(failInCooldown), List.of()
+        );
+        assertThat(suppressedByCooldown).isZero();
+        verify(deliveryLogMapper, never()).insert(any());
+    }
+
+    @Test
+    void triggersSlaBreachWhenNotSucceededTodayAndSkipsWhenSucceeded() {
+        stubChannelAndSender();
+        ordersFlow.setHasSchedule(true);
+        ordersFlow.setScheduleEnabled(true);
+        ordersFlow.setScheduleCron("0 2 * * *");
+        ordersFlow.setScheduleTimezone("Asia/Shanghai");
+
+        WbAlertRule slaRule = baseRule("ALL_FLOWS", "[]");
+        slaRule.setId(7L);
+        slaRule.setOnFailed(false);
+        slaRule.setOnSlaBreach(true);
+        slaRule.setSlaDeadlineTime("08:30");
+
+        Instant now = ZonedDateTime.parse("2026-12-26T08:40:00+08:00").toInstant();
+
+        // 昨日 23:50 批次跨零点于今日 00:05 结束 -> 不算今日达标，仍触发 SLA_BREACH
+        KestraExecutionSnapshot yesterdayCarryover = execution("exec-carryover", "g1-main", "ods-orders", "SUCCESS",
+                ZonedDateTime.parse("2026-12-25T23:50:00+08:00").toInstant(),
+                ZonedDateTime.parse("2026-12-26T00:05:00+08:00").toInstant(),
+                List.of());
+        int breached = evaluationService.evaluateSlaBreaches(
+                evalCtx("g1-main", List.of(slaRule), now),
+                Map.of("ods-orders", List.of(yesterdayCarryover))
+        );
+        assertThat(breached).isEqualTo(1);
+        ArgumentCaptor<WbAlertDeliveryLog> captor = ArgumentCaptor.forClass(WbAlertDeliveryLog.class);
+        verify(deliveryLogMapper, times(1)).insert(captor.capture());
+        assertThat(captor.getValue().getEventType()).isEqualTo(AlertEventType.SLA_BREACH.name());
+
+        // 当日已有 SUCCESS -> 不触发
+        KestraExecutionSnapshot okToday = execution("exec-ok-today", "g1-main", "ods-orders", "SUCCESS",
+                ZonedDateTime.parse("2026-12-26T02:00:00+08:00").toInstant(),
+                ZonedDateTime.parse("2026-12-26T02:15:00+08:00").toInstant(),
+                List.of());
+        int okResult = evaluationService.evaluateSlaBreaches(
+                evalCtx("g1-main", List.of(slaRule), now),
+                Map.of("ods-orders", List.of(okToday))
+        );
+        assertThat(okResult).isZero();
+    }
+
+    @Test
+    void triggersGitSyncFailureAndFailedToTriggerWhileSkippingStaleFailures() {
+        stubChannelAndSender();
+        Instant now = ZonedDateTime.parse("2026-12-26T09:00:00+08:00").toInstant();
+        LocalDateTime localNow = LocalDateTime.ofInstant(now, ZoneId.systemDefault());
+
+        WbAlertRule syncRule = baseRule("ALL_FLOWS", "[]");
+        syncRule.setId(8L);
+        syncRule.setOnFailed(false);
+        syncRule.setOnGitSyncFailed(true);
+        syncRule.setCreatedAt(localNow.minusHours(2));
+
+        // 超过规则创建时间的陈年失败 -> 必须跳过
+        GitSyncConfigResponse staleSync = new GitSyncConfigResponse(
+                9L, 1L, "main", "prod", "生产", "g1-main", "sync-flows-g1-main",
+                true, localNow.minusDays(3), "FAILED", "sync-exec-old",
+                null, null, "UNKNOWN"
+        );
+        assertThat(evaluationService.evaluateGitSyncFailures(
+                1L, "数仓", List.of(syncRule), Map.of(10L, enabledChannel), List.of(staleSync), now
+        )).isZero();
+
+        // FAILED_TO_TRIGGER 且带超长错误文本 -> 正常告警且 dedup_key 压缩在安全长度内
+        GitSyncConfigResponse triggerFailed = new GitSyncConfigResponse(
+                10L, 1L, "main", "prod", "生产", "g1-main", "sync-flows-g1-main",
+                true, localNow.minusMinutes(5), "FAILED_TO_TRIGGER",
+                "Kestra unreachable: " + "x".repeat(300),
+                null, null, "UNKNOWN"
+        );
+        int count = evaluationService.evaluateGitSyncFailures(
+                1L, "数仓", List.of(syncRule), Map.of(10L, enabledChannel), List.of(triggerFailed), now
+        );
+        assertThat(count).isEqualTo(1);
+        ArgumentCaptor<WbAlertDeliveryLog> captor = ArgumentCaptor.forClass(WbAlertDeliveryLog.class);
+        verify(deliveryLogMapper).insert(captor.capture());
+        assertThat(captor.getValue().getEventType()).isEqualTo(AlertEventType.GIT_SYNC_FAILED.name());
+        assertThat(captor.getValue().getDedupKey().length()).isLessThanOrEqualTo(255);
     }
 
     private WbAlertRule baseRule(String scopeType, String flowPathsJson) {

@@ -25,7 +25,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -38,6 +37,7 @@ import java.util.stream.Collectors;
 public class AlertRuleService {
 
     private static final int MAX_TIMEOUT_MINUTES = 7 * 24 * 60;
+    private static final int MAX_COOLDOWN_MINUTES = 24 * 60;
 
     private final WbAlertRuleMapper ruleMapper;
     private final AlertChannelService channelService;
@@ -154,7 +154,6 @@ public class AlertRuleService {
                 ? Map.of()
                 : groupOwnerService.resolveOwners(groupId, ownerIds);
 
-        // 按 flowPath 去重（全分支视图下同一任务路径优先保留 main 分支元信息）
         Map<String, WbOfflineFlowIndex> byPath = new LinkedHashMap<>();
         List<WbOfflineFlowIndex> sorted = indexed.stream()
                 .filter(item -> item.getFlowPath() != null && !item.getFlowPath().isBlank())
@@ -202,16 +201,11 @@ public class AlertRuleService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的作用范围：" + request.scopeType());
         }
 
-        String branch = blankToNull(request.branch());
-        List<String> flowPaths = jsonCodec.normalizeStrings(request.flowPaths());
-        if (scopeType == AlertScopeType.SELECTED_FLOWS && flowPaths.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "按指定任务告警时，请至少选择一个任务");
-        }
-        if (scopeType == AlertScopeType.ALL_FLOWS) {
-            flowPaths = List.of();
-        }
-
-        boolean onFailed = request.onFailed() == null || request.onFailed();
+        boolean hasOtherPrimaryTrigger = Boolean.TRUE.equals(request.onTimeout())
+                || Boolean.TRUE.equals(request.onKilled())
+                || Boolean.TRUE.equals(request.onSlaBreach())
+                || Boolean.TRUE.equals(request.onGitSyncFailed());
+        boolean onFailed = request.onFailed() != null ? request.onFailed() : !hasOtherPrimaryTrigger;
         boolean excludeGateFailed = onFailed && Boolean.TRUE.equals(request.excludeGateFailed());
         boolean onTimeout = Boolean.TRUE.equals(request.onTimeout());
         Integer timeoutMinutes = null;
@@ -222,13 +216,57 @@ public class AlertRuleService {
             timeoutMinutes = request.timeoutMinutes();
         }
         boolean onKilled = Boolean.TRUE.equals(request.onKilled());
+        boolean onSlaBreach = Boolean.TRUE.equals(request.onSlaBreach());
+        String slaDeadlineTime = onSlaBreach
+                ? AlertQuietHours.validateAndNormalizeHhMm(request.slaDeadlineTime(), "SLA 截止时间")
+                : null;
+        boolean onGitSyncFailed = Boolean.TRUE.equals(request.onGitSyncFailed());
         boolean onRecovery = Boolean.TRUE.equals(request.onRecovery());
 
-        if (!onFailed && !onTimeout && !onKilled) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请至少勾选一种触发事件（执行失败、运行超时或执行中止）");
+        if (!onFailed && !onTimeout && !onKilled && !onSlaBreach && !onGitSyncFailed) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "请至少勾选一种触发事件（执行失败、运行超时、SLA 截止时间未完成、执行中止或 Git 同步失败）"
+            );
         }
-        if (onRecovery && !onFailed && !onTimeout) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "开启恢复通知时，需同时开启执行失败或运行超时告警");
+        if (onRecovery && !onFailed && !onTimeout && !onSlaBreach) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "开启恢复通知时，需同时开启执行失败、运行超时或 SLA 破线告警");
+        }
+
+        String branch = blankToNull(request.branch());
+        List<String> flowPaths = jsonCodec.normalizeStrings(request.flowPaths());
+        boolean hasTaskScopedTrigger = onFailed || onTimeout || onKilled || onSlaBreach;
+        if (scopeType == AlertScopeType.SELECTED_FLOWS && hasTaskScopedTrigger && flowPaths.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "按指定任务告警时，请至少选择一个任务");
+        }
+        if (scopeType == AlertScopeType.ALL_FLOWS || !hasTaskScopedTrigger) {
+            scopeType = AlertScopeType.ALL_FLOWS;
+            flowPaths = List.of();
+        }
+
+        Integer cooldownMinutes = null;
+        if (request.cooldownMinutes() != null) {
+            if (request.cooldownMinutes() < 1 || request.cooldownMinutes() > MAX_COOLDOWN_MINUTES) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "冷却静默时间必须在 1 到 1440 分钟之间");
+            }
+            cooldownMinutes = request.cooldownMinutes();
+        }
+
+        String rawQuietStart = blankToNull(request.quietHoursStart());
+        String rawQuietEnd = blankToNull(request.quietHoursEnd());
+        String quietHoursStart = null;
+        String quietHoursEnd = null;
+        String quietHoursTimezone = null;
+        if (rawQuietStart != null || rawQuietEnd != null) {
+            if (rawQuietStart == null || rawQuietEnd == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "免打扰开始时间与结束时间需同时填写");
+            }
+            quietHoursStart = AlertQuietHours.validateAndNormalizeHhMm(rawQuietStart, "免打扰开始时间");
+            quietHoursEnd = AlertQuietHours.validateAndNormalizeHhMm(rawQuietEnd, "免打扰结束时间");
+            if (quietHoursStart.equals(quietHoursEnd)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "免打扰开始时间与结束时间不能相同");
+            }
+            quietHoursTimezone = AlertQuietHours.validateAndNormalizeTimezone(request.quietHoursTimezone());
         }
 
         List<Long> channelIds = jsonCodec.normalizePositiveLongs(request.channelIds());
@@ -256,8 +294,15 @@ public class AlertRuleService {
                 timeoutMinutes,
                 onRecovery,
                 onKilled,
+                onSlaBreach,
+                slaDeadlineTime,
+                onGitSyncFailed,
                 channelIds,
-                mentionOwner
+                mentionOwner,
+                cooldownMinutes,
+                quietHoursStart,
+                quietHoursEnd,
+                quietHoursTimezone
         );
     }
 
@@ -273,8 +318,15 @@ public class AlertRuleService {
         entity.setTimeoutMinutes(validated.timeoutMinutes());
         entity.setOnRecovery(validated.onRecovery());
         entity.setOnKilled(validated.onKilled());
+        entity.setOnSlaBreach(validated.onSlaBreach());
+        entity.setSlaDeadlineTime(validated.slaDeadlineTime());
+        entity.setOnGitSyncFailed(validated.onGitSyncFailed());
         entity.setChannelIdsJson(jsonCodec.writeLongList(validated.channelIds()));
         entity.setMentionOwner(validated.mentionOwner());
+        entity.setCooldownMinutes(validated.cooldownMinutes());
+        entity.setQuietHoursStart(validated.quietHoursStart());
+        entity.setQuietHoursEnd(validated.quietHoursEnd());
+        entity.setQuietHoursTimezone(validated.quietHoursTimezone());
     }
 
     private WbAlertRule requireRule(Long groupId, Long ruleId) {
@@ -327,9 +379,16 @@ public class AlertRuleService {
                 entity.getTimeoutMinutes(),
                 Boolean.TRUE.equals(entity.getOnRecovery()),
                 Boolean.TRUE.equals(entity.getOnKilled()),
+                Boolean.TRUE.equals(entity.getOnSlaBreach()),
+                entity.getSlaDeadlineTime(),
+                Boolean.TRUE.equals(entity.getOnGitSyncFailed()),
                 channelIds,
                 channels,
                 Boolean.TRUE.equals(entity.getMentionOwner()),
+                entity.getCooldownMinutes(),
+                entity.getQuietHoursStart(),
+                entity.getQuietHoursEnd(),
+                entity.getQuietHoursTimezone(),
                 entity.getCreatedAt(),
                 entity.getUpdatedAt()
         );
@@ -375,8 +434,15 @@ public class AlertRuleService {
             @Nullable Integer timeoutMinutes,
             boolean onRecovery,
             boolean onKilled,
+            boolean onSlaBreach,
+            @Nullable String slaDeadlineTime,
+            boolean onGitSyncFailed,
             List<Long> channelIds,
-            boolean mentionOwner
+            boolean mentionOwner,
+            @Nullable Integer cooldownMinutes,
+            @Nullable String quietHoursStart,
+            @Nullable String quietHoursEnd,
+            @Nullable String quietHoursTimezone
     ) {
     }
 }

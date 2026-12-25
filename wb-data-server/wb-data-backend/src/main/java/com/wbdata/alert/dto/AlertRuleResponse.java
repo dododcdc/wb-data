@@ -17,9 +17,16 @@ public record AlertRuleResponse(
         Integer timeoutMinutes,
         boolean onRecovery,
         boolean onKilled,
+        boolean onSlaBreach,
+        String slaDeadlineTime,
+        boolean onGitSyncFailed,
         List<Long> channelIds,
         List<ChannelSummary> channels,
         boolean mentionOwner,
+        Integer cooldownMinutes,
+        String quietHoursStart,
+        String quietHoursEnd,
+        String quietHoursTimezone,
         LocalDateTime createdAt,
         LocalDateTime updatedAt
 ) {

@@ -9,6 +9,7 @@ import com.wbdata.git.service.GitSyncConfigService;
 import com.wbdata.group.entity.WbProjectGroup;
 import com.wbdata.group.mapper.WbProjectGroupMapper;
 import com.wbdata.group.service.GroupOwnerService;
+import com.wbdata.offline.entity.WbOfflineFlowIndex;
 import com.wbdata.offline.kestra.KestraClient;
 import com.wbdata.offline.kestra.KestraExecutionPage;
 import com.wbdata.offline.kestra.KestraExecutionSnapshot;
@@ -142,5 +143,63 @@ class AlertMonitorSchedulerTest {
         ArgumentCaptor<List<KestraExecutionSnapshot>> terminalCaptor = ArgumentCaptor.forClass(List.class);
         verify(evaluationService).evaluateNamespace(any(), terminalCaptor.capture(), eq(List.of()));
         assertThat(terminalCaptor.getValue()).extracting(KestraExecutionSnapshot::id).containsExactly("exec-long");
+    }
+
+    @Test
+    void scansGitSyncFailuresAndDueSlaFlowsWithoutWastingQueries() {
+        WbAlertRule rule = new WbAlertRule();
+        rule.setId(2L);
+        rule.setGroupId(2L);
+        rule.setName("SLA与同步守护");
+        rule.setEnabled(true);
+        rule.setBranch("main");
+        rule.setOnFailed(false);
+        rule.setOnTimeout(false);
+        rule.setOnKilled(false);
+        rule.setOnRecovery(false);
+        rule.setOnSlaBreach(true);
+        rule.setSlaDeadlineTime("08:30");
+        rule.setOnGitSyncFailed(true);
+
+        GitSyncConfigResponse syncCfg = new GitSyncConfigResponse(
+                10L, 2L, "main", "prod", "生产", "g2-main", "sync-flows-g2-main",
+                true, null, "FAILED", "sync-exec-1", null, null, "UNKNOWN"
+        );
+        WbAlertChannel channel = new WbAlertChannel();
+        channel.setId(5L);
+        channel.setEnabled(true);
+        WbProjectGroup group = new WbProjectGroup();
+        group.setId(2L);
+        group.setName("数仓组");
+
+        WbOfflineFlowIndex dailyFlow = new WbOfflineFlowIndex();
+        dailyFlow.setFlowId("ods-orders");
+        dailyFlow.setFlowPath("_flows/ods/orders/flow.yaml");
+        dailyFlow.setHasSchedule(true);
+        dailyFlow.setScheduleEnabled(true);
+        dailyFlow.setScheduleCron("0 2 * * *");
+        dailyFlow.setScheduleTimezone("Asia/Shanghai");
+
+        when(ruleMapper.selectList(any())).thenReturn(List.of(rule));
+        when(gitSyncConfigService.listEnabledSyncConfigs(2L)).thenReturn(List.of(syncCfg));
+        when(channelService.findChannelMapByGroup(2L)).thenReturn(Map.of(5L, channel));
+        when(projectGroupMapper.selectById(2L)).thenReturn(group);
+        when(evaluationService.isNonOperationsNamespace("g2-main")).thenReturn(false);
+        when(flowIndexMapper.findByGroupAndBranch(2L, "main")).thenReturn(List.of(dailyFlow));
+        when(evaluationService.collectDueSlaFlowIds(eq(List.of(rule)), eq("main"), any(), any()))
+                .thenReturn(java.util.Set.of("ods-orders"));
+        when(kestraClient.searchExecutionsPage(any(), eq(1), eq(200), any()))
+                .thenReturn(new KestraExecutionPage(List.of(), 0));
+
+        Instant now = java.time.ZonedDateTime.parse("2026-12-26T08:40:00+08:00").toInstant();
+        scheduler.scanOnce(now);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> filterCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(kestraClient).searchExecutionsPage(filterCaptor.capture(), eq(1), eq(200), any());
+        assertThat(filterCaptor.getValue()).containsEntry("filters[flowId][EQUALS]", "ods-orders");
+        verify(evaluationService).evaluateGitSyncFailures(
+                eq(2L), eq("数仓组"), eq(List.of(rule)), eq(Map.of(5L, channel)), eq(List.of(syncCfg)), eq(now));
+        verify(evaluationService).evaluateSlaBreaches(any(), eq(Map.of()));
     }
 }

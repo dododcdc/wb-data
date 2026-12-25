@@ -83,7 +83,12 @@ public class AlertPayloadFormatter {
             sb.append('\n');
         }
         if (message.detailUrl() != null && !message.detailUrl().isBlank()) {
-            sb.append("\n[打开运维实例详情](").append(message.detailUrl()).append(')');
+            String linkLabel = switch (message.eventType()) {
+                case GIT_SYNC_FAILED -> "打开项目组调度同步";
+                case SLA_BREACH -> "查看运维中心任务记录";
+                default -> "打开运维实例详情";
+            };
+            sb.append("\n[").append(linkLabel).append("](").append(message.detailUrl()).append(')');
         }
         return sb.toString().trim();
     }
@@ -128,7 +133,7 @@ public class AlertPayloadFormatter {
 
         String headerTemplate = switch (message.eventType()) {
             case RECOVERY -> "green";
-            case TIMEOUT, GATE_FAILED -> "orange";
+            case TIMEOUT, GATE_FAILED, SLA_BREACH -> "orange";
             case TEST -> "blue";
             default -> "red";
         };
@@ -221,6 +226,8 @@ public class AlertPayloadFormatter {
             case FAILED -> "任务执行失败";
             case GATE_FAILED -> "上游门禁阻断失败";
             case TIMEOUT -> "任务运行超时";
+            case SLA_BREACH -> "SLA 截止时间未完成";
+            case GIT_SYNC_FAILED -> "Git 同步调度失败";
             case RECOVERY -> "任务恢复成功";
             case KILLED -> "执行被中止";
             case TEST -> "测试通知";

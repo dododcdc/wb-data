@@ -42,9 +42,28 @@ public class WbAlertRule {
 
     private Boolean onKilled;
 
+    private Boolean onSlaBreach;
+
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String slaDeadlineTime;
+
+    private Boolean onGitSyncFailed;
+
     private String channelIdsJson;
 
     private Boolean mentionOwner;
+
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer cooldownMinutes;
+
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String quietHoursStart;
+
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String quietHoursEnd;
+
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String quietHoursTimezone;
 
     private Long createdBy;
 

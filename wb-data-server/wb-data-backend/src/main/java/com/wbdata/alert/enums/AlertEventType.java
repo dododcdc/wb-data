@@ -6,6 +6,8 @@ public enum AlertEventType {
     FAILED,
     GATE_FAILED,
     TIMEOUT,
+    SLA_BREACH,
+    GIT_SYNC_FAILED,
     RECOVERY,
     KILLED,
     TEST;
@@ -22,6 +24,10 @@ public enum AlertEventType {
     }
 
     public boolean isProblemEvent() {
-        return this == FAILED || this == GATE_FAILED || this == TIMEOUT;
+        return this == FAILED || this == GATE_FAILED || this == TIMEOUT || this == SLA_BREACH;
+    }
+
+    public boolean supportsCooldown() {
+        return this == FAILED || this == GATE_FAILED || this == TIMEOUT || this == KILLED || this == GIT_SYNC_FAILED;
     }
 }

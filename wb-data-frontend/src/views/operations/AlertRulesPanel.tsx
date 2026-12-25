@@ -118,14 +118,25 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
         {
             key: 'scope',
             header: '作用范围',
-            cell: (row) => (
-                <div className="ops-alert-tags">
-                    <span className="ops-alert-tag">
-                        {row.scopeType === 'ALL_FLOWS' ? '项目组全部任务' : `指定 ${row.flowPaths.length} 个任务`}
-                    </span>
-                    <span className="ops-alert-tag">{row.branch || '全部分支'}</span>
-                </div>
-            ),
+            cell: (row) => {
+                const isGitSyncOnly = row.onGitSyncFailed
+                    && !row.onFailed
+                    && !row.onTimeout
+                    && !row.onKilled
+                    && !row.onSlaBreach;
+                return (
+                    <div className="ops-alert-tags">
+                        <span className="ops-alert-tag">
+                            {isGitSyncOnly
+                                ? 'Git 同步（分支级）'
+                                : row.scopeType === 'ALL_FLOWS'
+                                    ? '项目组全部任务'
+                                    : `指定 ${row.flowPaths.length} 个任务`}
+                        </span>
+                        <span className="ops-alert-tag">{row.branch || '全部分支'}</span>
+                    </div>
+                );
+            },
         },
         {
             key: 'events',
@@ -142,11 +153,27 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
                             超时 {row.timeoutMinutes}m
                         </span>
                     ) : null}
+                    {row.onSlaBreach && row.slaDeadlineTime ? (
+                        <span className="ops-alert-tag ops-alert-tag--warning">
+                            SLA {row.slaDeadlineTime}
+                        </span>
+                    ) : null}
+                    {row.onGitSyncFailed ? (
+                        <span className="ops-alert-tag ops-alert-tag--danger">同步失败</span>
+                    ) : null}
                     {row.onRecovery ? (
                         <span className="ops-alert-tag ops-alert-tag--success">恢复通知</span>
                     ) : null}
                     {row.onKilled ? (
                         <span className="ops-alert-tag">执行中止</span>
+                    ) : null}
+                    {row.cooldownMinutes ? (
+                        <span className="ops-alert-tag">冷却 {row.cooldownMinutes}m</span>
+                    ) : null}
+                    {row.quietHoursStart && row.quietHoursEnd ? (
+                        <span className="ops-alert-tag">
+                            免打扰 {row.quietHoursStart}-{row.quietHoursEnd}
+                        </span>
                     ) : null}
                 </div>
             ),

@@ -3,7 +3,7 @@ import { groupScopedPath } from './groupScoped';
 
 export type AlertChannelType = 'FEISHU' | 'WECOM' | 'DINGTALK' | 'WEBHOOK';
 export type AlertScopeType = 'SELECTED_FLOWS' | 'ALL_FLOWS';
-export type AlertEventType = 'FAILED' | 'GATE_FAILED' | 'TIMEOUT' | 'RECOVERY' | 'KILLED' | 'TEST';
+export type AlertEventType = 'FAILED' | 'GATE_FAILED' | 'TIMEOUT' | 'SLA_BREACH' | 'GIT_SYNC_FAILED' | 'RECOVERY' | 'KILLED' | 'TEST';
 export type AlertDeliveryStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
 
 export interface AlertChannel {
@@ -56,9 +56,16 @@ export interface AlertRule {
     timeoutMinutes: number | null;
     onRecovery: boolean;
     onKilled: boolean;
+    onSlaBreach: boolean;
+    slaDeadlineTime: string | null;
+    onGitSyncFailed: boolean;
     channelIds: number[];
     channels: AlertRuleChannelSummary[];
     mentionOwner: boolean;
+    cooldownMinutes: number | null;
+    quietHoursStart: string | null;
+    quietHoursEnd: string | null;
+    quietHoursTimezone: string | null;
     createdAt: string | null;
     updatedAt: string | null;
 }
@@ -75,8 +82,15 @@ export interface SaveAlertRulePayload {
     timeoutMinutes?: number | null;
     onRecovery: boolean;
     onKilled: boolean;
+    onSlaBreach?: boolean;
+    slaDeadlineTime?: string | null;
+    onGitSyncFailed?: boolean;
     channelIds: number[];
     mentionOwner?: boolean;
+    cooldownMinutes?: number | null;
+    quietHoursStart?: string | null;
+    quietHoursEnd?: string | null;
+    quietHoursTimezone?: string | null;
 }
 
 export interface AlertFlowCandidate {
@@ -140,6 +154,8 @@ export const ALERT_EVENT_TYPE_LABELS: Record<AlertEventType, string> = {
     FAILED: '执行失败',
     GATE_FAILED: '门禁阻断',
     TIMEOUT: '运行超时',
+    SLA_BREACH: 'SLA 破线',
+    GIT_SYNC_FAILED: '同步失败',
     RECOVERY: '恢复成功',
     KILLED: '执行中止',
     TEST: '测试通知',

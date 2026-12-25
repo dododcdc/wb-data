@@ -21,8 +21,15 @@ public record AlertRuleRequest(
         Integer timeoutMinutes,
         Boolean onRecovery,
         Boolean onKilled,
+        Boolean onSlaBreach,
+        String slaDeadlineTime,
+        Boolean onGitSyncFailed,
         @NotEmpty(message = "请至少绑定一个通知渠道")
         List<Long> channelIds,
-        Boolean mentionOwner
+        Boolean mentionOwner,
+        Integer cooldownMinutes,
+        String quietHoursStart,
+        String quietHoursEnd,
+        String quietHoursTimezone
 ) {
 }
