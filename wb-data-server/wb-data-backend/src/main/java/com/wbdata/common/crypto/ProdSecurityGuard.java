@@ -1,7 +1,6 @@
 package com.wbdata.common.crypto;
 
-import com.wbdata.offline.transfer.config.TransferInternalProperties;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
@@ -16,7 +15,6 @@ import java.util.Set;
 @Component
 @Profile("!dev")
 @Order(-100)
-@RequiredArgsConstructor
 public class ProdSecurityGuard implements ApplicationRunner {
 
     private static final Set<String> FORBIDDEN_DEV_SECRETS = Set.of(
@@ -26,12 +24,19 @@ public class ProdSecurityGuard implements ApplicationRunner {
     );
 
     private final SecurityProperties securityProperties;
-    private final TransferInternalProperties transferInternalProperties;
+    private final String transferInternalToken;
+
+    public ProdSecurityGuard(
+            SecurityProperties securityProperties,
+            @Value("${wbdata.offline.transfer.internal-token:}") String transferInternalToken) {
+        this.securityProperties = securityProperties;
+        this.transferInternalToken = transferInternalToken;
+    }
 
     @Override
     public void run(ApplicationArguments args) {
         validateNotDevPlaceholder(securityProperties.getSecretKey(), "WB_DATA_SECRET_KEY");
-        validateNotDevPlaceholder(transferInternalProperties.getInternalToken(), "WB_DATA_TRANSFER_INTERNAL_TOKEN");
+        validateNotDevPlaceholder(transferInternalToken, "WB_DATA_TRANSFER_INTERNAL_TOKEN");
     }
 
     static void validateNotDevPlaceholder(String value, String envName) {
