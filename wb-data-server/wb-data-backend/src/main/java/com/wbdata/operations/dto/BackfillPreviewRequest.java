@@ -9,6 +9,8 @@ public record BackfillPreviewRequest(
         List<String> selectedFlowIds,
         String startTime,
         String endTime,
+        List<BackfillTimeRange> timeRanges,
+        BackfillIntradayFilter intradayFilter,
         String runOrder
 ) {
 }

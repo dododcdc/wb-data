@@ -206,6 +206,10 @@ describe('OperationsBackfillPanel', () => {
             scheduleCron: '0 2 * * *',
             timezone: 'Asia/Shanghai',
             fallbackManualDaily: false,
+            supportsIntradayFilter: false,
+            dailyTimeSlots: ['02:00'],
+            maxPeriods: 366,
+            maxTotalInstances: 2000,
             flows: [
                 {
                     flowId: 'ods_orders_d',
@@ -323,6 +327,162 @@ describe('OperationsBackfillPanel', () => {
                 failurePolicy: 'STOP_ON_FAILURE',
                 bypassExternalGate: true,
             }));
+        });
+    });
+
+    it('supports multiple time ranges, intraday filter, and single time-point exclusion', async () => {
+        apiMocks.listBackfillBatches.mockResolvedValue({
+            records: [],
+            total: 0,
+            page: 1,
+            pageSize: 20,
+        });
+        apiMocks.listBackfillCandidates.mockResolvedValue([
+            {
+                flowId: 'ods_orders_h',
+                flowPath: '_flows/ods_orders_h/flow.yaml',
+                branch: 'main',
+                namespace: 'wb.g4',
+                hasSchedule: true,
+                scheduleEnabled: true,
+                schedulePeriod: 'HOURLY',
+                scheduleCron: '0 1,3,5 * * *',
+                scheduleTimezone: 'Asia/Shanghai',
+                downstreamCount: 0,
+            },
+        ]);
+        apiMocks.previewBackfill.mockResolvedValue({
+            branch: 'main',
+            namespace: 'wb.g4',
+            rootFlowId: 'ods_orders_h',
+            rootFlowPath: '_flows/ods_orders_h/flow.yaml',
+            schedulePeriod: 'HOURLY',
+            scheduleCron: '0 1,3,5 * * *',
+            timezone: 'Asia/Shanghai',
+            fallbackManualDaily: false,
+            supportsIntradayFilter: true,
+            dailyTimeSlots: ['01:00', '03:00', '05:00'],
+            maxPeriods: 366,
+            maxTotalInstances: 2000,
+            flows: [
+                {
+                    flowId: 'ods_orders_h',
+                    flowPath: '_flows/ods_orders_h/flow.yaml',
+                    topoOrder: 0,
+                    root: true,
+                    selected: true,
+                    upstreamFlowIds: [],
+                },
+            ],
+            timePoints: [
+                { periodIndex: 0, scheduleKey: '2026-01-01 03:00', plannedTime: '2025-12-31T19:00:00Z' },
+                { periodIndex: 1, scheduleKey: '2026-01-01 05:00', plannedTime: '2025-12-31T21:00:00Z' },
+            ],
+            totalInstances: 2,
+            warnings: [],
+        });
+        apiMocks.createBackfillBatch.mockResolvedValue({
+            batch: {
+                id: 100,
+                name: 'ods_orders_h 补数',
+                branch: 'main',
+                namespace: 'wb.g4',
+                rootFlowId: 'ods_orders_h',
+                rootFlowPath: '_flows/ods_orders_h/flow.yaml',
+                includeDownstream: false,
+                selectedFlowIds: ['ods_orders_h'],
+                schedulePeriod: 'HOURLY',
+                timezone: 'Asia/Shanghai',
+                startTime: '2026-01-01 00:00:00',
+                endTime: '2026-01-02 23:59:59',
+                periodCount: 1,
+                runOrder: 'ASC',
+                maxConcurrency: 1,
+                failurePolicy: 'STOP_ON_FAILURE',
+                bypassExternalGate: true,
+                status: 'RUNNING',
+                totalItems: 1,
+                pendingItems: 1,
+                runningItems: 0,
+                successItems: 0,
+                failedItems: 0,
+                skippedItems: 0,
+                cancelledItems: 0,
+                createdBy: 1,
+                createdByName: 'Alice',
+                createdAt: '2026-12-26T10:00:00',
+                startedAt: '2026-12-26T10:00:00',
+                finishedAt: null,
+            },
+            items: [],
+        });
+        apiMocks.getBackfillBatchDetail.mockResolvedValue({
+            batch: {
+                id: 100,
+                name: 'ods_orders_h 补数',
+                branch: 'main',
+                namespace: 'wb.g4',
+                rootFlowId: 'ods_orders_h',
+                rootFlowPath: '_flows/ods_orders_h/flow.yaml',
+                includeDownstream: false,
+                selectedFlowIds: ['ods_orders_h'],
+                schedulePeriod: 'HOURLY',
+                timezone: 'Asia/Shanghai',
+                startTime: '2026-01-01 00:00:00',
+                endTime: '2026-01-02 23:59:59',
+                periodCount: 1,
+                runOrder: 'ASC',
+                maxConcurrency: 1,
+                failurePolicy: 'STOP_ON_FAILURE',
+                bypassExternalGate: true,
+                status: 'RUNNING',
+                totalItems: 1,
+                pendingItems: 1,
+                runningItems: 0,
+                successItems: 0,
+                failedItems: 0,
+                skippedItems: 0,
+                cancelledItems: 0,
+                createdBy: 1,
+                createdByName: 'Alice',
+                createdAt: '2026-12-26T10:00:00',
+                startedAt: '2026-12-26T10:00:00',
+                finishedAt: null,
+            },
+            items: [],
+        });
+
+        renderPanel();
+
+        const openBtns = await screen.findAllByRole('button', { name: /新建补数批次/ });
+        fireEvent.click(openBtns[0]);
+        await screen.findByText('日内触发点筛选');
+
+        // Add a second time range
+        fireEvent.click(screen.getByRole('button', { name: /添加时间段/ }));
+        expect(screen.getByRole('button', { name: '删除第 2 段' })).toBeTruthy();
+
+        // Switch intraday mode to LAST_N and pick 最后 2 次
+        fireEvent.click(screen.getByRole('button', { name: '每日最后 N 次' }));
+        fireEvent.click(screen.getByRole('button', { name: '最后 2 次' }));
+
+        // Exclude one preview chip
+        fireEvent.click(await screen.findByRole('button', { name: '移除 2026-01-01 03:00' }));
+        expect(screen.getByRole('button', { name: /恢复已剔除 \(1\)/ })).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('button', { name: '创建并启动补数' }));
+
+        await waitFor(() => {
+            expect(apiMocks.createBackfillBatch).toHaveBeenCalledWith(4, expect.objectContaining({
+                rootFlowId: 'ods_orders_h',
+                timeRanges: expect.arrayContaining([
+                    expect.objectContaining({ startTime: expect.stringMatching(/\d{4}-\d{2}-\d{2} 00:00:00/) }),
+                ]),
+                intradayFilter: { mode: 'LAST_N', lastCount: 2 },
+                excludedPlannedTimes: ['2025-12-31T19:00:00Z'],
+            }));
+            const callPayload = apiMocks.createBackfillBatch.mock.calls[0][1];
+            expect(callPayload.timeRanges).toHaveLength(2);
         });
     });
 });

@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, LoaderCircle } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { AlertTriangle, Check, LoaderCircle, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 
 import {
     listBackfillCandidates,
     previewBackfill,
+    type BackfillIntradayFilter,
+    type BackfillIntradayFilterMode,
     type CreateBackfillRequest,
 } from '../../api/backfill';
 import { SimpleSelect } from '../../components/SimpleSelect';
@@ -31,6 +33,15 @@ interface CreateBackfillDialogProps {
     onSubmit: (payload: CreateBackfillRequest) => void;
 }
 
+interface TimeRangeDraft {
+    id: string;
+    startTime: string;
+    endTime: string;
+}
+
+const MAX_TIME_RANGES = 20;
+const INITIAL_VISIBLE_CHIPS = 18;
+
 function formatDateOffset(daysDelta: number): string {
     const d = new Date();
     d.setDate(d.getDate() + daysDelta);
@@ -40,12 +51,29 @@ function formatDateOffset(daysDelta: number): string {
     return `${y}-${m}-${day}`;
 }
 
-function formatInputValueForMode(raw: string, hourly: boolean, isEnd: boolean): string {
-    if (!raw) return '';
-    if (hourly) {
-        return raw.length === 10 ? `${raw}T${isEnd ? '23:59' : '00:00'}` : raw.slice(0, 16);
+function nextDayRangeFrom(lastEndTime: string): { startTime: string; endTime: string } {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(lastEndTime.trim());
+    if (m) {
+        const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        d.setDate(d.getDate() + 1);
+        const y = d.getFullYear();
+        const mo = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        const dateStr = `${y}-${mo}-${day}`;
+        return { startTime: `${dateStr} 00:00:00`, endTime: `${dateStr} 23:59:59` };
     }
-    return raw.length > 10 ? raw.slice(0, 10) : raw;
+    const fallback = formatDateOffset(-1);
+    return { startTime: `${fallback} 00:00:00`, endTime: `${fallback} 23:59:59` };
+}
+
+function createInitialRanges(): TimeRangeDraft[] {
+    return [
+        {
+            id: 'range-1',
+            startTime: `${formatDateOffset(-3)} 00:00:00`,
+            endTime: `${formatDateOffset(-1)} 23:59:59`,
+        },
+    ];
 }
 
 export function CreateBackfillDialog({
@@ -57,12 +85,17 @@ export function CreateBackfillDialog({
     onOpenChange,
     onSubmit,
 }: CreateBackfillDialogProps) {
+    const rangeSeqRef = useRef(2);
     const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null);
     const [name, setName] = useState('');
     const [branch, setBranch] = useState('');
     const [rootFlowId, setRootFlowId] = useState('');
-    const [startTime, setStartTime] = useState(() => formatDateOffset(-3));
-    const [endTime, setEndTime] = useState(() => formatDateOffset(-1));
+    const [timeRanges, setTimeRanges] = useState<TimeRangeDraft[]>(createInitialRanges);
+    const [intradayMode, setIntradayMode] = useState<BackfillIntradayFilterMode>('ALL');
+    const [lastCount, setLastCount] = useState(1);
+    const [selectedDailyTimes, setSelectedDailyTimes] = useState<string[] | null>(null);
+    const [excludedPlannedTimes, setExcludedPlannedTimes] = useState<string[]>([]);
+    const [showAllTimePoints, setShowAllTimePoints] = useState(false);
     const [runOrder, setRunOrder] = useState<'ASC' | 'DESC'>('ASC');
     const [maxConcurrency, setMaxConcurrency] = useState(1);
     const [failurePolicy, setFailurePolicy] = useState<'STOP_ON_FAILURE' | 'CONTINUE_ON_FAILURE'>('STOP_ON_FAILURE');
@@ -76,8 +109,12 @@ export function CreateBackfillDialog({
         const preferred = syncedBranches.includes('main') ? 'main' : (syncedBranches[0] ?? '');
         setBranch((cur) => (cur && syncedBranches.includes(cur) ? cur : preferred));
         setName('');
-        setStartTime(formatDateOffset(-3));
-        setEndTime(formatDateOffset(-1));
+        setTimeRanges(createInitialRanges());
+        setIntradayMode('ALL');
+        setLastCount(1);
+        setSelectedDailyTimes(null);
+        setExcludedPlannedTimes([]);
+        setShowAllTimePoints(false);
         setRunOrder('ASC');
         setMaxConcurrency(1);
         setFailurePolicy('STOP_ON_FAILURE');
@@ -104,6 +141,9 @@ export function CreateBackfillDialog({
         if (!candidates.some((c) => c.flowId === rootFlowId)) {
             setRootFlowId(candidates[0].flowId);
             setSelectedFlowIds(null);
+            setIntradayMode('ALL');
+            setSelectedDailyTimes(null);
+            setExcludedPlannedTimes([]);
         }
     }, [open, candidates, rootFlowId]);
 
@@ -112,9 +152,23 @@ export function CreateBackfillDialog({
         [candidates, rootFlowId],
     );
 
-    const isHourly = selectedCandidate?.schedulePeriod?.toUpperCase() === 'HOURLY';
-    const effectiveStartTime = formatInputValueForMode(startTime, isHourly, false);
-    const effectiveEndTime = formatInputValueForMode(endTime, isHourly, true);
+    const requestRanges = useMemo(
+        () => timeRanges.map(({ startTime, endTime }) => ({ startTime, endTime })),
+        [timeRanges],
+    );
+
+    const requestIntradayFilter = useMemo<BackfillIntradayFilter | undefined>(() => {
+        if (intradayMode === 'ALL') return undefined;
+        if (intradayMode === 'LAST_N') {
+            return { mode: 'LAST_N', lastCount: Math.max(1, lastCount || 1) };
+        }
+        return { mode: 'SELECTED_TIMES', dailyTimes: selectedDailyTimes ?? [] };
+    }, [intradayMode, lastCount, selectedDailyTimes]);
+
+    const hasValidRanges = useMemo(
+        () => requestRanges.length > 0 && requestRanges.every((r) => Boolean(r.startTime) && Boolean(r.endTime)),
+        [requestRanges],
+    );
 
     const previewQuery = useQuery({
         queryKey: [
@@ -124,8 +178,8 @@ export function CreateBackfillDialog({
             rootFlowId,
             includeDownstream,
             selectedFlowIds ? selectedFlowIds.join(',') : '__all__',
-            effectiveStartTime,
-            effectiveEndTime,
+            JSON.stringify(requestRanges),
+            JSON.stringify(requestIntradayFilter ?? null),
             runOrder,
         ],
         queryFn: () => previewBackfill(groupId, {
@@ -133,14 +187,78 @@ export function CreateBackfillDialog({
             rootFlowId,
             includeDownstream,
             selectedFlowIds: includeDownstream && selectedFlowIds ? selectedFlowIds : undefined,
-            startTime: effectiveStartTime,
-            endTime: effectiveEndTime,
+            startTime: requestRanges[0]?.startTime,
+            endTime: requestRanges[requestRanges.length - 1]?.endTime,
+            timeRanges: requestRanges,
+            intradayFilter: requestIntradayFilter,
             runOrder,
         }),
-        enabled: open && Boolean(branch) && Boolean(rootFlowId) && Boolean(effectiveStartTime) && Boolean(effectiveEndTime),
+        enabled: open && Boolean(branch) && Boolean(rootFlowId) && hasValidRanges,
+        placeholderData: keepPreviousData,
     });
 
-    const preview = previewQuery.data ?? null;
+    const preview = previewQuery.data
+        && previewQuery.data.rootFlowId === rootFlowId
+        && previewQuery.data.branch === branch
+        ? previewQuery.data
+        : null;
+
+    const activeExcludedSet = useMemo(() => {
+        if (!preview || excludedPlannedTimes.length === 0) return new Set<string>();
+        const validSet = new Set(preview.timePoints.map((tp) => tp.plannedTime));
+        return new Set(excludedPlannedTimes.filter((t) => validSet.has(t)));
+    }, [preview, excludedPlannedTimes]);
+
+    const effectiveTimePoints = useMemo(() => {
+        if (!preview) return [];
+        if (activeExcludedSet.size === 0) return preview.timePoints;
+        return preview.timePoints.filter((tp) => !activeExcludedSet.has(tp.plannedTime));
+    }, [preview, activeExcludedSet]);
+
+    const selectedFlowCount = useMemo(
+        () => (preview ? preview.flows.filter((f) => f.selected).length : 0),
+        [preview],
+    );
+    const effectiveTotalInstances = effectiveTimePoints.length * selectedFlowCount;
+    const maxTotalInstances = preview?.maxTotalInstances || 2000;
+
+    const handleAddRange = () => {
+        if (timeRanges.length >= MAX_TIME_RANGES) return;
+        const last = timeRanges[timeRanges.length - 1];
+        const next = nextDayRangeFrom(last?.endTime ?? '');
+        const nextId = `range-${rangeSeqRef.current++}`;
+        setTimeRanges((prev) => [...prev, { id: nextId, ...next }]);
+    };
+
+    const handleUpdateRange = (id: string, field: 'startTime' | 'endTime', value: string) => {
+        setTimeRanges((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
+    };
+
+    const handleRemoveRange = (id: string) => {
+        setTimeRanges((prev) => (prev.length > 1 ? prev.filter((r) => r.id !== id) : prev));
+    };
+
+    const handleSwitchIntradayMode = (mode: BackfillIntradayFilterMode) => {
+        setIntradayMode(mode);
+        if (mode === 'SELECTED_TIMES' && selectedDailyTimes === null && preview?.dailyTimeSlots?.length) {
+            setSelectedDailyTimes([...preview.dailyTimeSlots]);
+        }
+    };
+
+    const handleToggleDailySlot = (slot: string) => {
+        const allSlots = preview?.dailyTimeSlots ?? [];
+        const current = new Set(selectedDailyTimes ?? allSlots);
+        if (current.has(slot)) {
+            current.delete(slot);
+        } else {
+            current.add(slot);
+        }
+        setSelectedDailyTimes(allSlots.filter((s) => current.has(s)));
+    };
+
+    const handleExcludeTimePoint = (plannedTime: string) => {
+        setExcludedPlannedTimes((prev) => (prev.includes(plannedTime) ? prev : [...prev, plannedTime]));
+    };
 
     const handleToggleDownstreamNode = (flowId: string) => {
         if (!preview) return;
@@ -166,27 +284,31 @@ export function CreateBackfillDialog({
             setValidationError('请选择起点任务');
             return;
         }
-        if (!effectiveStartTime || !effectiveEndTime) {
-            setValidationError('请选择起止业务时间范围');
+        if (!hasValidRanges) {
+            setValidationError('请填写完整的补数起止时间范围');
             return;
         }
-        if (preview && preview.timePoints.length === 0) {
-            setValidationError('选定时间范围内没有匹配的计划执行时间点');
+        if (preview && effectiveTimePoints.length === 0) {
+            setValidationError('选定时间范围内没有可执行的计划时间点');
             return;
         }
-        if (preview && preview.totalInstances > 500) {
-            setValidationError('单批次总实例数不能超过 500，请缩小时间范围或减少下游任务');
+        if (preview && effectiveTotalInstances > maxTotalInstances) {
+            setValidationError(`单批次总实例数不能超过 ${maxTotalInstances}，请缩小时间范围、开启日内筛选或减少下游任务`);
             return;
         }
         setValidationError('');
+        const excludedList = Array.from(activeExcludedSet);
         onSubmit({
             name: name.trim() || undefined,
             branch,
             rootFlowId,
             includeDownstream,
             selectedFlowIds: includeDownstream && selectedFlowIds ? selectedFlowIds : undefined,
-            startTime: effectiveStartTime,
-            endTime: effectiveEndTime,
+            startTime: requestRanges[0]?.startTime,
+            endTime: requestRanges[requestRanges.length - 1]?.endTime,
+            timeRanges: requestRanges,
+            intradayFilter: preview?.supportsIntradayFilter ? requestIntradayFilter : undefined,
+            excludedPlannedTimes: excludedList.length > 0 ? excludedList : undefined,
             runOrder,
             maxConcurrency,
             failurePolicy,
@@ -207,13 +329,20 @@ export function CreateBackfillDialog({
         [candidates],
     );
 
+    const visibleTimePoints = showAllTimePoints
+        ? effectiveTimePoints
+        : effectiveTimePoints.slice(0, INITIAL_VISIBLE_CHIPS);
+
+    const dailySlots = preview?.dailyTimeSlots ?? [];
+    const activeSlotSet = new Set(selectedDailyTimes ?? dailySlots);
+
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent ref={setDialogEl} style={{ maxWidth: '720px' }}>
+            <DialogContent ref={setDialogEl} style={{ maxWidth: '760px' }}>
                 <DialogHeader>
                     <DialogTitle>新建批量补数批次</DialogTitle>
                     <DialogDescription>
-                        按业务计划时间区间逐期回刷已发布的离线任务；支持连带同项目组下游按拓扑顺序补数。
+                        按业务计划时间区间精确回刷已发布的离线任务；支持多段时间范围、高频任务日内筛选与同组下游联动。
                     </DialogDescription>
                 </DialogHeader>
 
@@ -235,6 +364,9 @@ export function CreateBackfillDialog({
                                         setBranch(val);
                                         setRootFlowId('');
                                         setSelectedFlowIds(null);
+                                        setIntradayMode('ALL');
+                                        setSelectedDailyTimes(null);
+                                        setExcludedPlannedTimes([]);
                                     }}
                                 />
                             </div>
@@ -252,46 +384,200 @@ export function CreateBackfillDialog({
                                     onChange={(val) => {
                                         setRootFlowId(val);
                                         setSelectedFlowIds(null);
+                                        setIntradayMode('ALL');
+                                        setSelectedDailyTimes(null);
+                                        setExcludedPlannedTimes([]);
                                     }}
                                 />
                             </div>
                         </div>
 
-                        <div className="ops-backfill-grid-2">
-                            <div className="ops-backfill-field">
-                                <label htmlFor="backfill-start-time">
-                                    开始业务时间<span className="ops-backfill-req">*</span>
-                                </label>
-                                <DateTimePicker
-                                    id="backfill-start-time"
-                                    mode={isHourly ? 'datetime' : 'date'}
-                                    value={effectiveStartTime}
-                                    disabled={submitting}
-                                    className="datetime-picker__trigger--compact"
-                                    placeholder={isHourly ? '选择开始时间' : '选择开始日期'}
-                                    ariaLabel="开始业务时间"
-                                    container={dialogEl}
-                                    onChange={setStartTime}
-                                />
+                        <div className="ops-backfill-field">
+                            <div className="ops-backfill-range-header">
+                                <div className="ops-backfill-range-header__left">
+                                    <label htmlFor="backfill-start-time-0">
+                                        补数时间范围<span className="ops-backfill-req">*</span>
+                                    </label>
+                                    {selectedCandidate?.scheduleCron ? (
+                                        <span className="ops-backfill-cron-badge" title="起点任务调度表达式">
+                                            Cron: {selectedCandidate.scheduleCron}
+                                        </span>
+                                    ) : null}
+                                </div>
+                                <button
+                                    type="button"
+                                    className="ops-backfill-add-range-btn"
+                                    disabled={submitting || timeRanges.length >= MAX_TIME_RANGES}
+                                    onClick={handleAddRange}
+                                >
+                                    <Plus size={13} />
+                                    添加时间段
+                                </button>
                             </div>
-                            <div className="ops-backfill-field">
-                                <label htmlFor="backfill-end-time">
-                                    结束业务时间<span className="ops-backfill-req">*</span>
-                                </label>
-                                <DateTimePicker
-                                    id="backfill-end-time"
-                                    mode={isHourly ? 'datetime' : 'date'}
-                                    value={effectiveEndTime}
-                                    disabled={submitting}
-                                    className="datetime-picker__trigger--compact"
-                                    placeholder={isHourly ? '选择结束时间' : '选择结束日期'}
-                                    ariaLabel="结束业务时间"
-                                    align="end"
-                                    container={dialogEl}
-                                    onChange={setEndTime}
-                                />
+
+                            <div className="ops-backfill-range-list">
+                                {timeRanges.map((range, index) => (
+                                    <div key={range.id} className="ops-backfill-range-row">
+                                        <DateTimePicker
+                                            id={`backfill-start-time-${index}`}
+                                            mode="datetime"
+                                            showSeconds
+                                            defaultTimeBoundary="start"
+                                            value={range.startTime}
+                                            disabled={submitting}
+                                            className="datetime-picker__trigger--compact"
+                                            placeholder="选择开始时间"
+                                            ariaLabel={`第 ${index + 1} 段开始业务时间`}
+                                            container={dialogEl}
+                                            onChange={(val) => handleUpdateRange(range.id, 'startTime', val)}
+                                        />
+                                        <span className="ops-backfill-range-sep">至</span>
+                                        <DateTimePicker
+                                            id={`backfill-end-time-${index}`}
+                                            mode="datetime"
+                                            showSeconds
+                                            defaultTimeBoundary="end"
+                                            value={range.endTime}
+                                            disabled={submitting}
+                                            className="datetime-picker__trigger--compact"
+                                            placeholder="选择结束时间"
+                                            ariaLabel={`第 ${index + 1} 段结束业务时间`}
+                                            align="end"
+                                            container={dialogEl}
+                                            onChange={(val) => handleUpdateRange(range.id, 'endTime', val)}
+                                        />
+                                        {timeRanges.length > 1 ? (
+                                            <button
+                                                type="button"
+                                                className="ops-backfill-remove-range-btn"
+                                                aria-label={`删除第 ${index + 1} 段`}
+                                                disabled={submitting}
+                                                onClick={() => handleRemoveRange(range.id)}
+                                            >
+                                                <Trash2 size={14} />
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                ))}
                             </div>
                         </div>
+
+                        {preview?.supportsIntradayFilter ? (
+                            <div className="ops-backfill-intraday">
+                                <div className="ops-backfill-intraday__head">
+                                    <div>
+                                        <div className="ops-backfill-intraday__title">日内触发点筛选</div>
+                                        <div className="ops-backfill-intraday__desc">
+                                            当前任务单日多次触发，可按需只保留每日最后 N 次或指定时刻点。
+                                        </div>
+                                    </div>
+                                    <div className="ops-backfill-seg-group" role="group" aria-label="日内触发点筛选模式">
+                                        <button
+                                            type="button"
+                                            className={`ops-backfill-seg-btn${intradayMode === 'ALL' ? ' is-active' : ''}`}
+                                            disabled={submitting}
+                                            onClick={() => handleSwitchIntradayMode('ALL')}
+                                        >
+                                            全部命中点
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className={`ops-backfill-seg-btn${intradayMode === 'LAST_N' ? ' is-active' : ''}`}
+                                            disabled={submitting}
+                                            onClick={() => handleSwitchIntradayMode('LAST_N')}
+                                        >
+                                            每日最后 N 次
+                                        </button>
+                                        {dailySlots.length > 0 ? (
+                                            <button
+                                                type="button"
+                                                className={`ops-backfill-seg-btn${intradayMode === 'SELECTED_TIMES' ? ' is-active' : ''}`}
+                                                disabled={submitting}
+                                                onClick={() => handleSwitchIntradayMode('SELECTED_TIMES')}
+                                            >
+                                                指定每日时刻
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                </div>
+
+                                {intradayMode === 'LAST_N' ? (
+                                    <div className="ops-backfill-intraday__body">
+                                        <span className="ops-backfill-intraday__label">每日仅保留最后</span>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={1440}
+                                            aria-label="每日保留最后次数"
+                                            className="ops-backfill-input ops-backfill-intraday__num"
+                                            value={lastCount}
+                                            disabled={submitting}
+                                            onChange={(e) => {
+                                                const parsed = parseInt(e.target.value, 10);
+                                                setLastCount(Number.isNaN(parsed) ? 1 : Math.min(1440, Math.max(1, parsed)));
+                                            }}
+                                        />
+                                        <span className="ops-backfill-intraday__label">次执行</span>
+                                        <div className="ops-backfill-intraday__quick">
+                                            {[1, 2, 3].map((n) => (
+                                                <button
+                                                    key={n}
+                                                    type="button"
+                                                    className={`ops-backfill-slot-chip${lastCount === n ? ' is-active' : ''}`}
+                                                    disabled={submitting}
+                                                    onClick={() => setLastCount(n)}
+                                                >
+                                                    最后 {n} 次
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ) : null}
+
+                                {intradayMode === 'SELECTED_TIMES' && dailySlots.length > 0 ? (
+                                    <div className="ops-backfill-intraday__slots-wrap">
+                                        <div className="ops-backfill-intraday__slots">
+                                            {dailySlots.map((slot) => {
+                                                const active = activeSlotSet.has(slot);
+                                                return (
+                                                    <button
+                                                        key={slot}
+                                                        type="button"
+                                                        className={`ops-backfill-slot-chip${active ? ' is-active' : ''}`}
+                                                        aria-pressed={active}
+                                                        disabled={submitting}
+                                                        onClick={() => handleToggleDailySlot(slot)}
+                                                    >
+                                                        {active ? <Check size={11} /> : null}
+                                                        <span>{slot}</span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                        {dailySlots.length > 2 ? (
+                                            <div className="ops-backfill-intraday__slot-actions">
+                                                <button
+                                                    type="button"
+                                                    className="ops-backfill-text-btn"
+                                                    disabled={submitting}
+                                                    onClick={() => setSelectedDailyTimes([...dailySlots])}
+                                                >
+                                                    全选
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="ops-backfill-text-btn"
+                                                    disabled={submitting}
+                                                    onClick={() => setSelectedDailyTimes([dailySlots[dailySlots.length - 1]])}
+                                                >
+                                                    仅最后一次
+                                                </button>
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                ) : null}
+                            </div>
+                        ) : null}
 
                         <div className="ops-backfill-grid-3">
                             <div className="ops-backfill-field">
@@ -393,7 +679,7 @@ export function CreateBackfillDialog({
                             />
                         </div>
 
-                        {previewQuery.isFetching ? (
+                        {previewQuery.isFetching && !preview ? (
                             <div className="ops-backfill-preview">
                                 <div className="ops-backfill-preview__head">
                                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -410,9 +696,24 @@ export function CreateBackfillDialog({
                         ) : preview ? (
                             <div className="ops-backfill-preview">
                                 <div className="ops-backfill-preview__head">
-                                    <span>补数计划预览</span>
+                                    <div className="ops-backfill-preview__head-left">
+                                        <span>补数计划预览</span>
+                                        {previewQuery.isFetching ? (
+                                            <LoaderCircle size={13} className="animate-spin text-muted-foreground" />
+                                        ) : null}
+                                        {activeExcludedSet.size > 0 ? (
+                                            <button
+                                                type="button"
+                                                className="ops-backfill-text-btn"
+                                                onClick={() => setExcludedPlannedTimes([])}
+                                            >
+                                                <RotateCcw size={11} />
+                                                恢复已剔除 ({activeExcludedSet.size})
+                                            </button>
+                                        ) : null}
+                                    </div>
                                     <span className="ops-backfill-preview__summary">
-                                        {preview.timePoints.length} 个业务期 × {preview.flows.filter((f) => f.selected).length} 个任务 = <strong>{preview.totalInstances}</strong> 个执行实例
+                                        {effectiveTimePoints.length} 个业务期 × {selectedFlowCount} 个任务 = <strong>{effectiveTotalInstances}</strong> 个执行实例
                                         （{preview.timezone}）
                                     </span>
                                 </div>
@@ -449,17 +750,32 @@ export function CreateBackfillDialog({
                                     </div>
                                 ) : null}
 
-                                {preview.timePoints.length > 0 ? (
+                                {effectiveTimePoints.length > 0 ? (
                                     <div className="ops-backfill-time-chips">
-                                        {preview.timePoints.slice(0, 12).map((tp) => (
-                                            <span key={tp.periodIndex} className="ops-backfill-time-chip" title={tp.plannedTime}>
-                                                {tp.scheduleKey}
+                                        {visibleTimePoints.map((tp) => (
+                                            <span key={tp.plannedTime} className="ops-backfill-time-chip" title={tp.plannedTime}>
+                                                <span>{tp.scheduleKey}</span>
+                                                <button
+                                                    type="button"
+                                                    className="ops-backfill-time-chip__remove"
+                                                    aria-label={`移除 ${tp.scheduleKey}`}
+                                                    disabled={submitting}
+                                                    onClick={() => handleExcludeTimePoint(tp.plannedTime)}
+                                                >
+                                                    <X size={11} />
+                                                </button>
                                             </span>
                                         ))}
-                                        {preview.timePoints.length > 12 ? (
-                                            <span className="ops-backfill-time-chip">
-                                                … 共 {preview.timePoints.length} 期
-                                            </span>
+                                        {effectiveTimePoints.length > INITIAL_VISIBLE_CHIPS ? (
+                                            <button
+                                                type="button"
+                                                className="ops-backfill-time-chip ops-backfill-time-chip--toggle"
+                                                onClick={() => setShowAllTimePoints((v) => !v)}
+                                            >
+                                                {showAllTimePoints
+                                                    ? '收起'
+                                                    : `展开全部（共 ${effectiveTimePoints.length} 期）`}
+                                            </button>
                                         ) : null}
                                     </div>
                                 ) : null}
@@ -485,9 +801,10 @@ export function CreateBackfillDialog({
                             submitting
                             || !branch
                             || !rootFlowId
+                            || !hasValidRanges
                             || previewQuery.isFetching
                             || previewQuery.isError
-                            || (preview != null && (preview.timePoints.length === 0 || preview.totalInstances > 500))
+                            || (preview != null && (effectiveTimePoints.length === 0 || effectiveTotalInstances > maxTotalInstances))
                         }
                     >
                         {submitting ? <LoaderCircle size={14} className="animate-spin" /> : null}

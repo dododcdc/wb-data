@@ -76,4 +76,31 @@ describe('DateTimePicker', () => {
         fireEvent.click(screen.getByRole('gridcell', { name: '15' }));
         expect(onChange).toHaveBeenCalledWith('2026-07-15');
     });
+
+    it('supports seconds precision with quick 23:59:59 snap and HH:mm:ss output', async () => {
+        const onChange = vi.fn();
+        render(
+            <DateTimePicker
+                mode="datetime"
+                showSeconds
+                defaultTimeBoundary="end"
+                value="2026-01-01 04:11:11"
+                ariaLabel="结束业务时间"
+                onChange={onChange}
+            />,
+        );
+
+        expect(screen.getByText('2026-01-01 04:11:11')).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('button', { name: '结束业务时间' }));
+        const secInput = await screen.findByLabelText('秒');
+        fireEvent.change(secInput, { target: { value: '45' } });
+        fireEvent.click(screen.getByRole('button', { name: '确定' }));
+        expect(onChange).toHaveBeenCalledWith('2026-01-01 04:11:45');
+
+        fireEvent.click(screen.getByRole('button', { name: '结束业务时间' }));
+        fireEvent.click(await screen.findByRole('button', { name: '23:59:59' }));
+        fireEvent.click(screen.getByRole('button', { name: '确定' }));
+        expect(onChange).toHaveBeenLastCalledWith('2026-01-01 23:59:59');
+    });
 });

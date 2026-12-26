@@ -29,13 +29,28 @@ export interface BackfillPreviewTimePoint {
     plannedTime: string;
 }
 
+export interface BackfillTimeRange {
+    startTime: string;
+    endTime: string;
+}
+
+export type BackfillIntradayFilterMode = 'ALL' | 'LAST_N' | 'SELECTED_TIMES';
+
+export interface BackfillIntradayFilter {
+    mode: BackfillIntradayFilterMode;
+    lastCount?: number;
+    dailyTimes?: string[];
+}
+
 export interface BackfillPreviewRequest {
     branch: string;
     rootFlowId: string;
     includeDownstream: boolean;
     selectedFlowIds?: string[];
-    startTime: string;
-    endTime: string;
+    startTime?: string;
+    endTime?: string;
+    timeRanges: BackfillTimeRange[];
+    intradayFilter?: BackfillIntradayFilter;
     runOrder: 'ASC' | 'DESC';
 }
 
@@ -48,6 +63,10 @@ export interface BackfillPreviewResponse {
     scheduleCron: string | null;
     timezone: string;
     fallbackManualDaily: boolean;
+    supportsIntradayFilter: boolean;
+    dailyTimeSlots: string[];
+    maxPeriods: number;
+    maxTotalInstances: number;
     flows: BackfillPreviewFlowNode[];
     timePoints: BackfillPreviewTimePoint[];
     totalInstances: number;
@@ -60,8 +79,11 @@ export interface CreateBackfillRequest {
     rootFlowId: string;
     includeDownstream: boolean;
     selectedFlowIds?: string[];
-    startTime: string;
-    endTime: string;
+    startTime?: string;
+    endTime?: string;
+    timeRanges: BackfillTimeRange[];
+    intradayFilter?: BackfillIntradayFilter;
+    excludedPlannedTimes?: string[];
     runOrder: 'ASC' | 'DESC';
     maxConcurrency: number;
     failurePolicy: 'STOP_ON_FAILURE' | 'CONTINUE_ON_FAILURE';

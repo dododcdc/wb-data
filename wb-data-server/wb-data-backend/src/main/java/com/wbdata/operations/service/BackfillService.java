@@ -18,9 +18,11 @@ import com.wbdata.operations.dto.BackfillBatchDetailResponse;
 import com.wbdata.operations.dto.BackfillBatchListResponse;
 import com.wbdata.operations.dto.BackfillBatchSummaryResponse;
 import com.wbdata.operations.dto.BackfillCandidateFlowResponse;
+import com.wbdata.operations.dto.BackfillIntradayFilter;
 import com.wbdata.operations.dto.BackfillItemResponse;
 import com.wbdata.operations.dto.BackfillPreviewRequest;
 import com.wbdata.operations.dto.BackfillPreviewResponse;
+import com.wbdata.operations.dto.BackfillTimeRange;
 import com.wbdata.operations.dto.CreateBackfillRequest;
 import com.wbdata.operations.entity.WbBackfillBatch;
 import com.wbdata.operations.entity.WbBackfillItem;
@@ -28,6 +30,7 @@ import com.wbdata.operations.mapper.WbBackfillBatchMapper;
 import com.wbdata.operations.mapper.WbBackfillItemMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -72,6 +75,12 @@ public class BackfillService {
     private final KestraClient kestraClient;
     private final ExecutionParameterSnapshotRegistry parameterSnapshotRegistry;
     private final ObjectMapper objectMapper;
+
+    @Value("${wbdata.backfill.max-periods:366}")
+    private int maxPeriods = BackfillPlanner.MAX_PERIODS;
+
+    @Value("${wbdata.backfill.max-total-instances:2000}")
+    private int maxTotalInstances = BackfillPlanner.MAX_TOTAL_INSTANCES;
 
     private final ConcurrentHashMap<Long, ReentrantLock> batchLocks = new ConcurrentHashMap<>();
 
@@ -118,6 +127,9 @@ public class BackfillService {
                                          List<String> selectedFlowIds,
                                          String startTime,
                                          String endTime,
+                                         List<BackfillTimeRange> timeRanges,
+                                         BackfillIntradayFilter intradayFilter,
+                                         List<String> excludedPlannedTimes,
                                          String runOrder) {
         GitSyncConfigResponse syncConfig = resolveEnabledSyncConfig(groupId, branch);
         List<WbOfflineFlowIndex> branchFlows = flowIndexMapper.findByGroupAndBranch(groupId, syncConfig.branch());
@@ -128,7 +140,15 @@ public class BackfillService {
         List<BackfillPreviewResponse.FlowNode> flowNodes = BackfillPlanner.planFlowGraph(
                 rootFlow, branchFlows, branchDeps, includeDownstream, selectedFlowIds);
         BackfillPlanner.TimePlanResult timePlan = BackfillPlanner.planTimePoints(
-                rootFlow, startTime, endTime, runOrder);
+                rootFlow,
+                startTime,
+                endTime,
+                timeRanges,
+                intradayFilter,
+                excludedPlannedTimes,
+                runOrder,
+                maxPeriods
+        );
         return new PlanContext(syncConfig, rootFlow, flowNodes, timePlan);
     }
 
@@ -144,6 +164,9 @@ public class BackfillService {
                 request.selectedFlowIds(),
                 request.startTime(),
                 request.endTime(),
+                request.timeRanges(),
+                request.intradayFilter(),
+                null,
                 request.runOrder()
         );
 
@@ -153,8 +176,8 @@ public class BackfillService {
         if (plan.timePlan().timePoints().isEmpty()) {
             warnings.add("选定时间范围内未匹配到任何计划执行时间点。");
         }
-        if (totalInstances > BackfillPlanner.MAX_TOTAL_INSTANCES) {
-            warnings.add("总实例数 " + totalInstances + " 超过单批次上限（" + BackfillPlanner.MAX_TOTAL_INSTANCES + "），请缩小时间范围或减少下游任务。");
+        if (totalInstances > maxTotalInstances) {
+            warnings.add("总实例数 " + totalInstances + " 超过单批次上限（" + maxTotalInstances + "），请缩小时间范围、开启日内筛选或减少下游任务。");
         }
 
         return new BackfillPreviewResponse(
@@ -166,6 +189,10 @@ public class BackfillService {
                 plan.timePlan().scheduleCron(),
                 plan.timePlan().timezone(),
                 plan.timePlan().fallbackManualDaily(),
+                plan.timePlan().supportsIntradayFilter(),
+                plan.timePlan().dailyTimeSlots(),
+                maxPeriods,
+                maxTotalInstances,
                 plan.flowNodes(),
                 plan.timePlan().timePoints(),
                 totalInstances,
@@ -208,6 +235,9 @@ public class BackfillService {
                 request.selectedFlowIds(),
                 request.startTime(),
                 request.endTime(),
+                request.timeRanges(),
+                request.intradayFilter(),
+                request.excludedPlannedTimes(),
                 runOrder
         );
         GitSyncConfigResponse syncConfig = plan.syncConfig();
@@ -218,15 +248,15 @@ public class BackfillService {
         BackfillPlanner.TimePlanResult timePlan = plan.timePlan();
         if (timePlan.periodLimitExceeded()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "选定时间区间超过单批次最大业务期上限（" + BackfillPlanner.MAX_PERIODS + " 期）");
+                    "选定时间区间超过单批次最大业务期上限（" + maxPeriods + " 期）");
         }
         if (timePlan.timePoints().isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "选定时间范围内未匹配到任何计划执行时间点");
         }
         int totalItems = selectedNodes.size() * timePlan.timePoints().size();
-        if (totalItems > BackfillPlanner.MAX_TOTAL_INSTANCES) {
+        if (totalItems > maxTotalInstances) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "总补数实例数（" + totalItems + "）超过单批次上限（" + BackfillPlanner.MAX_TOTAL_INSTANCES + "）");
+                    "总补数实例数（" + totalItems + "）超过单批次上限（" + maxTotalInstances + "）");
         }
 
         List<String> selectedFlowIds = selectedNodes.stream().map(BackfillPreviewResponse.FlowNode::flowId).toList();
@@ -251,8 +281,8 @@ public class BackfillService {
         batch.setSelectedFlowIdsJson(writeJson(selectedFlowIds));
         batch.setSchedulePeriod(timePlan.schedulePeriod());
         batch.setTimezone(timePlan.timezone());
-        batch.setStartTime(request.startTime().trim());
-        batch.setEndTime(request.endTime().trim());
+        batch.setStartTime(timePlan.summaryStartTime());
+        batch.setEndTime(timePlan.summaryEndTime());
         batch.setPlannedTimesJson(writeJson(plannedTimes));
         batch.setRunOrder(runOrder);
         batch.setMaxConcurrency(maxConcurrency);

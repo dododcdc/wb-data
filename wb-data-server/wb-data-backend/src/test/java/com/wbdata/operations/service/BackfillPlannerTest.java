@@ -2,7 +2,9 @@ package com.wbdata.operations.service;
 
 import com.wbdata.offline.entity.WbOfflineFlowDependency;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
+import com.wbdata.operations.dto.BackfillIntradayFilter;
 import com.wbdata.operations.dto.BackfillPreviewResponse;
+import com.wbdata.operations.dto.BackfillTimeRange;
 import com.wbdata.operations.entity.WbBackfillBatch;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
@@ -50,9 +52,90 @@ class BackfillPlannerTest {
         WbOfflineFlowIndex flow = flow(1L, 4L, "hourly_job", "HOURLY", "0 * * * *", "Asia/Shanghai");
 
         BackfillPlanner.TimePlanResult result = BackfillPlanner.planTimePoints(
-                flow, "2026-12-01", "2026-12-10", "ASC");
+                flow, "2026-12-01", "2026-12-20", "ASC");
         assertThat(result.periodLimitExceeded()).isTrue();
         assertThat(result.timePoints()).hasSize(BackfillPlanner.MAX_PERIODS);
+    }
+
+    @Test
+    void clipsCronBySecondPrecisionAndMergesMultipleRangesWithoutDuplicates() {
+        WbOfflineFlowIndex flow = flow(1L, 4L, "multi_hour_job", "CUSTOM", "0 1,3,5 * * *", "Asia/Shanghai");
+
+        // Single narrow range: 02:00:00 ~ 06:00:00 skips 01:00 and hits 03:00 & 05:00
+        BackfillPlanner.TimePlanResult clipped = BackfillPlanner.planTimePoints(
+                flow, "2026-01-01 02:00:00", "2026-01-01 06:00:00", "ASC");
+        assertThat(clipped.supportsIntradayFilter()).isTrue();
+        assertThat(clipped.dailyTimeSlots()).containsExactly("01:00", "03:00", "05:00");
+        assertThat(clipped.timePoints()).extracting(BackfillPreviewResponse.TimePoint::scheduleKey)
+                .containsExactly("2026-01-01 03:00", "2026-01-01 05:00");
+
+        // Multi-range union with overlap deduplication
+        List<BackfillTimeRange> ranges = List.of(
+                new BackfillTimeRange("2026-01-01 04:11:11", "2026-01-01 23:59:59"),
+                new BackfillTimeRange("2026-01-02 02:11:11", "2026-01-02 23:59:59"),
+                new BackfillTimeRange("2026-01-02 04:00:00", "2026-01-03 05:00:00")
+        );
+        BackfillPlanner.TimePlanResult merged = BackfillPlanner.planTimePoints(
+                flow, null, null, ranges, null, null, "ASC", BackfillPlanner.MAX_PERIODS);
+        assertThat(merged.timePoints()).extracting(BackfillPreviewResponse.TimePoint::scheduleKey)
+                .containsExactly(
+                        "2026-01-01 05:00",
+                        "2026-01-02 03:00",
+                        "2026-01-02 05:00",
+                        "2026-01-03 01:00",
+                        "2026-01-03 03:00",
+                        "2026-01-03 05:00"
+                );
+    }
+
+    @Test
+    void filtersIntradayLastNSelectedTimesAndManualExclusionsAcrossLongRange() {
+        WbOfflineFlowIndex flow = flow(1L, 4L, "multi_hour_job", "HOURLY", "0 1,3,5 * * *", "Asia/Shanghai");
+
+        // 151 days (Jan 1 ~ May 31) x 3/day = 453 raw hits, but LAST_N(1) keeps only 151 points (05:00 each day)
+        BackfillPlanner.TimePlanResult lastOne = BackfillPlanner.planTimePoints(
+                flow,
+                "2026-01-01 00:00:00",
+                "2026-05-31 23:59:59",
+                null,
+                new BackfillIntradayFilter(BackfillIntradayFilter.MODE_LAST_N, 1, null),
+                null,
+                "ASC",
+                BackfillPlanner.MAX_PERIODS
+        );
+        assertThat(lastOne.periodLimitExceeded()).isFalse();
+        assertThat(lastOne.timePoints()).hasSize(151);
+        assertThat(lastOne.timePoints().get(0).scheduleKey()).isEqualTo("2026-01-01 05:00");
+        assertThat(lastOne.timePoints().get(150).scheduleKey()).isEqualTo("2026-05-31 05:00");
+
+        // LAST_N(2) over 2 days keeps 03:00 & 05:00 each day
+        BackfillPlanner.TimePlanResult lastTwo = BackfillPlanner.planTimePoints(
+                flow,
+                "2026-01-01 00:00:00",
+                "2026-01-02 23:59:59",
+                null,
+                new BackfillIntradayFilter(BackfillIntradayFilter.MODE_LAST_N, 2, null),
+                null,
+                "ASC",
+                BackfillPlanner.MAX_PERIODS
+        );
+        assertThat(lastTwo.timePoints()).extracting(BackfillPreviewResponse.TimePoint::scheduleKey)
+                .containsExactly("2026-01-01 03:00", "2026-01-01 05:00", "2026-01-02 03:00", "2026-01-02 05:00");
+
+        // SELECTED_TIMES + manual exclusion of one plannedTime
+        String excluded = lastTwo.timePoints().get(1).plannedTime(); // 2026-01-01 05:00
+        BackfillPlanner.TimePlanResult selected = BackfillPlanner.planTimePoints(
+                flow,
+                "2026-01-01 00:00:00",
+                "2026-01-02 23:59:59",
+                null,
+                new BackfillIntradayFilter(BackfillIntradayFilter.MODE_SELECTED_TIMES, null, List.of("03:00", "05:00")),
+                List.of(excluded),
+                "ASC",
+                BackfillPlanner.MAX_PERIODS
+        );
+        assertThat(selected.timePoints()).extracting(BackfillPreviewResponse.TimePoint::scheduleKey)
+                .containsExactly("2026-01-01 03:00", "2026-01-02 03:00", "2026-01-02 05:00");
     }
 
     @Test

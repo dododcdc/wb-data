@@ -11,8 +11,10 @@ import './DateTimePicker.css';
 
 export interface DateTimePickerProps {
     id?: string;
-    value: string; // e.g. "2026-08-18T10:00" or "2026-08-18"
+    value: string; // e.g. "2026-08-18T10:00", "2026-08-18 10:00:00", or "2026-08-18"
     mode?: 'datetime' | 'date';
+    showSeconds?: boolean;
+    defaultTimeBoundary?: 'start' | 'end';
     timezone?: string | null;
     disabled?: boolean;
     placeholder?: string;
@@ -138,12 +140,81 @@ function MonthCaption({ displayMonth, id }: CaptionProps) {
     );
 }
 
-function parseDateValue(value: string): Date {
+function buildSecondsPresets(boundary: 'start' | 'end') {
+    const applyBoundary = (d: Date) => {
+        if (boundary === 'end') {
+            d.setHours(23, 59, 59, 0);
+        } else {
+            d.setHours(0, 0, 0, 0);
+        }
+        return d;
+    };
+    const suffix = boundary === 'end' ? '23:59:59' : '00:00:00';
+    return [
+        {
+            label: `今天 ${suffix}`,
+            compute: () => applyBoundary(new Date()),
+        },
+        {
+            label: `昨天 ${suffix}`,
+            compute: () => {
+                const d = new Date();
+                d.setDate(d.getDate() - 1);
+                return applyBoundary(d);
+            },
+        },
+        {
+            label: `前天 ${suffix}`,
+            compute: () => {
+                const d = new Date();
+                d.setDate(d.getDate() - 2);
+                return applyBoundary(d);
+            },
+        },
+        {
+            label: `7 天前`,
+            compute: () => {
+                const d = new Date();
+                d.setDate(d.getDate() - 7);
+                return applyBoundary(d);
+            },
+        },
+        {
+            label: `30 天前`,
+            compute: () => {
+                const d = new Date();
+                d.setDate(d.getDate() - 30);
+                return applyBoundary(d);
+            },
+        },
+        {
+            label: '此时此刻',
+            compute: () => new Date(),
+        },
+    ];
+}
+
+function parseDateValue(value: string, defaultTimeBoundary: 'start' | 'end' = 'start'): Date {
     if (!value) return new Date();
     const trimmed = value.trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-        const [y, m, d] = trimmed.split('-').map(Number);
-        return new Date(y, m - 1, d, 0, 0, 0, 0);
+    const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (dateOnlyMatch) {
+        const [, y, m, d] = dateOnlyMatch.map(Number);
+        return defaultTimeBoundary === 'end'
+            ? new Date(y, m - 1, d, 23, 59, 59, 0)
+            : new Date(y, m - 1, d, 0, 0, 0, 0);
+    }
+    const dateTimeMatch = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/.exec(trimmed);
+    if (dateTimeMatch) {
+        const y = Number(dateTimeMatch[1]);
+        const m = Number(dateTimeMatch[2]);
+        const d = Number(dateTimeMatch[3]);
+        const hh = Number(dateTimeMatch[4]);
+        const mm = Number(dateTimeMatch[5]);
+        const ss = dateTimeMatch[6] !== undefined
+            ? Number(dateTimeMatch[6])
+            : (defaultTimeBoundary === 'end' ? 59 : 0);
+        return new Date(y, m - 1, d, hh, mm, ss, 0);
     }
     const parsed = parseLocalDateTime(trimmed);
     if (parsed && !isNaN(parsed.getTime())) return parsed;
@@ -164,6 +235,8 @@ export function DateTimePicker({
     id,
     value,
     mode = 'datetime',
+    showSeconds = false,
+    defaultTimeBoundary = 'start',
     timezone,
     disabled = false,
     placeholder = mode === 'date' ? '选择日期' : '选择计划时间',
@@ -176,25 +249,37 @@ export function DateTimePicker({
     onChange,
 }: DateTimePickerProps) {
     const isDateOnly = mode === 'date';
-    const presets = isDateOnly ? DATE_PRESETS : DATETIME_PRESETS;
+    const presets = React.useMemo(() => {
+        if (isDateOnly) return DATE_PRESETS;
+        if (showSeconds) return buildSecondsPresets(defaultTimeBoundary);
+        return DATETIME_PRESETS;
+    }, [isDateOnly, showSeconds, defaultTimeBoundary]);
+
     const [open, setOpen] = React.useState(false);
-    const selectedDate = React.useMemo(() => (value ? parseDateValue(value) : null), [value]);
+    const selectedDate = React.useMemo(
+        () => (value ? parseDateValue(value, defaultTimeBoundary) : null),
+        [value, defaultTimeBoundary],
+    );
 
     const [draftDate, setDraftDate] = React.useState<Date>(() => selectedDate ?? new Date());
-    const [hours, setHours] = React.useState(() => padZero(selectedDate ? selectedDate.getHours() : 0));
-    const [minutes, setMinutes] = React.useState(() => padZero(selectedDate ? selectedDate.getMinutes() : 0));
+    const [hours, setHours] = React.useState(() => padZero(selectedDate ? selectedDate.getHours() : (defaultTimeBoundary === 'end' ? 23 : 0)));
+    const [minutes, setMinutes] = React.useState(() => padZero(selectedDate ? selectedDate.getMinutes() : (defaultTimeBoundary === 'end' ? 59 : 0)));
+    const [seconds, setSeconds] = React.useState(() => padZero(selectedDate ? selectedDate.getSeconds() : (defaultTimeBoundary === 'end' ? 59 : 0)));
 
     React.useEffect(() => {
         if (open && selectedDate) {
             setDraftDate(selectedDate);
             setHours(padZero(selectedDate.getHours()));
             setMinutes(padZero(selectedDate.getMinutes()));
+            setSeconds(padZero(selectedDate.getSeconds()));
         }
     }, [open, selectedDate]);
 
-    const emitDate = (d: Date, h: number, m: number) => {
+    const emitDate = (d: Date, h: number, m: number, s: number) => {
         if (isDateOnly) {
             onChange(formatDateOnly(d));
+        } else if (showSeconds) {
+            onChange(`${formatDateOnly(d)} ${padZero(h)}:${padZero(m)}:${padZero(s)}`);
         } else {
             onChange(`${formatDateOnly(d)}T${padZero(h)}:${padZero(m)}`);
         }
@@ -204,7 +289,8 @@ export function DateTimePicker({
     const handleApply = () => {
         const h = Math.min(23, Math.max(0, parseInt(hours, 10) || 0));
         const m = Math.min(59, Math.max(0, parseInt(minutes, 10) || 0));
-        emitDate(draftDate, h, m);
+        const s = showSeconds ? Math.min(59, Math.max(0, parseInt(seconds, 10) || 0)) : 0;
+        emitDate(draftDate, h, m, s);
     };
 
     const handlePreset = (preset: { label: string; compute: () => Date }) => {
@@ -212,17 +298,27 @@ export function DateTimePicker({
         setDraftDate(d);
         setHours(padZero(d.getHours()));
         setMinutes(padZero(d.getMinutes()));
-        emitDate(d, d.getHours(), d.getMinutes());
+        setSeconds(padZero(d.getSeconds()));
+        emitDate(d, d.getHours(), d.getMinutes(), d.getSeconds());
+    };
+
+    const snapTime = (h: string, m: string, s: string) => {
+        setHours(h);
+        setMinutes(m);
+        setSeconds(s);
     };
 
     const displayFormatted = React.useMemo(() => {
         if (!value) return '';
-        const d = parseDateValue(value);
+        const d = parseDateValue(value, defaultTimeBoundary);
         if (isDateOnly) {
             return formatDateOnly(d);
         }
+        if (showSeconds) {
+            return `${formatDateOnly(d)} ${padZero(d.getHours())}:${padZero(d.getMinutes())}:${padZero(d.getSeconds())}`;
+        }
         return `${formatLocalDateTime(d).slice(0, 16).replace('T', ' ')}`;
-    }, [value, isDateOnly]);
+    }, [value, isDateOnly, showSeconds, defaultTimeBoundary]);
 
     return (
         <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
@@ -281,7 +377,7 @@ export function DateTimePicker({
                                         if (!date) return;
                                         setDraftDate(date);
                                         if (isDateOnly) {
-                                            emitDate(date, 0, 0);
+                                            emitDate(date, 0, 0, 0);
                                         }
                                     }}
                                     locale={zhCN}
@@ -294,26 +390,45 @@ export function DateTimePicker({
                                     <div className="datetime-picker__time-row">
                                         <div className="datetime-picker__time-label">
                                             <Clock size={14} />
-                                            <span>时间 (时:分)</span>
+                                            <span>{showSeconds ? '时间' : '时间 (时:分)'}</span>
                                         </div>
                                         <div className="datetime-picker__time-inputs">
                                             <input
                                                 type="number"
                                                 min={0}
                                                 max={23}
+                                                aria-label="小时"
                                                 className="datetime-picker__time-input"
                                                 value={hours}
                                                 onChange={(e) => setHours(e.target.value.slice(0, 2))}
+                                                onBlur={() => setHours(padZero(Math.min(23, Math.max(0, parseInt(hours, 10) || 0))))}
                                             />
                                             <span>:</span>
                                             <input
                                                 type="number"
                                                 min={0}
                                                 max={59}
+                                                aria-label="分钟"
                                                 className="datetime-picker__time-input"
                                                 value={minutes}
                                                 onChange={(e) => setMinutes(e.target.value.slice(0, 2))}
+                                                onBlur={() => setMinutes(padZero(Math.min(59, Math.max(0, parseInt(minutes, 10) || 0))))}
                                             />
+                                            {showSeconds ? (
+                                                <>
+                                                    <span>:</span>
+                                                    <input
+                                                        type="number"
+                                                        min={0}
+                                                        max={59}
+                                                        aria-label="秒"
+                                                        className="datetime-picker__time-input"
+                                                        value={seconds}
+                                                        onChange={(e) => setSeconds(e.target.value.slice(0, 2))}
+                                                        onBlur={() => setSeconds(padZero(Math.min(59, Math.max(0, parseInt(seconds, 10) || 0))))}
+                                                    />
+                                                </>
+                                            ) : null}
                                         </div>
                                     </div>
                                 ) : null}
@@ -322,21 +437,41 @@ export function DateTimePicker({
 
                         {!isDateOnly ? (
                             <div className="datetime-picker__footer">
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => setOpen(false)}
-                                >
-                                    取消
-                                </Button>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    onClick={handleApply}
-                                >
-                                    确定
-                                </Button>
+                                {showSeconds ? (
+                                    <div className="datetime-picker__footer-quick">
+                                        <button
+                                            type="button"
+                                            className="datetime-picker__quick-time-btn"
+                                            onClick={() => snapTime('00', '00', '00')}
+                                        >
+                                            00:00:00
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="datetime-picker__quick-time-btn"
+                                            onClick={() => snapTime('23', '59', '59')}
+                                        >
+                                            23:59:59
+                                        </button>
+                                    </div>
+                                ) : null}
+                                <div className="datetime-picker__footer-actions">
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() => setOpen(false)}
+                                    >
+                                        取消
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        onClick={handleApply}
+                                    >
+                                        确定
+                                    </Button>
+                                </div>
                             </div>
                         ) : null}
                     </PopoverPrimitive.Popup>
