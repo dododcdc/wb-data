@@ -60,7 +60,7 @@ export const handoverGroupMemberAssets = (
 };
 
 export const getUserAssetSummary = (userId: number) => {
-    return request.get<unknown, UserAssetSummary>(`/users/${userId}/assets`);
+    return request.get<unknown, UserAssetSummary>(`/api/v1/users/${userId}/assets`);
 };
 
 export const handoverUserAssets = (
@@ -68,7 +68,7 @@ export const handoverUserAssets = (
     transfers: UserAssetHandoverTarget[],
 ) => {
     return request.post<unknown, UserAssetHandoverResult>(
-        `/users/${userId}/handover`,
+        `/api/v1/users/${userId}/handover`,
         { transfers },
     );
 };
