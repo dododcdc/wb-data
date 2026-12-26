@@ -71,7 +71,6 @@ function BackfillDagNode({ data }: NodeProps<Node<BackfillDagNodeData>>) {
             aria-label={`${data.flowId}，${roleLabel}`}
             tabIndex={data.disabled ? -1 : 0}
             className={`backfill-dag-card ${stateClass}${data.disabled ? ' is-disabled' : ''}`}
-            title={data.flowPath || data.flowId}
             onClick={handleActivate}
             onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -97,7 +96,7 @@ function BackfillDagNode({ data }: NodeProps<Node<BackfillDagNodeData>>) {
                         {formatSchedulePeriodBadge(data.schedulePeriod)}
                     </span>
                     {data.selected && data.instanceCount > 0 ? (
-                        <span className="backfill-dag-count-pill">{data.instanceCount} 次</span>
+                        <span className="backfill-dag-count-pill">补 {data.instanceCount} 实例</span>
                     ) : null}
                 </span>
                 <span className={`backfill-dag-role-pill ${stateClass}`}>{roleLabel}</span>
@@ -337,7 +336,7 @@ export function BackfillDagCanvas({
                                     {formatSchedulePeriodBadge(node.schedulePeriod)}
                                 </span>
                                 {node.selected && node.instanceCount > 0 ? (
-                                    <span className="backfill-dag-count-pill">{node.instanceCount} 次</span>
+                                    <span className="backfill-dag-count-pill">补 {node.instanceCount} 实例</span>
                                 ) : null}
                                 {node.upstreamFlowIds.length > 0 ? (
                                     <span className="backfill-dag-list-up" title={node.upstreamFlowIds.join(', ')}>

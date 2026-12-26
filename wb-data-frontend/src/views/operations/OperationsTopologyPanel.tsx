@@ -150,7 +150,6 @@ function TopologyDagNode({ data }: NodeProps<Node<TopologyDagNodeData>>) {
             aria-pressed={selected}
             aria-label={`${flow.flowId}，状态 ${label}`}
             className={`ops-topo-card ${toneClass}${selected ? ' is-selected' : ''}${dimmed ? ' is-dimmed' : ''}`}
-            title={flow.flowPath || flow.flowId}
             onClick={(e) => {
                 e.stopPropagation();
                 onSelect();
@@ -185,7 +184,7 @@ function TopologyDagNode({ data }: NodeProps<Node<TopologyDagNodeData>>) {
                         {formatSchedulePeriodBadge(flow.schedulePeriod)}
                     </span>
                     {flow.runCountOnDate > 1 ? (
-                        <span className="ops-topo-runs-pill">{flow.runCountOnDate} 次</span>
+                        <span className="ops-topo-runs-pill">当日 {flow.runCountOnDate} 次</span>
                     ) : null}
                 </span>
             </div>
@@ -686,7 +685,7 @@ export function OperationsTopologyPanel({
             {selectedFlow ? (
                 <div className="ops-topo-inspector" aria-label="选中任务操作栏">
                     <div className="ops-topo-inspector__info">
-                        <strong className="ops-topo-inspector__name" title={selectedFlow.flowPath}>
+                        <strong className="ops-topo-inspector__name">
                             {selectedFlow.flowId}
                         </strong>
                         <StatusPill tone={statusPillTone(selectedFlow.latestStatus)}>

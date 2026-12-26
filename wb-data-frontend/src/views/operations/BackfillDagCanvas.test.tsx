@@ -86,7 +86,10 @@ describe('BackfillDagCanvas', () => {
         );
 
         // Clicking locked root displays hint and does not call onToggleNode
-        fireEvent.click(screen.getByRole('checkbox', { name: /ods_a，起点/ }));
+        const rootCard = screen.getByRole('checkbox', { name: /ods_a，起点/ });
+        expect(rootCard.getAttribute('title')).toBeNull();
+        expect(rootCard.textContent).toContain('补 2 实例');
+        fireEvent.click(rootCard);
         expect(screen.getByText(/「ods_a」是起点任务，如需取消请返回上一步调整/)).toBeTruthy();
         expect(onToggleNode).not.toHaveBeenCalled();
 

@@ -903,7 +903,7 @@ export function CreateBackfillDialog({
                                                                     下游 {cand.downstreamCount}
                                                                 </span>
                                                             ) : null}
-                                                            <span className="ops-backfill-root-row__path" title={cand.flowPath}>
+                                                            <span className="ops-backfill-root-row__path" title={compactFolderPath(cand.flowPath)}>
                                                                 {compactFolderPath(cand.flowPath)}
                                                             </span>
                                                         </label>
