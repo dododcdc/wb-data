@@ -1,0 +1,328 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const apiMocks = vi.hoisted(() => ({
+    listBackfillBatches: vi.fn(),
+    listBackfillCandidates: vi.fn(),
+    previewBackfill: vi.fn(),
+    createBackfillBatch: vi.fn(),
+    getBackfillBatchDetail: vi.fn(),
+    pauseBackfillBatch: vi.fn(),
+    resumeBackfillBatch: vi.fn(),
+    cancelBackfillBatch: vi.fn(),
+    retryFailedBackfillBatch: vi.fn(),
+}));
+
+vi.mock('../../api/backfill', () => apiMocks);
+
+vi.mock('../../hooks/useOperationFeedback', () => ({
+    useOperationFeedback: () => ({
+        showSuccess: vi.fn(),
+        showError: vi.fn(),
+    }),
+}));
+
+import { TooltipProvider } from '../../components/ui/tooltip';
+import { OperationsBackfillPanel } from './OperationsBackfillPanel';
+
+function renderPanel(onOpenExecution = vi.fn()) {
+    const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+    });
+    return render(
+        <TooltipProvider>
+            <QueryClientProvider client={queryClient}>
+                <OperationsBackfillPanel
+                    groupId={4}
+                    canOperate
+                    syncedBranches={['main']}
+                    onOpenExecution={onOpenExecution}
+                />
+            </QueryClientProvider>
+        </TooltipProvider>,
+    );
+}
+
+beforeEach(() => {
+    vi.clearAllMocks();
+});
+
+afterEach(() => {
+    cleanup();
+});
+
+describe('OperationsBackfillPanel', () => {
+    it('renders backfill batches and opens detail dialog with clickable execution link', async () => {
+        apiMocks.listBackfillBatches.mockResolvedValue({
+            records: [
+                {
+                    id: 10,
+                    name: 'ods_orders_d 补数 (2026-12-01 ~ 2026-12-03)',
+                    branch: 'main',
+                    namespace: 'wb.g4',
+                    rootFlowId: 'ods_orders_d',
+                    rootFlowPath: '_flows/ods_orders_d/flow.yaml',
+                    includeDownstream: true,
+                    selectedFlowIds: ['ods_orders_d', 'dwd_orders_d'],
+                    schedulePeriod: 'DAILY',
+                    timezone: 'Asia/Shanghai',
+                    startTime: '2026-12-01',
+                    endTime: '2026-12-03',
+                    periodCount: 3,
+                    runOrder: 'ASC',
+                    maxConcurrency: 1,
+                    failurePolicy: 'STOP_ON_FAILURE',
+                    bypassExternalGate: true,
+                    status: 'COMPLETED',
+                    totalItems: 6,
+                    pendingItems: 0,
+                    runningItems: 0,
+                    successItems: 6,
+                    failedItems: 0,
+                    skippedItems: 0,
+                    cancelledItems: 0,
+                    createdBy: 1,
+                    createdByName: 'Alice',
+                    createdAt: '2026-12-26T10:00:00',
+                    startedAt: '2026-12-26T10:00:01',
+                    finishedAt: '2026-12-26T10:05:00',
+                },
+            ],
+            total: 1,
+            page: 1,
+            pageSize: 20,
+        });
+        apiMocks.getBackfillBatchDetail.mockResolvedValue({
+            batch: {
+                id: 10,
+                name: 'ods_orders_d 补数 (2026-12-01 ~ 2026-12-03)',
+                branch: 'main',
+                namespace: 'wb.g4',
+                rootFlowId: 'ods_orders_d',
+                rootFlowPath: '_flows/ods_orders_d/flow.yaml',
+                includeDownstream: true,
+                selectedFlowIds: ['ods_orders_d', 'dwd_orders_d'],
+                schedulePeriod: 'DAILY',
+                timezone: 'Asia/Shanghai',
+                startTime: '2026-12-01',
+                endTime: '2026-12-03',
+                periodCount: 3,
+                runOrder: 'ASC',
+                maxConcurrency: 1,
+                failurePolicy: 'STOP_ON_FAILURE',
+                bypassExternalGate: true,
+                status: 'COMPLETED',
+                totalItems: 6,
+                pendingItems: 0,
+                runningItems: 0,
+                successItems: 4,
+                failedItems: 1,
+                skippedItems: 0,
+                cancelledItems: 1,
+                createdBy: 1,
+                createdByName: 'Alice',
+                createdAt: '2026-12-26T10:00:00',
+                startedAt: '2026-12-26T10:00:01',
+                finishedAt: '2026-12-26T10:05:00',
+            },
+            items: [
+                {
+                    id: 101,
+                    periodIndex: 0,
+                    scheduleKey: '2026-12-01',
+                    plannedTime: '2026-11-30T18:00:00Z',
+                    topoOrder: 0,
+                    flowId: 'ods_orders_d',
+                    flowPath: '_flows/ods_orders_d/flow.yaml',
+                    namespace: 'wb.g4',
+                    upstreamFlowIds: [],
+                    status: 'SUCCESS',
+                    executionId: 'exec-123456',
+                    errorMessage: null,
+                    startedAt: '2026-12-26T10:00:01',
+                    finishedAt: '2026-12-26T10:01:00',
+                },
+                {
+                    id: 102,
+                    periodIndex: 1,
+                    scheduleKey: '2026-12-02',
+                    plannedTime: '2026-12-01T18:00:00Z',
+                    topoOrder: 0,
+                    flowId: 'ods_orders_d',
+                    flowPath: '_flows/ods_orders_d/flow.yaml',
+                    namespace: 'wb.g4',
+                    upstreamFlowIds: [],
+                    status: 'CANCELLED',
+                    executionId: null,
+                    errorMessage: '命中失败中止策略，已取消后续业务期执行',
+                    startedAt: null,
+                    finishedAt: '2026-12-26T10:01:05',
+                },
+            ],
+        });
+
+        const onOpenExecution = vi.fn();
+        renderPanel(onOpenExecution);
+
+        const batchBtn = await screen.findByRole('button', {
+            name: 'ods_orders_d 补数 (2026-12-01 ~ 2026-12-03)',
+        });
+        fireEvent.click(batchBtn);
+
+        expect(await screen.findByRole('button', { name: '已取消 1' })).toBeTruthy();
+        const execBtn = await screen.findByRole('button', { name: /exec-123456/ });
+        fireEvent.click(execBtn);
+        expect(onOpenExecution).toHaveBeenCalledWith('exec-123456');
+    });
+
+    it('previews downstream backfill plan and creates batch on submit', async () => {
+        apiMocks.listBackfillBatches.mockResolvedValue({
+            records: [],
+            total: 0,
+            page: 1,
+            pageSize: 20,
+        });
+        apiMocks.listBackfillCandidates.mockResolvedValue([
+            {
+                flowId: 'ods_orders_d',
+                flowPath: '_flows/ods_orders_d/flow.yaml',
+                branch: 'main',
+                namespace: 'wb.g4',
+                hasSchedule: true,
+                scheduleEnabled: true,
+                schedulePeriod: 'DAILY',
+                scheduleCron: '0 2 * * *',
+                scheduleTimezone: 'Asia/Shanghai',
+                downstreamCount: 1,
+            },
+        ]);
+        apiMocks.previewBackfill.mockResolvedValue({
+            branch: 'main',
+            namespace: 'wb.g4',
+            rootFlowId: 'ods_orders_d',
+            rootFlowPath: '_flows/ods_orders_d/flow.yaml',
+            schedulePeriod: 'DAILY',
+            scheduleCron: '0 2 * * *',
+            timezone: 'Asia/Shanghai',
+            fallbackManualDaily: false,
+            flows: [
+                {
+                    flowId: 'ods_orders_d',
+                    flowPath: '_flows/ods_orders_d/flow.yaml',
+                    topoOrder: 0,
+                    root: true,
+                    selected: true,
+                    upstreamFlowIds: [],
+                },
+                {
+                    flowId: 'dwd_orders_d',
+                    flowPath: '_flows/dwd_orders_d/flow.yaml',
+                    topoOrder: 1,
+                    root: false,
+                    selected: true,
+                    upstreamFlowIds: ['ods_orders_d'],
+                },
+            ],
+            timePoints: [
+                { periodIndex: 0, scheduleKey: '2026-12-01', plannedTime: '2026-11-30T18:00:00Z' },
+                { periodIndex: 1, scheduleKey: '2026-12-02', plannedTime: '2026-12-01T18:00:00Z' },
+            ],
+            totalInstances: 4,
+            warnings: [],
+        });
+        apiMocks.createBackfillBatch.mockResolvedValue({
+            batch: {
+                id: 99,
+                name: 'ods_orders_d 补数',
+                branch: 'main',
+                namespace: 'wb.g4',
+                rootFlowId: 'ods_orders_d',
+                rootFlowPath: '_flows/ods_orders_d/flow.yaml',
+                includeDownstream: true,
+                selectedFlowIds: ['ods_orders_d', 'dwd_orders_d'],
+                schedulePeriod: 'DAILY',
+                timezone: 'Asia/Shanghai',
+                startTime: '2026-12-01',
+                endTime: '2026-12-02',
+                periodCount: 2,
+                runOrder: 'ASC',
+                maxConcurrency: 1,
+                failurePolicy: 'STOP_ON_FAILURE',
+                bypassExternalGate: true,
+                status: 'RUNNING',
+                totalItems: 4,
+                pendingItems: 3,
+                runningItems: 1,
+                successItems: 0,
+                failedItems: 0,
+                skippedItems: 0,
+                cancelledItems: 0,
+                createdBy: 1,
+                createdByName: 'Alice',
+                createdAt: '2026-12-26T10:00:00',
+                startedAt: '2026-12-26T10:00:00',
+                finishedAt: null,
+            },
+            items: [],
+        });
+        apiMocks.getBackfillBatchDetail.mockResolvedValue({
+            batch: {
+                id: 99,
+                name: 'ods_orders_d 补数',
+                branch: 'main',
+                namespace: 'wb.g4',
+                rootFlowId: 'ods_orders_d',
+                rootFlowPath: '_flows/ods_orders_d/flow.yaml',
+                includeDownstream: true,
+                selectedFlowIds: ['ods_orders_d', 'dwd_orders_d'],
+                schedulePeriod: 'DAILY',
+                timezone: 'Asia/Shanghai',
+                startTime: '2026-12-01',
+                endTime: '2026-12-02',
+                periodCount: 2,
+                runOrder: 'ASC',
+                maxConcurrency: 1,
+                failurePolicy: 'STOP_ON_FAILURE',
+                bypassExternalGate: true,
+                status: 'RUNNING',
+                totalItems: 4,
+                pendingItems: 3,
+                runningItems: 1,
+                successItems: 0,
+                failedItems: 0,
+                skippedItems: 0,
+                cancelledItems: 0,
+                createdBy: 1,
+                createdByName: 'Alice',
+                createdAt: '2026-12-26T10:00:00',
+                startedAt: '2026-12-26T10:00:00',
+                finishedAt: null,
+            },
+            items: [],
+        });
+
+        renderPanel();
+
+        const openBtns = await screen.findAllByRole('button', { name: /新建补数批次/ });
+        fireEvent.click(openBtns[0]);
+
+        await screen.findByText('新建批量补数批次');
+        const downstreamCheckbox = await screen.findByLabelText(/连带下游依赖任务一起补数/);
+        fireEvent.click(downstreamCheckbox);
+
+        await screen.findByText('dwd_orders_d');
+        fireEvent.click(screen.getByRole('button', { name: '创建并启动补数' }));
+
+        await waitFor(() => {
+            expect(apiMocks.createBackfillBatch).toHaveBeenCalledWith(4, expect.objectContaining({
+                branch: 'main',
+                rootFlowId: 'ods_orders_d',
+                includeDownstream: true,
+                maxConcurrency: 1,
+                failurePolicy: 'STOP_ON_FAILURE',
+                bypassExternalGate: true,
+            }));
+        });
+    });
+});

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Bell, History, RefreshCw, Search } from 'lucide-react';
+import { Activity, Bell, CalendarClock, History, RefreshCw, Search } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getOfflineFlowOwners, getOfflineRepoStatus } from '../../api/offline';
 import {
@@ -27,6 +27,7 @@ import './OperationsCenter.css';
 import './OperationsAlerts.css';
 import { AlertDeliveriesPanel } from './AlertDeliveriesPanel';
 import { AlertRulesPanel } from './AlertRulesPanel';
+import { OperationsBackfillPanel } from './OperationsBackfillPanel';
 import { OperationsRerunDialog } from './OperationsRerunDialog';
 import { OperationsTable } from './OperationsTable';
 import { OperationsTimeFilter } from './OperationsTimeFilter';
@@ -120,10 +121,10 @@ export default function OperationsCenter() {
     const canManageAlerts = canOperate || permissions.includes('group.settings');
 
     const tabParam = searchParams.get('tab');
-    const activeView: 'executions' | 'rules' | 'deliveries' =
-        tabParam === 'rules' || tabParam === 'deliveries' ? tabParam : 'executions';
+    const activeView: 'executions' | 'backfills' | 'rules' | 'deliveries' =
+        tabParam === 'backfills' || tabParam === 'rules' || tabParam === 'deliveries' ? tabParam : 'executions';
 
-    const handleViewChange = (nextView: 'executions' | 'rules' | 'deliveries') => {
+    const handleViewChange = (nextView: 'executions' | 'backfills' | 'rules' | 'deliveries') => {
         const nextParams = new URLSearchParams(searchParams);
         if (nextView === 'executions') {
             nextParams.delete('tab');
@@ -444,6 +445,16 @@ export default function OperationsCenter() {
                     <button
                         type="button"
                         role="tab"
+                        aria-selected={activeView === 'backfills'}
+                        className={`operations-tabs__btn ${activeView === 'backfills' ? 'is-active' : ''}`}
+                        onClick={() => handleViewChange('backfills')}
+                    >
+                        <CalendarClock size={14} />
+                        批量补数
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
                         aria-selected={activeView === 'rules'}
                         className={`operations-tabs__btn ${activeView === 'rules' ? 'is-active' : ''}`}
                         onClick={() => handleViewChange('rules')}
@@ -463,7 +474,14 @@ export default function OperationsCenter() {
                     </button>
                 </div>
 
-                {activeView === 'rules' ? (
+                {activeView === 'backfills' ? (
+                    <OperationsBackfillPanel
+                        groupId={groupId}
+                        canOperate={canOperate}
+                        syncedBranches={syncedBranches}
+                        onOpenExecution={openExecutionDetail}
+                    />
+                ) : activeView === 'rules' ? (
                     <AlertRulesPanel
                         groupId={groupId}
                         canEdit={canManageAlerts}

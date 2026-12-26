@@ -1,0 +1,961 @@
+package com.wbdata.operations.service;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wbdata.git.dto.GitSyncConfigResponse;
+import com.wbdata.git.service.GitSyncConfigService;
+import com.wbdata.offline.entity.WbOfflineFlowDependency;
+import com.wbdata.offline.entity.WbOfflineFlowIndex;
+import com.wbdata.offline.kestra.KestraClient;
+import com.wbdata.offline.kestra.KestraExecutionSnapshot;
+import com.wbdata.offline.mapper.WbOfflineFlowDependencyMapper;
+import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
+import com.wbdata.offline.parameter.dto.FlowParameterSnapshot;
+import com.wbdata.offline.parameter.service.ExecutionParameterSnapshotRegistry;
+import com.wbdata.offline.parameter.service.ExecutionTimeContext;
+import com.wbdata.offline.parameter.service.FlowParameterMetadata;
+import com.wbdata.operations.dto.BackfillBatchDetailResponse;
+import com.wbdata.operations.dto.BackfillBatchListResponse;
+import com.wbdata.operations.dto.BackfillBatchSummaryResponse;
+import com.wbdata.operations.dto.BackfillCandidateFlowResponse;
+import com.wbdata.operations.dto.BackfillItemResponse;
+import com.wbdata.operations.dto.BackfillPreviewRequest;
+import com.wbdata.operations.dto.BackfillPreviewResponse;
+import com.wbdata.operations.dto.CreateBackfillRequest;
+import com.wbdata.operations.entity.WbBackfillBatch;
+import com.wbdata.operations.entity.WbBackfillItem;
+import com.wbdata.operations.mapper.WbBackfillBatchMapper;
+import com.wbdata.operations.mapper.WbBackfillItemMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * 离线任务批量补数核心服务：
+ * - 提供候选任务查询、补数计划预览、批次创建、暂停/恢复/取消/失败重试；
+ * - 推进活跃补数批次的状态机，严格保证同业务期内拓扑依赖顺序与最大并发度控制。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class BackfillService {
+
+    static final String LABEL_BACKFILL_BATCH_ID = "wbdataBackfillBatchId";
+    static final String LABEL_BACKFILL_ITEM_ID = "wbdataBackfillItemId";
+    static final String LABEL_BACKFILL_KEY = "wbdataBackfillKey";
+    static final String BYPASS_GATE_INPUT = "wbdata_bypass_gate";
+
+    private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {
+    };
+
+    private final WbBackfillBatchMapper batchMapper;
+    private final WbBackfillItemMapper itemMapper;
+    private final WbOfflineFlowIndexMapper flowIndexMapper;
+    private final WbOfflineFlowDependencyMapper dependencyMapper;
+    private final GitSyncConfigService gitSyncConfigService;
+    private final KestraClient kestraClient;
+    private final ExecutionParameterSnapshotRegistry parameterSnapshotRegistry;
+    private final ObjectMapper objectMapper;
+
+    private final ConcurrentHashMap<Long, ReentrantLock> batchLocks = new ConcurrentHashMap<>();
+
+    public List<BackfillCandidateFlowResponse> listCandidates(Long groupId, String branch) {
+        GitSyncConfigResponse syncConfig = resolveEnabledSyncConfig(groupId, branch);
+        List<WbOfflineFlowIndex> flows = flowIndexMapper.findByGroupAndBranch(groupId, syncConfig.branch());
+        if (flows.isEmpty()) {
+            return List.of();
+        }
+        List<Long> flowIndexIds = flows.stream().map(WbOfflineFlowIndex::getId).toList();
+        List<WbOfflineFlowDependency> deps = dependencyMapper.findByFlowIndexIds(flowIndexIds);
+        Map<String, Integer> downstreamCounts = BackfillPlanner.countDownstreamsByFlow(groupId, flows, deps);
+
+        return flows.stream()
+                .filter(f -> f.getFlowId() != null && !f.getFlowId().isBlank())
+                .sorted(Comparator.comparing(WbOfflineFlowIndex::getFlowId))
+                .map(f -> new BackfillCandidateFlowResponse(
+                        f.getFlowId(),
+                        f.getFlowPath(),
+                        f.getBranch(),
+                        syncConfig.namespace(),
+                        Boolean.TRUE.equals(f.getHasSchedule()),
+                        Boolean.TRUE.equals(f.getScheduleEnabled()),
+                        f.getSchedulePeriod(),
+                        f.getScheduleCron(),
+                        f.getScheduleTimezone(),
+                        downstreamCounts.getOrDefault(f.getFlowId(), 0)
+                ))
+                .toList();
+    }
+
+    private record PlanContext(
+            GitSyncConfigResponse syncConfig,
+            WbOfflineFlowIndex rootFlow,
+            List<BackfillPreviewResponse.FlowNode> flowNodes,
+            BackfillPlanner.TimePlanResult timePlan
+    ) {
+    }
+
+    private PlanContext buildPlanContext(Long groupId,
+                                         String branch,
+                                         String rootFlowId,
+                                         boolean includeDownstream,
+                                         List<String> selectedFlowIds,
+                                         String startTime,
+                                         String endTime,
+                                         String runOrder) {
+        GitSyncConfigResponse syncConfig = resolveEnabledSyncConfig(groupId, branch);
+        List<WbOfflineFlowIndex> branchFlows = flowIndexMapper.findByGroupAndBranch(groupId, syncConfig.branch());
+        WbOfflineFlowIndex rootFlow = findFlowOrThrow(branchFlows, rootFlowId.trim());
+        List<WbOfflineFlowDependency> branchDeps = branchFlows.isEmpty()
+                ? List.of()
+                : dependencyMapper.findByFlowIndexIds(branchFlows.stream().map(WbOfflineFlowIndex::getId).toList());
+        List<BackfillPreviewResponse.FlowNode> flowNodes = BackfillPlanner.planFlowGraph(
+                rootFlow, branchFlows, branchDeps, includeDownstream, selectedFlowIds);
+        BackfillPlanner.TimePlanResult timePlan = BackfillPlanner.planTimePoints(
+                rootFlow, startTime, endTime, runOrder);
+        return new PlanContext(syncConfig, rootFlow, flowNodes, timePlan);
+    }
+
+    public BackfillPreviewResponse preview(Long groupId, BackfillPreviewRequest request) {
+        if (request == null || isBlank(request.branch()) || isBlank(request.rootFlowId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择分支和起点任务");
+        }
+        PlanContext plan = buildPlanContext(
+                groupId,
+                request.branch(),
+                request.rootFlowId(),
+                Boolean.TRUE.equals(request.includeDownstream()),
+                request.selectedFlowIds(),
+                request.startTime(),
+                request.endTime(),
+                request.runOrder()
+        );
+
+        long selectedCount = plan.flowNodes().stream().filter(BackfillPreviewResponse.FlowNode::selected).count();
+        int totalInstances = (int) (selectedCount * plan.timePlan().timePoints().size());
+        List<String> warnings = new ArrayList<>(plan.timePlan().warnings());
+        if (plan.timePlan().timePoints().isEmpty()) {
+            warnings.add("选定时间范围内未匹配到任何计划执行时间点。");
+        }
+        if (totalInstances > BackfillPlanner.MAX_TOTAL_INSTANCES) {
+            warnings.add("总实例数 " + totalInstances + " 超过单批次上限（" + BackfillPlanner.MAX_TOTAL_INSTANCES + "），请缩小时间范围或减少下游任务。");
+        }
+
+        return new BackfillPreviewResponse(
+                plan.syncConfig().branch(),
+                plan.syncConfig().namespace(),
+                plan.rootFlow().getFlowId(),
+                plan.rootFlow().getFlowPath(),
+                plan.timePlan().schedulePeriod(),
+                plan.timePlan().scheduleCron(),
+                plan.timePlan().timezone(),
+                plan.timePlan().fallbackManualDaily(),
+                plan.flowNodes(),
+                plan.timePlan().timePoints(),
+                totalInstances,
+                warnings
+        );
+    }
+
+    public BackfillBatchDetailResponse triggerInitialAdvanceAndGetDetail(Long groupId, Long batchId) {
+        try {
+            advanceBatch(batchId);
+        } catch (RuntimeException ex) {
+            log.warn("新建补数批次 {} 后首次推进异常，将由后台调度重试: {}", batchId, ex.getMessage());
+        }
+        return getBatchDetail(groupId, batchId);
+    }
+
+    @Transactional
+    public WbBackfillBatch createBatch(Long groupId,
+                                       Long userId,
+                                       String userDisplayName,
+                                       CreateBackfillRequest request) {
+        if (request == null || isBlank(request.branch()) || isBlank(request.rootFlowId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择分支和起点任务");
+        }
+        int maxConcurrency = request.maxConcurrency() == null ? 1 : request.maxConcurrency();
+        if (maxConcurrency < 1 || maxConcurrency > BackfillPlanner.MAX_CONCURRENCY) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "并发度需在 1 ~ " + BackfillPlanner.MAX_CONCURRENCY + " 之间");
+        }
+        String runOrder = BackfillPlanner.normalizeRunOrder(request.runOrder());
+        String failurePolicy = BackfillPlanner.normalizeFailurePolicy(request.failurePolicy());
+        boolean includeDownstream = Boolean.TRUE.equals(request.includeDownstream());
+        boolean bypassExternalGate = request.bypassExternalGate() == null || request.bypassExternalGate();
+
+        PlanContext plan = buildPlanContext(
+                groupId,
+                request.branch(),
+                request.rootFlowId(),
+                includeDownstream,
+                request.selectedFlowIds(),
+                request.startTime(),
+                request.endTime(),
+                runOrder
+        );
+        GitSyncConfigResponse syncConfig = plan.syncConfig();
+        WbOfflineFlowIndex rootFlow = plan.rootFlow();
+        List<BackfillPreviewResponse.FlowNode> selectedNodes = plan.flowNodes().stream()
+                .filter(BackfillPreviewResponse.FlowNode::selected)
+                .toList();
+        BackfillPlanner.TimePlanResult timePlan = plan.timePlan();
+        if (timePlan.periodLimitExceeded()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "选定时间区间超过单批次最大业务期上限（" + BackfillPlanner.MAX_PERIODS + " 期）");
+        }
+        if (timePlan.timePoints().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "选定时间范围内未匹配到任何计划执行时间点");
+        }
+        int totalItems = selectedNodes.size() * timePlan.timePoints().size();
+        if (totalItems > BackfillPlanner.MAX_TOTAL_INSTANCES) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "总补数实例数（" + totalItems + "）超过单批次上限（" + BackfillPlanner.MAX_TOTAL_INSTANCES + "）");
+        }
+
+        List<String> selectedFlowIds = selectedNodes.stream().map(BackfillPreviewResponse.FlowNode::flowId).toList();
+        List<String> plannedTimes = timePlan.timePoints().stream().map(BackfillPreviewResponse.TimePoint::plannedTime).toList();
+
+        String batchName = isBlank(request.name())
+                ? buildDefaultName(rootFlow.getFlowId(), timePlan.timePoints())
+                : request.name().trim();
+        if (batchName.length() > 128) {
+            batchName = batchName.substring(0, 128);
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        WbBackfillBatch batch = new WbBackfillBatch();
+        batch.setGroupId(groupId);
+        batch.setName(batchName);
+        batch.setBranch(syncConfig.branch());
+        batch.setNamespace(syncConfig.namespace());
+        batch.setRootFlowId(rootFlow.getFlowId());
+        batch.setRootFlowPath(rootFlow.getFlowPath());
+        batch.setIncludeDownstream(includeDownstream);
+        batch.setSelectedFlowIdsJson(writeJson(selectedFlowIds));
+        batch.setSchedulePeriod(timePlan.schedulePeriod());
+        batch.setTimezone(timePlan.timezone());
+        batch.setStartTime(request.startTime().trim());
+        batch.setEndTime(request.endTime().trim());
+        batch.setPlannedTimesJson(writeJson(plannedTimes));
+        batch.setRunOrder(runOrder);
+        batch.setMaxConcurrency(maxConcurrency);
+        batch.setFailurePolicy(failurePolicy);
+        batch.setBypassExternalGate(bypassExternalGate);
+        batch.setStatus(WbBackfillBatch.STATUS_RUNNING);
+        batch.setTotalItems(totalItems);
+        batch.setPendingItems(totalItems);
+        batch.setRunningItems(0);
+        batch.setSuccessItems(0);
+        batch.setFailedItems(0);
+        batch.setSkippedItems(0);
+        batch.setCancelledItems(0);
+        batch.setCreatedBy(userId);
+        batch.setCreatedByName(isBlank(userDisplayName) ? null : userDisplayName.trim());
+        batch.setCreatedAt(now);
+        batch.setStartedAt(now);
+        batch.setUpdatedAt(now);
+        batchMapper.insert(batch);
+
+        for (BackfillPreviewResponse.TimePoint tp : timePlan.timePoints()) {
+            for (int topoIdx = 0; topoIdx < selectedNodes.size(); topoIdx++) {
+                BackfillPreviewResponse.FlowNode node = selectedNodes.get(topoIdx);
+                WbBackfillItem item = new WbBackfillItem();
+                item.setBatchId(batch.getId());
+                item.setGroupId(groupId);
+                item.setPeriodIndex(tp.periodIndex());
+                item.setScheduleKey(tp.scheduleKey());
+                item.setPlannedTime(tp.plannedTime());
+                item.setTopoOrder(topoIdx);
+                item.setFlowId(node.flowId());
+                item.setFlowPath(node.flowPath());
+                item.setNamespace(syncConfig.namespace());
+                item.setUpstreamFlowIdsJson(writeJson(node.upstreamFlowIds()));
+                item.setStatus(WbBackfillItem.STATUS_PENDING);
+                item.setUpdatedAt(now);
+                itemMapper.insert(item);
+            }
+        }
+        return batch;
+    }
+
+    public BackfillBatchListResponse listBatches(Long groupId,
+                                                 String status,
+                                                 String branch,
+                                                 String keyword,
+                                                 Integer page,
+                                                 Integer pageSize) {
+        int safePage = page == null || page < 1 ? 1 : page;
+        int safeSize = pageSize == null || pageSize < 1 ? 20 : Math.min(pageSize, 100);
+        String normalizedStatus = isBlank(status) ? null : status.trim().toUpperCase(Locale.ROOT);
+        String normalizedBranch = isBlank(branch) ? null : branch.trim();
+        String keywordLike = isBlank(keyword) ? null : "%" + WbOfflineFlowIndexMapper.escapeLikeValue(keyword.trim()) + "%";
+
+        long total = batchMapper.countFiltered(groupId, normalizedStatus, normalizedBranch, keywordLike);
+        int offset = (safePage - 1) * safeSize;
+        List<WbBackfillBatch> rows = total == 0 || offset >= total
+                ? List.of()
+                : batchMapper.findFilteredPage(groupId, normalizedStatus, normalizedBranch, keywordLike, safeSize, offset);
+        List<BackfillBatchSummaryResponse> records = rows.stream()
+                .map(this::toSummary)
+                .toList();
+        return new BackfillBatchListResponse(records, total, safePage, safeSize);
+    }
+
+    public BackfillBatchDetailResponse getBatchDetail(Long groupId, Long batchId) {
+        WbBackfillBatch batch = requireBatch(groupId, batchId);
+        List<WbBackfillItem> items = itemMapper.findByBatchIdOrdered(batchId);
+        return new BackfillBatchDetailResponse(
+                toSummary(batch),
+                items.stream().map(this::toItemResponse).toList()
+        );
+    }
+
+    public BackfillBatchDetailResponse pauseBatch(Long groupId, Long batchId) {
+        return withBatchLock(batchId, () -> {
+            WbBackfillBatch batch = requireBatch(groupId, batchId);
+            if (!WbBackfillBatch.STATUS_RUNNING.equals(batch.getStatus())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅运行中的补数批次可以暂停");
+            }
+            batch.setStatus(WbBackfillBatch.STATUS_PAUSED);
+            batch.setUpdatedAt(LocalDateTime.now());
+            batchMapper.updateById(batch);
+            return getBatchDetail(groupId, batchId);
+        });
+    }
+
+    public BackfillBatchDetailResponse resumeBatch(Long groupId, Long batchId) {
+        withBatchLock(batchId, () -> {
+            WbBackfillBatch batch = requireBatch(groupId, batchId);
+            if (!WbBackfillBatch.STATUS_PAUSED.equals(batch.getStatus())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅已暂停的补数批次可以恢复");
+            }
+            batch.setStatus(WbBackfillBatch.STATUS_RUNNING);
+            batch.setFinishedAt(null);
+            batch.setUpdatedAt(LocalDateTime.now());
+            batchMapper.updateById(batch);
+            return null;
+        });
+        safeAdvanceBatch(batchId, "恢复补数批次后首次推进异常，将由后台调度重试");
+        return getBatchDetail(groupId, batchId);
+    }
+
+    public BackfillBatchDetailResponse cancelBatch(Long groupId, Long batchId) {
+        return withBatchLock(batchId, () -> {
+            WbBackfillBatch batch = requireBatch(groupId, batchId);
+            if (!WbBackfillBatch.STATUS_RUNNING.equals(batch.getStatus())
+                    && !WbBackfillBatch.STATUS_PAUSED.equals(batch.getStatus())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前状态不支持取消");
+            }
+            List<WbBackfillItem> items = itemMapper.findByBatchIdOrdered(batchId);
+            LocalDateTime now = LocalDateTime.now();
+            for (WbBackfillItem item : items) {
+                boolean wasRunning = WbBackfillItem.STATUS_RUNNING.equals(item.getStatus());
+                boolean wasPending = WbBackfillItem.STATUS_PENDING.equals(item.getStatus());
+                if (!wasRunning && !wasPending) {
+                    continue;
+                }
+                if (wasRunning && !isBlank(item.getExecutionId())) {
+                    try {
+                        kestraClient.killExecution(item.getExecutionId());
+                    } catch (RuntimeException ex) {
+                        log.warn("取消补数批次 {} 时停止执行 {} 失败: {}", batchId, item.getExecutionId(), ex.getMessage());
+                    }
+                }
+                item.setStatus(WbBackfillItem.STATUS_CANCELLED);
+                item.setErrorMessage("用户手动取消补数批次");
+                item.setFinishedAt(now);
+                item.setUpdatedAt(now);
+                itemMapper.updateById(item);
+            }
+            recomputeBatchCounters(batch, items, WbBackfillBatch.STATUS_CANCELLED, now);
+            batchMapper.updateById(batch);
+            return new BackfillBatchDetailResponse(
+                    toSummary(batch),
+                    items.stream().map(this::toItemResponse).toList()
+            );
+        });
+    }
+
+    public BackfillBatchDetailResponse retryFailed(Long groupId, Long batchId) {
+        withBatchLock(batchId, () -> {
+            WbBackfillBatch batch = requireBatch(groupId, batchId);
+            if (WbBackfillBatch.STATUS_RUNNING.equals(batch.getStatus())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "批次正在运行中，请先暂停或等待完成");
+            }
+            List<WbBackfillItem> items = itemMapper.findByBatchIdOrdered(batchId);
+            LocalDateTime now = LocalDateTime.now();
+            int affectedCount = 0;
+            for (WbBackfillItem item : items) {
+                if (WbBackfillItem.STATUS_FAILED.equals(item.getStatus()) && !isBlank(item.getExecutionId())) {
+                    // Honor manual force-success done in OperationsCenter so we don't re-run an already force-succeeded task
+                    try {
+                        KestraExecutionSnapshot snapshot = kestraClient.getExecution(item.getExecutionId());
+                        String effective = OperationsForceSuccess.effectiveStatus(snapshot);
+                        if (isSuccessStatus(effective)) {
+                            item.setStatus(WbBackfillItem.STATUS_SUCCESS);
+                            item.setErrorMessage(null);
+                            item.setFinishedAt(now);
+                            item.setUpdatedAt(now);
+                            itemMapper.updateById(item);
+                            affectedCount++;
+                            continue;
+                        }
+                    } catch (RuntimeException ex) {
+                        log.warn("重试前复查失败实例状态异常 batchId={}, itemId={}: {}", batchId, item.getId(), ex.getMessage());
+                    }
+                }
+                if (WbBackfillItem.STATUS_FAILED.equals(item.getStatus())
+                        || WbBackfillItem.STATUS_SKIPPED.equals(item.getStatus())
+                        || WbBackfillItem.STATUS_CANCELLED.equals(item.getStatus())) {
+                    item.setStatus(WbBackfillItem.STATUS_PENDING);
+                    item.setExecutionId(null);
+                    item.setErrorMessage(null);
+                    item.setStartedAt(null);
+                    item.setFinishedAt(null);
+                    item.setUpdatedAt(now);
+                    itemMapper.updateById(item);
+                    affectedCount++;
+                }
+            }
+            if (affectedCount == 0) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "没有需要重试的失败、跳过或已取消实例");
+            }
+            boolean hasPending = items.stream().anyMatch(i -> WbBackfillItem.STATUS_PENDING.equals(i.getStatus()));
+            String nextStatus = hasPending ? WbBackfillBatch.STATUS_RUNNING : WbBackfillBatch.STATUS_COMPLETED;
+            recomputeBatchCounters(batch, items, nextStatus, now);
+            if (WbBackfillBatch.STATUS_RUNNING.equals(nextStatus)) {
+                batch.setFinishedAt(null);
+            }
+            batchMapper.updateById(batch);
+            return null;
+        });
+        safeAdvanceBatch(batchId, "重试失败补数批次后首次推进异常，将由后台调度重试");
+        return getBatchDetail(groupId, batchId);
+    }
+
+    private void safeAdvanceBatch(Long batchId, String warnPrefix) {
+        try {
+            advanceBatch(batchId);
+        } catch (RuntimeException ex) {
+            log.warn("{} batchId={}: {}", warnPrefix, batchId, ex.getMessage());
+        }
+    }
+
+    public void advanceActiveBatches() {
+        List<WbBackfillBatch> active = batchMapper.findByStatus(WbBackfillBatch.STATUS_RUNNING);
+        for (WbBackfillBatch batch : active) {
+            try {
+                advanceBatch(batch.getId());
+            } catch (RuntimeException ex) {
+                log.warn("推进补数批次 {} 失败: {}", batch.getId(), ex.getMessage());
+            }
+        }
+        // Also reconcile paused batches that still have in-flight executions so their statuses stay accurate
+        List<WbBackfillBatch> paused = batchMapper.findByStatus(WbBackfillBatch.STATUS_PAUSED);
+        for (WbBackfillBatch batch : paused) {
+            if (batch.getRunningItems() != null && batch.getRunningItems() > 0) {
+                try {
+                    advanceBatch(batch.getId());
+                } catch (RuntimeException ex) {
+                    log.warn("刷新已暂停补数批次 {} 运行态失败: {}", batch.getId(), ex.getMessage());
+                }
+            }
+        }
+    }
+
+    public void advanceBatch(Long batchId) {
+        withBatchLock(batchId, () -> {
+            WbBackfillBatch batch = batchMapper.selectById(batchId);
+            if (batch == null) {
+                return null;
+            }
+            boolean isRunning = WbBackfillBatch.STATUS_RUNNING.equals(batch.getStatus());
+            boolean isPaused = WbBackfillBatch.STATUS_PAUSED.equals(batch.getStatus());
+            if (!isRunning && !isPaused) {
+                return null;
+            }
+
+            List<WbBackfillItem> items = itemMapper.findByBatchIdOrdered(batchId);
+            LocalDateTime now = LocalDateTime.now();
+            boolean newlyFailed = false;
+
+            // 1. Poll in-flight RUNNING items from Kestra
+            for (WbBackfillItem item : items) {
+                if (!WbBackfillItem.STATUS_RUNNING.equals(item.getStatus())) {
+                    continue;
+                }
+                if (isBlank(item.getExecutionId())) {
+                    markItemFailed(item, "缺少执行实例 ID", now);
+                    newlyFailed = true;
+                    continue;
+                }
+                try {
+                    KestraExecutionSnapshot snapshot = kestraClient.getExecution(item.getExecutionId());
+                    String effectiveStatus = OperationsForceSuccess.effectiveStatus(snapshot);
+                    if (isSuccessStatus(effectiveStatus)) {
+                        item.setStatus(WbBackfillItem.STATUS_SUCCESS);
+                        item.setErrorMessage(null);
+                        item.setFinishedAt(now);
+                        item.setUpdatedAt(now);
+                        itemMapper.updateById(item);
+                    } else if (isFailureStatus(effectiveStatus)) {
+                        markItemFailed(item, "调度执行终止，状态: " + effectiveStatus, now);
+                        newlyFailed = true;
+                    }
+                } catch (RuntimeException ex) {
+                    log.warn("查询补数执行状态失败 batchId={}, itemId={}, execId={}: {}",
+                            batchId, item.getId(), item.getExecutionId(), ex.getMessage());
+                }
+            }
+
+            // 2. Propagate intra-period downstream skips & STOP_ON_FAILURE cancellation (only future periods)
+            propagateFailures(batch, items, now);
+
+            // 3. Dispatch eligible PENDING items when batch is RUNNING
+            if (isRunning) {
+                Integer earliestFailedPeriod = findEarliestFailedPeriod(items);
+                boolean stopPolicyActive = WbBackfillBatch.FAILURE_STOP.equals(batch.getFailurePolicy())
+                        && (newlyFailed || earliestFailedPeriod != null);
+                // When STOP_ON_FAILURE is active with concurrency > 1, earlier periods (< earliestFailedPeriod)
+                // already in progress may finish their remaining downstream steps while later periods stay cancelled.
+                dispatchReadyItems(batch, items, now, stopPolicyActive ? earliestFailedPeriod : null);
+                propagateFailures(batch, items, LocalDateTime.now());
+            }
+
+            // 4. Recompute counters and transition terminal status when no pending/running items remain
+            // (applies to both RUNNING and PAUSED so a paused batch never gets stuck after all items end).
+            String nextBatchStatus = batch.getStatus();
+            long pendingCount = items.stream().filter(i -> WbBackfillItem.STATUS_PENDING.equals(i.getStatus())).count();
+            long runningCount = items.stream().filter(i -> WbBackfillItem.STATUS_RUNNING.equals(i.getStatus())).count();
+            if (pendingCount == 0 && runningCount == 0) {
+                long successCount = items.stream().filter(i -> WbBackfillItem.STATUS_SUCCESS.equals(i.getStatus())).count();
+                long failedCount = items.stream().filter(i -> WbBackfillItem.STATUS_FAILED.equals(i.getStatus())).count();
+                long skippedCount = items.stream().filter(i -> WbBackfillItem.STATUS_SKIPPED.equals(i.getStatus())).count();
+                long cancelledCount = items.stream().filter(i -> WbBackfillItem.STATUS_CANCELLED.equals(i.getStatus())).count();
+                if (failedCount == 0 && skippedCount == 0 && cancelledCount == 0) {
+                    nextBatchStatus = WbBackfillBatch.STATUS_COMPLETED;
+                } else if (successCount > 0) {
+                    nextBatchStatus = WbBackfillBatch.STATUS_PARTIAL_FAILED;
+                } else {
+                    nextBatchStatus = WbBackfillBatch.STATUS_FAILED;
+                }
+            }
+
+            recomputeBatchCounters(batch, items, nextBatchStatus, LocalDateTime.now());
+            batchMapper.updateById(batch);
+            return null;
+        });
+    }
+
+    private Integer findEarliestFailedPeriod(List<WbBackfillItem> items) {
+        Integer earliest = null;
+        for (WbBackfillItem item : items) {
+            if (WbBackfillItem.STATUS_FAILED.equals(item.getStatus()) && item.getPeriodIndex() != null) {
+                if (earliest == null || item.getPeriodIndex() < earliest) {
+                    earliest = item.getPeriodIndex();
+                }
+            }
+        }
+        return earliest;
+    }
+
+    private void propagateFailures(WbBackfillBatch batch, List<WbBackfillItem> items, LocalDateTime now) {
+        // Group by periodIndex to propagate downstream SKIPPED within the same period
+        Map<Integer, Map<String, WbBackfillItem>> byPeriod = new LinkedHashMap<>();
+        Integer earliestFailedPeriod = null;
+        for (WbBackfillItem item : items) {
+            byPeriod.computeIfAbsent(item.getPeriodIndex(), k -> new LinkedHashMap<>())
+                    .put(item.getFlowId(), item);
+            if (WbBackfillItem.STATUS_FAILED.equals(item.getStatus()) && item.getPeriodIndex() != null) {
+                if (earliestFailedPeriod == null || item.getPeriodIndex() < earliestFailedPeriod) {
+                    earliestFailedPeriod = item.getPeriodIndex();
+                }
+            }
+        }
+
+        for (Map<String, WbBackfillItem> periodMap : byPeriod.values()) {
+            boolean changed;
+            do {
+                changed = false;
+                for (WbBackfillItem item : periodMap.values()) {
+                    if (!WbBackfillItem.STATUS_PENDING.equals(item.getStatus())) {
+                        continue;
+                    }
+                    List<String> upstreams = readStringList(item.getUpstreamFlowIdsJson());
+                    for (String upId : upstreams) {
+                        WbBackfillItem upItem = periodMap.get(upId);
+                        if (upItem != null && (WbBackfillItem.STATUS_FAILED.equals(upItem.getStatus())
+                                || WbBackfillItem.STATUS_SKIPPED.equals(upItem.getStatus()))) {
+                            item.setStatus(WbBackfillItem.STATUS_SKIPPED);
+                            item.setErrorMessage("上游任务 " + upId + " 补数失败，已自动跳过");
+                            item.setFinishedAt(now);
+                            item.setUpdatedAt(now);
+                            itemMapper.updateById(item);
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+            } while (changed);
+        }
+
+        // STOP_ON_FAILURE only cancels periods strictly AFTER earliestFailedPeriod so earlier periods
+        // already running under maxConcurrency > 1 are not corrupted.
+        if (earliestFailedPeriod != null && WbBackfillBatch.FAILURE_STOP.equals(batch.getFailurePolicy())) {
+            for (WbBackfillItem item : items) {
+                if (WbBackfillItem.STATUS_PENDING.equals(item.getStatus())
+                        && item.getPeriodIndex() != null
+                        && item.getPeriodIndex() > earliestFailedPeriod) {
+                    item.setStatus(WbBackfillItem.STATUS_CANCELLED);
+                    item.setErrorMessage("命中失败中止策略，已取消后续业务期执行");
+                    item.setFinishedAt(now);
+                    item.setUpdatedAt(now);
+                    itemMapper.updateById(item);
+                }
+            }
+        }
+    }
+
+    private void dispatchReadyItems(WbBackfillBatch batch,
+                                    List<WbBackfillItem> items,
+                                    LocalDateTime now,
+                                    Integer maxAllowedPeriodExclusive) {
+        int maxConcurrency = batch.getMaxConcurrency() == null ? 1 : Math.max(1, batch.getMaxConcurrency());
+        int currentRunning = 0;
+        Set<Integer> activePeriods = new HashSet<>();
+        Map<Integer, Map<String, WbBackfillItem>> byPeriod = new LinkedHashMap<>();
+
+        for (WbBackfillItem item : items) {
+            byPeriod.computeIfAbsent(item.getPeriodIndex(), k -> new LinkedHashMap<>())
+                    .put(item.getFlowId(), item);
+            if (WbBackfillItem.STATUS_RUNNING.equals(item.getStatus())) {
+                currentRunning++;
+                activePeriods.add(item.getPeriodIndex());
+            }
+        }
+
+        if (currentRunning >= maxConcurrency) {
+            return;
+        }
+
+        Map<String, String> flowSourceCache = new HashMap<>();
+        for (WbBackfillItem item : items) {
+            if (currentRunning >= maxConcurrency) {
+                break;
+            }
+            if (!WbBackfillItem.STATUS_PENDING.equals(item.getStatus())) {
+                continue;
+            }
+            if (maxAllowedPeriodExclusive != null
+                    && item.getPeriodIndex() != null
+                    && item.getPeriodIndex() >= maxAllowedPeriodExclusive) {
+                continue;
+            }
+            // Enforce active period concurrency bound
+            if (!activePeriods.contains(item.getPeriodIndex()) && activePeriods.size() >= maxConcurrency) {
+                continue;
+            }
+            // Enforce intra-period topological dependency readiness
+            Map<String, WbBackfillItem> periodMap = byPeriod.get(item.getPeriodIndex());
+            if (!allUpstreamsSucceeded(item, periodMap)) {
+                continue;
+            }
+
+            try {
+                KestraExecutionSnapshot created = triggerKestraItem(batch, item, flowSourceCache);
+                item.setStatus(WbBackfillItem.STATUS_RUNNING);
+                item.setExecutionId(created.id());
+                item.setErrorMessage(null);
+                item.setStartedAt(now);
+                item.setFinishedAt(null);
+                item.setUpdatedAt(now);
+                itemMapper.updateById(item);
+
+                currentRunning++;
+                activePeriods.add(item.getPeriodIndex());
+            } catch (RuntimeException ex) {
+                log.warn("触发补数执行失败 batchId={}, itemId={}, flowId={}: {}",
+                        batch.getId(), item.getId(), item.getFlowId(), ex.getMessage());
+                markItemFailed(item, "触发调度执行失败: " + ex.getMessage(), now);
+                if (WbBackfillBatch.FAILURE_STOP.equals(batch.getFailurePolicy())) {
+                    break;
+                }
+            }
+        }
+    }
+
+    private KestraExecutionSnapshot triggerKestraItem(WbBackfillBatch batch,
+                                                      WbBackfillItem item,
+                                                      Map<String, String> flowSourceCache) {
+        String flowSource = flowSourceCache.computeIfAbsent(item.getFlowId(), id -> {
+            String src = kestraClient.getFlowSource(item.getNamespace(), id);
+            if (isBlank(src)) {
+                throw new IllegalStateException("命名空间 " + item.getNamespace() + " 中未找到已同步任务 " + id);
+            }
+            return src;
+        });
+
+        Map<String, String> inputs = new LinkedHashMap<>();
+        String snapshotId = FlowParameterMetadata.readSnapshotId(flowSource);
+        FlowParameterSnapshot snapshot = isBlank(snapshotId)
+                ? null
+                : parameterSnapshotRegistry.find(batch.getGroupId(), snapshotId).orElse(null);
+
+        boolean needsPlannedTime = (snapshot != null && hasPlannedTimeParameter(snapshot))
+                || FlowParameterMetadata.declaresInput(flowSource, ExecutionTimeContext.PLANNED_TIME_INPUT);
+        if (needsPlannedTime) {
+            inputs.put(ExecutionTimeContext.PLANNED_TIME_INPUT, item.getPlannedTime());
+        }
+        if (Boolean.TRUE.equals(batch.getBypassExternalGate())
+                && FlowParameterMetadata.declaresInput(flowSource, BYPASS_GATE_INPUT)) {
+            inputs.put(BYPASS_GATE_INPUT, "true");
+        }
+
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put(LABEL_BACKFILL_BATCH_ID, String.valueOf(batch.getId()));
+        labels.put(LABEL_BACKFILL_ITEM_ID, String.valueOf(item.getId()));
+        labels.put(LABEL_BACKFILL_KEY, sanitizeLabelValue(item.getScheduleKey()));
+
+        return kestraClient.createExecution(item.getNamespace(), item.getFlowId(), Map.copyOf(inputs), Map.copyOf(labels));
+    }
+
+    static String sanitizeLabelValue(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "unknown";
+        }
+        // Kestra 1.3 Label.from(String) splits on ':' and expects exactly 2 parts, so strip colons/spaces.
+        return raw.trim().replace(':', '-').replace(' ', '_');
+    }
+
+    private boolean allUpstreamsSucceeded(WbBackfillItem item, Map<String, WbBackfillItem> periodMap) {
+        List<String> upstreams = readStringList(item.getUpstreamFlowIdsJson());
+        for (String upId : upstreams) {
+            WbBackfillItem upItem = periodMap == null ? null : periodMap.get(upId);
+            if (upItem == null || !WbBackfillItem.STATUS_SUCCESS.equals(upItem.getStatus())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void markItemFailed(WbBackfillItem item, String message, LocalDateTime now) {
+        item.setStatus(WbBackfillItem.STATUS_FAILED);
+        item.setErrorMessage(message);
+        item.setFinishedAt(now);
+        item.setUpdatedAt(now);
+        itemMapper.updateById(item);
+    }
+
+    private void recomputeBatchCounters(WbBackfillBatch batch,
+                                        List<WbBackfillItem> items,
+                                        String nextStatus,
+                                        LocalDateTime now) {
+        int pending = 0, running = 0, success = 0, failed = 0, skipped = 0, cancelled = 0;
+        for (WbBackfillItem item : items) {
+            switch (item.getStatus()) {
+                case WbBackfillItem.STATUS_PENDING -> pending++;
+                case WbBackfillItem.STATUS_RUNNING -> running++;
+                case WbBackfillItem.STATUS_SUCCESS -> success++;
+                case WbBackfillItem.STATUS_FAILED -> failed++;
+                case WbBackfillItem.STATUS_SKIPPED -> skipped++;
+                case WbBackfillItem.STATUS_CANCELLED -> cancelled++;
+                default -> {
+                }
+            }
+        }
+        batch.setTotalItems(items.size());
+        batch.setPendingItems(pending);
+        batch.setRunningItems(running);
+        batch.setSuccessItems(success);
+        batch.setFailedItems(failed);
+        batch.setSkippedItems(skipped);
+        batch.setCancelledItems(cancelled);
+        batch.setStatus(nextStatus);
+        batch.setUpdatedAt(now);
+        if (isTerminalBatchStatus(nextStatus) && batch.getFinishedAt() == null) {
+            batch.setFinishedAt(now);
+        }
+    }
+
+    private boolean isTerminalBatchStatus(String status) {
+        return WbBackfillBatch.STATUS_COMPLETED.equals(status)
+                || WbBackfillBatch.STATUS_PARTIAL_FAILED.equals(status)
+                || WbBackfillBatch.STATUS_FAILED.equals(status)
+                || WbBackfillBatch.STATUS_CANCELLED.equals(status);
+    }
+
+    private boolean isSuccessStatus(String status) {
+        if (status == null) {
+            return false;
+        }
+        String upper = status.toUpperCase(Locale.ROOT);
+        return "SUCCESS".equals(upper)
+                || "WARNING".equals(upper)
+                || OperationsForceSuccess.STATUS_FORCE_SUCCESS.equals(upper);
+    }
+
+    private boolean isFailureStatus(String status) {
+        if (status == null) {
+            return false;
+        }
+        String upper = status.toUpperCase(Locale.ROOT);
+        return "FAILED".equals(upper) || "KILLED".equals(upper) || "CANCELLED".equals(upper);
+    }
+
+    private boolean hasPlannedTimeParameter(FlowParameterSnapshot snapshot) {
+        return snapshot.definitions().stream()
+                .anyMatch(d -> "SYSTEM_TIME".equals(d.valueSource())
+                        && "PLANNED_TIME".equals(d.timeBasis() == null ? "PLANNED_TIME" : d.timeBasis()));
+    }
+
+    private GitSyncConfigResponse resolveEnabledSyncConfig(Long groupId, String branch) {
+        if (isBlank(branch)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "分支不能为空");
+        }
+        String trimmed = branch.trim();
+        List<GitSyncConfigResponse> configs = gitSyncConfigService.listEnabledSyncConfigs(groupId);
+        return configs.stream()
+                .filter(c -> c != null && trimmed.equals(c.branch()) && !isBlank(c.namespace()))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST, "分支「" + trimmed + "」尚未开启调度同步，请先在项目组设置中启用"));
+    }
+
+    private WbOfflineFlowIndex findFlowOrThrow(List<WbOfflineFlowIndex> flows, String flowId) {
+        return flows.stream()
+                .filter(f -> flowId.equals(f.getFlowId()))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到任务: " + flowId));
+    }
+
+    private WbBackfillBatch requireBatch(Long groupId, Long batchId) {
+        WbBackfillBatch batch = batchMapper.findByIdAndGroup(batchId, groupId);
+        if (batch == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "补数批次不存在");
+        }
+        return batch;
+    }
+
+    private String buildDefaultName(String rootFlowId, List<BackfillPreviewResponse.TimePoint> points) {
+        if (points.isEmpty()) {
+            return rootFlowId + " 补数";
+        }
+        String first = points.get(0).scheduleKey();
+        String last = points.get(points.size() - 1).scheduleKey();
+        if (first.equals(last)) {
+            return rootFlowId + " 补数 (" + first + ")";
+        }
+        return rootFlowId + " 补数 (" + first + " ~ " + last + ")";
+    }
+
+    private BackfillBatchSummaryResponse toSummary(WbBackfillBatch batch) {
+        List<String> selectedFlowIds = readStringList(batch.getSelectedFlowIdsJson());
+        List<String> plannedTimes = readStringList(batch.getPlannedTimesJson());
+        return new BackfillBatchSummaryResponse(
+                batch.getId(),
+                batch.getName(),
+                batch.getBranch(),
+                batch.getNamespace(),
+                batch.getRootFlowId(),
+                batch.getRootFlowPath(),
+                Boolean.TRUE.equals(batch.getIncludeDownstream()),
+                selectedFlowIds,
+                batch.getSchedulePeriod(),
+                batch.getTimezone(),
+                batch.getStartTime(),
+                batch.getEndTime(),
+                plannedTimes.size(),
+                batch.getRunOrder(),
+                batch.getMaxConcurrency() == null ? 1 : batch.getMaxConcurrency(),
+                batch.getFailurePolicy(),
+                Boolean.TRUE.equals(batch.getBypassExternalGate()),
+                batch.getStatus(),
+                nullToZero(batch.getTotalItems()),
+                nullToZero(batch.getPendingItems()),
+                nullToZero(batch.getRunningItems()),
+                nullToZero(batch.getSuccessItems()),
+                nullToZero(batch.getFailedItems()),
+                nullToZero(batch.getSkippedItems()),
+                nullToZero(batch.getCancelledItems()),
+                batch.getCreatedBy(),
+                batch.getCreatedByName(),
+                batch.getCreatedAt(),
+                batch.getStartedAt(),
+                batch.getFinishedAt()
+        );
+    }
+
+    private BackfillItemResponse toItemResponse(WbBackfillItem item) {
+        return new BackfillItemResponse(
+                item.getId(),
+                item.getPeriodIndex() == null ? 0 : item.getPeriodIndex(),
+                item.getScheduleKey(),
+                item.getPlannedTime(),
+                item.getTopoOrder() == null ? 0 : item.getTopoOrder(),
+                item.getFlowId(),
+                item.getFlowPath(),
+                item.getNamespace(),
+                readStringList(item.getUpstreamFlowIdsJson()),
+                item.getStatus(),
+                item.getExecutionId(),
+                item.getErrorMessage(),
+                item.getStartedAt(),
+                item.getFinishedAt()
+        );
+    }
+
+    private <T> T withBatchLock(Long batchId, java.util.function.Supplier<T> action) {
+        ReentrantLock lock = batchLocks.computeIfAbsent(batchId, k -> new ReentrantLock());
+        lock.lock();
+        try {
+            return action.get();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (Exception ex) {
+            throw new IllegalStateException("序列化补数配置失败", ex);
+        }
+    }
+
+    private List<String> readStringList(String json) {
+        if (isBlank(json)) {
+            return List.of();
+        }
+        try {
+            List<String> list = objectMapper.readValue(json, STRING_LIST_TYPE);
+            return list == null ? List.of() : list;
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private static int nullToZero(Integer val) {
+        return val == null ? 0 : val;
+    }
+
+    private static boolean isBlank(String val) {
+        return val == null || val.isBlank();
+    }
+}
