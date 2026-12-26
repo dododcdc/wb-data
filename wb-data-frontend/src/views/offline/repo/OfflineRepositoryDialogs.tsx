@@ -83,6 +83,7 @@ export function OfflineRepositoryDialogs({
     onCreateBranchDialogOpenChange,
     onCreateBranch,
 }: OfflineRepositoryDialogsProps) {
+    const [createBranchDialogEl, setCreateBranchDialogEl] = useState<HTMLDivElement | null>(null);
     const [newBranchName, setNewBranchName] = useState('');
     const [baseBranchName, setBaseBranchName] = useState('main');
 
@@ -109,7 +110,7 @@ export function OfflineRepositoryDialogs({
     return (
         <>
             <Dialog open={pushDialogOpen} onOpenChange={onPushDialogOpenChange}>
-                <DialogContent style={{ maxWidth: '420px' }}>
+                <DialogContent ref={setCreateBranchDialogEl} style={{ maxWidth: '420px' }}>
                     <DialogHeader>
                         <DialogTitle>推送</DialogTitle>
                         <DialogDescription className="sr-only">
@@ -226,7 +227,7 @@ export function OfflineRepositoryDialogs({
             </Dialog>
 
             <Dialog open={rebuildDialogOpen} onOpenChange={onRebuildDialogOpenChange}>
-                <DialogContent style={{ maxWidth: '420px' }}>
+                <DialogContent ref={setCreateBranchDialogEl} style={{ maxWidth: '420px' }}>
                     <DialogHeader>
                         <DialogTitle>远程仓库已不存在</DialogTitle>
                         <DialogDescription className="sr-only">
@@ -257,7 +258,7 @@ export function OfflineRepositoryDialogs({
                     onCreateBranchDialogOpenChange?.(open);
                 }}
             >
-                <DialogContent style={{ maxWidth: '420px' }}>
+                <DialogContent ref={setCreateBranchDialogEl} style={{ maxWidth: '420px' }}>
                     <DialogHeader>
                         <DialogTitle style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                             <GitBranch size={16} />
@@ -294,6 +295,7 @@ export function OfflineRepositoryDialogs({
                                 onChange={setBaseBranchName}
                                 options={baseBranchOptions}
                                 disabled={branchCreating}
+                                menuContainer={createBranchDialogEl}
                                 ariaLabel="选择基础分支"
                             />
                         </div>

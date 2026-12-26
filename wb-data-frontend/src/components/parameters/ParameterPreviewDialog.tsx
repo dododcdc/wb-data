@@ -93,6 +93,7 @@ export default function ParameterPreviewDialog({
     onOpenChange,
 }: ParameterPreviewDialogProps) {
     const isGlobal = scope === 'GLOBAL' || parameterGroup?.scope === 'GLOBAL';
+    const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null);
     const [environments, setEnvironments] = useState<RuntimeEnvironment[]>([]);
     const [envCode, setEnvCode] = useState('prod');
     const [plannedTime, setPlannedTime] = useState('');
@@ -317,7 +318,7 @@ export default function ParameterPreviewDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="parameter-preview-dialog">
+            <DialogContent ref={setDialogEl} className="parameter-preview-dialog">
                 <DialogHeader className="parameter-preview-header">
                     <DialogTitle>参数组预览</DialogTitle>
                     <DialogDescription>
@@ -382,6 +383,7 @@ export default function ParameterPreviewDialog({
                                         placeholder=""
                                         className="parameter-select"
                                         options={timezoneOptions}
+                                        menuContainer={dialogEl}
                                         onChange={setRuntimeTimezone}
                                     />
                                 </div>
@@ -419,6 +421,7 @@ export default function ParameterPreviewDialog({
                                 value={envCode}
                                 className="parameter-preview-env-select"
                                 options={envOptions}
+                                menuContainer={dialogEl}
                                 onChange={handleEnvChange}
                             />
                             <div className="parameter-preview-count">

@@ -8,6 +8,7 @@ import { formatOwnerDisplay } from '../../components/owner/ownerUtils';
 import { Button } from '../../components/ui/button';
 import {
     Dialog,
+    DialogBody,
     DialogContent,
     DialogDescription,
     DialogFooter,
@@ -90,7 +91,7 @@ export function RemoveMemberDialog({
                 }
             }}
         >
-            <DialogContent ref={setDialogEl} className="sm:max-w-[460px]">
+            <DialogContent ref={setDialogEl} style={{ maxWidth: '460px' }}>
                 <DialogHeader>
                     <DialogTitle>移除成员</DialogTitle>
                     <DialogDescription>
@@ -98,52 +99,54 @@ export function RemoveMemberDialog({
                     </DialogDescription>
                 </DialogHeader>
 
-                {summaryQuery.isLoading ? (
-                    <div className="py-3 text-sm text-[var(--color-text-secondary)]">
-                        正在检查该成员在项目组下负责的资产…
-                    </div>
-                ) : summaryQuery.isError ? (
-                    <div className="space-y-2 py-2 text-sm text-[var(--color-text-secondary)]">
-                        <p>暂时无法获取该成员的资产统计。确定仍要将「{memberLabel}」从当前项目组移除吗？</p>
-                    </div>
-                ) : hasAssets ? (
-                    <div className="space-y-3 py-1">
-                        <div className="flex items-start gap-2.5 rounded-md border border-amber-300/70 bg-amber-50/80 px-3 py-2.5 text-sm text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100">
-                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                            <div className="space-y-1">
-                                <div className="font-medium">
-                                    该成员当前仍负责 {totalCount} 项项目组资产
-                                </div>
-                                <div className="text-xs opacity-90">
-                                    包含：{assetParts.join('、')}。建议先将负责人交接给其他成员，再移出项目组。
+                <DialogBody>
+                    {summaryQuery.isLoading ? (
+                        <div className="text-sm text-[var(--color-text-secondary)]">
+                            正在检查该成员在项目组下负责的资产…
+                        </div>
+                    ) : summaryQuery.isError ? (
+                        <div className="space-y-2 text-sm text-[var(--color-text-secondary)]">
+                            <p>暂时无法获取该成员的资产统计。确定仍要将「{memberLabel}」从当前项目组移除吗？</p>
+                        </div>
+                    ) : hasAssets ? (
+                        <div className="space-y-3">
+                            <div className="flex items-start gap-2.5 rounded-md border border-amber-300/70 bg-amber-50/80 px-3 py-2.5 text-sm text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100">
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                                <div className="space-y-1">
+                                    <div className="font-medium">
+                                        该成员当前仍负责 {totalCount} 项项目组资产
+                                    </div>
+                                    <div className="text-xs opacity-90">
+                                        包含：{assetParts.join('、')}。建议先将负责人交接给其他成员，再移出项目组。
+                                    </div>
                                 </div>
                             </div>
+                            <div className="space-y-1.5">
+                                <label
+                                    htmlFor="remove-member-handover-select"
+                                    className="block text-xs font-medium text-[var(--color-text-secondary)]"
+                                >
+                                    交接给项目组内其他负责人
+                                </label>
+                                <OwnerSelect
+                                    id="remove-member-handover-select"
+                                    groupId={groupId}
+                                    value={targetOwnerUserId}
+                                    onChange={setTargetOwnerUserId}
+                                    excludeUserIds={member ? [member.userId] : []}
+                                    menuContainer={dialogEl}
+                                    placeholder="请选择接手人"
+                                    disabled={removing}
+                                    ariaLabel="选择接手人"
+                                />
+                            </div>
                         </div>
-                        <div className="space-y-1.5">
-                            <label
-                                htmlFor="remove-member-handover-select"
-                                className="block text-xs font-medium text-[var(--color-text-secondary)]"
-                            >
-                                交接给项目组内其他负责人
-                            </label>
-                            <OwnerSelect
-                                id="remove-member-handover-select"
-                                groupId={groupId}
-                                value={targetOwnerUserId}
-                                onChange={setTargetOwnerUserId}
-                                excludeUserIds={member ? [member.userId] : []}
-                                menuContainer={dialogEl}
-                                placeholder="请选择接手人"
-                                disabled={removing}
-                                ariaLabel="选择接手人"
-                            />
+                    ) : (
+                        <div className="text-sm text-[var(--color-text-secondary)]">
+                            确定要将「{memberLabel}」从当前项目组移除吗？该成员当前名下无项目组资产，移除后将立即失去当前项目组的访问权限。
                         </div>
-                    </div>
-                ) : (
-                    <div className="py-2 text-sm text-[var(--color-text-secondary)]">
-                        确定要将「{memberLabel}」从当前项目组移除吗？该成员当前名下无项目组资产，移除后将立即失去当前项目组的访问权限。
-                    </div>
-                )}
+                    )}
+                </DialogBody>
 
                 <DialogFooter className="gap-2 sm:gap-2">
                     <Button type="button" variant="outline" onClick={onClose} disabled={removing}>

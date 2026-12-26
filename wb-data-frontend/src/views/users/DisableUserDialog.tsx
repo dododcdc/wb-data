@@ -8,6 +8,7 @@ import { formatOwnerDisplay } from '../../components/owner/ownerUtils';
 import { Button } from '../../components/ui/button';
 import {
     Dialog,
+    DialogBody,
     DialogContent,
     DialogDescription,
     DialogFooter,
@@ -92,7 +93,7 @@ export function DisableUserDialog({
                 }
             }}
         >
-            <DialogContent ref={setDialogEl} className="sm:max-w-[540px]">
+            <DialogContent ref={setDialogEl} style={{ maxWidth: '540px' }}>
                 <DialogHeader>
                     <DialogTitle>禁用用户</DialogTitle>
                     <DialogDescription>
@@ -100,67 +101,69 @@ export function DisableUserDialog({
                     </DialogDescription>
                 </DialogHeader>
 
-                {summaryQuery.isLoading ? (
-                    <div className="py-3 text-sm text-[var(--color-text-secondary)]">
-                        正在汇总该用户在各项目组下负责的资产…
-                    </div>
-                ) : summaryQuery.isError ? (
-                    <div className="py-2 text-sm text-[var(--color-text-secondary)]">
-                        暂时无法获取该用户的资产汇总。确定要禁用「{userLabel}」吗？禁用后该用户将无法登录系统。
-                    </div>
-                ) : hasAssets ? (
-                    <div className="space-y-3 py-1">
-                        <div className="flex items-start gap-2.5 rounded-md border border-amber-300/70 bg-amber-50/80 px-3 py-2.5 text-sm text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100">
-                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                            <div className="space-y-1">
-                                <div className="font-medium">
-                                    该用户在 {groups.length} 个项目组中仍负责共 {totalCount} 项资产
-                                </div>
-                                <div className="text-xs opacity-90">
-                                    请为各受影响项目组指定新的负责人后再禁用；也可跳过交接直接禁用。
+                <DialogBody>
+                    {summaryQuery.isLoading ? (
+                        <div className="text-sm text-[var(--color-text-secondary)]">
+                            正在汇总该用户在各项目组下负责的资产…
+                        </div>
+                    ) : summaryQuery.isError ? (
+                        <div className="text-sm text-[var(--color-text-secondary)]">
+                            暂时无法获取该用户的资产汇总。确定要禁用「{userLabel}」吗？禁用后该用户将无法登录系统。
+                        </div>
+                    ) : hasAssets ? (
+                        <div className="space-y-3">
+                            <div className="flex items-start gap-2.5 rounded-md border border-amber-300/70 bg-amber-50/80 px-3 py-2.5 text-sm text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100">
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                                <div className="space-y-1">
+                                    <div className="font-medium">
+                                        该用户在 {groups.length} 个项目组中仍负责共 {totalCount} 项资产
+                                    </div>
+                                    <div className="text-xs opacity-90">
+                                        请为各受影响项目组指定新的负责人后再禁用；也可跳过交接直接禁用。
+                                    </div>
                                 </div>
                             </div>
-                        </div>
 
-                        <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1">
-                            {groups.map((group) => (
-                                <div
-                                    key={group.groupId}
-                                    className="space-y-1.5 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)] p-2.5"
-                                >
-                                    <div className="flex items-center justify-between gap-2 text-xs">
-                                        <span className="font-medium text-[var(--color-text-primary)]">
-                                            {group.groupName}
-                                        </span>
-                                        <span className="text-[var(--color-text-secondary)]">
-                                            {formatGroupBreakdown(group)}
-                                        </span>
+                            <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1">
+                                {groups.map((group) => (
+                                    <div
+                                        key={group.groupId}
+                                        className="space-y-1.5 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-subtle)] p-2.5"
+                                    >
+                                        <div className="flex items-center justify-between gap-2 text-xs">
+                                            <span className="font-medium text-[var(--color-text-primary)]">
+                                                {group.groupName}
+                                            </span>
+                                            <span className="text-[var(--color-text-secondary)]">
+                                                {formatGroupBreakdown(group)}
+                                            </span>
+                                        </div>
+                                        <OwnerSelect
+                                            id={`disable-user-handover-${group.groupId}`}
+                                            groupId={group.groupId}
+                                            value={targetsByGroup[group.groupId] ?? null}
+                                            onChange={(nextTarget) => {
+                                                setTargetsByGroup((prev) => ({
+                                                    ...prev,
+                                                    [group.groupId]: nextTarget,
+                                                }));
+                                            }}
+                                            excludeUserIds={user ? [user.id] : []}
+                                            menuContainer={dialogEl}
+                                            placeholder={`为「${group.groupName}」选择接手人`}
+                                            disabled={submitting}
+                                            ariaLabel={`为 ${group.groupName} 选择接手人`}
+                                        />
                                     </div>
-                                    <OwnerSelect
-                                        id={`disable-user-handover-${group.groupId}`}
-                                        groupId={group.groupId}
-                                        value={targetsByGroup[group.groupId] ?? null}
-                                        onChange={(nextTarget) => {
-                                            setTargetsByGroup((prev) => ({
-                                                ...prev,
-                                                [group.groupId]: nextTarget,
-                                            }));
-                                        }}
-                                        excludeUserIds={user ? [user.id] : []}
-                                        menuContainer={dialogEl}
-                                        placeholder={`为「${group.groupName}」选择接手人`}
-                                        disabled={submitting}
-                                        ariaLabel={`为 ${group.groupName} 选择接手人`}
-                                    />
-                                </div>
-                            ))}
+                                ))}
+                            </div>
                         </div>
-                    </div>
-                ) : (
-                    <div className="py-2 text-sm text-[var(--color-text-secondary)]">
-                        确定要禁用「{userLabel}」吗？该用户当前名下无负责的资产，禁用后将无法登录系统。
-                    </div>
-                )}
+                    ) : (
+                        <div className="text-sm text-[var(--color-text-secondary)]">
+                            确定要禁用「{userLabel}」吗？该用户当前名下无负责的资产，禁用后将无法登录系统。
+                        </div>
+                    )}
+                </DialogBody>
 
                 <DialogFooter className="gap-2 sm:gap-2">
                     <Button type="button" variant="outline" onClick={onClose} disabled={submitting}>

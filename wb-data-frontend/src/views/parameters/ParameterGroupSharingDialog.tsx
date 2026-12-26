@@ -183,15 +183,18 @@ export default function ParameterGroupSharingDialog({
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="parameter-sharing-dialog">
-                <form onSubmit={handleSubmit}>
-                    <DialogHeader>
-                        <DialogTitle>共享设置</DialogTitle>
-                        <DialogDescription>
-                            {target ? `${target.name} (${target.code})` : '配置参数组跨项目组只读引用范围'}
-                        </DialogDescription>
-                    </DialogHeader>
+                <DialogHeader>
+                    <DialogTitle>共享设置</DialogTitle>
+                    <DialogDescription>
+                        {target ? `${target.name} (${target.code})` : '配置参数组跨项目组只读引用范围'}
+                    </DialogDescription>
+                </DialogHeader>
 
-                    <div className="parameter-sharing-body">
+                <form
+                    id="parameter-sharing-form"
+                    className="dialog-body parameter-sharing-body"
+                    onSubmit={handleSubmit}
+                >
                         <div className="parameter-sharing-options" role="radiogroup" aria-label="可见范围">
                             {VISIBILITY_OPTIONS.map((option) => {
                                 const Icon = option.icon;
@@ -272,18 +275,21 @@ export default function ParameterGroupSharingDialog({
                             </div>
                         ) : null}
 
-                        {error ? <p className="parameter-form-error parameter-sharing-error" role="alert">{error}</p> : null}
-                    </div>
-
-                    <DialogFooter>
-                        <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                            取消
-                        </Button>
-                        <Button type="submit" disabled={mutation.isPending || sharingQuery.isLoading}>
-                            {mutation.isPending ? '保存中...' : '保存共享设置'}
-                        </Button>
-                    </DialogFooter>
+                    {error ? <p className="parameter-form-error parameter-sharing-error" role="alert">{error}</p> : null}
                 </form>
+
+                <DialogFooter>
+                    <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                        取消
+                    </Button>
+                    <Button
+                        type="submit"
+                        form="parameter-sharing-form"
+                        disabled={mutation.isPending || sharingQuery.isLoading}
+                    >
+                        {mutation.isPending ? '保存中...' : '保存共享设置'}
+                    </Button>
+                </DialogFooter>
             </DialogContent>
         </Dialog>
     );

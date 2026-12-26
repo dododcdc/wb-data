@@ -7,6 +7,7 @@ import { Button } from '../../../components/ui/button';
 import { DateTimePicker } from '../../../components/ui/DateTimePicker';
 import {
     Dialog,
+    DialogBody,
     DialogContent,
     DialogDescription,
     DialogFooter,
@@ -48,6 +49,7 @@ export function ExecutionTimeContextDialog({
     onEnvCodeChange,
     onConfirm,
 }: ExecutionTimeContextDialogProps) {
+    const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null);
     const [overridesExpanded, setOverridesExpanded] = useState(false);
     const [warningConfirmed, setWarningConfirmed] = useState(false);
     const requiresPlannedTime = parameterKeys.length > 0;
@@ -117,7 +119,7 @@ export function ExecutionTimeContextDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent style={{ maxWidth: '540px' }}>
+            <DialogContent ref={setDialogEl} style={{ maxWidth: '540px' }}>
                 <DialogHeader>
                     <DialogTitle>{requiresPlannedTime ? '选择参考计划时间' : '执行参数设置'}</DialogTitle>
                     <DialogDescription>
@@ -127,7 +129,7 @@ export function ExecutionTimeContextDialog({
                     </DialogDescription>
                 </DialogHeader>
 
-                <div className="px-6 py-4 space-y-4">
+                <DialogBody className="space-y-4">
                     {showEnvSelector ? (
                         <div>
                             <label className="mb-1.5 block text-sm font-medium">
@@ -138,6 +140,7 @@ export function ExecutionTimeContextDialog({
                                 value={envCode}
                                 disabled={pending}
                                 options={envOptions}
+                                menuContainer={dialogEl}
                                 onChange={(value) => onEnvCodeChange?.(value)}
                             />
                         </div>
@@ -267,7 +270,7 @@ export function ExecutionTimeContextDialog({
                             ) : null}
                         </div>
                     ) : null}
-                </div>
+                </DialogBody>
 
                 <DialogFooter>
                     <Button variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>
