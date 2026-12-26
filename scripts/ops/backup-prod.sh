@@ -155,9 +155,11 @@ fi
 echo "[5/5] 采集核心表精确行数并生成 manifest.json 与 SHA256SUMS..."
 mysql_count() {
   local tbl="$1"
-  "${docker_cmd[@]}" exec "$mysql_container" sh -c \
+  local val
+  val="$("${docker_cmd[@]}" exec "$mysql_container" sh -c \
     'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -Nse "SELECT COUNT(*) FROM \`'"$tbl"'\`;" "$1"' \
-    _ "$mysql_db" 2>/dev/null | tr -d '[:space:]'
+    _ "$mysql_db" 2>/dev/null | tr -d '[:space:]')" || val="-1"
+  echo "${val:-0}"
 }
 
 pg_count() {
