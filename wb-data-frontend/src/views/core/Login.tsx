@@ -34,10 +34,12 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
 function prefersReducedMotion(): boolean {
     return typeof window !== 'undefined'
         && typeof window.matchMedia === 'function'
-        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        && window.matchMedia(REDUCED_MOTION_QUERY).matches;
 }
 
 export default function Login() {
@@ -47,6 +49,18 @@ export default function Login() {
     const [showPassword, setShowPassword] = useState(false);
     const [serverError, setServerError] = useState('');
     const [isVisualPaused, setIsVisualPaused] = useState(prefersReducedMotion);
+
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+        const mql = window.matchMedia(REDUCED_MOTION_QUERY);
+        const onChange = (event: MediaQueryListEvent) => {
+            setIsVisualPaused(event.matches);
+        };
+        mql.addEventListener?.('change', onChange);
+        return () => {
+            mql.removeEventListener?.('change', onChange);
+        };
+    }, []);
 
     const redirectPath = useMemo(() => {
         const from = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from;

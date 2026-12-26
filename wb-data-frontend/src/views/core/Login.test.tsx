@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -34,10 +34,12 @@ describe('Login Component', () => {
     beforeEach(() => {
         useAuthStore.getState().clearAuth();
         vi.mocked(login).mockReset();
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     });
 
     afterEach(() => {
         cleanup();
+        vi.restoreAllMocks();
     });
 
     it('displays validation errors when submitting empty credentials', async () => {
@@ -172,5 +174,43 @@ describe('Login Component', () => {
         const playButton = screen.getByRole('button', { name: '播放背景动效' });
         expect(playButton.getAttribute('aria-pressed')).toBe('true');
         expect(login).not.toHaveBeenCalled();
+    });
+
+    it('starts paused when prefers-reduced-motion is enabled and responds to runtime changes', () => {
+        const originalMatchMedia = window.matchMedia;
+        let listener: ((event: MediaQueryListEvent) => void) | null = null;
+
+        Object.defineProperty(window, 'matchMedia', {
+            configurable: true,
+            writable: true,
+            value: vi.fn().mockImplementation((query: string) => ({
+                matches: query === '(prefers-reduced-motion: reduce)',
+                media: query,
+                addEventListener: (_event: string, cb: (event: MediaQueryListEvent) => void) => {
+                    listener = cb;
+                },
+                removeEventListener: vi.fn(),
+            })),
+        });
+
+        try {
+            renderLogin();
+
+            const playButton = screen.getByRole('button', { name: '播放背景动效' });
+            expect(playButton.getAttribute('aria-pressed')).toBe('true');
+
+            act(() => {
+                listener?.({ matches: false } as MediaQueryListEvent);
+            });
+
+            const pauseButton = screen.getByRole('button', { name: '暂停背景动效' });
+            expect(pauseButton.getAttribute('aria-pressed')).toBe('false');
+        } finally {
+            Object.defineProperty(window, 'matchMedia', {
+                configurable: true,
+                writable: true,
+                value: originalMatchMedia,
+            });
+        }
     });
 });
