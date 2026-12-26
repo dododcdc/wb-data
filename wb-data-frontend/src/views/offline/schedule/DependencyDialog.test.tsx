@@ -583,4 +583,41 @@ describe('DependencyDialog', () => {
         expect(screen.queryByRole('button', { name: '添加 数据平台 / stale_hit' })).toBeNull();
         expect(screen.queryByText('已展示前 100 项，输入关键词实时检索更多任务')).toBeNull();
     });
+
+    it('supports quick filtering eligible candidates, clearing search, row-click add, and clearing all selected', async () => {
+        vi.mocked(searchOfflineDependencyCandidates).mockResolvedValue([
+            makeCandidate({ flowId: 'eligible_a' }),
+            makeCandidate({ flowId: 'eligible_b' }),
+            makeCandidate({ flowId: 'unscheduled_c', hasSchedule: false, period: null }),
+        ]);
+        renderDialog();
+        await loaded();
+
+        const onlyEligibleBtn = screen.getByRole('button', { name: '仅看可添加' });
+        expect(onlyEligibleBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(screen.getByText('unscheduled_c')).toBeTruthy();
+
+        fireEvent.click(onlyEligibleBtn);
+        expect(onlyEligibleBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(screen.queryByText('unscheduled_c')).toBeNull();
+        expect(screen.getByText('eligible_a')).toBeTruthy();
+
+        // Click row to add eligible_a and eligible_b
+        fireEvent.click(screen.getByText('eligible_a').closest('li')!);
+        fireEvent.click(screen.getByText('eligible_b').closest('li')!);
+        expect(within(screen.getByRole('list', { name: '已选前置任务' })).getAllByRole('listitem')).toHaveLength(2);
+
+        // Search and clear via clear button
+        const search = screen.getByRole('searchbox', { name: '添加前置任务' }) as HTMLInputElement;
+        fireEvent.change(search, { target: { value: 'eligible_a' } });
+        expect(screen.queryByRole('button', { name: '已添加 数据平台 / eligible_b' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
+        expect(search.value).toBe('');
+        expect(screen.getByRole('button', { name: '已添加 数据平台 / eligible_b' })).toBeTruthy();
+
+        // Clear all selected dependencies
+        fireEvent.click(screen.getByRole('button', { name: '清空' }));
+        expect(screen.queryByRole('list', { name: '已选前置任务' })).toBeNull();
+        expect(screen.getByText('0 / 20')).toBeTruthy();
+    });
 });

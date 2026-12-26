@@ -1,5 +1,15 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+    AlertCircle,
+    Check,
+    Clock,
+    GitBranch,
+    LoaderCircle,
+    Plus,
+    Search,
+    ShieldAlert,
+    X,
+} from 'lucide-react';
 import {
     getOfflineDependents,
     searchOfflineDependencyCandidates,
@@ -55,6 +65,7 @@ type LoadState =
 const MAX_DEPENDENCIES = 20;
 const CANDIDATE_DISPLAY_LIMIT = 100;
 const SERVER_SEARCH_DEBOUNCE_MS = 200;
+const OWN_SCHEDULE_UNAVAILABLE_REASON = '当前任务未配置标准调度频率，请先配置调度';
 const PERIOD_LABELS: Record<OfflineSchedulePeriod, string> = {
     HOURLY: '每小时',
     DAILY: '每天',
@@ -111,7 +122,7 @@ function scheduleSummary(schedule: {
 
 function unavailableReason(candidate: OfflineDependencyCandidate, groupId: number, document: OfflineFlowDocument) {
     if (candidate.groupId === groupId && candidate.flowId === document.flowId) return '不能依赖当前任务';
-    if (!standardPeriod(document.schedule?.period)) return '当前任务未配置标准调度频率，请先配置调度';
+    if (!standardPeriod(document.schedule?.period)) return OWN_SCHEDULE_UNAVAILABLE_REASON;
     if (!candidate.hasSchedule || !standardPeriod(candidate.period)) return '未配置标准调度频率';
     if (
         !document.schedule?.cron?.trim()
@@ -145,24 +156,6 @@ function candidateAlignmentHint(candidate: OfflineDependencyCandidate, document:
         tags.push('部分小时覆盖');
     }
     return `${tags.join(' · ')} · 按计划时间前最近一次对齐`;
-}
-
-function CandidateMeta({ candidate }: { candidate: OfflineDependencyCandidate }) {
-    return (
-        <span className="offline-dependency-meta">
-            {scheduleSummary(candidate.hasSchedule ? candidate : null)}
-        </span>
-    );
-}
-
-function TaskSummary({ candidate }: { candidate: OfflineDependencyCandidate }) {
-    return (
-        <div className="offline-dependency-task">
-            <span className="offline-dependency-task-name">{candidate.flowId}</span>
-            <CandidateMeta candidate={candidate} />
-            <span className="offline-dependency-dir">{groupLabel(candidate)} / {directoryLabel(candidate.path)}</span>
-        </div>
-    );
 }
 
 // A task switch starts a fresh editing session and disposes all requests from the old task.
@@ -204,12 +197,14 @@ function DependencyDialogSession({
     const [attempt, setAttempt] = useState(0);
     const [keyword, setKeyword] = useState('');
     const [filterQuery, setFilterQuery] = useState('');
+    const [onlyEligible, setOnlyEligible] = useState(false);
     // Ref, not state: marking composition must not re-render, or React would
     // restore the controlled value mid-composition and destroy the IME session.
     const isComposingRef = useRef(false);
     const searchSeqRef = useRef(0);
     const hasSearchedOnServerRef = useRef(false);
     const initialDependenciesRef = useRef(document.dependencyConfig?.dependencies);
+    const searchInputRef = useRef<HTMLInputElement | null>(null);
     const id = useId();
     const path = document.path;
 
@@ -290,17 +285,36 @@ function DependencyDialogSession({
         };
     }, [load.status, serverSearchMode, groupId, path, query]);
 
-    const selectedKeys = new Set(settings.dependencies.map(refKey));
-    const candidates = load.status === 'ready'
-        ? (serverSearchMode
+    const selectedKeys = useMemo(
+        () => new Set(settings.dependencies.map(refKey)),
+        [settings.dependencies],
+    );
+    const matchedCandidates = useMemo(() => {
+        if (load.status !== 'ready') return [];
+        return serverSearchMode
             ? load.candidates.slice(0, CANDIDATE_DISPLAY_LIMIT)
             : load.candidates
                 .filter((candidate) => (
                     [candidate.flowId, candidate.path, groupLabel(candidate)]
                         .some((value) => value.toLocaleLowerCase().includes(query))
                 ))
-                .slice(0, CANDIDATE_DISPLAY_LIMIT))
-        : [];
+                .slice(0, CANDIDATE_DISPLAY_LIMIT);
+    }, [load, serverSearchMode, query]);
+
+    const ownScheduleUnavailable = !standardPeriod(document.schedule?.period);
+    const unavailableCandidateCount = useMemo(
+        () => matchedCandidates.filter((candidate) => (
+            !selectedKeys.has(refKey(candidate)) && unavailableReason(candidate, groupId, document) != null
+        )).length,
+        [matchedCandidates, selectedKeys, groupId, document],
+    );
+    const candidates = useMemo(() => {
+        if (!onlyEligible) return matchedCandidates;
+        return matchedCandidates.filter((candidate) => (
+            selectedKeys.has(refKey(candidate)) || unavailableReason(candidate, groupId, document) == null
+        ));
+    }, [matchedCandidates, onlyEligible, selectedKeys, groupId, document]);
+
     const crossGroupDependents = load.status === 'ready'
         ? load.dependents.filter((dependent) => dependent.groupId !== groupId)
         : [];
@@ -326,6 +340,13 @@ function DependencyDialogSession({
             dependencies: current.dependencies.filter((item) => refKey(item) !== refKey(ref)),
         }));
     };
+    const clearAll = () => {
+        if (!effectiveCanWrite) return;
+        setSettings((current) => ({
+            ...current,
+            dependencies: [],
+        }));
+    };
     const add = (candidate: OfflineDependencyCandidate) => {
         if (!effectiveCanWrite || load.status !== 'ready' || unavailableReason(candidate, groupId, document)) return;
         setSettings((current) => {
@@ -333,59 +354,352 @@ function DependencyDialogSession({
             return { ...current, dependencies: [...current.dependencies, { groupId: candidate.groupId, flowId: candidate.flowId }] };
         });
     };
+    const clearSearch = () => {
+        isComposingRef.current = false;
+        setKeyword('');
+        setFilterQuery('');
+        searchInputRef.current?.focus();
+    };
+
+    const showOnlyEligibleToggle = load.status === 'ready'
+        && !ownScheduleUnavailable
+        && (unavailableCandidateCount > 0 || onlyEligible);
+    const hasOwnScheduleBanner = !readOnly && load.status === 'ready' && ownScheduleUnavailable
+        && !selectedItems.some((item) => item.reason === OWN_SCHEDULE_UNAVAILABLE_REASON);
 
     return (
         <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-            <DialogContent className="offline-schedule-dialog-standard offline-dependency-dialog">
+            <DialogContent className={`offline-schedule-dialog-standard offline-dependency-dialog${readOnly ? ' is-readonly' : ''}`}>
                 <DialogHeader>
-                    {readOnly ? (
-                        <div className="offline-dialog-title-row">
-                            <DialogTitle>依赖配置</DialogTitle>
-                            <span className="offline-readonly-pill">线上只读</span>
-                        </div>
-                    ) : (
+                    <div className="offline-dialog-title-row">
                         <DialogTitle>依赖配置</DialogTitle>
-                    )}
+                        {readOnly ? <span className="offline-readonly-pill">线上只读</span> : null}
+                    </div>
                     <DialogDescription className="offline-dependency-subtitle">
-                        {document.flowId} · {scheduleSummary(document.schedule)}
+                        <span className="offline-dep-context-flow">{document.flowId}</span>
+                        <span className="offline-dep-context-sep" aria-hidden="true">·</span>
+                        <span className="offline-dep-context-schedule">
+                            <Clock size={12} aria-hidden="true" />
+                            <span>{scheduleSummary(document.schedule)}</span>
+                        </span>
                     </DialogDescription>
                 </DialogHeader>
 
                 <div className="offline-schedule-body offline-dependency-body">
                     {!readOnly && !effectiveCanWrite ? (
-                        <p className="offline-dependency-hint" role="note">
-                            当前为只读，无法修改依赖配置。
-                        </p>
+                        <div className="offline-dep-notice-banner" role="note">
+                            <AlertCircle size={14} aria-hidden="true" />
+                            <span>当前为只读，无法修改依赖配置。</span>
+                        </div>
                     ) : null}
 
-                    <section aria-labelledby={`${id}-selected`} className="offline-dependency-selected-section">
-                        <div className="offline-dependency-section-heading">
-                            <h3 id={`${id}-selected`} className="offline-schedule-field-label">前置任务</h3>
-                            <span className="offline-dependency-count" aria-live="polite">{settings.dependencies.length} / {MAX_DEPENDENCIES}</span>
-                        </div>
-                        <ListShell
-                            state={settings.dependencies.length === 0 ? 'empty' : 'ready'}
-                            className="offline-dependency-list-shell"
-                            emptyTitle="暂无前置任务"
-                            emptyDescription={readOnly ? '当前线上版本未配置前置依赖。' : '从下方候选任务中添加。'}
-                        >
-                            <ul className="offline-dependency-list offline-dependency-selected" aria-label="已选前置任务" tabIndex={0}>
-                                {selectedItems.map(({ ref, candidate, reason }, index) => {
-                                    const preview = candidate && !reason
-                                        ? buildDependencyAlignmentPreview(document.schedule, candidate, 3)
-                                        : null;
-                                    const firstPair = preview?.pairs[0];
-                                    const modeLabel = preview?.mode === 'LATEST_BEFORE' ? '最近一次对齐' : '同周期对齐';
-                                    return (
-                                        <li key={refKey(ref)} className="offline-dependency-row">
-                                            <div className="offline-dependency-row-content">
-                                                {candidate ? <TaskSummary candidate={candidate} /> : (
-                                                    <div className="offline-dependency-task">
-                                                        <span className="offline-dependency-task-name">{load.status === 'ready' ? '不可见前置任务' : '前置任务'} {index + 1}</span>
-                                                        {load.status === 'error' ? <span className="offline-dependency-meta">任务信息暂不可用</span> : null}
+                    <div className={`offline-dep-workspace${readOnly ? ' is-single' : ''}`}>
+                        {!readOnly ? (
+                            <section
+                                aria-labelledby={`${id}-search-label`}
+                                aria-busy={load.status === 'loading' || searching}
+                                className="offline-dep-pane offline-dep-picker-pane"
+                            >
+                                <div className="offline-dep-pane-header">
+                                    <div className="offline-dep-pane-title-group">
+                                        <span className="offline-dep-pane-title">候选任务</span>
+                                        {load.status === 'ready' ? (
+                                            <span className="offline-dep-pane-badge">
+                                                {load.candidatesTruncated && !onlyEligible ? `${candidates.length}+` : candidates.length}
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                    {showOnlyEligibleToggle ? (
+                                        <button
+                                            type="button"
+                                            className={`offline-dep-filter-toggle${onlyEligible ? ' is-active' : ''}`}
+                                            aria-pressed={onlyEligible}
+                                            onClick={() => setOnlyEligible((prev) => !prev)}
+                                        >
+                                            仅看可添加
+                                        </button>
+                                    ) : null}
+                                </div>
+
+                                <div className="offline-dep-search-bar">
+                                    <label id={`${id}-search-label`} htmlFor={`${id}-search`} className="sr-only">添加前置任务</label>
+                                    <div className="offline-dependency-search">
+                                        {searching ? (
+                                            <LoaderCircle size={14} className="offline-spin" aria-hidden="true" />
+                                        ) : (
+                                            <Search size={14} aria-hidden="true" />
+                                        )}
+                                        <input
+                                            ref={searchInputRef}
+                                            id={`${id}-search`}
+                                            type="search"
+                                            placeholder="搜索任务名、目录或项目组..."
+                                            value={keyword}
+                                            onCompositionStart={() => { isComposingRef.current = true; }}
+                                            onCompositionEnd={(event) => {
+                                                isComposingRef.current = false;
+                                                const next = event.currentTarget.value;
+                                                setKeyword(next);
+                                                setFilterQuery(next);
+                                            }}
+                                            onChange={(event) => {
+                                                const next = event.target.value;
+                                                setKeyword(next);
+                                                if (!isComposingRef.current) setFilterQuery(next);
+                                            }}
+                                            aria-controls={`${id}-candidates`}
+                                        />
+                                        {keyword ? (
+                                            <button
+                                                type="button"
+                                                className="offline-dep-search-clear"
+                                                aria-label="清空搜索"
+                                                onClick={clearSearch}
+                                            >
+                                                <X size={13} aria-hidden="true" />
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                </div>
+
+                                {hasOwnScheduleBanner ? (
+                                    <div className="offline-dep-pane-banner is-warning" role="note">
+                                        <AlertCircle size={13} aria-hidden="true" />
+                                        <span>{OWN_SCHEDULE_UNAVAILABLE_REASON}</span>
+                                    </div>
+                                ) : null}
+
+                                {load.status === 'ready' && atLimit ? (
+                                    <div className="offline-dep-pane-banner is-warning" role="note">
+                                        <AlertCircle size={13} aria-hidden="true" />
+                                        <span>已达到 {MAX_DEPENDENCIES} 个前置任务上限</span>
+                                    </div>
+                                ) : null}
+
+                                {load.status === 'ready' && load.candidatesTruncated ? (
+                                    <p className="offline-dep-pane-banner" role="note">
+                                        已展示前 {CANDIDATE_DISPLAY_LIMIT} 项，输入关键词实时检索更多任务
+                                    </p>
+                                ) : null}
+
+                                <ListShell
+                                    state={load.status === 'loading'
+                                        ? 'loading'
+                                        : load.status === 'error'
+                                            ? 'error'
+                                            : candidates.length === 0
+                                                ? (query || onlyEligible) ? 'filtered-empty' : 'empty'
+                                                : 'ready'}
+                                    className="offline-dep-pane-shell"
+                                    errorMessage={load.status === 'error' ? '候选任务加载失败，暂时无法暂存配置。' : undefined}
+                                    errorAction={<Button type="button" variant="outline" size="sm" onClick={() => {
+                                        setLoad({ status: 'loading' });
+                                        setAttempt((current) => current + 1);
+                                    }}>重试</Button>}
+                                    emptyTitle="暂无可依赖的任务"
+                                    emptyDescription="当前可见项目组中还没有其他任务。"
+                                    filteredEmptyTitle="没有匹配的任务"
+                                    filteredEmptyDescription={onlyEligible && !query
+                                        ? '当前列表中暂无可直接添加的候选任务。'
+                                        : '换个关键词或清空筛选条件试试。'}
+                                    filteredEmptyAction={onlyEligible ? (
+                                        <Button type="button" variant="outline" size="sm" onClick={() => setOnlyEligible(false)}>
+                                            显示全部候选
+                                        </Button>
+                                    ) : undefined}
+                                >
+                                    {load.status === 'loading' ? (
+                                        <div aria-hidden="true" className="offline-dependency-skeleton">
+                                            {[0, 1, 2, 3].map((row) => (
+                                                <div key={row} className="offline-dep-skeleton-card">
+                                                    <div className="skeleton-line" style={{ width: '58%', height: 13 }} />
+                                                    <div className="skeleton-line" style={{ width: '82%', height: 11 }} />
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <ul
+                                            id={`${id}-candidates`}
+                                            className="offline-dependency-list offline-dependency-candidates"
+                                            aria-label="候选任务"
+                                            tabIndex={0}
+                                        >
+                                            {candidates.map((candidate) => {
+                                                const selected = selectedKeys.has(refKey(candidate));
+                                                const baseReason = unavailableReason(candidate, groupId, document);
+                                                const reason = baseReason ?? (!selected && atLimit ? `已达到 ${MAX_DEPENDENCIES} 个前置任务上限` : null);
+                                                const rowReason = baseReason && !(hasOwnScheduleBanner && baseReason === OWN_SCHEDULE_UNAVAILABLE_REASON)
+                                                    ? baseReason
+                                                    : null;
+                                                const alignmentHint = reason ? null : candidateAlignmentHint(candidate, document);
+                                                const canAdd = effectiveCanWrite && !selected && reason == null;
+                                                const isCrossGroup = candidate.groupId !== groupId;
+
+                                                return (
+                                                    <li
+                                                        key={refKey(candidate)}
+                                                        className={[
+                                                            'offline-dep-candidate-row',
+                                                            selected ? 'is-selected' : '',
+                                                            !selected && reason != null ? 'is-unavailable' : '',
+                                                            canAdd ? 'is-clickable' : '',
+                                                        ].filter(Boolean).join(' ')}
+                                                        onClick={canAdd ? () => add(candidate) : undefined}
+                                                    >
+                                                        <div className="offline-dep-candidate-main">
+                                                            <div className="offline-dep-candidate-top">
+                                                                <span className="offline-dep-flow-name">{candidate.flowId}</span>
+                                                                {isCrossGroup ? (
+                                                                    <span className="offline-dep-cross-tag">跨组</span>
+                                                                ) : null}
+                                                            </div>
+                                                            <div className="offline-dep-candidate-meta">
+                                                                <span className="offline-dep-schedule-text">
+                                                                    {scheduleSummary(candidate.hasSchedule ? candidate : null)}
+                                                                </span>
+                                                                <span
+                                                                    className="offline-dep-dir"
+                                                                    title={`${groupLabel(candidate)} / ${directoryLabel(candidate.path)}`}
+                                                                >
+                                                                    {groupLabel(candidate)} / {directoryLabel(candidate.path)}
+                                                                </span>
+                                                            </div>
+                                                            {rowReason ? (
+                                                                <p className="offline-dep-row-reason">{rowReason}</p>
+                                                            ) : alignmentHint ? (
+                                                                <p className="offline-dep-row-alignment">{alignmentHint}</p>
+                                                            ) : null}
+                                                        </div>
+                                                        <Button
+                                                            type="button"
+                                                            variant={selected ? 'ghost' : 'outline'}
+                                                            size="sm"
+                                                            className={[
+                                                                'offline-dep-add-btn',
+                                                                selected ? 'is-added' : '',
+                                                                !selected && reason != null ? 'is-unavailable' : '',
+                                                            ].filter(Boolean).join(' ')}
+                                                            disabled={!effectiveCanWrite || selected || reason != null}
+                                                            aria-label={`${selected ? '已添加' : '添加'} ${groupLabel(candidate)} / ${candidate.flowId}`}
+                                                            onClick={(event) => {
+                                                                event.stopPropagation();
+                                                                add(candidate);
+                                                            }}
+                                                        >
+                                                            {selected ? (
+                                                                <>
+                                                                    <Check size={12} aria-hidden="true" />
+                                                                    <span>已添加</span>
+                                                                </>
+                                                            ) : (
+                                                                <>
+                                                                    {reason == null ? <Plus size={12} aria-hidden="true" /> : null}
+                                                                    <span>添加</span>
+                                                                </>
+                                                            )}
+                                                        </Button>
+                                                    </li>
+                                                );
+                                            })}
+                                        </ul>
+                                    )}
+                                </ListShell>
+                            </section>
+                        ) : null}
+
+                        <section aria-labelledby={`${id}-selected`} className="offline-dep-pane offline-dep-selected-pane">
+                            <div className="offline-dep-pane-header">
+                                <div className="offline-dep-pane-title-group">
+                                    <h3 id={`${id}-selected`} className="offline-dep-pane-title">前置任务</h3>
+                                    <span
+                                        className={`offline-dependency-count${atLimit ? ' is-limit' : ''}`}
+                                        aria-live="polite"
+                                    >
+                                        {settings.dependencies.length} / {MAX_DEPENDENCIES}
+                                    </span>
+                                </div>
+                                {!readOnly && effectiveCanWrite && settings.dependencies.length > 1 ? (
+                                    <button
+                                        type="button"
+                                        className="offline-dep-clear-all"
+                                        onClick={clearAll}
+                                    >
+                                        清空
+                                    </button>
+                                ) : null}
+                            </div>
+
+                            <ListShell
+                                state={settings.dependencies.length === 0 ? 'empty' : 'ready'}
+                                className="offline-dep-pane-shell offline-dep-selected-shell"
+                                emptyIcon={
+                                    <span className="offline-dep-empty-icon" aria-hidden="true">
+                                        <GitBranch size={17} />
+                                    </span>
+                                }
+                                emptyTitle="暂无前置任务"
+                                emptyDescription={readOnly ? '当前线上版本未配置前置依赖。' : '从左侧候选任务中选择上游任务添加。'}
+                            >
+                                <ul className="offline-dependency-list offline-dependency-selected" aria-label="已选前置任务" tabIndex={0}>
+                                    {selectedItems.map(({ ref, candidate, reason }, index) => {
+                                        const preview = candidate && !reason
+                                            ? buildDependencyAlignmentPreview(document.schedule, candidate, 3)
+                                            : null;
+                                        const firstPair = preview?.pairs[0];
+                                        const modeLabel = preview?.mode === 'LATEST_BEFORE' ? '最近一次对齐' : '同周期对齐';
+                                        const isCrossGroup = candidate != null && candidate.groupId !== groupId;
+
+                                        return (
+                                            <li
+                                                key={refKey(ref)}
+                                                className={`offline-dep-selected-card${reason ? ' is-invalid' : ''}`}
+                                            >
+                                                <div className="offline-dep-selected-card-head">
+                                                    <div className="offline-dep-selected-title-wrap">
+                                                        {candidate ? (
+                                                            <>
+                                                                <span className="offline-dep-flow-name">{candidate.flowId}</span>
+                                                                {isCrossGroup ? <span className="offline-dep-cross-tag">跨组</span> : null}
+                                                            </>
+                                                        ) : (
+                                                            <span className="offline-dep-flow-name">
+                                                                {load.status === 'ready' ? '不可见前置任务' : '前置任务'} {index + 1}
+                                                            </span>
+                                                        )}
                                                     </div>
-                                                )}
+                                                    {!readOnly ? (
+                                                        <Button
+                                                            type="button"
+                                                            variant="ghost"
+                                                            size="icon-sm"
+                                                            className="offline-dep-remove-btn"
+                                                            disabled={!effectiveCanWrite}
+                                                            aria-label={candidate ? `移除 ${groupLabel(candidate)} / ${candidate.flowId}` : `移除前置任务 ${index + 1}`}
+                                                            onClick={() => remove(ref)}
+                                                        >
+                                                            <X size={14} aria-hidden="true" />
+                                                        </Button>
+                                                    ) : null}
+                                                </div>
+
+                                                {candidate ? (
+                                                    <div className="offline-dep-selected-meta">
+                                                        <span className="offline-dep-schedule-text">
+                                                            {scheduleSummary(candidate.hasSchedule ? candidate : null)}
+                                                        </span>
+                                                        <span
+                                                            className="offline-dep-dir"
+                                                            title={`${groupLabel(candidate)} / ${directoryLabel(candidate.path)}`}
+                                                        >
+                                                            {groupLabel(candidate)} / {directoryLabel(candidate.path)}
+                                                        </span>
+                                                    </div>
+                                                ) : load.status === 'error' ? (
+                                                    <span className="offline-dep-schedule-text">任务信息暂不可用</span>
+                                                ) : null}
+
                                                 {reason ? <p className="offline-dependency-invalid">{reason}</p> : null}
+
                                                 {preview && firstPair ? (
                                                     <div className="offline-dependency-alignment">
                                                         <p className="offline-dependency-alignment-summary">
@@ -407,139 +721,87 @@ function DependencyDialogSession({
                                                         ) : null}
                                                     </div>
                                                 ) : null}
-                                            </div>
-                                            {!readOnly ? (
-                                                <Button
-                                                    type="button"
-                                                    variant="ghost"
-                                                    size="icon-sm"
-                                                    disabled={!effectiveCanWrite}
-                                                    aria-label={candidate ? `移除 ${groupLabel(candidate)} / ${candidate.flowId}` : `移除前置任务 ${index + 1}`}
-                                                    onClick={() => remove(ref)}
-                                                ><X size={14} aria-hidden="true" /></Button>
-                                            ) : null}
-                                        </li>
-                                    );
-                                })}
-                            </ul>
-                        </ListShell>
-                    </section>
-
-                    {!readOnly ? (
-                        <section aria-labelledby={`${id}-search-label`} aria-busy={load.status === 'loading' || searching} className="offline-dependency-search-section">
-                            <label id={`${id}-search-label`} htmlFor={`${id}-search`} className="sr-only">添加前置任务</label>
-                            <div className="offline-dependency-search">
-                                <Search size={15} aria-hidden="true" />
-                                <input
-                                    id={`${id}-search`}
-                                    type="search"
-                                    placeholder="搜索并添加前置任务"
-                                    value={keyword}
-                                    onCompositionStart={() => { isComposingRef.current = true; }}
-                                    onCompositionEnd={(event) => {
-                                        isComposingRef.current = false;
-                                        const next = event.currentTarget.value;
-                                        setKeyword(next);
-                                        setFilterQuery(next);
-                                    }}
-                                    onChange={(event) => {
-                                        const next = event.target.value;
-                                        setKeyword(next);
-                                        if (!isComposingRef.current) setFilterQuery(next);
-                                    }}
-                                    aria-controls={`${id}-candidates`}
-                                />
-                            </div>
-                            {load.status === 'ready' && load.candidatesTruncated ? (
-                                <p className="offline-dependency-hint" role="note">
-                                    已展示前 {CANDIDATE_DISPLAY_LIMIT} 项，输入关键词实时检索更多任务
-                                </p>
-                            ) : null}
-                            <ListShell
-                                state={load.status === 'loading'
-                                    ? 'loading'
-                                    : load.status === 'error'
-                                        ? 'error'
-                                        : candidates.length === 0
-                                            ? query ? 'filtered-empty' : 'empty'
-                                            : 'ready'}
-                                className="offline-dependency-list-shell"
-                                errorMessage={load.status === 'error' ? '候选任务加载失败，暂时无法暂存配置。' : undefined}
-                                errorAction={<Button type="button" variant="outline" size="sm" onClick={() => {
-                                    setLoad({ status: 'loading' });
-                                    setAttempt((current) => current + 1);
-                                }}>重试</Button>}
-                                emptyTitle="暂无可依赖的任务"
-                                filteredEmptyTitle="没有匹配的任务"
-                            >
-                                {load.status === 'loading' ? (
-                                    <div aria-hidden="true" className="offline-dependency-skeleton">
-                                        <div className="h-3 w-3/4 rounded bg-muted" />
-                                        <div className="h-3 w-1/2 rounded bg-muted" />
-                                    </div>
-                                ) : (
-                                    <ul id={`${id}-candidates`} className="offline-dependency-list offline-dependency-candidates" aria-label="候选任务" tabIndex={0}>
-                                        {candidates.map((candidate) => {
-                                            const selected = selectedKeys.has(refKey(candidate));
-                                            const reason = unavailableReason(candidate, groupId, document)
-                                                ?? (!selected && atLimit ? '已达到 20 个前置任务上限' : null);
-                                            const alignmentHint = reason ? null : candidateAlignmentHint(candidate, document);
-                                            return (
-                                                <li key={refKey(candidate)} className="offline-dependency-row">
-                                                    <div className="offline-dependency-row-content">
-                                                        <TaskSummary candidate={candidate} />
-                                                        {reason ? <p className="offline-dependency-hint">{reason}</p> : null}
-                                                        {!reason && alignmentHint ? <p className="offline-dependency-hint">{alignmentHint}</p> : null}
-                                                    </div>
-                                                    <Button
-                                                        type="button"
-                                                        variant="ghost"
-                                                        size="sm"
-                                                        disabled={!effectiveCanWrite || selected || reason != null}
-                                                        aria-label={`${selected ? '已添加' : '添加'} ${groupLabel(candidate)} / ${candidate.flowId}`}
-                                                        onClick={() => add(candidate)}
-                                                    >{selected ? '已添加' : '添加'}</Button>
-                                                </li>
-                                            );
-                                        })}
-                                    </ul>
-                                )}
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
                             </ListShell>
                         </section>
-                    ) : null}
+                    </div>
 
                     <div className="offline-dependency-policies">
-                        <fieldset className="offline-dependency-failure-policy" disabled={!effectiveCanWrite}>
-                            <span className="offline-schedule-field-label" id={`${id}-failure-label`}>上一期失败后</span>
-                            <div className="offline-dependency-radio-options" role="radiogroup" aria-labelledby={`${id}-failure-label`}>
-                                <label><input type="radio" name={`${id}-failure`} disabled={!effectiveCanWrite} checked={settings.failurePolicy === 'CONTINUE'} onChange={() => setSettings((current) => ({ ...current, failurePolicy: 'CONTINUE' }))} />继续调度</label>
-                                <label><input type="radio" name={`${id}-failure`} disabled={!effectiveCanWrite} checked={settings.failurePolicy === 'PAUSE'} onChange={() => setSettings((current) => ({ ...current, failurePolicy: 'PAUSE' }))} />暂停后续调度</label>
+                        <fieldset className="offline-dep-policy-row" disabled={!effectiveCanWrite}>
+                            <div className="offline-dep-policy-info">
+                                <span className="offline-dep-policy-label" id={`${id}-failure-label`}>上一期失败后</span>
+                                <span className="offline-dep-policy-desc">上一调度周期失败时，决定后续周期是否继续触发</span>
+                            </div>
+                            <div className="offline-dep-segmented" role="radiogroup" aria-labelledby={`${id}-failure-label`}>
+                                <label className="offline-dep-seg-option">
+                                    <input
+                                        type="radio"
+                                        className="sr-only"
+                                        name={`${id}-failure`}
+                                        disabled={!effectiveCanWrite}
+                                        checked={settings.failurePolicy === 'CONTINUE'}
+                                        onChange={() => setSettings((current) => ({ ...current, failurePolicy: 'CONTINUE' }))}
+                                    />
+                                    <span>继续调度</span>
+                                </label>
+                                <label className="offline-dep-seg-option">
+                                    <input
+                                        type="radio"
+                                        className="sr-only"
+                                        name={`${id}-failure`}
+                                        disabled={!effectiveCanWrite}
+                                        checked={settings.failurePolicy === 'PAUSE'}
+                                        onChange={() => setSettings((current) => ({ ...current, failurePolicy: 'PAUSE' }))}
+                                    />
+                                    <span>暂停后续调度</span>
+                                </label>
                             </div>
                         </fieldset>
-                        <div className="offline-schedule-toggle-row">
-                            <span id={`${id}-cross-label`} className="offline-schedule-field-label">允许被其他项目组依赖</span>
-                            <button
-                                type="button"
-                                role="switch"
-                                aria-labelledby={`${id}-cross-label`}
-                                aria-describedby={crossGroupLocked ? `${id}-cross-note` : undefined}
-                                aria-checked={allowCrossGroup}
-                                disabled={!effectiveCanWrite || load.status !== 'ready' || (crossGroupLocked && allowCrossGroup)}
-                                className="offline-switch offline-dependency-switch"
-                                onClick={() => {
-                                    if (!effectiveCanWrite) return;
-                                    setSettings((current) => ({ ...current, crossGroupDependency: current.crossGroupDependency === 'ALLOW' ? 'DENY' : 'ALLOW' }));
-                                }}
-                            ><span className="offline-switch-thumb" aria-hidden="true" /></button>
+
+                        <div className="offline-dep-policy-row">
+                            <div className="offline-dep-policy-info">
+                                <span id={`${id}-cross-label`} className="offline-dep-policy-label">允许被其他项目组依赖</span>
+                                <span className="offline-dep-policy-desc">关闭后，其他项目组将无法把本任务设为前置任务</span>
+                            </div>
+                            <div className="offline-dep-switch-wrap">
+                                {readOnly ? (
+                                    <span className="offline-schedule-toggle-state">{allowCrossGroup ? '已开启' : '已关闭'}</span>
+                                ) : null}
+                                <button
+                                    type="button"
+                                    role="switch"
+                                    aria-labelledby={`${id}-cross-label`}
+                                    aria-describedby={crossGroupLocked ? `${id}-cross-note` : undefined}
+                                    aria-checked={allowCrossGroup}
+                                    disabled={!effectiveCanWrite || load.status !== 'ready' || (crossGroupLocked && allowCrossGroup)}
+                                    className="offline-switch offline-dependency-switch"
+                                    onClick={() => {
+                                        if (!effectiveCanWrite) return;
+                                        setSettings((current) => ({
+                                            ...current,
+                                            crossGroupDependency: current.crossGroupDependency === 'ALLOW' ? 'DENY' : 'ALLOW',
+                                        }));
+                                    }}
+                                >
+                                    <span className="offline-switch-thumb" aria-hidden="true" />
+                                </button>
+                            </div>
                         </div>
+
                         {crossGroupLocked ? (
                             <div id={`${id}-cross-note`} className="offline-dependency-downstream">
-                                <p>{readOnly ? '当前存在以下跨项目组下游依赖：' : '已有跨项目组下游依赖，请先解除以下依赖，再关闭开关：'}</p>
-                                <ListShell state="ready" className="offline-dependency-list-shell">
-                                    <ul aria-label="跨项目组下游任务">
-                                        {crossGroupDependents.map((dependent) => <li key={refKey(dependent)}>{groupLabel(dependent)} / {dependent.flowId}</li>)}
-                                    </ul>
-                                </ListShell>
+                                <div className="offline-dep-downstream-head">
+                                    <ShieldAlert size={14} aria-hidden="true" />
+                                    <p>{readOnly ? '当前存在以下跨项目组下游依赖：' : '已有跨项目组下游依赖，请先解除以下依赖，再关闭开关：'}</p>
+                                </div>
+                                <ul aria-label="跨项目组下游任务" className="offline-dep-downstream-list">
+                                    {crossGroupDependents.map((dependent) => (
+                                        <li key={refKey(dependent)}>{groupLabel(dependent)} / {dependent.flowId}</li>
+                                    ))}
+                                </ul>
                             </div>
                         ) : null}
                     </div>
