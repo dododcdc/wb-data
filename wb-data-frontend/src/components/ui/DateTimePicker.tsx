@@ -231,6 +231,10 @@ function padZero(n: number): string {
     return String(n).padStart(2, '0');
 }
 
+function clampInt(raw: string, max: number): number {
+    return Math.min(max, Math.max(0, parseInt(raw, 10) || 0));
+}
+
 export function DateTimePicker({
     id,
     value,
@@ -262,6 +266,7 @@ export function DateTimePicker({
     );
 
     const [draftDate, setDraftDate] = React.useState<Date>(() => selectedDate ?? new Date());
+    const [displayMonth, setDisplayMonth] = React.useState<Date>(() => selectedDate ?? new Date());
     const [hours, setHours] = React.useState(() => padZero(selectedDate ? selectedDate.getHours() : (defaultTimeBoundary === 'end' ? 23 : 0)));
     const [minutes, setMinutes] = React.useState(() => padZero(selectedDate ? selectedDate.getMinutes() : (defaultTimeBoundary === 'end' ? 59 : 0)));
     const [seconds, setSeconds] = React.useState(() => padZero(selectedDate ? selectedDate.getSeconds() : (defaultTimeBoundary === 'end' ? 59 : 0)));
@@ -269,6 +274,7 @@ export function DateTimePicker({
     React.useEffect(() => {
         if (open && selectedDate) {
             setDraftDate(selectedDate);
+            setDisplayMonth(selectedDate);
             setHours(padZero(selectedDate.getHours()));
             setMinutes(padZero(selectedDate.getMinutes()));
             setSeconds(padZero(selectedDate.getSeconds()));
@@ -287,15 +293,16 @@ export function DateTimePicker({
     };
 
     const handleApply = () => {
-        const h = Math.min(23, Math.max(0, parseInt(hours, 10) || 0));
-        const m = Math.min(59, Math.max(0, parseInt(minutes, 10) || 0));
-        const s = showSeconds ? Math.min(59, Math.max(0, parseInt(seconds, 10) || 0)) : 0;
+        const h = clampInt(hours, 23);
+        const m = clampInt(minutes, 59);
+        const s = showSeconds ? clampInt(seconds, 59) : 0;
         emitDate(draftDate, h, m, s);
     };
 
     const handlePreset = (preset: { label: string; compute: () => Date }) => {
         const d = preset.compute();
         setDraftDate(d);
+        setDisplayMonth(d);
         setHours(padZero(d.getHours()));
         setMinutes(padZero(d.getMinutes()));
         setSeconds(padZero(d.getSeconds()));
@@ -372,10 +379,12 @@ export function DateTimePicker({
                                 <DayPicker
                                     mode="single"
                                     selected={draftDate}
-                                    defaultMonth={draftDate}
+                                    month={displayMonth}
+                                    onMonthChange={setDisplayMonth}
                                     onSelect={(date) => {
                                         if (!date) return;
                                         setDraftDate(date);
+                                        setDisplayMonth(date);
                                         if (isDateOnly) {
                                             emitDate(date, 0, 0, 0);
                                         }
@@ -401,7 +410,7 @@ export function DateTimePicker({
                                                 className="datetime-picker__time-input"
                                                 value={hours}
                                                 onChange={(e) => setHours(e.target.value.slice(0, 2))}
-                                                onBlur={() => setHours(padZero(Math.min(23, Math.max(0, parseInt(hours, 10) || 0))))}
+                                                onBlur={() => setHours(padZero(clampInt(hours, 23)))}
                                             />
                                             <span>:</span>
                                             <input
@@ -412,7 +421,7 @@ export function DateTimePicker({
                                                 className="datetime-picker__time-input"
                                                 value={minutes}
                                                 onChange={(e) => setMinutes(e.target.value.slice(0, 2))}
-                                                onBlur={() => setMinutes(padZero(Math.min(59, Math.max(0, parseInt(minutes, 10) || 0))))}
+                                                onBlur={() => setMinutes(padZero(clampInt(minutes, 59)))}
                                             />
                                             {showSeconds ? (
                                                 <>
@@ -425,7 +434,7 @@ export function DateTimePicker({
                                                         className="datetime-picker__time-input"
                                                         value={seconds}
                                                         onChange={(e) => setSeconds(e.target.value.slice(0, 2))}
-                                                        onBlur={() => setSeconds(padZero(Math.min(59, Math.max(0, parseInt(seconds, 10) || 0))))}
+                                                        onBlur={() => setSeconds(padZero(clampInt(seconds, 59)))}
                                                     />
                                                 </>
                                             ) : null}

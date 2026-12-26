@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
     AlertTriangle,
     ArrowLeft,
@@ -236,7 +236,10 @@ export function CreateBackfillDialog({
             runOrder,
         }),
         enabled: open && Boolean(branch) && rootFlowIds.length > 0 && hasValidRanges,
-        placeholderData: keepPreviousData,
+        // Keep previous preview when editing filters/selection within the same step,
+        // but never show stale Step-1 (includeDownstream=false) data when entering Step 2.
+        placeholderData: (previousData, previousQuery) =>
+            previousQuery?.queryKey[4] === effectiveIncludeDownstream ? previousData : undefined,
     });
 
     const preview = useMemo(() => {
@@ -289,6 +292,7 @@ export function CreateBackfillDialog({
     const handleToggleRootFlow = (flowId: string) => {
         setValidationError('');
         setSelectedFlowIds(null);
+        setSelectedDailyTimes(null);
         setExcludedItemKeys([]);
         setRootFlowIds((prev) => {
             if (prev.includes(flowId)) {
@@ -305,6 +309,7 @@ export function CreateBackfillDialog({
     const handleSelectFilteredRoots = () => {
         setValidationError('');
         setSelectedFlowIds(null);
+        setSelectedDailyTimes(null);
         setExcludedItemKeys([]);
         const next = new Set(rootFlowIds);
         for (const c of filteredCandidates) {
@@ -316,6 +321,7 @@ export function CreateBackfillDialog({
 
     const handleClearRoots = () => {
         setSelectedFlowIds(null);
+        setSelectedDailyTimes(null);
         setExcludedItemKeys([]);
         setRootFlowIds([]);
     };
@@ -460,6 +466,148 @@ export function CreateBackfillDialog({
     const activeSlotSet = new Set(selectedDailyTimes ?? dailySlots);
 
     const isWideStep = includeDownstream && step === 2;
+
+    const renderDepthSelect = (selectId: string) => (
+        <div className="ops-backfill-depth-control">
+            <SimpleSelect
+                id={selectId}
+                size="sm"
+                value={downstreamDepth}
+                disabled={submitting}
+                menuContainer={dialogEl}
+                options={[
+                    { value: ALL_DEPTH, label: '全部下游' },
+                    { value: '1', label: '仅 1 层下游' },
+                    { value: '2', label: '仅 2 层下游' },
+                    { value: '3', label: '仅 3 层下游' },
+                ]}
+                onChange={(val) => {
+                    setDownstreamDepth(val);
+                    setSelectedFlowIds(null);
+                }}
+            />
+        </div>
+    );
+
+    const renderIntradayFilter = () => {
+        if (!preview?.supportsIntradayFilter) return null;
+        return (
+            <div className="ops-backfill-intraday">
+                <div className="ops-backfill-intraday__head">
+                    <div>
+                        <div className="ops-backfill-intraday__title">高频任务日内筛选</div>
+                        <div className="ops-backfill-intraday__desc">
+                            仅对单日多次触发的任务生效（天/周/月任务仍按自身周期正常执行）。
+                        </div>
+                    </div>
+                    <div className="ops-backfill-seg-group" role="group" aria-label="日内触发点筛选模式">
+                        <button
+                            type="button"
+                            className={`ops-backfill-seg-btn${intradayMode === 'ALL' ? ' is-active' : ''}`}
+                            disabled={submitting}
+                            onClick={() => handleSwitchIntradayMode('ALL')}
+                        >
+                            全部命中点
+                        </button>
+                        <button
+                            type="button"
+                            className={`ops-backfill-seg-btn${intradayMode === 'LAST_N' ? ' is-active' : ''}`}
+                            disabled={submitting}
+                            onClick={() => handleSwitchIntradayMode('LAST_N')}
+                        >
+                            每日最后 N 次
+                        </button>
+                        {dailySlots.length > 0 ? (
+                            <button
+                                type="button"
+                                className={`ops-backfill-seg-btn${intradayMode === 'SELECTED_TIMES' ? ' is-active' : ''}`}
+                                disabled={submitting}
+                                onClick={() => handleSwitchIntradayMode('SELECTED_TIMES')}
+                            >
+                                指定每日时刻
+                            </button>
+                        ) : null}
+                    </div>
+                </div>
+
+                {intradayMode === 'LAST_N' ? (
+                    <div className="ops-backfill-intraday__body">
+                        <span className="ops-backfill-intraday__label">每日仅保留最后</span>
+                        <input
+                            type="number"
+                            min={1}
+                            max={1440}
+                            aria-label="每日保留最后次数"
+                            className="ops-backfill-input ops-backfill-intraday__num"
+                            value={lastCount}
+                            disabled={submitting}
+                            onChange={(e) => {
+                                const parsed = parseInt(e.target.value, 10);
+                                setLastCount(Number.isNaN(parsed) ? 1 : Math.min(1440, Math.max(1, parsed)));
+                            }}
+                        />
+                        <span className="ops-backfill-intraday__label">次执行</span>
+                        <div className="ops-backfill-intraday__quick">
+                            {[1, 2, 3].map((n) => (
+                                <button
+                                    key={n}
+                                    type="button"
+                                    className={`ops-backfill-slot-chip${lastCount === n ? ' is-active' : ''}`}
+                                    disabled={submitting}
+                                    onClick={() => setLastCount(n)}
+                                >
+                                    最后 {n} 次
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                ) : null}
+
+                {intradayMode === 'SELECTED_TIMES' && dailySlots.length > 0 ? (
+                    <div className="ops-backfill-intraday__slots-wrap">
+                        <div className="ops-backfill-intraday__slots">
+                            {dailySlots.map((slot) => {
+                                const active = activeSlotSet.has(slot);
+                                return (
+                                    <button
+                                        key={slot}
+                                        type="button"
+                                        className={`ops-backfill-slot-chip${active ? ' is-active' : ''}`}
+                                        aria-pressed={active}
+                                        disabled={submitting}
+                                        onClick={() => handleToggleDailySlot(slot)}
+                                    >
+                                        {active ? <Check size={11} /> : null}
+                                        <span>{slot}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        {dailySlots.length > 2 ? (
+                            <div className="ops-backfill-intraday__slot-actions">
+                                <button
+                                    type="button"
+                                    className="ops-backfill-text-btn"
+                                    disabled={submitting}
+                                    onClick={() => setSelectedDailyTimes([...dailySlots])}
+                                >
+                                    全选
+                                </button>
+                                <button
+                                    type="button"
+                                    className="ops-backfill-text-btn"
+                                    disabled={submitting}
+                                    onClick={() => setSelectedDailyTimes([dailySlots[dailySlots.length - 1]])}
+                                >
+                                    仅最后一次
+                                </button>
+                            </div>
+                        ) : null}
+                    </div>
+                ) : null}
+            </div>
+        );
+    };
 
     const renderInstancePreview = () => {
         if (previewQuery.isFetching && !preview) {
@@ -799,122 +947,7 @@ export function CreateBackfillDialog({
                                     </div>
                                 </div>
 
-                                {preview?.supportsIntradayFilter ? (
-                                    <div className="ops-backfill-intraday">
-                                        <div className="ops-backfill-intraday__head">
-                                            <div>
-                                                <div className="ops-backfill-intraday__title">高频任务日内筛选</div>
-                                                <div className="ops-backfill-intraday__desc">
-                                                    仅对单日多次触发的任务生效（天/周/月任务仍按自身周期正常执行）。
-                                                </div>
-                                            </div>
-                                            <div className="ops-backfill-seg-group" role="group" aria-label="日内触发点筛选模式">
-                                                <button
-                                                    type="button"
-                                                    className={`ops-backfill-seg-btn${intradayMode === 'ALL' ? ' is-active' : ''}`}
-                                                    disabled={submitting}
-                                                    onClick={() => handleSwitchIntradayMode('ALL')}
-                                                >
-                                                    全部命中点
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    className={`ops-backfill-seg-btn${intradayMode === 'LAST_N' ? ' is-active' : ''}`}
-                                                    disabled={submitting}
-                                                    onClick={() => handleSwitchIntradayMode('LAST_N')}
-                                                >
-                                                    每日最后 N 次
-                                                </button>
-                                                {dailySlots.length > 0 ? (
-                                                    <button
-                                                        type="button"
-                                                        className={`ops-backfill-seg-btn${intradayMode === 'SELECTED_TIMES' ? ' is-active' : ''}`}
-                                                        disabled={submitting}
-                                                        onClick={() => handleSwitchIntradayMode('SELECTED_TIMES')}
-                                                    >
-                                                        指定每日时刻
-                                                    </button>
-                                                ) : null}
-                                            </div>
-                                        </div>
-
-                                        {intradayMode === 'LAST_N' ? (
-                                            <div className="ops-backfill-intraday__body">
-                                                <span className="ops-backfill-intraday__label">每日仅保留最后</span>
-                                                <input
-                                                    type="number"
-                                                    min={1}
-                                                    max={1440}
-                                                    aria-label="每日保留最后次数"
-                                                    className="ops-backfill-input ops-backfill-intraday__num"
-                                                    value={lastCount}
-                                                    disabled={submitting}
-                                                    onChange={(e) => {
-                                                        const parsed = parseInt(e.target.value, 10);
-                                                        setLastCount(Number.isNaN(parsed) ? 1 : Math.min(1440, Math.max(1, parsed)));
-                                                    }}
-                                                />
-                                                <span className="ops-backfill-intraday__label">次执行</span>
-                                                <div className="ops-backfill-intraday__quick">
-                                                    {[1, 2, 3].map((n) => (
-                                                        <button
-                                                            key={n}
-                                                            type="button"
-                                                            className={`ops-backfill-slot-chip${lastCount === n ? ' is-active' : ''}`}
-                                                            disabled={submitting}
-                                                            onClick={() => setLastCount(n)}
-                                                        >
-                                                            最后 {n} 次
-                                                        </button>
-                                                    ))}
-                                                </div>
-                                            </div>
-                                        ) : null}
-
-                                        {intradayMode === 'SELECTED_TIMES' && dailySlots.length > 0 ? (
-                                            <div className="ops-backfill-intraday__slots-wrap">
-                                                <div className="ops-backfill-intraday__slots">
-                                                    {dailySlots.map((slot) => {
-                                                        const active = activeSlotSet.has(slot);
-                                                        return (
-                                                            <button
-                                                                key={slot}
-                                                                type="button"
-                                                                className={`ops-backfill-slot-chip${active ? ' is-active' : ''}`}
-                                                                aria-pressed={active}
-                                                                disabled={submitting}
-                                                                onClick={() => handleToggleDailySlot(slot)}
-                                                            >
-                                                                {active ? <Check size={11} /> : null}
-                                                                <span>{slot}</span>
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
-                                                {dailySlots.length > 2 ? (
-                                                    <div className="ops-backfill-intraday__slot-actions">
-                                                        <button
-                                                            type="button"
-                                                            className="ops-backfill-text-btn"
-                                                            disabled={submitting}
-                                                            onClick={() => setSelectedDailyTimes([...dailySlots])}
-                                                        >
-                                                            全选
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            className="ops-backfill-text-btn"
-                                                            disabled={submitting}
-                                                            onClick={() => setSelectedDailyTimes([dailySlots[dailySlots.length - 1]])}
-                                                        >
-                                                            仅最后一次
-                                                        </button>
-                                                    </div>
-                                                ) : null}
-                                            </div>
-                                        ) : null}
-                                    </div>
-                                ) : null}
+                                {renderIntradayFilter()}
 
                                 <div className="ops-backfill-grid-3">
                                     <div className="ops-backfill-field">
@@ -989,27 +1022,7 @@ export function CreateBackfillDialog({
                                                 </div>
                                             </div>
                                         </label>
-                                        {includeDownstream ? (
-                                            <div className="ops-backfill-depth-control">
-                                                <SimpleSelect
-                                                    id="backfill-downstream-depth"
-                                                    size="sm"
-                                                    value={downstreamDepth}
-                                                    disabled={submitting}
-                                                    menuContainer={dialogEl}
-                                                    options={[
-                                                        { value: ALL_DEPTH, label: '全部下游' },
-                                                        { value: '1', label: '仅 1 层下游' },
-                                                        { value: '2', label: '仅 2 层下游' },
-                                                        { value: '3', label: '仅 3 层下游' },
-                                                    ]}
-                                                    onChange={(val) => {
-                                                        setDownstreamDepth(val);
-                                                        setSelectedFlowIds(null);
-                                                    }}
-                                                />
-                                            </div>
-                                        ) : null}
+                                        {includeDownstream ? renderDepthSelect('backfill-downstream-depth') : null}
                                     </div>
 
                                     <label className="ops-backfill-option-row">
@@ -1034,30 +1047,12 @@ export function CreateBackfillDialog({
                             <>
                                 <div className="ops-backfill-step2-bar">
                                     <div className="ops-backfill-step2-bar__info">
-                                        点击依赖图中的下游节点即可切换<strong>「本次补数 / 跳过」</strong>；跳过中间节点时仍自动保留传递上游顺序。
+                                        点击依赖图中的下游任务即可切换<strong>「本次补数 / 跳过」</strong>；跳过中间任务时仍自动保留传递上游顺序。
                                     </div>
-                                    <div className="ops-backfill-depth-control">
-                                        <SimpleSelect
-                                            id="backfill-downstream-depth-step2"
-                                            size="sm"
-                                            value={downstreamDepth}
-                                            disabled={submitting}
-                                            menuContainer={dialogEl}
-                                            options={[
-                                                { value: ALL_DEPTH, label: '全部下游' },
-                                                { value: '1', label: '仅 1 层下游' },
-                                                { value: '2', label: '仅 2 层下游' },
-                                                { value: '3', label: '仅 3 层下游' },
-                                            ]}
-                                            onChange={(val) => {
-                                                setDownstreamDepth(val);
-                                                setSelectedFlowIds(null);
-                                            }}
-                                        />
-                                    </div>
+                                    {renderDepthSelect('backfill-downstream-depth-step2')}
                                 </div>
 
-                                {preview && !(previewQuery.isPlaceholderData && preview.edges.length === 0 && totalDetectedDownstreams > 0) ? (
+                                {preview ? (
                                     <BackfillDagCanvas
                                         flows={preview.flows}
                                         edges={preview.edges ?? []}
@@ -1076,6 +1071,8 @@ export function CreateBackfillDialog({
                                         </div>
                                     </div>
                                 )}
+
+                                {renderIntradayFilter()}
 
                                 {renderInstancePreview()}
                             </>

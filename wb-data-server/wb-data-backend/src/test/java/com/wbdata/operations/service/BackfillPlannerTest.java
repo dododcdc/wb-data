@@ -246,6 +246,39 @@ class BackfillPlannerTest {
         assertThat(adsInst.upstreamItemKeys()).containsExactlyInAnyOrder(odsHInst.itemKey(), odsDInst.itemKey());
     }
 
+    @Test
+    void manualDailyOverlappingRangesDeduplicateBeforeMaxPeriodCheckAndSubHourSamePeriodAlignsExactInstant() {
+        // Overlapping MANUAL_DAILY ranges (3 unique days with maxPeriods=3) must NOT falsely exceed limit
+        WbOfflineFlowIndex manual = flow(1L, 4L, "manual_etl", null, null, "Asia/Shanghai");
+        List<BackfillTimeRange> overlapping = List.of(
+                new BackfillTimeRange("2026-12-01 00:00:00", "2026-12-03 23:59:59"),
+                new BackfillTimeRange("2026-12-01 00:00:00", "2026-12-03 23:59:59")
+        );
+        BackfillPlanner.TimePlanResult manualPlan = BackfillPlanner.planTimePoints(
+                manual, null, null, overlapping, null, null, "ASC", 3);
+        assertThat(manualPlan.periodLimitExceeded()).isFalse();
+        assertThat(manualPlan.timePoints()).hasSize(3);
+
+        // Sub-hour SAME_PERIOD (0,30 * * * *): down@08:30 must align to up@08:30, NOT up@08:00
+        WbOfflineFlowIndex up = flow(10L, 4L, "up_half_h", "HOURLY", "0,30 * * * *", "Asia/Shanghai");
+        WbOfflineFlowIndex down = flow(11L, 4L, "down_half_h", "HOURLY", "0,30 * * * *", "Asia/Shanghai");
+        WbOfflineFlowDependency dep = dep(11L, 4L, "down_half_h", 4L, "up_half_h");
+
+        BackfillPlanner.BatchExecutionPlan halfHourPlan = BackfillPlanner.planBatchExecution(
+                List.of(up), List.of(up, down), List.of(dep),
+                true, null, null,
+                "2026-12-01 08:00:00", "2026-12-01 08:45:00",
+                null, null, null, null, "ASC", BackfillPlanner.MAX_PERIODS
+        );
+        BackfillPreviewResponse.PlannedInstance up0830 = halfHourPlan.instances().stream()
+                .filter(i -> "up_half_h".equals(i.flowId()) && "2026-12-01 08:30".equals(i.scheduleKey()))
+                .findFirst().orElseThrow();
+        BackfillPreviewResponse.PlannedInstance down0830 = halfHourPlan.instances().stream()
+                .filter(i -> "down_half_h".equals(i.flowId()) && "2026-12-01 08:30".equals(i.scheduleKey()))
+                .findFirst().orElseThrow();
+        assertThat(down0830.upstreamItemKeys()).containsExactly(up0830.itemKey());
+    }
+
     private static WbOfflineFlowIndex flow(Long id, Long groupId, String flowId, String period, String cron, String tz) {
         WbOfflineFlowIndex f = new WbOfflineFlowIndex();
         f.setId(id);

@@ -292,7 +292,9 @@ final class BackfillPlanner {
                 while (!cursor.isAfter(range.end())) {
                     rawMatchedSet.add(cursor);
                     rawScanCount++;
-                    if (rawScanCount > effectiveMaxPeriods && BackfillIntradayFilter.MODE_ALL.equals(filterMode)) {
+                    if (BackfillIntradayFilter.MODE_ALL.equals(filterMode)
+                            && (excludedPlannedTimes == null || excludedPlannedTimes.isEmpty())
+                            && rawMatchedSet.size() > effectiveMaxPeriods) {
                         rawScanExceeded = true;
                         break outer;
                     }
@@ -677,6 +679,17 @@ final class BackfillPlanner {
             if (aligned.isPresent()) {
                 DependencyAlignment.Target target = aligned.get();
                 if (target.mode() == DependencyAlignment.Mode.SAME_PERIOD) {
+                    // Prefer exact same-instant match for sub-period crons (e.g., 0,30 * * * *) before period-key fallback.
+                    GeneratedFire exactSame = upByInstant.get(downFire.zdt().toInstant());
+                    if (exactSame != null) {
+                        return Optional.of(exactSame.itemKey());
+                    }
+                    if (target.expectedUpstreamFire() != null) {
+                        GeneratedFire exactExpected = upByInstant.get(target.expectedUpstreamFire().toInstant());
+                        if (exactExpected != null) {
+                            return Optional.of(exactExpected.itemKey());
+                        }
+                    }
                     GeneratedFire matched = upByStdKey.get(target.upstreamScheduleKey());
                     if (matched != null) {
                         return Optional.of(matched.itemKey());

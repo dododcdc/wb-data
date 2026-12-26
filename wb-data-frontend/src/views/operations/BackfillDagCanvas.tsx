@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     Handle,
     Position,
@@ -124,6 +124,8 @@ export function BackfillDagCanvas({
     const [listKeyword, setListKeyword] = useState('');
     const [fitTrigger, setFitTrigger] = useState(0);
     const [hint, setHint] = useState<string | null>(null);
+    const onToggleNodeRef = useRef(onToggleNode);
+    onToggleNodeRef.current = onToggleNode;
 
     useEffect(() => {
         if (tooLargeForDefaultGraph) {
@@ -157,7 +159,7 @@ export function BackfillDagCanvas({
                         return;
                     }
                     setHint(null);
-                    onToggleNode(f.flowId);
+                    onToggleNodeRef.current(f.flowId);
                 },
             },
         }));
@@ -190,7 +192,7 @@ export function BackfillDagCanvas({
         );
 
         return { layoutNodes: positioned, layoutEdges: rawEdges, layoutKey: key };
-    }, [flows, edges, disabled, onToggleNode]);
+    }, [flows, edges, disabled]);
 
     const filteredListFlows = useMemo(() => {
         const q = listKeyword.trim().toLowerCase();

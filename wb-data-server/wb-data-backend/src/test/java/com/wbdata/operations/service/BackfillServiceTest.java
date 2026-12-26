@@ -466,6 +466,66 @@ class BackfillServiceTest {
         assertThat(detail.batch().rootFlowIds()).containsExactly("ods_h");
     }
 
+    @Test
+    void stopOnFailureDoesNotDeadlockIndependentRootsAtSamePeriodOrDescCrossPeriodDownstream() {
+        // Case 1: Two independent daily roots sharing periodIndex=0 with concurrency=1
+        WbOfflineFlowIndex rootA = flow(1L, 4L, "ods_a");
+        WbOfflineFlowIndex rootB = flow(2L, 4L, "ods_b");
+        when(flowIndexMapper.findByGroupAndBranch(4L, "main")).thenReturn(List.of(rootA, rootB));
+        when(dependencyMapper.findByFlowIndexIds(List.of(1L, 2L))).thenReturn(List.of());
+        when(kestraClient.getFlowSource(eq("wb.g4"), anyString())).thenReturn(SAMPLE_FLOW_YAML);
+        when(kestraClient.createExecution(eq("wb.g4"), anyString(), anyMap(), anyMap()))
+                .thenReturn(snapshot("exec-a", "wb.g4", "ods_a", "RUNNING"));
+
+        WbBackfillBatch created = backfillService.createBatch(4L, 1L, "Alice", new CreateBackfillRequest(
+                "双起点失败防死锁", "main", null, List.of("ods_a", "ods_b"), false, null, null,
+                "2026-12-01", "2026-12-01", null, null, null, null, "ASC", 1, "STOP_ON_FAILURE", true
+        ));
+        backfillService.advanceBatch(created.getId());
+        when(kestraClient.getExecution("exec-a")).thenReturn(snapshot("exec-a", "wb.g4", "ods_a", "FAILED"));
+        backfillService.advanceBatch(created.getId());
+
+        BackfillBatchDetailResponse detail = backfillService.getBatchDetail(4L, created.getId());
+        assertThat(detail.batch().status()).isEqualTo(WbBackfillBatch.STATUS_FAILED);
+        assertThat(detail.batch().pendingItems()).isZero();
+        assertThat(detail.batch().failedItems()).isEqualTo(1);
+        assertThat(detail.batch().cancelledItems()).isEqualTo(1);
+
+        // Case 2: DESC order + cross-period dependency (dwd_d@06:00 has periodIndex=0, ods_h@05:00 has periodIndex=1)
+        // If another root at periodIndex=0 fails, ods_h@05:00 (periodIndex=1) gets CANCELLED -> dwd_d@06:00 must SKIP (not stay PENDING)
+        WbOfflineFlowIndex failRoot = flow(10L, 4L, "ods_fail_d");
+        failRoot.setScheduleCron("0 6 * * *");
+        WbOfflineFlowIndex odsH = flow(11L, 4L, "ods_h");
+        odsH.setSchedulePeriod("HOURLY");
+        odsH.setScheduleCron("0 5 * * *");
+        WbOfflineFlowIndex dwdD = flow(12L, 4L, "dwd_d");
+        dwdD.setScheduleCron("0 6 * * *");
+        WbOfflineFlowDependency dep = new WbOfflineFlowDependency();
+        dep.setFlowIndexId(12L);
+        dep.setDownstreamGroupId(4L);
+        dep.setDownstreamFlowId("dwd_d");
+        dep.setUpstreamGroupId(4L);
+        dep.setUpstreamFlowId("ods_h");
+
+        when(flowIndexMapper.findByGroupAndBranch(4L, "main")).thenReturn(List.of(failRoot, odsH, dwdD));
+        when(dependencyMapper.findByFlowIndexIds(List.of(10L, 11L, 12L))).thenReturn(List.of(dep));
+        when(kestraClient.createExecution(eq("wb.g4"), eq("ods_fail_d"), anyMap(), anyMap()))
+                .thenReturn(snapshot("exec-fail", "wb.g4", "ods_fail_d", "RUNNING"));
+
+        WbBackfillBatch descBatch = backfillService.createBatch(4L, 1L, "Alice", new CreateBackfillRequest(
+                "降序跨周期防死锁", "main", null, List.of("ods_fail_d", "ods_h"), true, null, null,
+                "2026-12-01 00:00:00", "2026-12-01 23:59:59",
+                null, null, null, null, "DESC", 1, "STOP_ON_FAILURE", true
+        ));
+        backfillService.advanceBatch(descBatch.getId());
+        when(kestraClient.getExecution("exec-fail")).thenReturn(snapshot("exec-fail", "wb.g4", "ods_fail_d", "FAILED"));
+        backfillService.advanceBatch(descBatch.getId());
+
+        BackfillBatchDetailResponse descDetail = backfillService.getBatchDetail(4L, descBatch.getId());
+        assertThat(descDetail.batch().status()).isEqualTo(WbBackfillBatch.STATUS_FAILED);
+        assertThat(descDetail.batch().pendingItems()).isZero();
+    }
+
     private static WbOfflineFlowIndex flow(Long id, Long groupId, String flowId) {
         WbOfflineFlowIndex f = new WbOfflineFlowIndex();
         f.setId(id);

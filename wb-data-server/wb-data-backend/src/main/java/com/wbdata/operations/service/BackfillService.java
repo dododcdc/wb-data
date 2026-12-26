@@ -666,22 +666,43 @@ public class BackfillService {
         return earliest;
     }
 
-    private void propagateFailures(WbBackfillBatch batch, List<WbBackfillItem> items, LocalDateTime now) {
+    private record ItemIndex(
+            Map<Integer, Map<String, WbBackfillItem>> byPeriod,
+            Map<String, WbBackfillItem> byItemKey
+    ) {
+    }
+
+    private ItemIndex indexItems(List<WbBackfillItem> items) {
         Map<Integer, Map<String, WbBackfillItem>> byPeriod = new LinkedHashMap<>();
         Map<String, WbBackfillItem> byItemKey = new LinkedHashMap<>();
-        Integer earliestFailedPeriod = null;
         for (WbBackfillItem item : items) {
             byPeriod.computeIfAbsent(item.getPeriodIndex(), k -> new LinkedHashMap<>())
                     .put(item.getFlowId(), item);
             if (!isBlank(item.getItemKey())) {
                 byItemKey.put(item.getItemKey(), item);
             }
-            if (WbBackfillItem.STATUS_FAILED.equals(item.getStatus()) && item.getPeriodIndex() != null) {
-                if (earliestFailedPeriod == null || item.getPeriodIndex() < earliestFailedPeriod) {
-                    earliestFailedPeriod = item.getPeriodIndex();
-                }
-            }
         }
+        return new ItemIndex(byPeriod, byItemKey);
+    }
+
+    private List<WbBackfillItem> resolveUpstreamItems(WbBackfillItem item, ItemIndex index) {
+        List<WbBackfillItem> result = new ArrayList<>();
+        if (item.getUpstreamItemKeysJson() != null) {
+            for (String upKey : readStringList(item.getUpstreamItemKeysJson())) {
+                result.add(index.byItemKey().get(upKey));
+            }
+            return result;
+        }
+        Map<String, WbBackfillItem> periodMap = index.byPeriod().get(item.getPeriodIndex());
+        for (String upId : readStringList(item.getUpstreamFlowIdsJson())) {
+            result.add(periodMap == null ? null : periodMap.get(upId));
+        }
+        return result;
+    }
+
+    private void propagateFailures(WbBackfillBatch batch, List<WbBackfillItem> items, LocalDateTime now) {
+        ItemIndex index = indexItems(items);
+        Integer earliestFailedPeriod = findEarliestFailedPeriod(items);
 
         boolean changed;
         do {
@@ -690,53 +711,45 @@ public class BackfillService {
                 if (!WbBackfillItem.STATUS_PENDING.equals(item.getStatus())) {
                     continue;
                 }
-                WbBackfillItem failedUp = findFailedOrSkippedUpstream(item, byItemKey, byPeriod);
-                if (failedUp != null) {
+                WbBackfillItem blockedUp = findBlockedUpstream(item, index);
+                if (blockedUp != null) {
+                    String reason = WbBackfillItem.STATUS_CANCELLED.equals(blockedUp.getStatus())
+                            ? "上游任务 " + blockedUp.getFlowId() + " 已取消，自动跳过"
+                            : "上游任务 " + blockedUp.getFlowId() + " 补数失败，已自动跳过";
                     item.setStatus(WbBackfillItem.STATUS_SKIPPED);
-                    item.setErrorMessage("上游任务 " + failedUp.getFlowId() + " 补数失败，已自动跳过");
+                    item.setErrorMessage(reason);
                     item.setFinishedAt(now);
                     item.setUpdatedAt(now);
                     itemMapper.updateById(item);
                     changed = true;
                 }
             }
-        } while (changed);
 
-        // STOP_ON_FAILURE only cancels periods strictly AFTER earliestFailedPeriod so earlier periods
-        // already running under maxConcurrency > 1 are not corrupted.
-        if (earliestFailedPeriod != null && WbBackfillBatch.FAILURE_STOP.equals(batch.getFailurePolicy())) {
-            for (WbBackfillItem item : items) {
-                if (WbBackfillItem.STATUS_PENDING.equals(item.getStatus())
-                        && item.getPeriodIndex() != null
-                        && item.getPeriodIndex() > earliestFailedPeriod) {
-                    item.setStatus(WbBackfillItem.STATUS_CANCELLED);
-                    item.setErrorMessage("命中失败中止策略，已取消后续业务期执行");
-                    item.setFinishedAt(now);
-                    item.setUpdatedAt(now);
-                    itemMapper.updateById(item);
+            // STOP_ON_FAILURE cancels remaining PENDING items at or after earliestFailedPeriod
+            // (preserving strictly earlier periods already in progress under maxConcurrency > 1,
+            // while preventing multi-root deadlocks when another independent root shares earliestFailedPeriod).
+            if (!changed && earliestFailedPeriod != null && WbBackfillBatch.FAILURE_STOP.equals(batch.getFailurePolicy())) {
+                for (WbBackfillItem item : items) {
+                    if (WbBackfillItem.STATUS_PENDING.equals(item.getStatus())
+                            && item.getPeriodIndex() != null
+                            && item.getPeriodIndex() >= earliestFailedPeriod) {
+                        item.setStatus(WbBackfillItem.STATUS_CANCELLED);
+                        item.setErrorMessage("命中失败中止策略，已取消后续执行");
+                        item.setFinishedAt(now);
+                        item.setUpdatedAt(now);
+                        itemMapper.updateById(item);
+                        changed = true;
+                    }
                 }
             }
-        }
+        } while (changed);
     }
 
-    private WbBackfillItem findFailedOrSkippedUpstream(WbBackfillItem item,
-                                                       Map<String, WbBackfillItem> byItemKey,
-                                                       Map<Integer, Map<String, WbBackfillItem>> byPeriod) {
-        if (item.getUpstreamItemKeysJson() != null) {
-            for (String upKey : readStringList(item.getUpstreamItemKeysJson())) {
-                WbBackfillItem upItem = byItemKey.get(upKey);
-                if (upItem != null && (WbBackfillItem.STATUS_FAILED.equals(upItem.getStatus())
-                        || WbBackfillItem.STATUS_SKIPPED.equals(upItem.getStatus()))) {
-                    return upItem;
-                }
-            }
-            return null;
-        }
-        Map<String, WbBackfillItem> periodMap = byPeriod.get(item.getPeriodIndex());
-        for (String upId : readStringList(item.getUpstreamFlowIdsJson())) {
-            WbBackfillItem upItem = periodMap == null ? null : periodMap.get(upId);
+    private WbBackfillItem findBlockedUpstream(WbBackfillItem item, ItemIndex index) {
+        for (WbBackfillItem upItem : resolveUpstreamItems(item, index)) {
             if (upItem != null && (WbBackfillItem.STATUS_FAILED.equals(upItem.getStatus())
-                    || WbBackfillItem.STATUS_SKIPPED.equals(upItem.getStatus()))) {
+                    || WbBackfillItem.STATUS_SKIPPED.equals(upItem.getStatus())
+                    || WbBackfillItem.STATUS_CANCELLED.equals(upItem.getStatus()))) {
                 return upItem;
             }
         }
@@ -750,15 +763,9 @@ public class BackfillService {
         int maxConcurrency = batch.getMaxConcurrency() == null ? 1 : Math.max(1, batch.getMaxConcurrency());
         int currentRunning = 0;
         Set<Integer> activePeriods = new HashSet<>();
-        Map<Integer, Map<String, WbBackfillItem>> byPeriod = new LinkedHashMap<>();
-        Map<String, WbBackfillItem> byItemKey = new LinkedHashMap<>();
+        ItemIndex index = indexItems(items);
 
         for (WbBackfillItem item : items) {
-            byPeriod.computeIfAbsent(item.getPeriodIndex(), k -> new LinkedHashMap<>())
-                    .put(item.getFlowId(), item);
-            if (!isBlank(item.getItemKey())) {
-                byItemKey.put(item.getItemKey(), item);
-            }
             if (WbBackfillItem.STATUS_RUNNING.equals(item.getStatus())) {
                 currentRunning++;
                 activePeriods.add(item.getPeriodIndex());
@@ -785,7 +792,7 @@ public class BackfillService {
             if (!activePeriods.contains(item.getPeriodIndex()) && activePeriods.size() >= maxConcurrency) {
                 continue;
             }
-            if (!allUpstreamsSucceeded(item, byItemKey, byPeriod)) {
+            if (!allUpstreamsSucceeded(item, index)) {
                 continue;
             }
 
@@ -855,22 +862,8 @@ public class BackfillService {
         return raw.trim().replace(':', '-').replace(' ', '_');
     }
 
-    private boolean allUpstreamsSucceeded(WbBackfillItem item,
-                                          Map<String, WbBackfillItem> byItemKey,
-                                          Map<Integer, Map<String, WbBackfillItem>> byPeriod) {
-        if (item.getUpstreamItemKeysJson() != null) {
-            for (String upKey : readStringList(item.getUpstreamItemKeysJson())) {
-                WbBackfillItem upItem = byItemKey.get(upKey);
-                if (upItem == null || !WbBackfillItem.STATUS_SUCCESS.equals(upItem.getStatus())) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        Map<String, WbBackfillItem> periodMap = byPeriod.get(item.getPeriodIndex());
-        List<String> upstreams = readStringList(item.getUpstreamFlowIdsJson());
-        for (String upId : upstreams) {
-            WbBackfillItem upItem = periodMap == null ? null : periodMap.get(upId);
+    private boolean allUpstreamsSucceeded(WbBackfillItem item, ItemIndex index) {
+        for (WbBackfillItem upItem : resolveUpstreamItems(item, index)) {
             if (upItem == null || !WbBackfillItem.STATUS_SUCCESS.equals(upItem.getStatus())) {
                 return false;
             }
