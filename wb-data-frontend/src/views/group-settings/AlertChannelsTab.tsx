@@ -60,6 +60,7 @@ export default function AlertChannelsTab({ groupId, canEdit }: AlertChannelsTabP
     const queryClient = useQueryClient();
     const { showSuccess, showError } = useOperationFeedback();
 
+    const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null);
     const [dialogOpen, setDialogOpen] = useState(false);
     const [editingChannel, setEditingChannel] = useState<AlertChannel | null>(null);
     const [form, setForm] = useState<ChannelFormState>(INITIAL_FORM);
@@ -321,7 +322,7 @@ export default function AlertChannelsTab({ groupId, canEdit }: AlertChannelsTabP
                     setFormError('');
                 }
             }}>
-                <DialogContent>
+                <DialogContent ref={setDialogEl} className="alert-channel-dialog-content">
                     <DialogHeader>
                         <DialogTitle>{editingChannel ? '编辑通知渠道' : '新建通知渠道'}</DialogTitle>
                         <DialogDescription>
@@ -329,7 +330,7 @@ export default function AlertChannelsTab({ groupId, canEdit }: AlertChannelsTabP
                         </DialogDescription>
                     </DialogHeader>
 
-                    <form className="alert-channel-form" onSubmit={handleSubmit}>
+                    <form id="alert-channel-form" className="alert-channel-form" onSubmit={handleSubmit}>
                         {formError ? (
                             <div className="alert-channel-dialog-error" role="alert">
                                 {formError}
@@ -357,6 +358,7 @@ export default function AlertChannelsTab({ groupId, canEdit }: AlertChannelsTabP
                             <SimpleSelect
                                 id="alert-channel-type"
                                 value={form.channelType}
+                                menuContainer={dialogEl}
                                 options={ALERT_CHANNEL_TYPE_OPTIONS.map((opt) => ({
                                     value: opt.value,
                                     label: opt.label,
@@ -407,21 +409,22 @@ export default function AlertChannelsTab({ groupId, canEdit }: AlertChannelsTabP
                                             secret: e.target.checked ? '' : prev.secret,
                                         }))}
                                     />
-                                    清除已保存的加签密钥
+                                    <span>清除已保存的加签密钥</span>
                                 </label>
                             ) : null}
                         </div>
+                    </form>
 
+                    <DialogFooter className="alert-channel-footer">
                         <label className="alert-channel-checkbox">
                             <input
                                 type="checkbox"
                                 checked={form.enabled}
                                 onChange={(e) => setForm((prev) => ({ ...prev, enabled: e.target.checked }))}
                             />
-                            启用该通知渠道
+                            <span>启用该通知渠道</span>
                         </label>
-
-                        <DialogFooter>
+                        <div className="alert-channel-footer-actions">
                             <Button
                                 type="button"
                                 variant="outline"
@@ -430,11 +433,11 @@ export default function AlertChannelsTab({ groupId, canEdit }: AlertChannelsTabP
                             >
                                 取消
                             </Button>
-                            <Button type="submit" disabled={saveMutation.isPending}>
+                            <Button type="submit" form="alert-channel-form" disabled={saveMutation.isPending}>
                                 {saveMutation.isPending ? '保存中...' : '保存'}
                             </Button>
-                        </DialogFooter>
-                    </form>
+                        </div>
+                    </DialogFooter>
                 </DialogContent>
             </Dialog>
 

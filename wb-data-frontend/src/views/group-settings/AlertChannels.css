@@ -27,10 +27,21 @@
     word-break: break-all;
 }
 
-.alert-channel-form {
+.alert-channel-dialog-content {
+    max-width: 540px;
+    max-height: min(86vh, 720px);
     display: flex;
     flex-direction: column;
-    gap: 14px;
+}
+
+.alert-channel-form {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px 24px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
 }
 
 .alert-channel-field {
@@ -40,7 +51,7 @@
 }
 
 .alert-channel-field label {
-    font-size: 0.84rem;
+    font-size: 0.8125rem;
     font-weight: 600;
     color: var(--color-text-primary);
 }
@@ -49,14 +60,15 @@
 .alert-channel-field input[type='password'],
 .alert-channel-field input[type='url'] {
     height: 36px;
-    padding: 0 10px;
+    padding: 0 12px;
     border: 1px solid var(--color-border);
     border-radius: 8px;
     background: var(--color-bg-primary);
     color: var(--color-text-primary);
     font: inherit;
-    font-size: 0.86rem;
+    font-size: 0.85rem;
     outline: none;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .alert-channel-field input:focus {
@@ -66,7 +78,7 @@
 
 .alert-channel-hint {
     margin: 0;
-    font-size: 0.76rem;
+    font-size: 0.75rem;
     color: var(--color-text-muted);
     line-height: 1.45;
 }
@@ -75,17 +87,42 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 0.84rem;
+    font-size: 0.82rem;
     color: var(--color-text-primary);
     cursor: pointer;
     user-select: none;
 }
 
+.alert-channel-checkbox input[type='checkbox'] {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--color-brand);
+    cursor: pointer;
+}
+
+.alert-channel-footer {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 24px;
+    background: color-mix(in srgb, var(--color-bg-secondary) 35%, var(--color-bg-primary));
+}
+
+.alert-channel-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
 .alert-channel-dialog-error {
-    padding: 8px 12px;
+    padding: 9px 12px;
     border-radius: 8px;
     background: rgba(180, 35, 24, 0.08);
-    border: 1px solid rgba(180, 35, 24, 0.16);
+    border: 1px solid rgba(180, 35, 24, 0.18);
     color: var(--color-error);
-    font-size: 0.82rem;
+    font-size: 0.8125rem;
+    line-height: 1.45;
 }

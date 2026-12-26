@@ -48,6 +48,7 @@ export function AlertRuleDialog({
     onOpenChange,
     onSubmit,
 }: AlertRuleDialogProps) {
+    const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null);
     const [name, setName] = useState('');
     const [enabled, setEnabled] = useState(true);
     const [scopeType, setScopeType] = useState<AlertScopeType>('SELECTED_FLOWS');
@@ -278,326 +279,438 @@ export function AlertRuleDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="ops-rule-dialog-content">
+            <DialogContent ref={setDialogEl} className="ops-rule-dialog-content">
                 <DialogHeader>
                     <DialogTitle>{editingRule ? '编辑告警规则' : '新建告警规则'}</DialogTitle>
                     <DialogDescription>
-                        告警规则仅对已发布同步的运维执行生效，不会对画布调试执行触发通知。
+                        仅对已发布同步的运维执行生效，不会对画布调试执行触发通知。
                     </DialogDescription>
                 </DialogHeader>
 
-                <form className="ops-rule-form" onSubmit={handleSubmit}>
+                <form id="alert-rule-form" className="ops-rule-form" onSubmit={handleSubmit}>
                     {displayError ? (
                         <div className="ops-rule-error" role="alert">
                             {displayError}
                         </div>
                     ) : null}
 
-                    <div className="ops-rule-field">
-                        <label htmlFor="alert-rule-name">规则名称 *</label>
-                        <input
-                            id="alert-rule-name"
-                            type="text"
-                            maxLength={100}
-                            placeholder="例如：核心数仓主链路失败与 SLA 告警"
-                            value={name}
-                            onChange={(e) => setName(e.target.value)}
-                        />
-                    </div>
-
-                    <div className="ops-rule-field">
-                        <label>触发事件 *</label>
-                        <div className="ops-rule-events">
-                            <label className="ops-rule-check">
-                                <input
-                                    type="checkbox"
-                                    checked={onFailed}
-                                    onChange={(e) => {
-                                        const checked = e.target.checked;
-                                        setOnFailed(checked);
-                                        if (!checked && !onTimeout && !onSlaBreach) {
-                                            setOnRecovery(false);
-                                        }
-                                    }}
-                                />
-                                任务执行失败
-                            </label>
-                            {onFailed ? (
-                                <label className="ops-rule-check ops-rule-check--indent">
-                                    <input
-                                        type="checkbox"
-                                        checked={excludeGateFailed}
-                                        onChange={(e) => setExcludeGateFailed(e.target.checked)}
-                                    />
-                                    排除上游门禁阻断失败（避免上游失败引发下游连环告警）
-                                </label>
-                            ) : null}
-
-                            <div className="ops-rule-timeout-row">
-                                <label className="ops-rule-check">
-                                    <input
-                                        type="checkbox"
-                                        checked={onTimeout}
-                                        onChange={(e) => {
-                                            const checked = e.target.checked;
-                                            setOnTimeout(checked);
-                                            if (!checked && !onFailed && !onSlaBreach) {
-                                                setOnRecovery(false);
-                                            }
-                                        }}
-                                    />
-                                    任务运行超时：运行中耗时超过
-                                </label>
-                                <input
-                                    type="number"
-                                    min={1}
-                                    max={10080}
-                                    aria-label="运行超时分钟数"
-                                    className="ops-rule-timeout-input"
-                                    disabled={!onTimeout}
-                                    value={timeoutMinutes}
-                                    onChange={(e) => setTimeoutMinutes(e.target.value)}
-                                />
-                                <span style={{ fontSize: '0.84rem' }}>分钟即触发告警</span>
-                            </div>
-
-                            <div className="ops-rule-timeout-row">
-                                <label className="ops-rule-check">
-                                    <input
-                                        type="checkbox"
-                                        checked={onSlaBreach}
-                                        onChange={(e) => {
-                                            const checked = e.target.checked;
-                                            setOnSlaBreach(checked);
-                                            if (!checked && !onFailed && !onTimeout) {
-                                                setOnRecovery(false);
-                                            }
-                                        }}
-                                    />
-                                    SLA 截止时间未完成：每日
-                                </label>
-                                <input
-                                    type="time"
-                                    aria-label="SLA 截止时间"
-                                    className="ops-rule-time-input"
-                                    disabled={!onSlaBreach}
-                                    value={slaDeadlineTime}
-                                    onChange={(e) => setSlaDeadlineTime(e.target.value)}
-                                />
-                                <span style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                                    前未产出成功（按任务运行时区）
-                                </span>
-                            </div>
-
-                            <label className="ops-rule-check">
-                                <input
-                                    type="checkbox"
-                                    disabled={!canEnableRecovery}
-                                    checked={canEnableRecovery && onRecovery}
-                                    onChange={(e) => setOnRecovery(e.target.checked)}
-                                />
-                                失败、超时或 SLA 破线后，后续运维执行成功时发送恢复通知
-                            </label>
-
-                            <label className="ops-rule-check">
-                                <input
-                                    type="checkbox"
-                                    checked={onKilled}
-                                    onChange={(e) => setOnKilled(e.target.checked)}
-                                />
-                                执行被中止或取消
-                            </label>
-
-                            <label className="ops-rule-check">
-                                <input
-                                    type="checkbox"
-                                    checked={onGitSyncFailed}
-                                    onChange={(e) => setOnGitSyncFailed(e.target.checked)}
-                                />
-                                Git 同步调度失败（分支同步异常时告警）
-                            </label>
-                        </div>
-                    </div>
-
-                    <div className="ops-rule-row-2">
-                        {hasTaskScopedTrigger ? (
-                            <div className="ops-rule-field">
-                                <label htmlFor="alert-rule-scope">作用范围</label>
-                                <SimpleSelect
-                                    id="alert-rule-scope"
-                                    value={scopeType}
-                                    options={[
-                                        { value: 'SELECTED_FLOWS', label: '指定任务（按需选择）' },
-                                        { value: 'ALL_FLOWS', label: '项目组全部任务' },
-                                    ]}
-                                    onChange={(val) => setScopeType(val as AlertScopeType)}
-                                />
-                            </div>
-                        ) : null}
-
+                    {/* 1. 基本信息 */}
+                    <section className="ops-rule-section">
                         <div className="ops-rule-field">
-                            <label htmlFor="alert-rule-branch">限定分支</label>
-                            <SimpleSelect
-                                id="alert-rule-branch"
-                                value={branch}
-                                options={branchOptions}
-                                onChange={setBranch}
+                            <label htmlFor="alert-rule-name">
+                                规则名称<span className="ops-rule-req">*</span>
+                            </label>
+                            <input
+                                id="alert-rule-name"
+                                type="text"
+                                maxLength={100}
+                                placeholder="例如：核心数仓主链路失败与 SLA 告警"
+                                value={name}
+                                onChange={(e) => setName(e.target.value)}
                             />
                         </div>
-                    </div>
+                    </section>
 
-                    {hasTaskScopedTrigger && scopeType === 'SELECTED_FLOWS' ? (
-                        <div className="ops-rule-field">
-                            <label>选择任务（已选 {selectedFlowPaths.length} 个）*</label>
-                            <div className="ops-rule-picker-box">
-                                <div className="ops-rule-picker-search">
-                                    <Search size={14} />
-                                    <input
-                                        type="text"
-                                        aria-label="搜索任务路径或标识"
-                                        placeholder="搜索任务名称、路径或负责人..."
-                                        value={flowKeyword}
-                                        onChange={(e) => setFlowKeyword(e.target.value)}
-                                    />
-                                </div>
-                                <div className="ops-rule-picker-list">
-                                    {flowCandidatesQuery.isLoading ? (
-                                        <div className="ops-rule-picker-item">加载任务列表中...</div>
-                                    ) : filteredCandidates.length === 0 ? (
-                                        <div className="ops-rule-picker-item">未找到可选任务</div>
-                                    ) : (
-                                        filteredCandidates.map((item) => (
-                                            <label key={item.flowPath} className="ops-rule-picker-item">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={selectedFlowPaths.includes(item.flowPath)}
-                                                    onChange={() => toggleFlowPath(item.flowPath)}
-                                                />
-                                                <span>{item.flowId || item.flowPath}</span>
-                                                <span className="ops-rule-picker-meta">
-                                                    {item.ownerName ? `${item.ownerName} · ` : ''}{item.flowPath}
-                                                </span>
-                                            </label>
-                                        ))
-                                    )}
-                                </div>
-                            </div>
+                    {/* 2. 触发事件 */}
+                    <section className="ops-rule-section">
+                        <div className="ops-rule-section-head">
+                            <span className="ops-rule-section-title">
+                                触发事件<span className="ops-rule-req">*</span>
+                            </span>
+                            <span className="ops-rule-section-sub">可组合多类异常条件</span>
                         </div>
-                    ) : null}
-
-                    <div className="ops-rule-field">
-                        <label>防骚扰设置（可选）</label>
-                        <div className="ops-rule-events">
-                            <div className="ops-rule-timeout-row">
-                                <label className="ops-rule-check">
-                                    <input
-                                        type="checkbox"
-                                        checked={cooldownEnabled}
-                                        onChange={(e) => setCooldownEnabled(e.target.checked)}
-                                    />
-                                    冷却静默：同类异常
-                                </label>
-                                <input
-                                    type="number"
-                                    min={1}
-                                    max={1440}
-                                    aria-label="冷却静默分钟数"
-                                    className="ops-rule-timeout-input"
-                                    disabled={!cooldownEnabled}
-                                    value={cooldownMinutes}
-                                    onChange={(e) => setCooldownMinutes(e.target.value)}
-                                />
-                                <span style={{ fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                                    分钟内不重复通知（不适用于 SLA 破线与恢复通知）
-                                </span>
-                            </div>
-
-                            <div className="ops-rule-timeout-row">
-                                <label className="ops-rule-check">
-                                    <input
-                                        type="checkbox"
-                                        checked={quietHoursEnabled}
-                                        onChange={(e) => setQuietHoursEnabled(e.target.checked)}
-                                    />
-                                    免打扰时段：
-                                </label>
-                                <input
-                                    type="time"
-                                    aria-label="免打扰开始时间"
-                                    className="ops-rule-time-input"
-                                    disabled={!quietHoursEnabled}
-                                    value={quietHoursStart}
-                                    onChange={(e) => setQuietHoursStart(e.target.value)}
-                                />
-                                <span style={{ fontSize: '0.84rem' }}>至</span>
-                                <input
-                                    type="time"
-                                    aria-label="免打扰结束时间"
-                                    className="ops-rule-time-input"
-                                    disabled={!quietHoursEnabled}
-                                    value={quietHoursEnd}
-                                    onChange={(e) => setQuietHoursEnd(e.target.value)}
-                                />
-                                <SimpleSelect
-                                    id="alert-rule-quiet-tz"
-                                    value={quietHoursTimezone}
-                                    disabled={!quietHoursEnabled}
-                                    className="ops-rule-tz-select"
-                                    options={quietTimezoneOptions}
-                                    onChange={setQuietHoursTimezone}
-                                />
-                            </div>
-                        </div>
-                    </div>
-
-                    <div className="ops-rule-field">
-                        <label>绑定通知渠道 *</label>
-                        <div className="ops-rule-picker-box">
-                            <div className="ops-rule-picker-list">
-                                {channels.length === 0 ? (
-                                    <div className="ops-rule-picker-item">
-                                        暂无可用渠道，请先在「项目组设置 → 通知渠道」中添加
-                                    </div>
-                                ) : (
-                                    channels.map((ch) => (
-                                        <label key={ch.id} className="ops-rule-picker-item">
+                        <div className="ops-rule-option-list">
+                            {/* 任务执行失败 */}
+                            <div className={`ops-rule-option-row ${onFailed ? 'is-active' : ''}`}>
+                                <div className="ops-rule-option-main">
+                                    <label className="ops-rule-check">
+                                        <input
+                                            type="checkbox"
+                                            checked={onFailed}
+                                            onChange={(e) => {
+                                                const checked = e.target.checked;
+                                                setOnFailed(checked);
+                                                if (!checked && !onTimeout && !onSlaBreach) {
+                                                    setOnRecovery(false);
+                                                }
+                                            }}
+                                        />
+                                        <span className="ops-rule-check-text">
+                                            <span className="ops-rule-check-title">任务执行失败</span>
+                                            <span className="ops-rule-check-desc">任意节点运行报错或异常终止时立即告警</span>
+                                        </span>
+                                    </label>
+                                </div>
+                                {onFailed ? (
+                                    <div className="ops-rule-suboption">
+                                        <label className="ops-rule-check ops-rule-check--compact">
                                             <input
                                                 type="checkbox"
-                                                checked={selectedChannelIds.includes(ch.id)}
-                                                onChange={() => toggleChannelId(ch.id)}
+                                                checked={excludeGateFailed}
+                                                onChange={(e) => setExcludeGateFailed(e.target.checked)}
                                             />
-                                            <span>{ch.name}</span>
-                                            <span className="ops-rule-picker-meta">
-                                                {getAlertChannelTypeLabel(ch.channelType)}
-                                                {!ch.enabled ? '（已停用）' : ''}
-                                            </span>
+                                            <span>排除上游门禁阻断失败（避免上游失败引发下游连环告警）</span>
                                         </label>
-                                    ))
-                                )}
+                                    </div>
+                                ) : null}
+                            </div>
+
+                            {/* 任务运行超时 */}
+                            <div className={`ops-rule-option-row ${onTimeout ? 'is-active' : ''}`}>
+                                <div className="ops-rule-option-split">
+                                    <label className="ops-rule-check">
+                                        <input
+                                            type="checkbox"
+                                            checked={onTimeout}
+                                            onChange={(e) => {
+                                                const checked = e.target.checked;
+                                                setOnTimeout(checked);
+                                                if (!checked && !onFailed && !onSlaBreach) {
+                                                    setOnRecovery(false);
+                                                }
+                                            }}
+                                        />
+                                        <span className="ops-rule-check-text">
+                                            <span className="ops-rule-check-title">任务运行超时</span>
+                                            <span className="ops-rule-check-desc">运行中耗时超过阈值时提前预警</span>
+                                        </span>
+                                    </label>
+                                    <div className={`ops-rule-inline-control ${!onTimeout ? 'is-disabled' : ''}`}>
+                                        <span className="ops-rule-inline-prefix">超过</span>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={10080}
+                                            aria-label="运行超时分钟数"
+                                            className="ops-rule-num-input"
+                                            disabled={!onTimeout}
+                                            value={timeoutMinutes}
+                                            onChange={(e) => setTimeoutMinutes(e.target.value)}
+                                        />
+                                        <span className="ops-rule-inline-unit">分钟</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* SLA 截止时间未完成 */}
+                            <div className={`ops-rule-option-row ${onSlaBreach ? 'is-active' : ''}`}>
+                                <div className="ops-rule-option-split">
+                                    <label className="ops-rule-check">
+                                        <input
+                                            type="checkbox"
+                                            checked={onSlaBreach}
+                                            onChange={(e) => {
+                                                const checked = e.target.checked;
+                                                setOnSlaBreach(checked);
+                                                if (!checked && !onFailed && !onTimeout) {
+                                                    setOnRecovery(false);
+                                                }
+                                            }}
+                                        />
+                                        <span className="ops-rule-check-text">
+                                            <span className="ops-rule-check-title">SLA 截止时间未完成</span>
+                                            <span className="ops-rule-check-desc">按任务运行时区检查当日是否按时产出成功</span>
+                                        </span>
+                                    </label>
+                                    <div className={`ops-rule-inline-control ${!onSlaBreach ? 'is-disabled' : ''}`}>
+                                        <span className="ops-rule-inline-prefix">每日</span>
+                                        <input
+                                            type="time"
+                                            aria-label="SLA 截止时间"
+                                            className="ops-rule-time-input"
+                                            disabled={!onSlaBreach}
+                                            value={slaDeadlineTime}
+                                            onChange={(e) => setSlaDeadlineTime(e.target.value)}
+                                        />
+                                        <span className="ops-rule-inline-unit">前</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* 恢复通知 */}
+                            <div className={`ops-rule-option-row ${canEnableRecovery && onRecovery ? 'is-active' : ''} ${!canEnableRecovery ? 'is-muted' : ''}`}>
+                                <label className="ops-rule-check">
+                                    <input
+                                        type="checkbox"
+                                        disabled={!canEnableRecovery}
+                                        checked={canEnableRecovery && onRecovery}
+                                        onChange={(e) => setOnRecovery(e.target.checked)}
+                                    />
+                                    <span className="ops-rule-check-text">
+                                        <span className="ops-rule-check-title">异常后发送恢复通知</span>
+                                        <span className="ops-rule-check-desc">失败、超时或 SLA 破线后，后续运维执行成功时自动告知恢复</span>
+                                    </span>
+                                </label>
+                            </div>
+
+                            {/* 执行中止 + Git 同步失败并排两列更紧凑 */}
+                            <div className="ops-rule-option-row ops-rule-option-row--pair">
+                                <label className="ops-rule-check">
+                                    <input
+                                        type="checkbox"
+                                        checked={onKilled}
+                                        onChange={(e) => setOnKilled(e.target.checked)}
+                                    />
+                                    <span className="ops-rule-check-text">
+                                        <span className="ops-rule-check-title">执行被中止或取消</span>
+                                        <span className="ops-rule-check-desc">运维实例被手动停止时告警</span>
+                                    </span>
+                                </label>
+                                <label className="ops-rule-check">
+                                    <input
+                                        type="checkbox"
+                                        checked={onGitSyncFailed}
+                                        onChange={(e) => setOnGitSyncFailed(e.target.checked)}
+                                    />
+                                    <span className="ops-rule-check-text">
+                                        <span className="ops-rule-check-title">Git 同步调度失败</span>
+                                        <span className="ops-rule-check-desc">分支同步异常时提醒管理员</span>
+                                    </span>
+                                </label>
                             </div>
                         </div>
-                    </div>
+                    </section>
 
-                    <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
-                        <label className="ops-rule-check">
+                    {/* 3. 作用范围 */}
+                    <section className="ops-rule-section">
+                        <div className="ops-rule-row-2">
+                            {hasTaskScopedTrigger ? (
+                                <div className="ops-rule-field">
+                                    <label htmlFor="alert-rule-scope">作用范围</label>
+                                    <SimpleSelect
+                                        id="alert-rule-scope"
+                                        value={scopeType}
+                                        menuContainer={dialogEl}
+                                        options={[
+                                            { value: 'SELECTED_FLOWS', label: '指定任务（按需选择）' },
+                                            { value: 'ALL_FLOWS', label: '项目组全部任务' },
+                                        ]}
+                                        onChange={(val) => setScopeType(val as AlertScopeType)}
+                                    />
+                                </div>
+                            ) : null}
+
+                            <div className="ops-rule-field">
+                                <label htmlFor="alert-rule-branch">限定分支</label>
+                                <SimpleSelect
+                                    id="alert-rule-branch"
+                                    value={branch}
+                                    menuContainer={dialogEl}
+                                    options={branchOptions}
+                                    onChange={setBranch}
+                                />
+                            </div>
+                        </div>
+
+                        {hasTaskScopedTrigger && scopeType === 'SELECTED_FLOWS' ? (
+                            <div className="ops-rule-field">
+                                <div className="ops-rule-section-head">
+                                    <label>
+                                        选择任务<span className="ops-rule-req">*</span>
+                                    </label>
+                                    <div className="ops-rule-picker-count-bar">
+                                        <span className="ops-rule-count-pill">已选 {selectedFlowPaths.length} 个</span>
+                                        {selectedFlowPaths.length > 0 ? (
+                                            <button
+                                                type="button"
+                                                className="ops-rule-clear-btn"
+                                                onClick={() => setSelectedFlowPaths([])}
+                                            >
+                                                清空
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                </div>
+                                <div className="ops-rule-picker-box">
+                                    <div className="ops-rule-picker-search">
+                                        <Search size={14} />
+                                        <input
+                                            type="text"
+                                            aria-label="搜索任务路径或标识"
+                                            placeholder="搜索任务名称、路径或负责人..."
+                                            value={flowKeyword}
+                                            onChange={(e) => setFlowKeyword(e.target.value)}
+                                        />
+                                    </div>
+                                    <div className="ops-rule-picker-list">
+                                        {flowCandidatesQuery.isLoading ? (
+                                            <div className="ops-rule-picker-empty">加载任务列表中...</div>
+                                        ) : filteredCandidates.length === 0 ? (
+                                            <div className="ops-rule-picker-empty">未找到可选任务</div>
+                                        ) : (
+                                            filteredCandidates.map((item) => {
+                                                const checked = selectedFlowPaths.includes(item.flowPath);
+                                                return (
+                                                    <label
+                                                        key={item.flowPath}
+                                                        className={`ops-rule-picker-item ${checked ? 'is-selected' : ''}`}
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={checked}
+                                                            onChange={() => toggleFlowPath(item.flowPath)}
+                                                        />
+                                                        <span className="ops-rule-picker-body">
+                                                            <span className="ops-rule-picker-name" title={item.flowId || item.flowPath}>
+                                                                {item.flowId || item.flowPath}
+                                                            </span>
+                                                            <span className="ops-rule-picker-path" title={item.flowPath}>
+                                                                {item.ownerName ? `${item.ownerName} · ` : ''}{item.flowPath}
+                                                            </span>
+                                                        </span>
+                                                    </label>
+                                                );
+                                            })
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        ) : null}
+                    </section>
+
+                    {/* 4. 防骚扰策略 */}
+                    <section className="ops-rule-section">
+                        <div className="ops-rule-section-head">
+                            <span className="ops-rule-section-title">防骚扰设置</span>
+                            <span className="ops-rule-section-sub">可选，避免高频任务刷屏或夜间打扰</span>
+                        </div>
+                        <div className="ops-rule-option-list">
+                            <div className={`ops-rule-option-row ${cooldownEnabled ? 'is-active' : ''}`}>
+                                <div className="ops-rule-option-split">
+                                    <label className="ops-rule-check">
+                                        <input
+                                            type="checkbox"
+                                            checked={cooldownEnabled}
+                                            onChange={(e) => setCooldownEnabled(e.target.checked)}
+                                        />
+                                        <span className="ops-rule-check-text">
+                                            <span className="ops-rule-check-title">冷却静默</span>
+                                            <span className="ops-rule-check-desc">同类异常窗口内不重复通知（不适用于 SLA 与恢复通知）</span>
+                                        </span>
+                                    </label>
+                                    <div className={`ops-rule-inline-control ${!cooldownEnabled ? 'is-disabled' : ''}`}>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={1440}
+                                            aria-label="冷却静默分钟数"
+                                            className="ops-rule-num-input"
+                                            disabled={!cooldownEnabled}
+                                            value={cooldownMinutes}
+                                            onChange={(e) => setCooldownMinutes(e.target.value)}
+                                        />
+                                        <span className="ops-rule-inline-unit">分钟</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className={`ops-rule-option-row ${quietHoursEnabled ? 'is-active' : ''}`}>
+                                <div className="ops-rule-option-main">
+                                    <label className="ops-rule-check">
+                                        <input
+                                            type="checkbox"
+                                            checked={quietHoursEnabled}
+                                            onChange={(e) => setQuietHoursEnabled(e.target.checked)}
+                                        />
+                                        <span className="ops-rule-check-text">
+                                            <span className="ops-rule-check-title">免打扰时段</span>
+                                            <span className="ops-rule-check-desc">支持跨午夜时段配置，期间暂不发送告警推送</span>
+                                        </span>
+                                    </label>
+                                </div>
+                                <div className={`ops-rule-quiet-controls ${!quietHoursEnabled ? 'is-disabled' : ''}`}>
+                                    <input
+                                        type="time"
+                                        aria-label="免打扰开始时间"
+                                        className="ops-rule-time-input"
+                                        disabled={!quietHoursEnabled}
+                                        value={quietHoursStart}
+                                        onChange={(e) => setQuietHoursStart(e.target.value)}
+                                    />
+                                    <span className="ops-rule-inline-unit">至</span>
+                                    <input
+                                        type="time"
+                                        aria-label="免打扰结束时间"
+                                        className="ops-rule-time-input"
+                                        disabled={!quietHoursEnabled}
+                                        value={quietHoursEnd}
+                                        onChange={(e) => setQuietHoursEnd(e.target.value)}
+                                    />
+                                    <SimpleSelect
+                                        id="alert-rule-quiet-tz"
+                                        value={quietHoursTimezone}
+                                        disabled={!quietHoursEnabled}
+                                        menuContainer={dialogEl}
+                                        className="ops-rule-tz-select"
+                                        options={quietTimezoneOptions}
+                                        onChange={setQuietHoursTimezone}
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    {/* 5. 绑定通知渠道 */}
+                    <section className="ops-rule-section">
+                        <div className="ops-rule-section-head">
+                            <span className="ops-rule-section-title">
+                                绑定通知渠道<span className="ops-rule-req">*</span>
+                            </span>
+                            <span className="ops-rule-count-pill">已选 {selectedChannelIds.length} 个</span>
+                        </div>
+                        {channels.length === 0 ? (
+                            <div className="ops-rule-empty-channel">
+                                暂无可用渠道，请先在「项目组设置 → 通知渠道」中添加
+                            </div>
+                        ) : (
+                            <div className="ops-rule-channel-grid">
+                                {channels.map((ch) => {
+                                    const checked = selectedChannelIds.includes(ch.id);
+                                    return (
+                                        <label
+                                            key={ch.id}
+                                            className={`ops-rule-channel-card ${checked ? 'is-selected' : ''} ${!ch.enabled ? 'is-disabled-ch' : ''}`}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                checked={checked}
+                                                onChange={() => toggleChannelId(ch.id)}
+                                            />
+                                            <span className="ops-rule-channel-name" title={ch.name}>
+                                                {ch.name}
+                                            </span>
+                                            <span className="ops-rule-channel-badge">
+                                                {getAlertChannelTypeLabel(ch.channelType)}
+                                                {!ch.enabled ? ' · 停用' : ''}
+                                            </span>
+                                        </label>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </section>
+                </form>
+
+                <DialogFooter className="ops-rule-footer">
+                    <div className="ops-rule-footer-options">
+                        <label className="ops-rule-check ops-rule-check--compact">
                             <input
                                 type="checkbox"
                                 checked={mentionOwner}
                                 onChange={(e) => setMentionOwner(e.target.checked)}
                             />
-                            消息中标注任务负责人
+                            <span>标注负责人</span>
                         </label>
-                        <label className="ops-rule-check">
+                        <label className="ops-rule-check ops-rule-check--compact">
                             <input
                                 type="checkbox"
                                 checked={enabled}
                                 onChange={(e) => setEnabled(e.target.checked)}
                             />
-                            立即启用规则
+                            <span>立即启用</span>
                         </label>
                     </div>
-
-                    <DialogFooter>
+                    <div className="ops-rule-footer-actions">
                         <Button
                             type="button"
                             variant="outline"
@@ -606,11 +719,11 @@ export function AlertRuleDialog({
                         >
                             取消
                         </Button>
-                        <Button type="submit" disabled={submitting || channels.length === 0}>
+                        <Button type="submit" form="alert-rule-form" disabled={submitting || channels.length === 0}>
                             {submitting ? '保存中...' : '保存规则'}
                         </Button>
-                    </DialogFooter>
-                </form>
+                    </div>
+                </DialogFooter>
             </DialogContent>
         </Dialog>
     );
