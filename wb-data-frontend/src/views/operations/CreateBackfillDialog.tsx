@@ -742,11 +742,11 @@ export function CreateBackfillDialog({
 
                 <DialogBody>
                     <form id="create-backfill-form" className="ops-backfill-form" onSubmit={handleSubmit}>
-                        {includeDownstream ? (
+                        {includeDownstream && step === 2 ? (
                             <div className="ops-backfill-steps" aria-label="补数配置步骤">
                                 <button
                                     type="button"
-                                    className={`ops-backfill-step${step === 1 ? ' is-active' : ' is-done'}`}
+                                    className="ops-backfill-step is-done"
                                     onClick={() => setStep(1)}
                                 >
                                     <span className="ops-backfill-step__num">1</span>
@@ -755,9 +755,8 @@ export function CreateBackfillDialog({
                                 <span className="ops-backfill-step__sep" aria-hidden="true">→</span>
                                 <button
                                     type="button"
-                                    className={`ops-backfill-step${step === 2 ? ' is-active' : ''}`}
-                                    disabled={rootFlowIds.length === 0 || !hasValidRanges}
-                                    onClick={handleGoStep2}
+                                    className="ops-backfill-step is-active"
+                                    disabled
                                 >
                                     <span className="ops-backfill-step__num">2</span>
                                     <span>确认下游依赖图</span>
@@ -1034,12 +1033,11 @@ export function CreateBackfillDialog({
                                             <div>
                                                 <div className="ops-backfill-option-title">
                                                     连带下游依赖任务一起补数
-                                                    {totalDetectedDownstreams > 0
-                                                        ? `（检测到同组下游，下一步可在依赖图中可视化勾选）`
-                                                        : ''}
                                                 </div>
                                                 <div className="ops-backfill-option-desc">
-                                                    多起点共享下游自动合并去重，跨周期依赖自动按调度规则对齐；进入下一步可按需跳过部分下游。
+                                                    {totalDetectedDownstreams > 0
+                                                        ? '已检测到同组下游；多起点共享下游自动合并去重，下一步可在依赖图中勾选部分或全部下游。'
+                                                        : '多起点共享下游自动合并去重，跨周期依赖自动按调度规则对齐；下一步可按需勾选下游。'}
                                                 </div>
                                             </div>
                                         </label>
@@ -1062,7 +1060,7 @@ export function CreateBackfillDialog({
                                     </label>
                                 </div>
 
-                                {!includeDownstream ? renderInstancePreview() : null}
+                                {renderInstancePreview()}
                             </>
                         ) : (
                             <>

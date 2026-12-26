@@ -397,7 +397,7 @@
 
 .ops-backfill-option-row--with-control {
     justify-content: space-between;
-    align-items: center;
+    align-items: flex-start;
     gap: 12px;
     cursor: default;
 }
