@@ -289,7 +289,6 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
                     <Button
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={() => void rulesQuery.refetch()}
                         disabled={rulesQuery.isFetching}
                     >
@@ -299,7 +298,6 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
                     {canEdit ? (
                         <Button
                             type="button"
-                            size="sm"
                             onClick={() => {
                                 setEditingRule(null);
                                 setServerError('');

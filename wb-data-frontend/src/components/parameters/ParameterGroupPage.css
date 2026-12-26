@@ -589,6 +589,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 10px;
     padding: 8px 12px;
     border-bottom: 1px solid var(--color-border-subtle);
     background: var(--color-surface-secondary, rgba(0, 0, 0, 0.02));
@@ -1053,8 +1054,10 @@
 }
 
 .parameter-preview-env-select {
-    width: 180px;
-    height: 32px;
+    width: 168px;
+    flex: 0 0 168px;
+    height: 28px;
+    border-radius: 6px;
     background: var(--color-bg-primary);
-    font-size: 0.82rem;
+    font-size: 0.78rem;
 }

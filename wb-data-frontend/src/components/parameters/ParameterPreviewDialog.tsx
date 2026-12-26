@@ -417,6 +417,7 @@ export default function ParameterPreviewDialog({
                                 />
                             </div>
                             <SimpleSelect
+                                size="sm"
                                 ariaLabel="预览环境"
                                 value={envCode}
                                 className="parameter-preview-env-select"

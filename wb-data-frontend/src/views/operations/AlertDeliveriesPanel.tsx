@@ -228,7 +228,6 @@ export function AlertDeliveriesPanel({ groupId, onOpenExecution }: AlertDeliveri
                     <Button
                         type="button"
                         variant="outline"
-                        size="sm"
                         onClick={() => void deliveriesQuery.refetch()}
                         disabled={deliveriesQuery.isFetching}
                     >
