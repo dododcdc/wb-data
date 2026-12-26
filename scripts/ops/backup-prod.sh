@@ -30,6 +30,8 @@ kestra_data_volume=""
 repos_volume=""
 repos_dir=""
 helper_image="postgres:16-alpine"
+retain_days=0
+retain_min=3
 
 usage() {
   cat <<'EOF'
@@ -47,6 +49,8 @@ usage() {
   --repos-volume <name>        覆盖 Backend Git 仓库卷名（默认: <project>_backend-repos）
   --repos-dir <path>           从宿主机目录打包 Git 仓库（替代 --repos-volume，适合 dev 演练）
   --helper-image <image>       用于打包 Docker 卷的镜像（默认: postgres:16-alpine）
+  --retain-days <N>            备份成功后自动清理超过 N 天的旧备份目录（默认: 0 不清理）
+  --retain-min <N>             清理时至少保留最近 N 份备份（默认: 3）
   -h, --help                   显示帮助
 EOF
 }
@@ -64,6 +68,8 @@ while [ $# -gt 0 ]; do
     --repos-volume) repos_volume="$2"; shift 2 ;;
     --repos-dir) repos_dir="$2"; shift 2 ;;
     --helper-image) helper_image="$2"; shift 2 ;;
+    --retain-days) retain_days="$2"; shift 2 ;;
+    --retain-min) retain_min="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -226,8 +232,46 @@ EOF
   for f in wb_data.sql.gz kestra.dump kestra-data.tar.gz backend-repos.tar.gz manifest.json; do
     printf '%s  %s\n' "$(sha256_file "$f")" "$f" >> SHA256SUMS
   done
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c SHA256SUMS >/dev/null
+  else
+    shasum -a 256 -c SHA256SUMS >/dev/null
+  fi
 )
 
 ls -lh "$backup_dir"
-echo "==> 备份完成: $backup_dir"
+echo "==> 备份完成并通过 SHA256 校验: $backup_dir"
+
+if [ "${retain_days}" -gt 0 ] 2>/dev/null; then
+  echo "==> 检查旧备份留存策略（保留最近 ${retain_days} 天，且至少保留 ${retain_min} 份）..."
+  python3 - "$output_base" "$retain_days" "$retain_min" <<'PY'
+import os, shutil, sys, time
+
+base_dir = sys.argv[1]
+retain_days = int(sys.argv[2])
+retain_min = max(1, int(sys.argv[3]))
+cutoff = time.time() - retain_days * 86400
+
+entries = []
+for name in os.listdir(base_dir):
+    if not name.startswith("wb-data-backup-"):
+        continue
+    full = os.path.join(base_dir, name)
+    if os.path.isdir(full):
+        entries.append((os.path.getmtime(full), full, name))
+
+entries.sort(key=lambda item: item[0], reverse=True)
+pruned = 0
+for idx, (mtime, full, name) in enumerate(entries):
+    if idx < retain_min:
+        continue
+    if mtime < cutoff:
+        shutil.rmtree(full)
+        print(f"    已清理过期备份: {name}")
+        pruned += 1
+
+print(f"    当前保留备份数: {len(entries) - pruned}（本次清理 {pruned} 份）")
+PY
+fi
+
 echo "    提醒：密钥文件 docker/.env.prod 须单独加密异地保管，本备份包不含明文密钥。"

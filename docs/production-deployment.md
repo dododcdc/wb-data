@@ -83,16 +83,23 @@ docker compose --env-file docker/.env.prod -f docker/docker-compose.prod.yml up 
 3. `backend-repos` 卷（以及各项目组绑定的远端 Git 仓库）
 4. `docker/.env.prod` 中的 `WB_DATA_SECRET_KEY` 与 `WB_DATA_KESTRA_ENCRYPTION_KEY`（**务必与数据库备份分开加密保管**）
 
-仓库已提供可直接纳入定时任务（cron）的备份与隔离演练脚本：
+仓库已提供可直接纳入定时任务（systemd timer / cron）的备份、隔离演练与宿主机存活巡检脚本：
 
 ```bash
 # 1. 一键备份（导出 wb_data.sql.gz、kestra.dump、kestra-data.tar.gz、backend-repos.tar.gz、manifest.json 与 SHA256SUMS）
-#    脚本不会把明文密钥写入备份包，仅记录密钥 SHA-256 前 16 位指纹用于核对。
-scripts/ops/backup-prod.sh --output-dir /var/backups/wb-data
+#    通过 --retain-days 自动清理过期备份（且至少保留 --retain-min 份最新备份）；不会把明文密钥写入备份包。
+scripts/ops/backup-prod.sh --output-dir /var/backups/wb-data --retain-days 14 --retain-min 3
 
 # 2. 非破坏性隔离恢复演练（不触碰线上容器与数据卷）
 #    自动校验 SHA256SUMS，拉起临时 MySQL/PostgreSQL 导入并逐表比对精确行数，结束后自动销毁临时容器。
 scripts/ops/restore-verify.sh /var/backups/wb-data/wb-data-backup-<timestamp>
+
+# 3. 宿主机与容器存活巡检（检测 6 个容器、后端 readiness、公网入口、磁盘水位与备份新鲜度）
+cp docker/.env.ops-alert.example docker/.env.ops-alert && chmod 600 docker/.env.ops-alert
+# 填入 OPS_ALERT_CHANNEL_TYPE / OPS_ALERT_WEBHOOK_URL 后测试发送：
+scripts/ops/health-monitor.sh --config docker/.env.ops-alert --test-alert
+# 纳入每 5 分钟定时执行（自带冷却期去重与恢复通知）：
+scripts/ops/health-monitor.sh --config docker/.env.ops-alert
 ```
 
 > 建议至少每月执行一次 `restore-verify.sh` 演练；如需同步校验 Flyway 迁移与 `WB_DATA_SECRET_KEY` 解密可用性，可追加 `--backend-jar`、`--secret-key` 与 `--verify-datasource <groupId>:<dataSourceId>:<TYPE>`。
