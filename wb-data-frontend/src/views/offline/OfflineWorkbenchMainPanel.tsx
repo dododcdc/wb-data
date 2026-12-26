@@ -56,6 +56,7 @@ interface OfflineWorkbenchMainPanelProps {
     onExecute: () => void;
     onOpenExecutionDialog: () => void;
     onOpenOperations?: () => void;
+    onOpenBackfill?: () => void;
     onOpenVersions: () => void;
     canTransferFlowOwner?: boolean;
     onOpenTransferFlowOwner?: () => void;
@@ -142,6 +143,7 @@ export function OfflineWorkbenchMainPanel({
     onExecute,
     onOpenExecutionDialog,
     onOpenOperations,
+    onOpenBackfill,
     onOpenVersions,
     canTransferFlowOwner = false,
     onOpenTransferFlowOwner,
@@ -221,6 +223,7 @@ export function OfflineWorkbenchMainPanel({
                 onExecute={onExecute}
                 onOpenExecutions={onOpenExecutionDialog}
                 onOpenOperations={onOpenOperations}
+                onOpenBackfill={onOpenBackfill}
                 onOpenVersions={onOpenVersions}
                 ownerUserId={displayedOwnerDoc?.ownerUserId}
                 ownerName={displayedOwnerDoc?.ownerName}

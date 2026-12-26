@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Eye, Pause, Play, Plus, RefreshCw, RotateCcw, Search, Square } from 'lucide-react';
 
@@ -26,13 +26,15 @@ import {
     canRetryBackfillBatch,
     formatBackfillTime,
 } from './backfillMeta';
-import { CreateBackfillDialog } from './CreateBackfillDialog';
+import { CreateBackfillDialog, type BackfillCreatePreset } from './CreateBackfillDialog';
 import './OperationsBackfill.css';
 
 interface OperationsBackfillPanelProps {
     groupId: number;
     canOperate: boolean;
     syncedBranches: string[];
+    quickCreatePreset?: BackfillCreatePreset | null;
+    onConsumeQuickCreate?: () => void;
     onOpenExecution: (executionId: string) => void;
 }
 
@@ -42,6 +44,8 @@ export function OperationsBackfillPanel({
     groupId,
     canOperate,
     syncedBranches,
+    quickCreatePreset = null,
+    onConsumeQuickCreate,
     onOpenExecution,
 }: OperationsBackfillPanelProps) {
     const queryClient = useQueryClient();
@@ -52,8 +56,17 @@ export function OperationsBackfillPanel({
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
     const [createOpen, setCreateOpen] = useState(false);
+    const [activePreset, setActivePreset] = useState<BackfillCreatePreset | null>(null);
     const [createError, setCreateError] = useState('');
     const [detailBatchId, setDetailBatchId] = useState<number | null>(null);
+
+    useEffect(() => {
+        if (!quickCreatePreset || !canOperate) return;
+        setActivePreset(quickCreatePreset);
+        setCreateError('');
+        setCreateOpen(true);
+        onConsumeQuickCreate?.();
+    }, [quickCreatePreset, canOperate, onConsumeQuickCreate]);
 
     const batchesQuery = useQuery({
         queryKey: ['backfill-batches', groupId, statusFilter, keyword.trim(), page, pageSize],
@@ -304,6 +317,7 @@ export function OperationsBackfillPanel({
                         <Button
                             type="button"
                             onClick={() => {
+                                setActivePreset(null);
                                 setCreateError('');
                                 setCreateOpen(true);
                             }}
@@ -331,7 +345,7 @@ export function OperationsBackfillPanel({
                     emptyTitle="暂无批量补数批次"
                     emptyDescription="支持按日期区间串行或并发回刷历史数据，并可选连带下游依赖任务按拓扑顺序补数。"
                     emptyAction={canOperate ? (
-                        <Button type="button" onClick={() => { setCreateError(''); setCreateOpen(true); }}>
+                        <Button type="button" onClick={() => { setActivePreset(null); setCreateError(''); setCreateOpen(true); }}>
                             <Plus size={15} />
                             新建补数批次
                         </Button>
@@ -359,9 +373,13 @@ export function OperationsBackfillPanel({
                 open={createOpen}
                 groupId={groupId}
                 syncedBranches={syncedBranches}
+                initialPreset={activePreset}
                 submitting={createMutation.isPending}
                 serverError={createError}
-                onOpenChange={setCreateOpen}
+                onOpenChange={(nextOpen) => {
+                    setCreateOpen(nextOpen);
+                    if (!nextOpen) setActivePreset(null);
+                }}
                 onSubmit={(payload) => createMutation.mutate(payload)}
             />
 

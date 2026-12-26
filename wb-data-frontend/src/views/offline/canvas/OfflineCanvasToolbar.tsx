@@ -2,6 +2,7 @@ import {
     Activity,
     ArrowUpRight,
     Braces,
+    CalendarClock,
     Check,
     CircleAlert,
     GitCommitHorizontal,
@@ -56,6 +57,7 @@ interface OfflineCanvasToolbarProps {
     onExecute: () => void;
     onOpenExecutions: () => void;
     onOpenOperations?: () => void;
+    onOpenBackfill?: () => void;
     onOpenVersions: () => void;
     ownerUserId?: number | null;
     ownerName?: string | null;
@@ -122,6 +124,7 @@ export function OfflineCanvasToolbar({
     onExecute,
     onOpenExecutions,
     onOpenOperations,
+    onOpenBackfill,
     onOpenVersions,
     ownerUserId,
     ownerName,
@@ -266,6 +269,12 @@ export function OfflineCanvasToolbar({
             {onOpenOperations ? (
                 <ToolbarButton label="运维记录" disabled={!active} onClick={onOpenOperations}>
                     <Activity size={16} />
+                </ToolbarButton>
+            ) : null}
+
+            {canWrite && onOpenBackfill ? (
+                <ToolbarButton label="发起补数" disabled={!active} onClick={onOpenBackfill}>
+                    <CalendarClock size={16} />
                 </ToolbarButton>
             ) : null}
 

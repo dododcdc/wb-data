@@ -612,6 +612,16 @@ export default function OfflineWorkbench() {
                             const suffix = params.toString();
                             navigate(suffix ? `/operations?${suffix}` : '/operations');
                         }}
+                        onOpenBackfill={() => {
+                            const params = new URLSearchParams();
+                            params.set('tab', 'backfills');
+                            params.set('openCreate', '1');
+                            const currentBranch = repoWorkflow.repoStatus?.branch?.trim();
+                            if (currentBranch) params.set('branch', currentBranch);
+                            const flowId = flowDocument?.flowId?.trim();
+                            if (flowId) params.set('rootFlowId', flowId);
+                            navigate(`/operations?${params.toString()}`);
+                        }}
                         onOpenVersions={() => versionWorkflow.setVersionHistoryOpen(true)}
                         canTransferFlowOwner={canTransferActiveFlow}
                         onOpenTransferFlowOwner={() => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Bell, CalendarClock, History, RefreshCw, Search } from 'lucide-react';
+import { Activity, Bell, CalendarClock, History, Network, RefreshCw, Search } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getOfflineFlowOwners, getOfflineRepoStatus } from '../../api/offline';
 import {
@@ -27,10 +27,12 @@ import './OperationsCenter.css';
 import './OperationsAlerts.css';
 import { AlertDeliveriesPanel } from './AlertDeliveriesPanel';
 import { AlertRulesPanel } from './AlertRulesPanel';
+import type { BackfillCreatePreset } from './CreateBackfillDialog';
 import { OperationsBackfillPanel } from './OperationsBackfillPanel';
 import { OperationsRerunDialog } from './OperationsRerunDialog';
 import { OperationsTable } from './OperationsTable';
 import { OperationsTimeFilter } from './OperationsTimeFilter';
+import { OperationsTopologyPanel } from './OperationsTopologyPanel';
 
 const ALL_BRANCHES = '__all_branches__';
 const ALL_STATUSES = '__all_statuses__';
@@ -121,10 +123,12 @@ export default function OperationsCenter() {
     const canManageAlerts = canOperate || permissions.includes('group.settings');
 
     const tabParam = searchParams.get('tab');
-    const activeView: 'executions' | 'backfills' | 'rules' | 'deliveries' =
-        tabParam === 'backfills' || tabParam === 'rules' || tabParam === 'deliveries' ? tabParam : 'executions';
+    const activeView: 'executions' | 'topology' | 'backfills' | 'rules' | 'deliveries' =
+        tabParam === 'topology' || tabParam === 'backfills' || tabParam === 'rules' || tabParam === 'deliveries'
+            ? tabParam
+            : 'executions';
 
-    const handleViewChange = (nextView: 'executions' | 'backfills' | 'rules' | 'deliveries') => {
+    const handleViewChange = (nextView: 'executions' | 'topology' | 'backfills' | 'rules' | 'deliveries') => {
         const nextParams = new URLSearchParams(searchParams);
         if (nextView === 'executions') {
             nextParams.delete('tab');
@@ -133,6 +137,68 @@ export default function OperationsCenter() {
         }
         setSearchParams(nextParams, { replace: true });
     };
+
+    const [quickBackfillPreset, setQuickBackfillPreset] = useState<BackfillCreatePreset | null>(null);
+
+    // Support deep-link quick backfill from OfflineWorkbench toolbar (?tab=backfills&openCreate=1&rootFlowId=...)
+    useEffect(() => {
+        if (searchParams.get('openCreate') !== '1' || !canOperate) return;
+        const rootFlowId = searchParams.get('rootFlowId')?.trim();
+        const presetBranch = searchParams.get('branch')?.trim();
+        const dateParam = searchParams.get('date')?.trim();
+        const includeDownstream = searchParams.get('includeDownstream') === '1';
+        setQuickBackfillPreset({
+            branch: presetBranch || undefined,
+            rootFlowIds: rootFlowId ? [rootFlowId] : undefined,
+            includeDownstream,
+            ...(dateParam ? { startTime: `${dateParam} 00:00:00`, endTime: `${dateParam} 23:59:59` } : {}),
+        });
+        const cleaned = new URLSearchParams(searchParams);
+        cleaned.delete('openCreate');
+        cleaned.delete('rootFlowId');
+        cleaned.delete('date');
+        cleaned.delete('includeDownstream');
+        cleaned.set('tab', 'backfills');
+        setSearchParams(cleaned, { replace: true });
+    }, [searchParams, canOperate, setSearchParams]);
+
+    const handleQuickBackfill = useCallback((preset: BackfillCreatePreset) => {
+        setQuickBackfillPreset(preset);
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.set('tab', 'backfills');
+        setSearchParams(nextParams, { replace: true });
+    }, [searchParams, setSearchParams]);
+
+    const handleQuickBackfillFromRow = useCallback((row: OperationsExecutionListItem) => {
+        const ts = row.plannedAt || row.startDate;
+        let dateStr: string | null = null;
+        if (ts) {
+            const parsed = new Date(ts);
+            if (!Number.isNaN(parsed.getTime())) {
+                const y = parsed.getFullYear();
+                const m = String(parsed.getMonth() + 1).padStart(2, '0');
+                const d = String(parsed.getDate()).padStart(2, '0');
+                dateStr = `${y}-${m}-${d}`;
+            }
+        }
+        handleQuickBackfill({
+            branch: row.branch || undefined,
+            rootFlowIds: [row.flowId],
+            includeDownstream: false,
+            ...(dateStr ? { startTime: `${dateStr} 00:00:00`, endTime: `${dateStr} 23:59:59` } : {}),
+        });
+    }, [handleQuickBackfill]);
+
+    const handleViewFlowExecutionsFromTopology = useCallback((targetBranch: string, targetFlowId: string) => {
+        if (targetBranch) setBranchFilter(targetBranch);
+        setFlowFilter(targetFlowId);
+        setDebouncedFlowFilter(targetFlowId);
+        setStatusFilter(ALL_STATUSES);
+        setCurrentPage(1);
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('tab');
+        setSearchParams(nextParams, { replace: true });
+    }, [searchParams, setSearchParams]);
 
     const [branchFilter, setBranchFilter] = useState(
         () => resolveInitialBranchFilter(searchParams.get('branch')).value,
@@ -445,6 +511,16 @@ export default function OperationsCenter() {
                     <button
                         type="button"
                         role="tab"
+                        aria-selected={activeView === 'topology'}
+                        className={`operations-tabs__btn ${activeView === 'topology' ? 'is-active' : ''}`}
+                        onClick={() => handleViewChange('topology')}
+                    >
+                        <Network size={14} />
+                        依赖全景
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
                         aria-selected={activeView === 'backfills'}
                         className={`operations-tabs__btn ${activeView === 'backfills' ? 'is-active' : ''}`}
                         onClick={() => handleViewChange('backfills')}
@@ -474,11 +550,22 @@ export default function OperationsCenter() {
                     </button>
                 </div>
 
-                {activeView === 'backfills' ? (
+                {activeView === 'topology' ? (
+                    <OperationsTopologyPanel
+                        groupId={groupId}
+                        canOperate={canOperate}
+                        defaultBranch={branchFilter || repoStatusQuery.data?.branch || undefined}
+                        onOpenExecution={openExecutionDetail}
+                        onViewFlowExecutions={handleViewFlowExecutionsFromTopology}
+                        onTriggerBackfill={handleQuickBackfill}
+                    />
+                ) : activeView === 'backfills' ? (
                     <OperationsBackfillPanel
                         groupId={groupId}
                         canOperate={canOperate}
                         syncedBranches={syncedBranches}
+                        quickCreatePreset={quickBackfillPreset}
+                        onConsumeQuickCreate={() => setQuickBackfillPreset(null)}
                         onOpenExecution={openExecutionDetail}
                     />
                 ) : activeView === 'rules' ? (
@@ -664,6 +751,7 @@ export default function OperationsCenter() {
                         canRerun={canOperate}
                         canStop={canOperate}
                         canMarkSuccess={canOperate}
+                        canBackfill={canOperate}
                         errorMessage={executionsQuery.error instanceof Error ? executionsQuery.error.message : ''}
                         hasFooter={total > 0}
                         isLoading={isInitialLoading}
@@ -675,6 +763,7 @@ export default function OperationsCenter() {
                         onRerun={setRerunTarget}
                         onStop={setStopTarget}
                         onMarkSuccess={setMarkSuccessTarget}
+                        onBackfill={handleQuickBackfillFromRow}
                         onResetFilters={handleResetFilters}
                         onRetry={refreshExecutions}
                     />

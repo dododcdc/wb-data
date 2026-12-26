@@ -1,4 +1,4 @@
-import { Activity, CheckCheck, ExternalLink, RotateCcw, Square } from 'lucide-react';
+import { Activity, CalendarClock, CheckCheck, ExternalLink, RotateCcw, Square } from 'lucide-react';
 import type { OperationsExecutionListItem } from '../../api/operations';
 import {
     getExecutionPresentation,
@@ -19,6 +19,7 @@ interface OperationsTableProps {
     canRerun: boolean;
     canStop?: boolean;
     canMarkSuccess?: boolean;
+    canBackfill?: boolean;
     isLoading: boolean;
     isRefreshing: boolean;
     errorMessage: string;
@@ -30,6 +31,7 @@ interface OperationsTableProps {
     onRerun: (row: OperationsExecutionListItem) => void;
     onStop?: (row: OperationsExecutionListItem) => void;
     onMarkSuccess?: (row: OperationsExecutionListItem) => void;
+    onBackfill?: (row: OperationsExecutionListItem) => void;
     onResetFilters: () => void;
     onRetry: () => void;
 }
@@ -58,6 +60,7 @@ export function OperationsTable(props: OperationsTableProps) {
         canRerun,
         canStop = false,
         canMarkSuccess = false,
+        canBackfill = false,
         isLoading,
         isRefreshing,
         errorMessage,
@@ -69,6 +72,7 @@ export function OperationsTable(props: OperationsTableProps) {
         onRerun,
         onStop,
         onMarkSuccess,
+        onBackfill,
         onResetFilters,
         onRetry,
     } = props;
@@ -112,6 +116,15 @@ export function OperationsTable(props: OperationsTableProps) {
                 icon: CheckCheck,
                 pending: pendingMarkSuccessId === row.id,
                 onClick: () => onMarkSuccess(row),
+            });
+        }
+        if (canBackfill && onBackfill) {
+            actions.push({
+                key: 'backfill',
+                label: '补数',
+                ariaLabel: `补数 ${row.flowId}`,
+                icon: CalendarClock,
+                onClick: () => onBackfill(row),
             });
         }
         return actions;

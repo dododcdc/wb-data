@@ -36,10 +36,19 @@ import { getErrorMessage } from '../../utils/error';
 import { BackfillDagCanvas } from './BackfillDagCanvas';
 import { formatSchedulePeriodBadge } from './backfillMeta';
 
+export interface BackfillCreatePreset {
+    branch?: string;
+    rootFlowIds?: string[];
+    includeDownstream?: boolean;
+    startTime?: string;
+    endTime?: string;
+}
+
 interface CreateBackfillDialogProps {
     open: boolean;
     groupId: number;
     syncedBranches: string[];
+    initialPreset?: BackfillCreatePreset | null;
     submitting: boolean;
     serverError: string;
     onOpenChange: (open: boolean) => void;
@@ -100,6 +109,7 @@ export function CreateBackfillDialog({
     open,
     groupId,
     syncedBranches,
+    initialPreset = null,
     submitting,
     serverError,
     onOpenChange,
@@ -129,13 +139,24 @@ export function CreateBackfillDialog({
 
     useEffect(() => {
         if (!open) return;
-        const preferred = syncedBranches.includes('main') ? 'main' : (syncedBranches[0] ?? '');
-        setBranch((cur) => (cur && syncedBranches.includes(cur) ? cur : preferred));
+        const presetBranch = initialPreset?.branch?.trim();
+        const preferred = (presetBranch && syncedBranches.includes(presetBranch))
+            ? presetBranch
+            : (syncedBranches.includes('main') ? 'main' : (syncedBranches[0] ?? ''));
+        setBranch(preferred);
         setStep(1);
         setName('');
-        setRootFlowIds([]);
+        setRootFlowIds(initialPreset?.rootFlowIds?.length ? [...initialPreset.rootFlowIds] : []);
         setRootSearch('');
-        setTimeRanges(createInitialRanges());
+        if (initialPreset?.startTime && initialPreset?.endTime) {
+            setTimeRanges([{
+                id: 'range-1',
+                startTime: initialPreset.startTime,
+                endTime: initialPreset.endTime,
+            }]);
+        } else {
+            setTimeRanges(createInitialRanges());
+        }
         setIntradayMode('ALL');
         setLastCount(1);
         setSelectedDailyTimes(null);
@@ -144,12 +165,12 @@ export function CreateBackfillDialog({
         setRunOrder('ASC');
         setMaxConcurrency(1);
         setFailurePolicy('STOP_ON_FAILURE');
-        setIncludeDownstream(false);
+        setIncludeDownstream(Boolean(initialPreset?.includeDownstream));
         setDownstreamDepth(ALL_DEPTH);
         setSelectedFlowIds(null);
         setBypassExternalGate(true);
         setValidationError('');
-    }, [open, syncedBranches]);
+    }, [open, syncedBranches, initialPreset]);
 
     const candidatesQuery = useQuery({
         queryKey: ['backfill-candidates', groupId, branch],
