@@ -7,6 +7,7 @@ import com.wbdata.common.Result;
 import com.wbdata.operations.dto.BackfillBatchDetailResponse;
 import com.wbdata.operations.dto.BackfillBatchListResponse;
 import com.wbdata.operations.dto.BackfillCandidateFlowResponse;
+import com.wbdata.operations.dto.BackfillCreatorSummary;
 import com.wbdata.operations.dto.BackfillPreviewRequest;
 import com.wbdata.operations.dto.BackfillPreviewResponse;
 import com.wbdata.operations.dto.CreateBackfillRequest;
@@ -43,15 +44,25 @@ public class BackfillController {
         return Result.success(backfillService.preview(context.groupId(), request));
     }
 
+    @GetMapping("/creators")
+    public Result<List<BackfillCreatorSummary>> listCreators(
+            @RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context) {
+        return Result.success(backfillService.listCreators(context.groupId()));
+    }
+
     @GetMapping
     public Result<BackfillBatchListResponse> listBatches(
             @RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String branch,
             @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) Long createdBy,
+            @RequestParam(required = false) String createdFrom,
+            @RequestParam(required = false) String createdTo,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer pageSize) {
-        return Result.success(backfillService.listBatches(context.groupId(), status, branch, keyword, page, pageSize));
+        return Result.success(backfillService.listBatches(
+                context.groupId(), status, branch, keyword, createdBy, createdFrom, createdTo, page, pageSize));
     }
 
     @GetMapping("/{batchId}")

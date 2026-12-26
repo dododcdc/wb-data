@@ -11,11 +11,15 @@ import com.wbdata.offline.mapper.WbOfflineFlowDependencyMapper;
 import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
 import com.wbdata.offline.parameter.service.ExecutionParameterSnapshotRegistry;
 import com.wbdata.operations.dto.BackfillBatchDetailResponse;
+import com.wbdata.operations.dto.BackfillBatchListResponse;
+import com.wbdata.operations.dto.BackfillCandidateFlowResponse;
+import com.wbdata.operations.dto.BackfillCreatorSummary;
 import com.wbdata.operations.dto.BackfillIntradayFilter;
 import com.wbdata.operations.dto.BackfillPreviewRequest;
 import com.wbdata.operations.dto.BackfillPreviewResponse;
 import com.wbdata.operations.dto.BackfillTimeRange;
 import com.wbdata.operations.dto.CreateBackfillRequest;
+import org.springframework.web.server.ResponseStatusException;
 import com.wbdata.operations.entity.WbBackfillBatch;
 import com.wbdata.operations.entity.WbBackfillItem;
 import com.wbdata.operations.mapper.WbBackfillBatchMapper;
@@ -28,6 +32,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -37,6 +42,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -526,6 +532,81 @@ class BackfillServiceTest {
         assertThat(descDetail.batch().pendingItems()).isZero();
     }
 
+    @Test
+    void filtersOutUnscheduledFlowsFromCandidatesPreviewAndDownstream() {
+        WbOfflineFlowIndex scheduled = flow(1L, 4L, "ods_daily");
+        WbOfflineFlowIndex pausedScheduled = flow(2L, 4L, "dwd_paused");
+        pausedScheduled.setScheduleEnabled(false);
+        WbOfflineFlowIndex unscheduled = flow(3L, 4L, "adhoc_smoke");
+        unscheduled.setHasSchedule(false);
+        unscheduled.setScheduleEnabled(false);
+        unscheduled.setSchedulePeriod(null);
+        unscheduled.setScheduleCron(null);
+
+        WbOfflineFlowDependency depScheduled = new WbOfflineFlowDependency();
+        depScheduled.setFlowIndexId(2L);
+        depScheduled.setDownstreamGroupId(4L);
+        depScheduled.setDownstreamFlowId("dwd_paused");
+        depScheduled.setUpstreamGroupId(4L);
+        depScheduled.setUpstreamFlowId("ods_daily");
+
+        WbOfflineFlowDependency depUnscheduled = new WbOfflineFlowDependency();
+        depUnscheduled.setFlowIndexId(3L);
+        depUnscheduled.setDownstreamGroupId(4L);
+        depUnscheduled.setDownstreamFlowId("adhoc_smoke");
+        depUnscheduled.setUpstreamGroupId(4L);
+        depUnscheduled.setUpstreamFlowId("ods_daily");
+
+        when(flowIndexMapper.findByGroupAndBranch(4L, "main")).thenReturn(List.of(scheduled, pausedScheduled, unscheduled));
+        when(dependencyMapper.findByFlowIndexIds(List.of(1L, 2L))).thenReturn(List.of(depScheduled, depUnscheduled));
+
+        List<BackfillCandidateFlowResponse> candidates = backfillService.listCandidates(4L, "main");
+        assertThat(candidates).extracting(BackfillCandidateFlowResponse::flowId)
+                .containsExactly("dwd_paused", "ods_daily");
+        assertThat(candidates.stream().filter(c -> c.flowId().equals("ods_daily")).findFirst().orElseThrow().downstreamCount())
+                .isEqualTo(1);
+        assertThat(candidates.stream().filter(c -> c.flowId().equals("dwd_paused")).findFirst().orElseThrow().scheduleEnabled())
+                .isFalse();
+
+        // Previewing with unscheduled root fails with 400
+        assertThatThrownBy(() -> backfillService.preview(4L, new BackfillPreviewRequest(
+                "main", "adhoc_smoke", null, false, null, null,
+                "2026-12-01 00:00:00", "2026-12-02 23:59:59",
+                null, null, "ASC"
+        ))).isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("未配置定时调度");
+
+        // Previewing scheduled root with includeDownstream includes paused scheduled downstream, excludes unscheduled
+        BackfillPreviewResponse preview = backfillService.preview(4L, new BackfillPreviewRequest(
+                "main", null, List.of("ods_daily"), true, null, null,
+                "2026-12-01 00:00:00", "2026-12-01 23:59:59",
+                null, null, "ASC"
+        ));
+        assertThat(preview.flows()).extracting(BackfillPreviewResponse.FlowNode::flowId)
+                .containsExactly("ods_daily", "dwd_paused");
+    }
+
+    @Test
+    void listBatchesPassesCreatorAndCreatedTimeFiltersAndValidatesOrder() {
+        when(batchMapper.countFiltered(eq(4L), eq("RUNNING"), eq(null), eq("%ods%"), eq(9L),
+                eq(LocalDateTime.of(2026, 12, 1, 0, 0, 0)),
+                eq(LocalDateTime.of(2026, 12, 3, 23, 59, 59)))).thenReturn(0L);
+
+        BackfillBatchListResponse res = backfillService.listBatches(
+                4L, "RUNNING", null, "ods", 9L, "2026-12-01", "2026-12-03", 1, 20
+        );
+        assertThat(res.total()).isZero();
+        assertThat(res.records()).isEmpty();
+
+        assertThatThrownBy(() -> backfillService.listBatches(
+                4L, null, null, null, null, "2026-12-05 10:00:00", "2026-12-04 10:00:00", 1, 20
+        )).isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("开始时间不能晚于结束时间");
+
+        when(batchMapper.listCreators(4L)).thenReturn(List.of(new BackfillCreatorSummary(9L, "Alice", 3L)));
+        assertThat(backfillService.listCreators(4L)).containsExactly(new BackfillCreatorSummary(9L, "Alice", 3L));
+    }
+
     private static WbOfflineFlowIndex flow(Long id, Long groupId, String flowId) {
         WbOfflineFlowIndex f = new WbOfflineFlowIndex();
         f.setId(id);
@@ -533,6 +614,8 @@ class BackfillServiceTest {
         f.setBranch("main");
         f.setFlowId(flowId);
         f.setFlowPath("_flows/" + flowId + "/flow.yaml");
+        f.setHasSchedule(true);
+        f.setScheduleEnabled(true);
         f.setSchedulePeriod("DAILY");
         f.setScheduleCron("0 2 * * *");
         f.setScheduleTimezone("Asia/Shanghai");

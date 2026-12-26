@@ -35,6 +35,7 @@ import {
 import { getErrorMessage } from '../../utils/error';
 import { BackfillDagCanvas } from './BackfillDagCanvas';
 import { formatSchedulePeriodBadge } from './backfillMeta';
+import './OperationsBackfill.css';
 
 export interface BackfillCreatePreset {
     branch?: string;
@@ -869,7 +870,11 @@ export function CreateBackfillDialog({
                                             {candidatesQuery.isLoading ? (
                                                 <div className="ops-backfill-root-picker__empty">加载任务中…</div>
                                             ) : filteredCandidates.length === 0 ? (
-                                                <div className="ops-backfill-root-picker__empty">暂无匹配的已发布任务</div>
+                                                <div className="ops-backfill-root-picker__empty">
+                                                    {candidates.length === 0
+                                                        ? '当前分支暂无已配置定时调度的同步任务'
+                                                        : '暂无匹配的已调度任务'}
+                                                </div>
                                             ) : (
                                                 filteredCandidates.map((cand) => {
                                                     const checked = rootSet.has(cand.flowId);
@@ -888,6 +893,11 @@ export function CreateBackfillDialog({
                                                             <span className="backfill-dag-period-pill">
                                                                 {formatSchedulePeriodBadge(cand.schedulePeriod)}
                                                             </span>
+                                                            {!cand.scheduleEnabled ? (
+                                                                <span className="ops-backfill-root-row__paused">
+                                                                    调度已暂停
+                                                                </span>
+                                                            ) : null}
                                                             {cand.downstreamCount > 0 ? (
                                                                 <span className="ops-backfill-root-row__down">
                                                                     下游 {cand.downstreamCount}

@@ -186,6 +186,7 @@ export function OfflineWorkbenchMainPanel({
         ? onlineDocument?.parameterBinding?.status
         : flowDocument.parameterBinding?.status;
     const displayedOwnerDoc = isOnlineMode ? onlineDocument : flowDocument;
+    const activeFlowHasSchedule = Boolean(displayedOwnerDoc?.schedule?.cron?.trim());
     const unconfirmedCopy = isOnlineMode && onlineStatus === 'unconfirmed'
         ? renderUnconfirmedCopy(deploymentConfig)
         : null;
@@ -224,6 +225,10 @@ export function OfflineWorkbenchMainPanel({
                 onOpenExecutions={onOpenExecutionDialog}
                 onOpenOperations={onOpenOperations}
                 onOpenBackfill={onOpenBackfill}
+                canBackfill={activeFlowHasSchedule}
+                backfillDisabledReason={!activeFlowHasSchedule
+                    ? '当前任务未配置定时调度，请先配置定时调度并发布同步'
+                    : undefined}
                 onOpenVersions={onOpenVersions}
                 ownerUserId={displayedOwnerDoc?.ownerUserId}
                 ownerName={displayedOwnerDoc?.ownerName}

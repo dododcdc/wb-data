@@ -26,6 +26,7 @@ import type { TransferConfig } from './transfer/transferTypes';
 import { useOfflineOnlineMode } from './version/useOfflineOnlineMode';
 import { useOfflineVersionWorkflow } from './version/useOfflineVersionWorkflow';
 import type { CanvasMode } from './version/useOnlineFlowSnapshot';
+import { OfflineBackfillModal } from './OfflineBackfillModal';
 import { OfflineWorkbenchDialogs } from './OfflineWorkbenchDialogs';
 import {
     useOfflineWorkbenchBeforeUnloadLeave,
@@ -67,6 +68,7 @@ export default function OfflineWorkbench() {
 
     const [parameterDialogOpen, setParameterDialogOpen] = useState(false);
     const [dependencyDialogOpen, setDependencyDialogOpen] = useState(false);
+    const [backfillDialogOpen, setBackfillDialogOpen] = useState(false);
     const [flowOwners, setFlowOwners] = useState<AssetOwnerSummary[]>([]);
     const [ownerRefreshToken, setOwnerRefreshToken] = useState(0);
     const [transferState, setTransferState] = useState<{
@@ -613,14 +615,7 @@ export default function OfflineWorkbench() {
                             navigate(suffix ? `/operations?${suffix}` : '/operations');
                         }}
                         onOpenBackfill={() => {
-                            const params = new URLSearchParams();
-                            params.set('tab', 'backfills');
-                            params.set('openCreate', '1');
-                            const currentBranch = repoWorkflow.repoStatus?.branch?.trim();
-                            if (currentBranch) params.set('branch', currentBranch);
-                            const flowId = flowDocument?.flowId?.trim();
-                            if (flowId) params.set('rootFlowId', flowId);
-                            navigate(`/operations?${params.toString()}`);
+                            setBackfillDialogOpen(true);
                         }}
                         onOpenVersions={() => versionWorkflow.setVersionHistoryOpen(true)}
                         canTransferFlowOwner={canTransferActiveFlow}
@@ -667,6 +662,18 @@ export default function OfflineWorkbench() {
                 onTransferNodeDraftChange={handleTransferNodeDraftChange}
                 onCreateBranch={handleCreateBranchConfirm}
             />
+
+            {groupId != null ? (
+                <OfflineBackfillModal
+                    open={backfillDialogOpen}
+                    groupId={groupId}
+                    branch={repoWorkflow.repoStatus?.branch ?? null}
+                    flowId={(onlineMode.canvasMode === 'online'
+                        ? onlineMode.onlineDocument?.flowId
+                        : flowDocument?.flowId) ?? flowDocument?.flowId ?? null}
+                    onOpenChange={setBackfillDialogOpen}
+                />
+            ) : null}
 
             {groupId != null ? (
                 <TransferOwnerDialog

@@ -18,6 +18,7 @@ import com.wbdata.operations.dto.BackfillBatchDetailResponse;
 import com.wbdata.operations.dto.BackfillBatchListResponse;
 import com.wbdata.operations.dto.BackfillBatchSummaryResponse;
 import com.wbdata.operations.dto.BackfillCandidateFlowResponse;
+import com.wbdata.operations.dto.BackfillCreatorSummary;
 import com.wbdata.operations.dto.BackfillIntradayFilter;
 import com.wbdata.operations.dto.BackfillItemResponse;
 import com.wbdata.operations.dto.BackfillPreviewRequest;
@@ -36,7 +37,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -84,9 +91,22 @@ public class BackfillService {
 
     private final ConcurrentHashMap<Long, ReentrantLock> batchLocks = new ConcurrentHashMap<>();
 
+    private static final DateTimeFormatter FILTER_LOCAL_DATETIME_SEC_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter FILTER_LOCAL_DATETIME_MIN_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+    static boolean isScheduledFlow(WbOfflineFlowIndex flow) {
+        return flow != null
+                && Boolean.TRUE.equals(flow.getHasSchedule())
+                && flow.getScheduleCron() != null
+                && !flow.getScheduleCron().isBlank();
+    }
+
     public List<BackfillCandidateFlowResponse> listCandidates(Long groupId, String branch) {
         GitSyncConfigResponse syncConfig = resolveEnabledSyncConfig(groupId, branch);
-        List<WbOfflineFlowIndex> flows = flowIndexMapper.findByGroupAndBranch(groupId, syncConfig.branch());
+        List<WbOfflineFlowIndex> flows = flowIndexMapper.findByGroupAndBranch(groupId, syncConfig.branch())
+                .stream()
+                .filter(f -> f != null && !isBlank(f.getFlowId()) && isScheduledFlow(f))
+                .toList();
         if (flows.isEmpty()) {
             return List.of();
         }
@@ -95,7 +115,6 @@ public class BackfillService {
         Map<String, Integer> downstreamCounts = BackfillPlanner.countDownstreamsByFlow(groupId, flows, deps);
 
         return flows.stream()
-                .filter(f -> f.getFlowId() != null && !f.getFlowId().isBlank())
                 .sorted(Comparator.comparing(WbOfflineFlowIndex::getFlowId))
                 .map(f -> new BackfillCandidateFlowResponse(
                         f.getFlowId(),
@@ -158,27 +177,37 @@ public class BackfillService {
                                          String runOrder) {
         GitSyncConfigResponse syncConfig = resolveEnabledSyncConfig(groupId, branch);
         List<String> resolvedRootIds = resolveRootFlowIds(rootFlowId, rootFlowIds);
-        List<WbOfflineFlowIndex> branchFlows = flowIndexMapper.findByGroupAndBranch(groupId, syncConfig.branch());
+        List<WbOfflineFlowIndex> allBranchFlows = flowIndexMapper.findByGroupAndBranch(groupId, syncConfig.branch());
+        Map<String, WbOfflineFlowIndex> allFlowById = new LinkedHashMap<>();
+        List<WbOfflineFlowIndex> scheduledFlows = new ArrayList<>();
         Map<String, WbOfflineFlowIndex> flowById = new LinkedHashMap<>();
-        for (WbOfflineFlowIndex f : branchFlows) {
+        for (WbOfflineFlowIndex f : allBranchFlows) {
             if (f != null && !isBlank(f.getFlowId())) {
-                flowById.put(f.getFlowId(), f);
+                allFlowById.put(f.getFlowId(), f);
+                if (isScheduledFlow(f)) {
+                    scheduledFlows.add(f);
+                    flowById.put(f.getFlowId(), f);
+                }
             }
         }
         List<WbOfflineFlowIndex> roots = new ArrayList<>(resolvedRootIds.size());
         for (String id : resolvedRootIds) {
-            WbOfflineFlowIndex found = flowById.get(id);
+            WbOfflineFlowIndex found = allFlowById.get(id);
             if (found == null) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到任务: " + id);
             }
+            if (!isScheduledFlow(found)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "任务 " + id + " 未配置定时调度，暂不支持发起补数（请先配置定时调度并发布同步）");
+            }
             roots.add(found);
         }
-        List<WbOfflineFlowDependency> branchDeps = branchFlows.isEmpty()
+        List<WbOfflineFlowDependency> branchDeps = scheduledFlows.isEmpty()
                 ? List.of()
-                : dependencyMapper.findByFlowIndexIds(branchFlows.stream().map(WbOfflineFlowIndex::getId).toList());
+                : dependencyMapper.findByFlowIndexIds(scheduledFlows.stream().map(WbOfflineFlowIndex::getId).toList());
         BackfillPlanner.BatchExecutionPlan executionPlan = BackfillPlanner.planBatchExecution(
                 roots,
-                branchFlows,
+                scheduledFlows,
                 branchDeps,
                 includeDownstream,
                 maxDownstreamDepth,
@@ -385,10 +414,27 @@ public class BackfillService {
         return batch;
     }
 
+    public List<BackfillCreatorSummary> listCreators(Long groupId) {
+        List<BackfillCreatorSummary> creators = batchMapper.listCreators(groupId);
+        return creators == null ? List.of() : creators;
+    }
+
     public BackfillBatchListResponse listBatches(Long groupId,
                                                  String status,
                                                  String branch,
                                                  String keyword,
+                                                 Integer page,
+                                                 Integer pageSize) {
+        return listBatches(groupId, status, branch, keyword, null, null, null, page, pageSize);
+    }
+
+    public BackfillBatchListResponse listBatches(Long groupId,
+                                                 String status,
+                                                 String branch,
+                                                 String keyword,
+                                                 Long createdBy,
+                                                 String createdFrom,
+                                                 String createdTo,
                                                  Integer page,
                                                  Integer pageSize) {
         int safePage = page == null || page < 1 ? 1 : page;
@@ -396,16 +442,57 @@ public class BackfillService {
         String normalizedStatus = isBlank(status) ? null : status.trim().toUpperCase(Locale.ROOT);
         String normalizedBranch = isBlank(branch) ? null : branch.trim();
         String keywordLike = isBlank(keyword) ? null : "%" + WbOfflineFlowIndexMapper.escapeLikeValue(keyword.trim()) + "%";
+        LocalDateTime parsedFrom = parseFilterDateTime(createdFrom, false);
+        LocalDateTime parsedTo = parseFilterDateTime(createdTo, true);
+        if (parsedFrom != null && parsedTo != null && parsedFrom.isAfter(parsedTo)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "发起开始时间不能晚于结束时间");
+        }
 
-        long total = batchMapper.countFiltered(groupId, normalizedStatus, normalizedBranch, keywordLike);
+        long total = batchMapper.countFiltered(groupId, normalizedStatus, normalizedBranch, keywordLike, createdBy, parsedFrom, parsedTo);
         int offset = (safePage - 1) * safeSize;
         List<WbBackfillBatch> rows = total == 0 || offset >= total
                 ? List.of()
-                : batchMapper.findFilteredPage(groupId, normalizedStatus, normalizedBranch, keywordLike, safeSize, offset);
+                : batchMapper.findFilteredPage(groupId, normalizedStatus, normalizedBranch, keywordLike, createdBy, parsedFrom, parsedTo, safeSize, offset);
         List<BackfillBatchSummaryResponse> records = rows.stream()
                 .map(this::toSummary)
                 .toList();
         return new BackfillBatchListResponse(records, total, safePage, safeSize);
+    }
+
+    static LocalDateTime parseFilterDateTime(String raw, boolean isEnd) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String text = raw.trim();
+        try {
+            if (text.length() == 10 && text.charAt(4) == '-' && text.charAt(7) == '-') {
+                LocalDate date = LocalDate.parse(text);
+                return isEnd ? date.atTime(23, 59, 59) : date.atStartOfDay();
+            }
+        } catch (DateTimeParseException ignored) {
+        }
+        ZoneId serverZone = ZoneId.systemDefault();
+        try {
+            return Instant.parse(text).atZone(serverZone).toLocalDateTime();
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            return OffsetDateTime.parse(text).atZoneSameInstant(serverZone).toLocalDateTime();
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            return LocalDateTime.parse(text);
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            return LocalDateTime.parse(text, FILTER_LOCAL_DATETIME_SEC_FMT);
+        } catch (DateTimeParseException ignored) {
+        }
+        try {
+            return LocalDateTime.parse(text, FILTER_LOCAL_DATETIME_MIN_FMT);
+        } catch (DateTimeParseException ignored) {
+        }
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无法解析发起时间格式: " + text);
     }
 
     public BackfillBatchDetailResponse getBatchDetail(Long groupId, Long batchId) {

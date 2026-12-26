@@ -745,6 +745,8 @@ export function OperationsTopologyPanel({
                                     type="button"
                                     variant="outline"
                                     size="sm"
+                                    disabled={!selectedFlow.scheduleCron?.trim()}
+                                    title={!selectedFlow.scheduleCron?.trim() ? '未配置定时调度的任务暂不支持发起补数' : undefined}
                                     onClick={() => triggerQuickBackfill(selectedFlow, false)}
                                 >
                                     <CalendarClock size={12} />
@@ -754,6 +756,8 @@ export function OperationsTopologyPanel({
                                     <Button
                                         type="button"
                                         size="sm"
+                                        disabled={!selectedFlow.scheduleCron?.trim()}
+                                        title={!selectedFlow.scheduleCron?.trim() ? '未配置定时调度的任务暂不支持发起补数' : undefined}
                                         onClick={() => triggerQuickBackfill(selectedFlow, true)}
                                     >
                                         <CalendarClock size={12} />

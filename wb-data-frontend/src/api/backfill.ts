@@ -194,6 +194,12 @@ export interface BackfillItem {
     finishedAt: string | null;
 }
 
+export interface BackfillCreatorSummary {
+    userId: number;
+    displayName: string;
+    count: number;
+}
+
 export interface BackfillBatchDetail {
     batch: BackfillBatchSummary;
     items: BackfillItem[];
@@ -212,12 +218,19 @@ export function previewBackfill(
     return request.post(groupScopedPath(groupId, '/operations/backfills/preview'), payload);
 }
 
+export function listBackfillCreators(groupId: number): Promise<BackfillCreatorSummary[]> {
+    return request.get(groupScopedPath(groupId, '/operations/backfills/creators'));
+}
+
 export function listBackfillBatches(
     groupId: number,
     params?: {
         status?: string;
         branch?: string;
         keyword?: string;
+        createdBy?: number;
+        createdFrom?: string;
+        createdTo?: string;
         page?: number;
         pageSize?: number;
     },

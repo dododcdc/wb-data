@@ -6,6 +6,7 @@ import {
     cancelBackfillBatch,
     createBackfillBatch,
     listBackfillBatches,
+    listBackfillCreators,
     pauseBackfillBatch,
     resumeBackfillBatch,
     retryFailedBackfillBatch,
@@ -19,6 +20,8 @@ import { ListPagination } from '../../components/ui/list/ListPagination';
 import { RowActions, type RowActionItem } from '../../components/ui/list/RowActions';
 import { StatusPill } from '../../components/ui/list/StatusPill';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
+import { parseLocalDateTime } from '../../lib/dateTime';
+import { useAuthStore } from '../../utils/auth';
 import { getErrorMessage } from '../../utils/error';
 import { BackfillDetailDialog } from './BackfillDetailDialog';
 import {
@@ -27,6 +30,7 @@ import {
     formatBackfillTime,
 } from './backfillMeta';
 import { CreateBackfillDialog, type BackfillCreatePreset } from './CreateBackfillDialog';
+import { OperationsTimeFilter } from './OperationsTimeFilter';
 import './OperationsBackfill.css';
 
 interface OperationsBackfillPanelProps {
@@ -35,10 +39,13 @@ interface OperationsBackfillPanelProps {
     syncedBranches: string[];
     quickCreatePreset?: BackfillCreatePreset | null;
     onConsumeQuickCreate?: () => void;
+    initialBatchId?: number | null;
+    onConsumeInitialBatch?: () => void;
     onOpenExecution: (executionId: string) => void;
 }
 
 const ALL_STATUS = '__all__';
+const ALL_CREATORS = '__all_creators__';
 
 export function OperationsBackfillPanel({
     groupId,
@@ -46,13 +53,20 @@ export function OperationsBackfillPanel({
     syncedBranches,
     quickCreatePreset = null,
     onConsumeQuickCreate,
+    initialBatchId = null,
+    onConsumeInitialBatch,
     onOpenExecution,
 }: OperationsBackfillPanelProps) {
     const queryClient = useQueryClient();
     const { showSuccess, showError } = useOperationFeedback();
+    const currentUser = useAuthStore((state) => state.userInfo);
 
     const [keyword, setKeyword] = useState('');
     const [statusFilter, setStatusFilter] = useState(ALL_STATUS);
+    const [creatorFilter, setCreatorFilter] = useState(ALL_CREATORS);
+    const [createdFrom, setCreatedFrom] = useState('');
+    const [createdTo, setCreatedTo] = useState('');
+    const [rollingWindowMs, setRollingWindowMs] = useState<number | null>(null);
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
     const [createOpen, setCreateOpen] = useState(false);
@@ -68,11 +82,66 @@ export function OperationsBackfillPanel({
         onConsumeQuickCreate?.();
     }, [quickCreatePreset, canOperate, onConsumeQuickCreate]);
 
+    useEffect(() => {
+        if (initialBatchId == null) return;
+        setDetailBatchId(initialBatchId);
+        onConsumeInitialBatch?.();
+    }, [initialBatchId, onConsumeInitialBatch]);
+
+    const creatorsQuery = useQuery({
+        queryKey: ['backfill-creators', groupId],
+        queryFn: () => Promise.resolve(listBackfillCreators?.(groupId)).then((res) => res ?? []),
+        staleTime: 30_000,
+    });
+
+    const creatorOptions = useMemo(() => {
+        const creators = creatorsQuery.data ?? [];
+        const myId = currentUser?.id;
+        const mySummary = myId != null ? creators.find((c) => c.userId === myId) : undefined;
+        const options = [{ value: ALL_CREATORS, label: '全部发起人' }];
+        if (myId != null) {
+            options.push({
+                value: String(myId),
+                label: mySummary ? `我发起的 (${mySummary.count})` : '我发起的',
+            });
+        }
+        creators.forEach((creator) => {
+            if (creator.userId === myId) return;
+            options.push({
+                value: String(creator.userId),
+                label: `${creator.displayName} (${creator.count})`,
+            });
+        });
+        return options;
+    }, [creatorsQuery.data, currentUser?.id]);
+
+    const createdFromIso = useMemo(
+        () => (createdFrom.trim() ? (parseLocalDateTime(createdFrom)?.toISOString() ?? createdFrom.trim()) : undefined),
+        [createdFrom],
+    );
+    const createdToIso = useMemo(
+        () => (createdTo.trim() ? (parseLocalDateTime(createdTo)?.toISOString() ?? createdTo.trim()) : undefined),
+        [createdTo],
+    );
+
     const batchesQuery = useQuery({
-        queryKey: ['backfill-batches', groupId, statusFilter, keyword.trim(), page, pageSize],
+        queryKey: [
+            'backfill-batches',
+            groupId,
+            statusFilter,
+            creatorFilter,
+            keyword.trim(),
+            createdFromIso ?? '',
+            createdToIso ?? '',
+            page,
+            pageSize,
+        ],
         queryFn: () => listBackfillBatches(groupId, {
             status: statusFilter === ALL_STATUS ? undefined : statusFilter,
             keyword: keyword.trim() || undefined,
+            createdBy: creatorFilter === ALL_CREATORS ? undefined : Number(creatorFilter),
+            createdFrom: createdFromIso,
+            createdTo: createdToIso,
             page,
             pageSize,
         }),
@@ -84,6 +153,7 @@ export function OperationsBackfillPanel({
 
     const invalidateBatches = () => {
         void queryClient.invalidateQueries({ queryKey: ['backfill-batches', groupId] });
+        void queryClient.invalidateQueries({ queryKey: ['backfill-creators', groupId] });
     };
 
     const createMutation = useMutation({
@@ -261,7 +331,22 @@ export function OperationsBackfillPanel({
         },
     ], [canOperate, pauseMutation, resumeMutation, retryMutation, cancelMutation]);
 
-    const hasFilter = statusFilter !== ALL_STATUS || Boolean(keyword.trim());
+    const hasFilter = statusFilter !== ALL_STATUS
+        || creatorFilter !== ALL_CREATORS
+        || Boolean(keyword.trim())
+        || Boolean(createdFrom.trim())
+        || Boolean(createdTo.trim());
+
+    const handleResetFilters = () => {
+        setKeyword('');
+        setStatusFilter(ALL_STATUS);
+        setCreatorFilter(ALL_CREATORS);
+        setCreatedFrom('');
+        setCreatedTo('');
+        setRollingWindowMs(null);
+        setPage(1);
+    };
+
     const listState = batchesQuery.isLoading
         ? 'loading'
         : batchesQuery.error
@@ -287,6 +372,7 @@ export function OperationsBackfillPanel({
                 </div>
                 <SimpleSelect
                     id="backfill-status-filter"
+                    ariaLabel="按状态筛选"
                     value={statusFilter}
                     className="ops-backfill-select"
                     options={[
@@ -303,6 +389,38 @@ export function OperationsBackfillPanel({
                         setPage(1);
                     }}
                 />
+                <SimpleSelect
+                    id="backfill-creator-filter"
+                    ariaLabel="按发起人筛选"
+                    value={creatorFilter}
+                    className="ops-backfill-select ops-backfill-select--creator"
+                    options={creatorOptions}
+                    onChange={(val) => {
+                        setCreatorFilter(val);
+                        setPage(1);
+                    }}
+                />
+                <div className="ops-backfill-time-filter">
+                    <OperationsTimeFilter
+                        from={createdFrom}
+                        to={createdTo}
+                        rollingWindowMs={rollingWindowMs}
+                        allowClear
+                        title="发起时间范围"
+                        placeholder="全部发起时间"
+                        onChange={(nextFrom, nextTo) => {
+                            setCreatedFrom(nextFrom);
+                            setCreatedTo(nextTo);
+                            setPage(1);
+                        }}
+                        onRollingWindowChange={setRollingWindowMs}
+                    />
+                </div>
+                {hasFilter ? (
+                    <Button type="button" variant="ghost" size="sm" onClick={handleResetFilters}>
+                        重置
+                    </Button>
+                ) : null}
                 <div className="ops-backfill-toolbar__spacer">
                     <Button
                         type="button"

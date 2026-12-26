@@ -35,6 +35,7 @@ vi.mock('@xyflow/react', () => ({
 
 const apiMocks = vi.hoisted(() => ({
     listBackfillBatches: vi.fn(),
+    listBackfillCreators: vi.fn(),
     listBackfillCandidates: vi.fn(),
     previewBackfill: vi.fn(),
     createBackfillBatch: vi.fn(),
@@ -77,6 +78,7 @@ function renderPanel(onOpenExecution = vi.fn()) {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    apiMocks.listBackfillCreators.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -611,6 +613,116 @@ describe('OperationsBackfillPanel', () => {
             }));
             const callPayload = apiMocks.createBackfillBatch.mock.calls[0][1];
             expect(callPayload.timeRanges).toHaveLength(2);
+        });
+    });
+
+    it('filters backfill batches by creator and created time range, and opens deep-linked batch detail', async () => {
+        apiMocks.listBackfillCreators.mockResolvedValue([
+            { userId: 7, displayName: '张三', count: 4 },
+            { userId: 9, displayName: '李四', count: 2 },
+        ]);
+        apiMocks.listBackfillBatches.mockResolvedValue({
+            records: [],
+            total: 0,
+            page: 1,
+            pageSize: 20,
+        });
+        apiMocks.getBackfillBatchDetail.mockResolvedValue({
+            batch: {
+                id: 55,
+                name: '深度链接测试批次',
+                branch: 'main',
+                namespace: 'wb.g4',
+                rootFlowId: 'ods_a',
+                rootFlowPath: '_flows/ods_a/flow.yaml',
+                includeDownstream: false,
+                selectedFlowIds: ['ods_a'],
+                schedulePeriod: 'DAILY',
+                timezone: 'Asia/Shanghai',
+                startTime: '2026-12-20',
+                endTime: '2026-12-21',
+                periodCount: 2,
+                runOrder: 'ASC',
+                maxConcurrency: 1,
+                failurePolicy: 'STOP_ON_FAILURE',
+                bypassExternalGate: true,
+                status: 'RUNNING',
+                totalItems: 2,
+                pendingItems: 1,
+                runningItems: 1,
+                successItems: 0,
+                failedItems: 0,
+                skippedItems: 0,
+                cancelledItems: 0,
+                createdBy: 7,
+                createdByName: '张三',
+                createdAt: '2026-12-26T10:00:00',
+                startedAt: '2026-12-26T10:00:01',
+                finishedAt: null,
+            },
+            items: [],
+        });
+
+        const onConsumeInitialBatch = vi.fn();
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } },
+        });
+        render(
+            <TooltipProvider>
+                <QueryClientProvider client={queryClient}>
+                    <OperationsBackfillPanel
+                        groupId={4}
+                        canOperate
+                        syncedBranches={['main']}
+                        initialBatchId={55}
+                        onConsumeInitialBatch={onConsumeInitialBatch}
+                        onOpenExecution={vi.fn()}
+                    />
+                </QueryClientProvider>
+            </TooltipProvider>,
+        );
+
+        // Deep-linked batch detail opens automatically
+        await waitFor(() => {
+            expect(onConsumeInitialBatch).toHaveBeenCalledTimes(1);
+            expect(screen.getByText('深度链接测试批次')).toBeTruthy();
+        });
+
+        // Close detail dialog to interact with toolbar
+        fireEvent.click(screen.getAllByRole('button', { name: '关闭' })[0]);
+
+        // Filter by creator
+        const creatorSelect = screen.getByRole('combobox', { name: '按发起人筛选' });
+        fireEvent.click(creatorSelect);
+        fireEvent.click(await screen.findByText('张三 (4)'));
+
+        await waitFor(() => {
+            expect(apiMocks.listBackfillBatches).toHaveBeenLastCalledWith(4, expect.objectContaining({
+                createdBy: 7,
+            }));
+        });
+
+        // Filter by created time range using quick preset
+        fireEvent.click(screen.getByRole('button', { name: /发起时间范围/ }));
+        fireEvent.click(await screen.findByRole('button', { name: /最近 7 天/ }));
+        fireEvent.click(screen.getByRole('button', { name: '应用' }));
+
+        await waitFor(() => {
+            const calls = apiMocks.listBackfillBatches.mock.calls;
+            const lastCall = calls[calls.length - 1]?.[1];
+            expect(lastCall?.createdBy).toBe(7);
+            expect(lastCall?.createdFrom).toBeTruthy();
+            expect(lastCall?.createdTo).toBeTruthy();
+        });
+
+        // Reset clears creator and created time range
+        fireEvent.click(screen.getByRole('button', { name: '重置' }));
+        await waitFor(() => {
+            const calls = apiMocks.listBackfillBatches.mock.calls;
+            const lastCall = calls[calls.length - 1]?.[1];
+            expect(lastCall?.createdBy).toBeUndefined();
+            expect(lastCall?.createdFrom).toBeUndefined();
+            expect(lastCall?.createdTo).toBeUndefined();
         });
     });
 });

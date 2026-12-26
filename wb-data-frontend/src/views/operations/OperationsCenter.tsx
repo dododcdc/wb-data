@@ -139,6 +139,21 @@ export default function OperationsCenter() {
     };
 
     const [quickBackfillPreset, setQuickBackfillPreset] = useState<BackfillCreatePreset | null>(null);
+    const [deepLinkBatchId, setDeepLinkBatchId] = useState<number | null>(null);
+
+    // Support deep-link batch detail (?tab=backfills&batchId=123) from OfflineWorkbench new-tab jump
+    useEffect(() => {
+        const rawBatchId = searchParams.get('batchId')?.trim();
+        if (!rawBatchId) return;
+        const parsed = Number(rawBatchId);
+        if (Number.isInteger(parsed) && parsed > 0) {
+            setDeepLinkBatchId(parsed);
+        }
+        const cleaned = new URLSearchParams(searchParams);
+        cleaned.delete('batchId');
+        cleaned.set('tab', 'backfills');
+        setSearchParams(cleaned, { replace: true });
+    }, [searchParams, setSearchParams]);
 
     // Support deep-link quick backfill from OfflineWorkbench toolbar (?tab=backfills&openCreate=1&rootFlowId=...)
     useEffect(() => {
@@ -566,6 +581,8 @@ export default function OperationsCenter() {
                         syncedBranches={syncedBranches}
                         quickCreatePreset={quickBackfillPreset}
                         onConsumeQuickCreate={() => setQuickBackfillPreset(null)}
+                        initialBatchId={deepLinkBatchId}
+                        onConsumeInitialBatch={() => setDeepLinkBatchId(null)}
                         onOpenExecution={openExecutionDetail}
                     />
                 ) : activeView === 'rules' ? (

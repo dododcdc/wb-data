@@ -58,6 +58,8 @@ interface OfflineCanvasToolbarProps {
     onOpenExecutions: () => void;
     onOpenOperations?: () => void;
     onOpenBackfill?: () => void;
+    canBackfill?: boolean;
+    backfillDisabledReason?: string;
     onOpenVersions: () => void;
     ownerUserId?: number | null;
     ownerName?: string | null;
@@ -69,26 +71,30 @@ interface OfflineCanvasToolbarProps {
 
 interface ToolbarButtonProps {
     label: string;
+    tooltip?: string;
     disabled?: boolean;
     onClick: () => void;
     children: ReactNode;
 }
 
-function ToolbarButton({ label, disabled, onClick, children }: ToolbarButtonProps) {
+function ToolbarButton({ label, tooltip, disabled, onClick, children }: ToolbarButtonProps) {
+    const button = (
+        <button
+            type="button"
+            className="offline-canvas-toolbar-btn"
+            disabled={disabled}
+            onClick={onClick}
+            aria-label={label}
+        >
+            {children}
+        </button>
+    );
     return (
         <Tooltip>
             <TooltipTrigger asChild>
-                <button
-                    type="button"
-                    className="offline-canvas-toolbar-btn"
-                    disabled={disabled}
-                    onClick={onClick}
-                    aria-label={label}
-                >
-                    {children}
-                </button>
+                {disabled ? <span className="inline-flex">{button}</span> : button}
             </TooltipTrigger>
-            <TooltipContent className="tooltip-content" side="bottom">{label}</TooltipContent>
+            <TooltipContent className="tooltip-content" side="bottom">{tooltip || label}</TooltipContent>
         </Tooltip>
     );
 }
@@ -125,6 +131,8 @@ export function OfflineCanvasToolbar({
     onOpenExecutions,
     onOpenOperations,
     onOpenBackfill,
+    canBackfill = true,
+    backfillDisabledReason,
     onOpenVersions,
     ownerUserId,
     ownerName,
@@ -273,7 +281,12 @@ export function OfflineCanvasToolbar({
             ) : null}
 
             {canWrite && onOpenBackfill ? (
-                <ToolbarButton label="发起补数" disabled={!active} onClick={onOpenBackfill}>
+                <ToolbarButton
+                    label="发起补数"
+                    tooltip={!canBackfill && backfillDisabledReason ? backfillDisabledReason : '发起补数'}
+                    disabled={!active || !canBackfill}
+                    onClick={onOpenBackfill}
+                >
                     <CalendarClock size={16} />
                 </ToolbarButton>
             ) : null}

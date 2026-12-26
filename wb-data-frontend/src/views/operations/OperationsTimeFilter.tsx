@@ -17,6 +17,10 @@ export interface OperationsTimeFilterProps {
     from: string;
     to: string;
     rollingWindowMs?: number | null;
+    allowClear?: boolean;
+    placeholder?: string;
+    title?: string;
+    className?: string;
     onChange: (from: string, to: string) => void;
     onRollingWindowChange?: (windowMs: number | null) => void;
 }
@@ -96,6 +100,10 @@ export function OperationsTimeFilter({
     from,
     to,
     rollingWindowMs,
+    allowClear = false,
+    placeholder = '全部时间',
+    title = '时间范围',
+    className,
     onChange,
     onRollingWindowChange,
 }: OperationsTimeFilterProps) {
@@ -216,6 +224,14 @@ export function OperationsTimeFilter({
         setSelectingEnd(false);
     };
 
+    const hasAppliedRange = Boolean(from.trim() && to.trim());
+
+    const handleClear = () => {
+        onChange('', '');
+        onRollingWindowChange?.(null);
+        setOpen(false);
+    };
+
     const selectedRange: DateRange | undefined = draftStart
         ? { from: draftStart, to: draftEnd ?? undefined }
         : undefined;
@@ -225,13 +241,19 @@ export function OperationsTimeFilter({
     return (
         <PopoverPrimitive.Root open={open} onOpenChange={handleOpenChange}>
             <PopoverPrimitive.Trigger
-                className="operations-time-filter__trigger"
-                aria-label={`时间范围 ${from} 至 ${to}`}
+                className={`operations-time-filter__trigger${!hasAppliedRange && allowClear ? ' is-placeholder' : ''}${className ? ` ${className}` : ''}`}
+                aria-label={hasAppliedRange ? `${title} ${from} 至 ${to}` : `${title} ${placeholder}`}
             >
-                <CalendarRange size={16} aria-hidden="true" />
-                <span>{from}</span>
-                <span aria-hidden="true">→</span>
-                <span>{to}</span>
+                <CalendarRange size={15} aria-hidden="true" />
+                {hasAppliedRange ? (
+                    <>
+                        <span>{from}</span>
+                        <span aria-hidden="true">→</span>
+                        <span>{to}</span>
+                    </>
+                ) : (
+                    <span>{placeholder}</span>
+                )}
             </PopoverPrimitive.Trigger>
 
             <PopoverPrimitive.Portal>
@@ -242,7 +264,7 @@ export function OperationsTimeFilter({
                     >
                         <header className="operations-time-filter__header">
                             <div>
-                                <h2 id={titleId}>时间范围</h2>
+                                <h2 id={titleId}>{title}</h2>
                                 <p>浏览器时区：{getBrowserTimeZoneName()}</p>
                             </div>
                             <div className="operations-time-filter__tabs" role="tablist" aria-label="时间范围模式">
@@ -386,6 +408,9 @@ export function OperationsTimeFilter({
                             {validationMessage ? (
                                 <p className="operations-time-filter__error" role="alert">{validationMessage}</p>
                             ) : <span />}
+                            {allowClear && hasAppliedRange ? (
+                                <Button type="button" variant="ghost" onClick={handleClear}>不限时间</Button>
+                            ) : null}
                             <Button type="button" variant="outline" onClick={() => setOpen(false)}>取消</Button>
                             <Button type="button" disabled={Boolean(validationMessage)} onClick={handleApply}>应用</Button>
                         </footer>
