@@ -205,7 +205,7 @@ export function AlertDeliveriesPanel({ groupId, onOpenExecution }: AlertDeliveri
                 <SimpleSelect
                     id="alert-delivery-rule-filter"
                     value={ruleIdFilter}
-                    className="ops-alerts-select"
+                    className="ops-alerts-select ops-alerts-select--wide"
                     options={ruleOptions}
                     onChange={(val) => {
                         setRuleIdFilter(val);

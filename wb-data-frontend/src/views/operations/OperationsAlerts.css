@@ -77,9 +77,17 @@
 }
 
 .ops-alerts-select {
-    min-width: 128px;
+    width: 132px;
+    flex: 0 0 132px;
     height: 32px;
+    border-radius: 8px;
+    background: var(--admin-list-board-bg);
     font-size: 0.8125rem;
+}
+
+.ops-alerts-select--wide {
+    width: 176px;
+    flex: 0 0 176px;
 }
 
 .ops-alerts-toolbar__spacer {
@@ -417,7 +425,8 @@
 }
 
 .ops-rule-tz-select {
-    min-width: 205px;
+    width: 210px;
+    flex: 0 0 210px;
     height: 28px;
     font-size: 0.78rem;
 }
