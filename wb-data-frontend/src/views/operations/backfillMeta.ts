@@ -21,6 +21,27 @@ export const ITEM_STATUS_META: Record<BackfillItemStatus, { label: string; tone:
     CANCELLED: { label: '已取消', tone: 'neutral' },
 };
 
+export function formatSchedulePeriodBadge(period: string | null | undefined): string {
+    switch ((period ?? '').toUpperCase()) {
+        case 'HOURLY':
+            return '小时';
+        case 'DAILY':
+            return '每日';
+        case 'WEEKLY':
+            return '每周';
+        case 'MONTHLY':
+            return '每月';
+        case 'YEARLY':
+            return '每年';
+        case 'CUSTOM':
+            return '自定义';
+        case 'MANUAL_DAILY':
+            return '无调度';
+        default:
+            return '定时';
+    }
+}
+
 export function formatBackfillTime(raw: string | null): string {
     if (!raw) return '—';
     const parsed = parseLocalDateTime(raw) ?? new Date(raw);

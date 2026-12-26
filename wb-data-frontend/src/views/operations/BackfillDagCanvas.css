@@ -1,0 +1,456 @@
+.backfill-dag-shell {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: var(--color-bg-primary);
+    overflow: hidden;
+}
+
+.backfill-dag-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--color-border-subtle);
+    background: var(--color-bg-secondary);
+}
+
+.backfill-dag-summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 0.78rem;
+    color: var(--color-text-secondary);
+}
+
+.backfill-dag-count {
+    font-weight: 600;
+    color: var(--color-text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+.backfill-dag-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.72rem;
+    color: var(--color-text-muted);
+}
+
+.backfill-dag-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.backfill-dag-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+}
+
+.backfill-dag-swatch.is-root {
+    background: var(--color-brand);
+}
+
+.backfill-dag-swatch.is-selected {
+    background: var(--color-info);
+}
+
+.backfill-dag-swatch.is-skipped {
+    border: 1.5px dashed var(--color-border-strong);
+    background: transparent;
+}
+
+.backfill-dag-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.backfill-dag-view-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-primary);
+    gap: 2px;
+    margin-right: 4px;
+}
+
+.backfill-dag-view-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font: inherit;
+    font-size: 0.73rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.backfill-dag-view-btn.is-active {
+    background: color-mix(in srgb, var(--color-brand) 14%, var(--color-bg-primary));
+    color: var(--color-brand);
+    font-weight: 600;
+}
+
+.backfill-dag-tool-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    background: var(--color-bg-primary);
+    color: var(--color-text-secondary);
+    font: inherit;
+    font-size: 0.74rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.backfill-dag-tool-btn:hover:not(:disabled) {
+    background: var(--color-bg-tertiary);
+    border-color: var(--color-border-strong);
+    color: var(--color-text-primary);
+}
+
+.backfill-dag-tool-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.backfill-dag-notice {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--color-info-border);
+    background: var(--color-info-bg);
+    color: var(--color-info);
+    font-size: 0.76rem;
+    line-height: 1.4;
+}
+
+.backfill-dag-reactflow-wrap {
+    position: relative;
+    height: 330px;
+    min-height: 260px;
+    background: var(--color-bg-secondary);
+}
+
+.backfill-dag-card {
+    position: relative;
+    box-sizing: border-box;
+    width: 236px;
+    min-height: 70px;
+    padding: 9px 11px;
+    border: 1.5px solid var(--color-border-strong);
+    border-radius: 12px;
+    background: var(--color-bg-primary);
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 7px;
+    pointer-events: auto;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
+}
+
+.backfill-dag-card:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+}
+
+.backfill-dag-card.is-root {
+    border-color: var(--color-brand);
+    background: color-mix(in srgb, var(--color-brand-light) 55%, var(--color-bg-primary));
+    box-shadow: 0 0 0 2px var(--color-accent-glow), var(--shadow-sm);
+}
+
+.backfill-dag-card.is-selected {
+    border-color: color-mix(in srgb, var(--color-info) 65%, var(--color-border));
+    box-shadow: var(--shadow-md);
+}
+
+.backfill-dag-card.is-selected:hover {
+    border-color: var(--color-info);
+}
+
+.backfill-dag-card.is-skipped {
+    opacity: 0.68;
+    border-style: dashed;
+    border-color: var(--color-border-strong);
+    background: color-mix(in srgb, var(--color-bg-secondary) 70%, var(--color-bg-primary));
+    box-shadow: none;
+}
+
+.backfill-dag-card.is-skipped:hover {
+    opacity: 0.95;
+    border-color: var(--color-brand);
+}
+
+.backfill-dag-card.is-disabled {
+    cursor: default;
+}
+
+.backfill-dag-card__top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.backfill-dag-card__check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    border: 1.5px solid var(--color-border-strong);
+    background: var(--color-bg-primary);
+    color: #ffffff;
+}
+
+.backfill-dag-card.is-root .backfill-dag-card__check {
+    border-color: var(--color-brand);
+    background: var(--color-brand);
+}
+
+.backfill-dag-card.is-selected .backfill-dag-card__check {
+    border-color: var(--color-info);
+    background: var(--color-info);
+}
+
+.backfill-dag-card__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 0.79rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.backfill-dag-card__bottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.backfill-dag-card__meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.backfill-dag-period-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 6px;
+    border-radius: 5px;
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-secondary);
+    font-size: 0.68rem;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.backfill-dag-count-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 6px;
+    border-radius: 5px;
+    border: 1px solid var(--color-border);
+    background: var(--color-bg-primary);
+    color: var(--color-text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    white-space: nowrap;
+}
+
+.backfill-dag-role-pill {
+    font-size: 0.69rem;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.backfill-dag-role-pill.is-root {
+    background: color-mix(in srgb, var(--color-brand) 14%, transparent);
+    color: var(--color-brand-dark);
+}
+
+.backfill-dag-role-pill.is-selected {
+    background: var(--color-info-bg);
+    color: var(--color-info);
+}
+
+.backfill-dag-role-pill.is-skipped {
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-muted);
+}
+
+.backfill-dag-handle {
+    width: 8px !important;
+    height: 8px !important;
+    border: 1.5px solid var(--color-bg-primary) !important;
+    background: rgba(166, 106, 71, 0.5) !important;
+}
+
+.backfill-dag-reactflow-wrap .react-flow__controls {
+    background: var(--color-bg-primary);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+}
+
+.backfill-dag-reactflow-wrap .react-flow__controls-button {
+    background: var(--color-bg-primary);
+    color: var(--color-text-secondary);
+    border-bottom: 1px solid var(--color-border);
+}
+
+.backfill-dag-reactflow-wrap .react-flow__controls-button:hover {
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-primary);
+}
+
+.backfill-dag-reactflow-wrap .react-flow__controls-button:last-child {
+    border-bottom: none;
+}
+
+.backfill-dag-reactflow-wrap .react-flow__controls-button svg {
+    fill: currentColor;
+}
+
+.backfill-dag-reactflow-wrap .react-flow__attribution {
+    display: none;
+}
+
+/* High-performance List View fallback */
+.backfill-dag-list-panel {
+    display: flex;
+    flex-direction: column;
+    background: var(--color-bg-primary);
+}
+
+.backfill-dag-list-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--color-border-subtle);
+    color: var(--color-text-muted);
+}
+
+.backfill-dag-list-search input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    outline: none;
+    font: inherit;
+    font-size: 0.8rem;
+    color: var(--color-text-primary);
+}
+
+.backfill-dag-list-scroll {
+    max-height: 290px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+}
+
+.backfill-dag-list-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--color-border-subtle);
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.backfill-dag-list-row:last-child {
+    border-bottom: none;
+}
+
+.backfill-dag-list-row.is-skipped {
+    opacity: 0.65;
+}
+
+.backfill-dag-list-row input[type='checkbox'] {
+    width: 14px;
+    height: 14px;
+    accent-color: var(--color-brand);
+    flex-shrink: 0;
+}
+
+.backfill-dag-depth-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 34px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 6px;
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-secondary);
+    font-size: 0.7rem;
+    font-weight: 600;
+    flex-shrink: 0;
+}
+
+.backfill-dag-depth-pill.is-root {
+    background: color-mix(in srgb, var(--color-brand) 14%, var(--color-bg-primary));
+    color: var(--color-brand-dark);
+}
+
+.backfill-dag-list-id {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.backfill-dag-list-up {
+    margin-left: auto;
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--color-text-muted);
+}
+
+.backfill-dag-list-empty {
+    padding: 20px;
+    text-align: center;
+    font-size: 0.8rem;
+    color: var(--color-text-muted);
+}

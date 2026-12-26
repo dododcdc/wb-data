@@ -18,15 +18,35 @@ export interface BackfillPreviewFlowNode {
     flowId: string;
     flowPath: string;
     topoOrder: number;
+    depth: number;
     root: boolean;
     selected: boolean;
+    schedulePeriod: string | null;
+    scheduleCron: string | null;
+    timezone: string;
+    instanceCount: number;
     upstreamFlowIds: string[];
+}
+
+export interface BackfillPreviewFlowEdge {
+    source: string;
+    target: string;
 }
 
 export interface BackfillPreviewTimePoint {
     periodIndex: number;
     scheduleKey: string;
     plannedTime: string;
+}
+
+export interface BackfillPlannedInstance {
+    itemKey: string;
+    flowId: string;
+    periodIndex: number;
+    topoOrder: number;
+    scheduleKey: string;
+    plannedTime: string;
+    upstreamItemKeys: string[];
 }
 
 export interface BackfillTimeRange {
@@ -44,8 +64,10 @@ export interface BackfillIntradayFilter {
 
 export interface BackfillPreviewRequest {
     branch: string;
-    rootFlowId: string;
+    rootFlowId?: string;
+    rootFlowIds: string[];
     includeDownstream: boolean;
+    maxDownstreamDepth?: number;
     selectedFlowIds?: string[];
     startTime?: string;
     endTime?: string;
@@ -59,6 +81,7 @@ export interface BackfillPreviewResponse {
     namespace: string;
     rootFlowId: string;
     rootFlowPath: string;
+    rootFlowIds: string[];
     schedulePeriod: string;
     scheduleCron: string | null;
     timezone: string;
@@ -68,7 +91,9 @@ export interface BackfillPreviewResponse {
     maxPeriods: number;
     maxTotalInstances: number;
     flows: BackfillPreviewFlowNode[];
+    edges: BackfillPreviewFlowEdge[];
     timePoints: BackfillPreviewTimePoint[];
+    instances: BackfillPlannedInstance[];
     totalInstances: number;
     warnings: string[];
 }
@@ -76,14 +101,17 @@ export interface BackfillPreviewResponse {
 export interface CreateBackfillRequest {
     name?: string;
     branch: string;
-    rootFlowId: string;
+    rootFlowId?: string;
+    rootFlowIds: string[];
     includeDownstream: boolean;
+    maxDownstreamDepth?: number;
     selectedFlowIds?: string[];
     startTime?: string;
     endTime?: string;
     timeRanges: BackfillTimeRange[];
     intradayFilter?: BackfillIntradayFilter;
     excludedPlannedTimes?: string[];
+    excludedItemKeys?: string[];
     runOrder: 'ASC' | 'DESC';
     maxConcurrency: number;
     failurePolicy: 'STOP_ON_FAILURE' | 'CONTINUE_ON_FAILURE';
@@ -113,6 +141,7 @@ export interface BackfillBatchSummary {
     namespace: string;
     rootFlowId: string;
     rootFlowPath: string;
+    rootFlowIds?: string[];
     includeDownstream: boolean;
     selectedFlowIds: string[];
     schedulePeriod: string;
@@ -155,7 +184,9 @@ export interface BackfillItem {
     flowId: string;
     flowPath: string;
     namespace: string;
+    itemKey?: string | null;
     upstreamFlowIds: string[];
+    upstreamItemKeys?: string[];
     status: BackfillItemStatus;
     executionId: string | null;
     errorMessage: string | null;

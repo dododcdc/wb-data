@@ -172,6 +172,80 @@ class BackfillPlannerTest {
         assertThat(adsNode.upstreamFlowIds()).containsExactly("ods_a");
     }
 
+    @Test
+    void mergesMultiRootDiamondDagWithDepthCapAndCrossPeriodAlignment() {
+        WbOfflineFlowIndex odsHourly = flow(1L, 4L, "ods_h", "HOURLY", "0 1,3,5 * * *", "Asia/Shanghai");
+        WbOfflineFlowIndex odsDaily = flow(2L, 4L, "ods_d", "DAILY", "0 2 * * *", "Asia/Shanghai");
+        WbOfflineFlowIndex dwdDaily = flow(3L, 4L, "dwd_join_d", "DAILY", "0 6 * * *", "Asia/Shanghai");
+        WbOfflineFlowIndex adsDaily = flow(4L, 4L, "ads_final_d", "DAILY", "0 7 * * *", "Asia/Shanghai");
+
+        List<WbOfflineFlowDependency> deps = List.of(
+                dep(3L, 4L, "dwd_join_d", 4L, "ods_h"),
+                dep(3L, 4L, "dwd_join_d", 4L, "ods_d"),
+                dep(4L, 4L, "ads_final_d", 4L, "dwd_join_d")
+        );
+        List<WbOfflineFlowIndex> allFlows = List.of(odsHourly, odsDaily, dwdDaily, adsDaily);
+
+        // Depth cap = 1 reaches dwd_join_d (shared once!) and omits ads_final_d
+        BackfillPlanner.FlowGraphPlan depth1 = BackfillPlanner.planFlowGraph(
+                List.of(odsHourly, odsDaily), allFlows, deps, true, 1, null);
+        assertThat(depth1.nodes()).extracting(BackfillPreviewResponse.FlowNode::flowId)
+                .containsExactly("ods_d", "ods_h", "dwd_join_d");
+        assertThat(depth1.edges()).hasSize(2);
+
+        // Full cross-period execution plan with intraday LAST_N(1):
+        // ods_h runs 05:00 only; ods_d runs 02:00; dwd_join_d runs 06:00 waiting on BOTH ods_h@05:00 & ods_d@02:00!
+        BackfillPlanner.BatchExecutionPlan plan = BackfillPlanner.planBatchExecution(
+                List.of(odsHourly, odsDaily),
+                allFlows,
+                deps,
+                true,
+                null,
+                null,
+                "2026-12-01 00:00:00",
+                "2026-12-01 23:59:59",
+                null,
+                new BackfillIntradayFilter(BackfillIntradayFilter.MODE_LAST_N, 1, null),
+                null,
+                null,
+                "ASC",
+                BackfillPlanner.MAX_PERIODS
+        );
+        assertThat(plan.supportsIntradayFilter()).isTrue();
+        assertThat(plan.dailyTimeSlots()).containsExactly("01:00", "03:00", "05:00");
+        assertThat(plan.instances()).hasSize(4);
+
+        BackfillPreviewResponse.PlannedInstance dwdInst = plan.instances().stream()
+                .filter(i -> "dwd_join_d".equals(i.flowId())).findFirst().orElseThrow();
+        BackfillPreviewResponse.PlannedInstance odsHInst = plan.instances().stream()
+                .filter(i -> "ods_h".equals(i.flowId())).findFirst().orElseThrow();
+        BackfillPreviewResponse.PlannedInstance odsDInst = plan.instances().stream()
+                .filter(i -> "ods_d".equals(i.flowId())).findFirst().orElseThrow();
+        assertThat(odsHInst.scheduleKey()).isEqualTo("2026-12-01 05:00");
+        assertThat(dwdInst.upstreamItemKeys()).containsExactlyInAnyOrder(odsHInst.itemKey(), odsDInst.itemKey());
+
+        // Excluding dwd_join_d single instance preserves transitive dependency for ads_final_d
+        BackfillPlanner.BatchExecutionPlan pruned = BackfillPlanner.planBatchExecution(
+                List.of(odsHourly, odsDaily),
+                allFlows,
+                deps,
+                true,
+                null,
+                null,
+                "2026-12-01 00:00:00",
+                "2026-12-01 23:59:59",
+                null,
+                new BackfillIntradayFilter(BackfillIntradayFilter.MODE_LAST_N, 1, null),
+                null,
+                List.of(dwdInst.itemKey()),
+                "ASC",
+                BackfillPlanner.MAX_PERIODS
+        );
+        BackfillPreviewResponse.PlannedInstance adsInst = pruned.instances().stream()
+                .filter(i -> "ads_final_d".equals(i.flowId())).findFirst().orElseThrow();
+        assertThat(adsInst.upstreamItemKeys()).containsExactlyInAnyOrder(odsHInst.itemKey(), odsDInst.itemKey());
+    }
+
     private static WbOfflineFlowIndex flow(Long id, Long groupId, String flowId, String period, String cron, String tz) {
         WbOfflineFlowIndex f = new WbOfflineFlowIndex();
         f.setId(id);

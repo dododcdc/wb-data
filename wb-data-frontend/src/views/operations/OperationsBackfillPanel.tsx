@@ -129,9 +129,11 @@ export function OperationsBackfillPanel({
                         {row.name}
                     </button>
                     <div className="ops-backfill-sub">
-                        {row.branch} · {row.rootFlowId}
-                        {row.includeDownstream && row.selectedFlowIds.length > 1
-                            ? `（含 ${row.selectedFlowIds.length - 1} 个下游）`
+                        {row.branch} · {(row.rootFlowIds?.length ?? 0) > 1
+                            ? `${row.rootFlowIds![0]} 等 ${row.rootFlowIds!.length} 个起点`
+                            : row.rootFlowId}
+                        {row.includeDownstream && row.selectedFlowIds.length > Math.max(1, row.rootFlowIds?.length ?? 1)
+                            ? `（含 ${row.selectedFlowIds.length - Math.max(1, row.rootFlowIds?.length ?? 1)} 个下游）`
                             : ''}
                     </div>
                 </div>

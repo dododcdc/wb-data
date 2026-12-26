@@ -1,6 +1,37 @@
+import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@xyflow/react', () => ({
+    ReactFlowProvider: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+    ReactFlow: ({
+        nodes,
+        nodeTypes,
+    }: {
+        nodes: Array<{ id: string; type?: string; data: Record<string, unknown> }>;
+        nodeTypes?: Record<string, React.ComponentType<{ data: Record<string, unknown> }>>;
+    }) => (
+        <div data-testid="mock-reactflow">
+            {nodes.map((node) => {
+                const Renderer = node.type ? nodeTypes?.[node.type] : undefined;
+                return (
+                    <div key={node.id} data-testid={`rf-node-${node.id}`}>
+                        {Renderer ? <Renderer data={node.data} /> : node.id}
+                    </div>
+                );
+            })}
+        </div>
+    ),
+    Handle: () => null,
+    Position: { Top: 'top', Bottom: 'bottom', Left: 'left', Right: 'right' },
+    MarkerType: { ArrowClosed: 'arrowclosed' },
+    BackgroundVariant: { Dots: 'dots' },
+    Background: () => null,
+    Controls: () => null,
+    useNodesInitialized: () => true,
+    useReactFlow: () => ({ fitView: vi.fn(() => Promise.resolve(true)) }),
+}));
 
 const apiMocks = vi.hoisted(() => ({
     listBackfillBatches: vi.fn(),
@@ -194,46 +225,114 @@ describe('OperationsBackfillPanel', () => {
                 schedulePeriod: 'DAILY',
                 scheduleCron: '0 2 * * *',
                 scheduleTimezone: 'Asia/Shanghai',
+                downstreamCount: 2,
+            },
+            {
+                flowId: 'ods_payment_d',
+                flowPath: '_flows/ods_payment_d/flow.yaml',
+                branch: 'main',
+                namespace: 'wb.g4',
+                hasSchedule: true,
+                scheduleEnabled: true,
+                schedulePeriod: 'DAILY',
+                scheduleCron: '0 2 * * *',
+                scheduleTimezone: 'Asia/Shanghai',
                 downstreamCount: 1,
             },
         ]);
-        apiMocks.previewBackfill.mockResolvedValue({
-            branch: 'main',
-            namespace: 'wb.g4',
-            rootFlowId: 'ods_orders_d',
-            rootFlowPath: '_flows/ods_orders_d/flow.yaml',
-            schedulePeriod: 'DAILY',
-            scheduleCron: '0 2 * * *',
-            timezone: 'Asia/Shanghai',
-            fallbackManualDaily: false,
-            supportsIntradayFilter: false,
-            dailyTimeSlots: ['02:00'],
-            maxPeriods: 366,
-            maxTotalInstances: 2000,
-            flows: [
-                {
-                    flowId: 'ods_orders_d',
-                    flowPath: '_flows/ods_orders_d/flow.yaml',
-                    topoOrder: 0,
+        apiMocks.previewBackfill.mockImplementation(async (_gid, req) => {
+            const roots = req.rootFlowIds ?? [req.rootFlowId];
+            const includeDown = Boolean(req.includeDownstream);
+            const selectedSet = req.selectedFlowIds
+                ? new Set(req.selectedFlowIds)
+                : new Set([...roots, ...(includeDown ? ['dwd_orders_d', 'ads_orders_d'] : [])]);
+            const flows = [
+                ...roots.map((id: string, idx: number) => ({
+                    flowId: id,
+                    flowPath: `_flows/${id}/flow.yaml`,
+                    topoOrder: idx,
+                    depth: 0,
                     root: true,
                     selected: true,
+                    schedulePeriod: 'DAILY',
+                    scheduleCron: '0 2 * * *',
+                    timezone: 'Asia/Shanghai',
+                    instanceCount: 2,
                     upstreamFlowIds: [],
-                },
-                {
-                    flowId: 'dwd_orders_d',
-                    flowPath: '_flows/dwd_orders_d/flow.yaml',
-                    topoOrder: 1,
-                    root: false,
-                    selected: true,
-                    upstreamFlowIds: ['ods_orders_d'],
-                },
-            ],
-            timePoints: [
+                })),
+                ...(includeDown
+                    ? [
+                        {
+                            flowId: 'dwd_orders_d',
+                            flowPath: '_flows/dwd_orders_d/flow.yaml',
+                            topoOrder: roots.length,
+                            depth: 1,
+                            root: false,
+                            selected: selectedSet.has('dwd_orders_d'),
+                            schedulePeriod: 'DAILY',
+                            scheduleCron: '0 3 * * *',
+                            timezone: 'Asia/Shanghai',
+                            instanceCount: selectedSet.has('dwd_orders_d') ? 2 : 0,
+                            upstreamFlowIds: roots,
+                        },
+                        {
+                            flowId: 'ads_orders_d',
+                            flowPath: '_flows/ads_orders_d/flow.yaml',
+                            topoOrder: roots.length + 1,
+                            depth: 2,
+                            root: false,
+                            selected: selectedSet.has('ads_orders_d'),
+                            schedulePeriod: 'DAILY',
+                            scheduleCron: '0 4 * * *',
+                            timezone: 'Asia/Shanghai',
+                            instanceCount: selectedSet.has('ads_orders_d') ? 2 : 0,
+                            upstreamFlowIds: ['dwd_orders_d'],
+                        },
+                    ]
+                    : []),
+            ];
+            const selectedFlows = flows.filter((f) => f.selected);
+            const timePoints = [
                 { periodIndex: 0, scheduleKey: '2026-12-01', plannedTime: '2026-11-30T18:00:00Z' },
                 { periodIndex: 1, scheduleKey: '2026-12-02', plannedTime: '2026-12-01T18:00:00Z' },
-            ],
-            totalInstances: 4,
-            warnings: [],
+            ];
+            const instances = timePoints.flatMap((tp) =>
+                selectedFlows.map((f) => ({
+                    itemKey: `${f.flowId}@${tp.plannedTime}`,
+                    flowId: f.flowId,
+                    periodIndex: tp.periodIndex,
+                    topoOrder: f.topoOrder,
+                    scheduleKey: tp.scheduleKey,
+                    plannedTime: tp.plannedTime,
+                    upstreamItemKeys: [],
+                })),
+            );
+            return {
+                branch: 'main',
+                namespace: 'wb.g4',
+                rootFlowId: roots[0],
+                rootFlowPath: `_flows/${roots[0]}/flow.yaml`,
+                rootFlowIds: roots,
+                schedulePeriod: 'DAILY',
+                scheduleCron: '0 2 * * *',
+                timezone: 'Asia/Shanghai',
+                fallbackManualDaily: false,
+                supportsIntradayFilter: false,
+                dailyTimeSlots: ['02:00'],
+                maxPeriods: 366,
+                maxTotalInstances: 2000,
+                flows,
+                edges: includeDown
+                    ? [
+                        ...roots.map((r: string) => ({ source: r, target: 'dwd_orders_d' })),
+                        { source: 'dwd_orders_d', target: 'ads_orders_d' },
+                    ]
+                    : [],
+                timePoints,
+                instances,
+                totalInstances: instances.length,
+                warnings: [],
+            };
         });
         apiMocks.createBackfillBatch.mockResolvedValue({
             batch: {
@@ -312,17 +411,35 @@ describe('OperationsBackfillPanel', () => {
         fireEvent.click(openBtns[0]);
 
         await screen.findByText('新建批量补数批次');
+
+        // Select a second root task
+        const secondRoot = await screen.findByLabelText(/ods_payment_d/);
+        fireEvent.click(secondRoot);
+
+        // Enable downstream pull -> enters two-step flow
         const downstreamCheckbox = await screen.findByLabelText(/连带下游依赖任务一起补数/);
         fireEvent.click(downstreamCheckbox);
 
-        await screen.findByText('dwd_orders_d');
+        fireEvent.click(screen.getByRole('button', { name: /下一步：确认下游依赖/ }));
+
+        // Step 2 renders the interactive DAG canvas with both roots + shared downstreams
+        const adsNode = await screen.findByRole('checkbox', { name: /ads_orders_d/ });
+        expect(adsNode.getAttribute('aria-checked')).toBe('true');
+
+        // Uncheck ads_orders_d in the DAG canvas
+        fireEvent.click(adsNode);
+        await waitFor(() => {
+            expect(screen.getByRole('checkbox', { name: /ads_orders_d/ }).getAttribute('aria-checked')).toBe('false');
+        });
+
         fireEvent.click(screen.getByRole('button', { name: '创建并启动补数' }));
 
         await waitFor(() => {
             expect(apiMocks.createBackfillBatch).toHaveBeenCalledWith(4, expect.objectContaining({
                 branch: 'main',
-                rootFlowId: 'ods_orders_d',
+                rootFlowIds: ['ods_orders_d', 'ods_payment_d'],
                 includeDownstream: true,
+                selectedFlowIds: ['ods_orders_d', 'ods_payment_d', 'dwd_orders_d'],
                 maxConcurrency: 1,
                 failurePolicy: 'STOP_ON_FAILURE',
                 bypassExternalGate: true,
@@ -356,6 +473,7 @@ describe('OperationsBackfillPanel', () => {
             namespace: 'wb.g4',
             rootFlowId: 'ods_orders_h',
             rootFlowPath: '_flows/ods_orders_h/flow.yaml',
+            rootFlowIds: ['ods_orders_h'],
             schedulePeriod: 'HOURLY',
             scheduleCron: '0 1,3,5 * * *',
             timezone: 'Asia/Shanghai',
@@ -369,14 +487,24 @@ describe('OperationsBackfillPanel', () => {
                     flowId: 'ods_orders_h',
                     flowPath: '_flows/ods_orders_h/flow.yaml',
                     topoOrder: 0,
+                    depth: 0,
                     root: true,
                     selected: true,
+                    schedulePeriod: 'HOURLY',
+                    scheduleCron: '0 1,3,5 * * *',
+                    timezone: 'Asia/Shanghai',
+                    instanceCount: 2,
                     upstreamFlowIds: [],
                 },
             ],
+            edges: [],
             timePoints: [
                 { periodIndex: 0, scheduleKey: '2026-01-01 03:00', plannedTime: '2025-12-31T19:00:00Z' },
                 { periodIndex: 1, scheduleKey: '2026-01-01 05:00', plannedTime: '2025-12-31T21:00:00Z' },
+            ],
+            instances: [
+                { itemKey: 'ods_orders_h@2025-12-31T19:00:00Z', flowId: 'ods_orders_h', periodIndex: 0, topoOrder: 0, scheduleKey: '2026-01-01 03:00', plannedTime: '2025-12-31T19:00:00Z', upstreamItemKeys: [] },
+                { itemKey: 'ods_orders_h@2025-12-31T21:00:00Z', flowId: 'ods_orders_h', periodIndex: 1, topoOrder: 0, scheduleKey: '2026-01-01 05:00', plannedTime: '2025-12-31T21:00:00Z', upstreamItemKeys: [] },
             ],
             totalInstances: 2,
             warnings: [],
@@ -456,7 +584,7 @@ describe('OperationsBackfillPanel', () => {
 
         const openBtns = await screen.findAllByRole('button', { name: /新建补数批次/ });
         fireEvent.click(openBtns[0]);
-        await screen.findByText('日内触发点筛选');
+        await screen.findByText('高频任务日内筛选');
 
         // Add a second time range
         fireEvent.click(screen.getByRole('button', { name: /添加时间段/ }));
@@ -474,12 +602,12 @@ describe('OperationsBackfillPanel', () => {
 
         await waitFor(() => {
             expect(apiMocks.createBackfillBatch).toHaveBeenCalledWith(4, expect.objectContaining({
-                rootFlowId: 'ods_orders_h',
+                rootFlowIds: ['ods_orders_h'],
                 timeRanges: expect.arrayContaining([
                     expect.objectContaining({ startTime: expect.stringMatching(/\d{4}-\d{2}-\d{2} 00:00:00/) }),
                 ]),
                 intradayFilter: { mode: 'LAST_N', lastCount: 2 },
-                excludedPlannedTimes: ['2025-12-31T19:00:00Z'],
+                excludedItemKeys: ['ods_orders_h@2025-12-31T19:00:00Z'],
             }));
             const callPayload = apiMocks.createBackfillBatch.mock.calls[0][1];
             expect(callPayload.timeRanges).toHaveLength(2);

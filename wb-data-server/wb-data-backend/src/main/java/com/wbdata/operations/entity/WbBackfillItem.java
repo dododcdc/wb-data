@@ -39,7 +39,11 @@ public class WbBackfillItem {
 
     private String namespace;
 
+    private String itemKey;
+
     private String upstreamFlowIdsJson;
+
+    private String upstreamItemKeysJson;
 
     private String status;
 

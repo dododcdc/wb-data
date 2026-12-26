@@ -167,8 +167,8 @@ class BackfillServiceTest {
         });
 
         WbBackfillBatch created = backfillService.createBatch(4L, 1L, "Alice", new CreateBackfillRequest(
-                null, "main", "ods_a", true, null,
-                "2026-12-01", "2026-12-01", null, null, null, "ASC", 1, "STOP_ON_FAILURE", true
+                null, "main", "ods_a", null, true, null, null,
+                "2026-12-01", "2026-12-01", null, null, null, null, "ASC", 1, "STOP_ON_FAILURE", true
         ));
         // Advance 1: should ONLY trigger ods_a (dwd_b must wait)
         backfillService.advanceBatch(created.getId());
@@ -218,8 +218,8 @@ class BackfillServiceTest {
         });
 
         WbBackfillBatch created = backfillService.createBatch(4L, 1L, "Alice", new CreateBackfillRequest(
-                "测试失败中止", "main", "ods_a", true, null,
-                "2026-12-01", "2026-12-02", null, null, null, "ASC", 1, "STOP_ON_FAILURE", true
+                "测试失败中止", "main", "ods_a", null, true, null, null,
+                "2026-12-01", "2026-12-02", null, null, null, null, "ASC", 1, "STOP_ON_FAILURE", true
         ));
         backfillService.advanceBatch(created.getId());
 
@@ -250,8 +250,8 @@ class BackfillServiceTest {
                 .thenReturn(snapshot("exec-1", "wb.g4", "ods_a", "RUNNING"));
 
         WbBackfillBatch created = backfillService.createBatch(4L, 1L, "Alice", new CreateBackfillRequest(
-                null, "main", "ods_a", false, null,
-                "2026-12-01", "2026-12-03", null, null, null, "ASC", 1, "CONTINUE_ON_FAILURE", true
+                null, "main", "ods_a", null, false, null, null,
+                "2026-12-01", "2026-12-03", null, null, null, null, "ASC", 1, "CONTINUE_ON_FAILURE", true
         ));
         backfillService.advanceBatch(created.getId());
 
@@ -270,6 +270,8 @@ class BackfillServiceTest {
         ods.setSchedulePeriod("HOURLY");
         ods.setScheduleCron("0 * * * *");
         WbOfflineFlowIndex dwd = flow(2L, 4L, "dwd_b");
+        dwd.setSchedulePeriod("HOURLY");
+        dwd.setScheduleCron("0 * * * *");
         WbOfflineFlowDependency dep = new WbOfflineFlowDependency();
         dep.setFlowIndexId(2L);
         dep.setDownstreamGroupId(4L);
@@ -292,8 +294,8 @@ class BackfillServiceTest {
         });
 
         WbBackfillBatch created = backfillService.createBatch(4L, 1L, "Alice", new CreateBackfillRequest(
-                "并发失败隔离", "main", "ods_a", true, null,
-                "2026-12-01T08:00", "2026-12-01T10:00", null, null, null, "ASC", 2, "STOP_ON_FAILURE", true
+                "并发失败隔离", "main", "ods_a", null, true, null, null,
+                "2026-12-01T08:00", "2026-12-01T10:00", null, null, null, null, "ASC", 2, "STOP_ON_FAILURE", true
         ));
         // Advance 1: launches period 0 ods_a (exec-1) and period 1 ods_a (exec-2)
         backfillService.advanceBatch(created.getId());
@@ -351,8 +353,8 @@ class BackfillServiceTest {
         });
 
         WbBackfillBatch created = backfillService.createBatch(4L, 1L, "Alice", new CreateBackfillRequest(
-                "置成功恢复测试", "main", "ods_a", true, null,
-                "2026-12-01", "2026-12-01", null, null, null, "ASC", 1, "STOP_ON_FAILURE", true
+                "置成功恢复测试", "main", "ods_a", null, true, null, null,
+                "2026-12-01", "2026-12-01", null, null, null, null, "ASC", 1, "STOP_ON_FAILURE", true
         ));
         backfillService.advanceBatch(created.getId());
         // exec-1 (ods_a) fails -> dwd_b skipped -> batch FAILED
@@ -397,7 +399,7 @@ class BackfillServiceTest {
         BackfillIntradayFilter filter = new BackfillIntradayFilter(BackfillIntradayFilter.MODE_LAST_N, 1, null);
 
         BackfillPreviewResponse preview = backfillService.preview(4L, new BackfillPreviewRequest(
-                "main", "ods_hourly", false, null, null, null, ranges, filter, "ASC"
+                "main", "ods_hourly", null, false, null, null, null, null, ranges, filter, "ASC"
         ));
         assertThat(preview.supportsIntradayFilter()).isTrue();
         assertThat(preview.dailyTimeSlots()).containsExactly("01:00", "03:00", "05:00");
@@ -407,12 +409,61 @@ class BackfillServiceTest {
         // Exclude 2026-01-02 05:00 on create
         String excluded = preview.timePoints().get(1).plannedTime();
         WbBackfillBatch created = backfillService.createBatch(4L, 1L, "Alice", new CreateBackfillRequest(
-                "多段+日内过滤", "main", "ods_hourly", false, null,
-                null, null, ranges, filter, List.of(excluded), "ASC", 1, "STOP_ON_FAILURE", true
+                "多段+日内过滤", "main", "ods_hourly", null, false, null, null,
+                null, null, ranges, filter, List.of(excluded), null, "ASC", 1, "STOP_ON_FAILURE", true
         ));
         BackfillBatchDetailResponse detail = backfillService.getBatchDetail(4L, created.getId());
         assertThat(detail.items()).extracting(i -> i.scheduleKey())
                 .containsExactly("2026-01-01 05:00", "2026-01-05 05:00");
+    }
+
+    @Test
+    void executesCrossPeriodHourlyToDailyDownstreamInStrictInstanceDependencyOrder() {
+        WbOfflineFlowIndex odsHourly = flow(1L, 4L, "ods_h");
+        odsHourly.setSchedulePeriod("HOURLY");
+        odsHourly.setScheduleCron("0 1,3,5 * * *");
+        WbOfflineFlowIndex dwdDaily = flow(2L, 4L, "dwd_d");
+        dwdDaily.setSchedulePeriod("DAILY");
+        dwdDaily.setScheduleCron("0 6 * * *");
+
+        WbOfflineFlowDependency dep = new WbOfflineFlowDependency();
+        dep.setFlowIndexId(2L);
+        dep.setDownstreamGroupId(4L);
+        dep.setDownstreamFlowId("dwd_d");
+        dep.setUpstreamGroupId(4L);
+        dep.setUpstreamFlowId("ods_h");
+
+        when(flowIndexMapper.findByGroupAndBranch(4L, "main")).thenReturn(List.of(odsHourly, dwdDaily));
+        when(dependencyMapper.findByFlowIndexIds(List.of(1L, 2L))).thenReturn(List.of(dep));
+        when(kestraClient.getFlowSource(eq("wb.g4"), anyString())).thenReturn(SAMPLE_FLOW_YAML);
+
+        AtomicLong execSeq = new AtomicLong(1);
+        List<String> triggered = new ArrayList<>();
+        when(kestraClient.createExecution(eq("wb.g4"), anyString(), anyMap(), anyMap())).thenAnswer(inv -> {
+            String flowId = inv.getArgument(1);
+            triggered.add(flowId);
+            return snapshot("exec-" + execSeq.getAndIncrement(), "wb.g4", flowId, "RUNNING");
+        });
+
+        WbBackfillBatch created = backfillService.createBatch(4L, 1L, "Alice", new CreateBackfillRequest(
+                "跨周期联动", "main", null, List.of("ods_h"), true, null, null,
+                "2026-12-01 00:00:00", "2026-12-01 23:59:59",
+                null, new BackfillIntradayFilter(BackfillIntradayFilter.MODE_LAST_N, 1, null),
+                null, null, "ASC", 2, "STOP_ON_FAILURE", true
+        ));
+        // Even with concurrency = 2, dwd_d@06:00 MUST wait for ods_h@05:00!
+        backfillService.advanceBatch(created.getId());
+        assertThat(triggered).containsExactly("ods_h");
+
+        when(kestraClient.getExecution("exec-1")).thenReturn(snapshot("exec-1", "wb.g4", "ods_h", "SUCCESS"));
+        backfillService.advanceBatch(created.getId());
+        assertThat(triggered).containsExactly("ods_h", "dwd_d");
+
+        when(kestraClient.getExecution("exec-2")).thenReturn(snapshot("exec-2", "wb.g4", "dwd_d", "SUCCESS"));
+        backfillService.advanceBatch(created.getId());
+        BackfillBatchDetailResponse detail = backfillService.getBatchDetail(4L, created.getId());
+        assertThat(detail.batch().status()).isEqualTo(WbBackfillBatch.STATUS_COMPLETED);
+        assertThat(detail.batch().rootFlowIds()).containsExactly("ods_h");
     }
 
     private static WbOfflineFlowIndex flow(Long id, Long groupId, String flowId) {

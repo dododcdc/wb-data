@@ -114,87 +114,137 @@ public class BackfillService {
 
     private record PlanContext(
             GitSyncConfigResponse syncConfig,
-            WbOfflineFlowIndex rootFlow,
-            List<BackfillPreviewResponse.FlowNode> flowNodes,
-            BackfillPlanner.TimePlanResult timePlan
+            List<WbOfflineFlowIndex> rootFlows,
+            Map<String, WbOfflineFlowIndex> flowById,
+            BackfillPlanner.BatchExecutionPlan executionPlan
     ) {
+    }
+
+    private List<String> resolveRootFlowIds(String singleRootFlowId, List<String> multiRootFlowIds) {
+        Set<String> ids = new java.util.LinkedHashSet<>();
+        if (multiRootFlowIds != null) {
+            for (String id : multiRootFlowIds) {
+                if (!isBlank(id)) {
+                    ids.add(id.trim());
+                }
+            }
+        }
+        if (ids.isEmpty() && !isBlank(singleRootFlowId)) {
+            ids.add(singleRootFlowId.trim());
+        }
+        if (ids.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请至少选择一个起点任务");
+        }
+        if (ids.size() > BackfillPlanner.MAX_ROOT_FLOWS) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "单批次最多支持选择 " + BackfillPlanner.MAX_ROOT_FLOWS + " 个起点任务");
+        }
+        return List.copyOf(ids);
     }
 
     private PlanContext buildPlanContext(Long groupId,
                                          String branch,
                                          String rootFlowId,
+                                         List<String> rootFlowIds,
                                          boolean includeDownstream,
+                                         Integer maxDownstreamDepth,
                                          List<String> selectedFlowIds,
                                          String startTime,
                                          String endTime,
                                          List<BackfillTimeRange> timeRanges,
                                          BackfillIntradayFilter intradayFilter,
                                          List<String> excludedPlannedTimes,
+                                         List<String> excludedItemKeys,
                                          String runOrder) {
         GitSyncConfigResponse syncConfig = resolveEnabledSyncConfig(groupId, branch);
+        List<String> resolvedRootIds = resolveRootFlowIds(rootFlowId, rootFlowIds);
         List<WbOfflineFlowIndex> branchFlows = flowIndexMapper.findByGroupAndBranch(groupId, syncConfig.branch());
-        WbOfflineFlowIndex rootFlow = findFlowOrThrow(branchFlows, rootFlowId.trim());
+        Map<String, WbOfflineFlowIndex> flowById = new LinkedHashMap<>();
+        for (WbOfflineFlowIndex f : branchFlows) {
+            if (f != null && !isBlank(f.getFlowId())) {
+                flowById.put(f.getFlowId(), f);
+            }
+        }
+        List<WbOfflineFlowIndex> roots = new ArrayList<>(resolvedRootIds.size());
+        for (String id : resolvedRootIds) {
+            WbOfflineFlowIndex found = flowById.get(id);
+            if (found == null) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到任务: " + id);
+            }
+            roots.add(found);
+        }
         List<WbOfflineFlowDependency> branchDeps = branchFlows.isEmpty()
                 ? List.of()
                 : dependencyMapper.findByFlowIndexIds(branchFlows.stream().map(WbOfflineFlowIndex::getId).toList());
-        List<BackfillPreviewResponse.FlowNode> flowNodes = BackfillPlanner.planFlowGraph(
-                rootFlow, branchFlows, branchDeps, includeDownstream, selectedFlowIds);
-        BackfillPlanner.TimePlanResult timePlan = BackfillPlanner.planTimePoints(
-                rootFlow,
+        BackfillPlanner.BatchExecutionPlan executionPlan = BackfillPlanner.planBatchExecution(
+                roots,
+                branchFlows,
+                branchDeps,
+                includeDownstream,
+                maxDownstreamDepth,
+                selectedFlowIds,
                 startTime,
                 endTime,
                 timeRanges,
                 intradayFilter,
                 excludedPlannedTimes,
+                excludedItemKeys,
                 runOrder,
                 maxPeriods
         );
-        return new PlanContext(syncConfig, rootFlow, flowNodes, timePlan);
+        return new PlanContext(syncConfig, roots, flowById, executionPlan);
     }
 
     public BackfillPreviewResponse preview(Long groupId, BackfillPreviewRequest request) {
-        if (request == null || isBlank(request.branch()) || isBlank(request.rootFlowId())) {
+        if (request == null || isBlank(request.branch())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择分支和起点任务");
         }
         PlanContext plan = buildPlanContext(
                 groupId,
                 request.branch(),
                 request.rootFlowId(),
+                request.rootFlowIds(),
                 Boolean.TRUE.equals(request.includeDownstream()),
+                request.maxDownstreamDepth(),
                 request.selectedFlowIds(),
                 request.startTime(),
                 request.endTime(),
                 request.timeRanges(),
                 request.intradayFilter(),
                 null,
+                null,
                 request.runOrder()
         );
 
-        long selectedCount = plan.flowNodes().stream().filter(BackfillPreviewResponse.FlowNode::selected).count();
-        int totalInstances = (int) (selectedCount * plan.timePlan().timePoints().size());
-        List<String> warnings = new ArrayList<>(plan.timePlan().warnings());
-        if (plan.timePlan().timePoints().isEmpty()) {
-            warnings.add("选定时间范围内未匹配到任何计划执行时间点。");
+        BackfillPlanner.BatchExecutionPlan exec = plan.executionPlan();
+        int totalInstances = exec.instances().size();
+        List<String> warnings = new ArrayList<>(exec.warnings());
+        if (totalInstances == 0) {
+            warnings.add("选定时间范围内未匹配到任何计划执行实例。");
         }
         if (totalInstances > maxTotalInstances) {
             warnings.add("总实例数 " + totalInstances + " 超过单批次上限（" + maxTotalInstances + "），请缩小时间范围、开启日内筛选或减少下游任务。");
         }
 
+        WbOfflineFlowIndex primaryRoot = plan.rootFlows().get(0);
         return new BackfillPreviewResponse(
                 plan.syncConfig().branch(),
                 plan.syncConfig().namespace(),
-                plan.rootFlow().getFlowId(),
-                plan.rootFlow().getFlowPath(),
-                plan.timePlan().schedulePeriod(),
-                plan.timePlan().scheduleCron(),
-                plan.timePlan().timezone(),
-                plan.timePlan().fallbackManualDaily(),
-                plan.timePlan().supportsIntradayFilter(),
-                plan.timePlan().dailyTimeSlots(),
+                primaryRoot.getFlowId(),
+                primaryRoot.getFlowPath(),
+                exec.rootFlowIds(),
+                exec.schedulePeriod(),
+                exec.scheduleCron(),
+                exec.timezone(),
+                exec.fallbackManualDaily(),
+                exec.supportsIntradayFilter(),
+                exec.dailyTimeSlots(),
                 maxPeriods,
                 maxTotalInstances,
-                plan.flowNodes(),
-                plan.timePlan().timePoints(),
+                exec.flowNodes(),
+                exec.flowEdges(),
+                exec.timePoints(),
+                exec.instances(),
                 totalInstances,
                 warnings
         );
@@ -214,7 +264,7 @@ public class BackfillService {
                                        Long userId,
                                        String userDisplayName,
                                        CreateBackfillRequest request) {
-        if (request == null || isBlank(request.branch()) || isBlank(request.rootFlowId())) {
+        if (request == null || isBlank(request.branch())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择分支和起点任务");
         }
         int maxConcurrency = request.maxConcurrency() == null ? 1 : request.maxConcurrency();
@@ -231,39 +281,47 @@ public class BackfillService {
                 groupId,
                 request.branch(),
                 request.rootFlowId(),
+                request.rootFlowIds(),
                 includeDownstream,
+                request.maxDownstreamDepth(),
                 request.selectedFlowIds(),
                 request.startTime(),
                 request.endTime(),
                 request.timeRanges(),
                 request.intradayFilter(),
                 request.excludedPlannedTimes(),
+                request.excludedItemKeys(),
                 runOrder
         );
         GitSyncConfigResponse syncConfig = plan.syncConfig();
-        WbOfflineFlowIndex rootFlow = plan.rootFlow();
-        List<BackfillPreviewResponse.FlowNode> selectedNodes = plan.flowNodes().stream()
+        WbOfflineFlowIndex primaryRoot = plan.rootFlows().get(0);
+        BackfillPlanner.BatchExecutionPlan exec = plan.executionPlan();
+        List<BackfillPreviewResponse.FlowNode> selectedNodes = exec.flowNodes().stream()
                 .filter(BackfillPreviewResponse.FlowNode::selected)
                 .toList();
-        BackfillPlanner.TimePlanResult timePlan = plan.timePlan();
-        if (timePlan.periodLimitExceeded()) {
+        Map<String, BackfillPreviewResponse.FlowNode> nodeByFlowId = new LinkedHashMap<>();
+        for (BackfillPreviewResponse.FlowNode node : selectedNodes) {
+            nodeByFlowId.put(node.flowId(), node);
+        }
+
+        if (exec.periodLimitExceeded()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "选定时间区间超过单批次最大业务期上限（" + maxPeriods + " 期）");
+                    "选定时间区间超过单任务最大业务期上限（" + maxPeriods + " 期）");
         }
-        if (timePlan.timePoints().isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "选定时间范围内未匹配到任何计划执行时间点");
+        if (exec.instances().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "选定时间范围内未匹配到任何计划执行实例");
         }
-        int totalItems = selectedNodes.size() * timePlan.timePoints().size();
+        int totalItems = exec.instances().size();
         if (totalItems > maxTotalInstances) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "总补数实例数（" + totalItems + "）超过单批次上限（" + maxTotalInstances + "）");
         }
 
         List<String> selectedFlowIds = selectedNodes.stream().map(BackfillPreviewResponse.FlowNode::flowId).toList();
-        List<String> plannedTimes = timePlan.timePoints().stream().map(BackfillPreviewResponse.TimePoint::plannedTime).toList();
+        List<String> plannedTimes = exec.timePoints().stream().map(BackfillPreviewResponse.TimePoint::plannedTime).toList();
 
         String batchName = isBlank(request.name())
-                ? buildDefaultName(rootFlow.getFlowId(), timePlan.timePoints())
+                ? buildDefaultName(exec.rootFlowIds(), exec.timePoints())
                 : request.name().trim();
         if (batchName.length() > 128) {
             batchName = batchName.substring(0, 128);
@@ -275,14 +333,15 @@ public class BackfillService {
         batch.setName(batchName);
         batch.setBranch(syncConfig.branch());
         batch.setNamespace(syncConfig.namespace());
-        batch.setRootFlowId(rootFlow.getFlowId());
-        batch.setRootFlowPath(rootFlow.getFlowPath());
+        batch.setRootFlowId(primaryRoot.getFlowId());
+        batch.setRootFlowPath(primaryRoot.getFlowPath());
+        batch.setRootFlowIdsJson(writeJson(exec.rootFlowIds()));
         batch.setIncludeDownstream(includeDownstream);
         batch.setSelectedFlowIdsJson(writeJson(selectedFlowIds));
-        batch.setSchedulePeriod(timePlan.schedulePeriod());
-        batch.setTimezone(timePlan.timezone());
-        batch.setStartTime(timePlan.summaryStartTime());
-        batch.setEndTime(timePlan.summaryEndTime());
+        batch.setSchedulePeriod(exec.schedulePeriod());
+        batch.setTimezone(exec.timezone());
+        batch.setStartTime(exec.summaryStartTime());
+        batch.setEndTime(exec.summaryEndTime());
         batch.setPlannedTimesJson(writeJson(plannedTimes));
         batch.setRunOrder(runOrder);
         batch.setMaxConcurrency(maxConcurrency);
@@ -303,24 +362,25 @@ public class BackfillService {
         batch.setUpdatedAt(now);
         batchMapper.insert(batch);
 
-        for (BackfillPreviewResponse.TimePoint tp : timePlan.timePoints()) {
-            for (int topoIdx = 0; topoIdx < selectedNodes.size(); topoIdx++) {
-                BackfillPreviewResponse.FlowNode node = selectedNodes.get(topoIdx);
-                WbBackfillItem item = new WbBackfillItem();
-                item.setBatchId(batch.getId());
-                item.setGroupId(groupId);
-                item.setPeriodIndex(tp.periodIndex());
-                item.setScheduleKey(tp.scheduleKey());
-                item.setPlannedTime(tp.plannedTime());
-                item.setTopoOrder(topoIdx);
-                item.setFlowId(node.flowId());
-                item.setFlowPath(node.flowPath());
-                item.setNamespace(syncConfig.namespace());
-                item.setUpstreamFlowIdsJson(writeJson(node.upstreamFlowIds()));
-                item.setStatus(WbBackfillItem.STATUS_PENDING);
-                item.setUpdatedAt(now);
-                itemMapper.insert(item);
-            }
+        for (BackfillPreviewResponse.PlannedInstance inst : exec.instances()) {
+            BackfillPreviewResponse.FlowNode node = nodeByFlowId.get(inst.flowId());
+            WbOfflineFlowIndex flow = plan.flowById().get(inst.flowId());
+            WbBackfillItem item = new WbBackfillItem();
+            item.setBatchId(batch.getId());
+            item.setGroupId(groupId);
+            item.setPeriodIndex(inst.periodIndex());
+            item.setScheduleKey(inst.scheduleKey());
+            item.setPlannedTime(inst.plannedTime());
+            item.setTopoOrder(inst.topoOrder());
+            item.setFlowId(inst.flowId());
+            item.setFlowPath(node != null ? node.flowPath() : (flow != null ? flow.getFlowPath() : ""));
+            item.setNamespace(syncConfig.namespace());
+            item.setItemKey(inst.itemKey());
+            item.setUpstreamFlowIdsJson(writeJson(node != null ? node.upstreamFlowIds() : List.of()));
+            item.setUpstreamItemKeysJson(writeJson(inst.upstreamItemKeys()));
+            item.setStatus(WbBackfillItem.STATUS_PENDING);
+            item.setUpdatedAt(now);
+            itemMapper.insert(item);
         }
         return batch;
     }
@@ -607,12 +667,15 @@ public class BackfillService {
     }
 
     private void propagateFailures(WbBackfillBatch batch, List<WbBackfillItem> items, LocalDateTime now) {
-        // Group by periodIndex to propagate downstream SKIPPED within the same period
         Map<Integer, Map<String, WbBackfillItem>> byPeriod = new LinkedHashMap<>();
+        Map<String, WbBackfillItem> byItemKey = new LinkedHashMap<>();
         Integer earliestFailedPeriod = null;
         for (WbBackfillItem item : items) {
             byPeriod.computeIfAbsent(item.getPeriodIndex(), k -> new LinkedHashMap<>())
                     .put(item.getFlowId(), item);
+            if (!isBlank(item.getItemKey())) {
+                byItemKey.put(item.getItemKey(), item);
+            }
             if (WbBackfillItem.STATUS_FAILED.equals(item.getStatus()) && item.getPeriodIndex() != null) {
                 if (earliestFailedPeriod == null || item.getPeriodIndex() < earliestFailedPeriod) {
                     earliestFailedPeriod = item.getPeriodIndex();
@@ -620,31 +683,24 @@ public class BackfillService {
             }
         }
 
-        for (Map<String, WbBackfillItem> periodMap : byPeriod.values()) {
-            boolean changed;
-            do {
-                changed = false;
-                for (WbBackfillItem item : periodMap.values()) {
-                    if (!WbBackfillItem.STATUS_PENDING.equals(item.getStatus())) {
-                        continue;
-                    }
-                    List<String> upstreams = readStringList(item.getUpstreamFlowIdsJson());
-                    for (String upId : upstreams) {
-                        WbBackfillItem upItem = periodMap.get(upId);
-                        if (upItem != null && (WbBackfillItem.STATUS_FAILED.equals(upItem.getStatus())
-                                || WbBackfillItem.STATUS_SKIPPED.equals(upItem.getStatus()))) {
-                            item.setStatus(WbBackfillItem.STATUS_SKIPPED);
-                            item.setErrorMessage("上游任务 " + upId + " 补数失败，已自动跳过");
-                            item.setFinishedAt(now);
-                            item.setUpdatedAt(now);
-                            itemMapper.updateById(item);
-                            changed = true;
-                            break;
-                        }
-                    }
+        boolean changed;
+        do {
+            changed = false;
+            for (WbBackfillItem item : items) {
+                if (!WbBackfillItem.STATUS_PENDING.equals(item.getStatus())) {
+                    continue;
                 }
-            } while (changed);
-        }
+                WbBackfillItem failedUp = findFailedOrSkippedUpstream(item, byItemKey, byPeriod);
+                if (failedUp != null) {
+                    item.setStatus(WbBackfillItem.STATUS_SKIPPED);
+                    item.setErrorMessage("上游任务 " + failedUp.getFlowId() + " 补数失败，已自动跳过");
+                    item.setFinishedAt(now);
+                    item.setUpdatedAt(now);
+                    itemMapper.updateById(item);
+                    changed = true;
+                }
+            }
+        } while (changed);
 
         // STOP_ON_FAILURE only cancels periods strictly AFTER earliestFailedPeriod so earlier periods
         // already running under maxConcurrency > 1 are not corrupted.
@@ -663,6 +719,30 @@ public class BackfillService {
         }
     }
 
+    private WbBackfillItem findFailedOrSkippedUpstream(WbBackfillItem item,
+                                                       Map<String, WbBackfillItem> byItemKey,
+                                                       Map<Integer, Map<String, WbBackfillItem>> byPeriod) {
+        if (item.getUpstreamItemKeysJson() != null) {
+            for (String upKey : readStringList(item.getUpstreamItemKeysJson())) {
+                WbBackfillItem upItem = byItemKey.get(upKey);
+                if (upItem != null && (WbBackfillItem.STATUS_FAILED.equals(upItem.getStatus())
+                        || WbBackfillItem.STATUS_SKIPPED.equals(upItem.getStatus()))) {
+                    return upItem;
+                }
+            }
+            return null;
+        }
+        Map<String, WbBackfillItem> periodMap = byPeriod.get(item.getPeriodIndex());
+        for (String upId : readStringList(item.getUpstreamFlowIdsJson())) {
+            WbBackfillItem upItem = periodMap == null ? null : periodMap.get(upId);
+            if (upItem != null && (WbBackfillItem.STATUS_FAILED.equals(upItem.getStatus())
+                    || WbBackfillItem.STATUS_SKIPPED.equals(upItem.getStatus()))) {
+                return upItem;
+            }
+        }
+        return null;
+    }
+
     private void dispatchReadyItems(WbBackfillBatch batch,
                                     List<WbBackfillItem> items,
                                     LocalDateTime now,
@@ -671,10 +751,14 @@ public class BackfillService {
         int currentRunning = 0;
         Set<Integer> activePeriods = new HashSet<>();
         Map<Integer, Map<String, WbBackfillItem>> byPeriod = new LinkedHashMap<>();
+        Map<String, WbBackfillItem> byItemKey = new LinkedHashMap<>();
 
         for (WbBackfillItem item : items) {
             byPeriod.computeIfAbsent(item.getPeriodIndex(), k -> new LinkedHashMap<>())
                     .put(item.getFlowId(), item);
+            if (!isBlank(item.getItemKey())) {
+                byItemKey.put(item.getItemKey(), item);
+            }
             if (WbBackfillItem.STATUS_RUNNING.equals(item.getStatus())) {
                 currentRunning++;
                 activePeriods.add(item.getPeriodIndex());
@@ -698,13 +782,10 @@ public class BackfillService {
                     && item.getPeriodIndex() >= maxAllowedPeriodExclusive) {
                 continue;
             }
-            // Enforce active period concurrency bound
             if (!activePeriods.contains(item.getPeriodIndex()) && activePeriods.size() >= maxConcurrency) {
                 continue;
             }
-            // Enforce intra-period topological dependency readiness
-            Map<String, WbBackfillItem> periodMap = byPeriod.get(item.getPeriodIndex());
-            if (!allUpstreamsSucceeded(item, periodMap)) {
+            if (!allUpstreamsSucceeded(item, byItemKey, byPeriod)) {
                 continue;
             }
 
@@ -774,7 +855,19 @@ public class BackfillService {
         return raw.trim().replace(':', '-').replace(' ', '_');
     }
 
-    private boolean allUpstreamsSucceeded(WbBackfillItem item, Map<String, WbBackfillItem> periodMap) {
+    private boolean allUpstreamsSucceeded(WbBackfillItem item,
+                                          Map<String, WbBackfillItem> byItemKey,
+                                          Map<Integer, Map<String, WbBackfillItem>> byPeriod) {
+        if (item.getUpstreamItemKeysJson() != null) {
+            for (String upKey : readStringList(item.getUpstreamItemKeysJson())) {
+                WbBackfillItem upItem = byItemKey.get(upKey);
+                if (upItem == null || !WbBackfillItem.STATUS_SUCCESS.equals(upItem.getStatus())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        Map<String, WbBackfillItem> periodMap = byPeriod.get(item.getPeriodIndex());
         List<String> upstreams = readStringList(item.getUpstreamFlowIdsJson());
         for (String upId : upstreams) {
             WbBackfillItem upItem = periodMap == null ? null : periodMap.get(upId);
@@ -868,13 +961,6 @@ public class BackfillService {
                         HttpStatus.BAD_REQUEST, "分支「" + trimmed + "」尚未开启调度同步，请先在项目组设置中启用"));
     }
 
-    private WbOfflineFlowIndex findFlowOrThrow(List<WbOfflineFlowIndex> flows, String flowId) {
-        return flows.stream()
-                .filter(f -> flowId.equals(f.getFlowId()))
-                .findFirst()
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到任务: " + flowId));
-    }
-
     private WbBackfillBatch requireBatch(Long groupId, Long batchId) {
         WbBackfillBatch batch = batchMapper.findByIdAndGroup(batchId, groupId);
         if (batch == null) {
@@ -883,20 +969,27 @@ public class BackfillService {
         return batch;
     }
 
-    private String buildDefaultName(String rootFlowId, List<BackfillPreviewResponse.TimePoint> points) {
+    private String buildDefaultName(List<String> rootFlowIds, List<BackfillPreviewResponse.TimePoint> points) {
+        String label = rootFlowIds.size() <= 1
+                ? rootFlowIds.get(0)
+                : rootFlowIds.get(0) + " 等" + rootFlowIds.size() + "个任务";
         if (points.isEmpty()) {
-            return rootFlowId + " 补数";
+            return label + " 补数";
         }
         String first = points.get(0).scheduleKey();
         String last = points.get(points.size() - 1).scheduleKey();
         if (first.equals(last)) {
-            return rootFlowId + " 补数 (" + first + ")";
+            return label + " 补数 (" + first + ")";
         }
-        return rootFlowId + " 补数 (" + first + " ~ " + last + ")";
+        return label + " 补数 (" + first + " ~ " + last + ")";
     }
 
     private BackfillBatchSummaryResponse toSummary(WbBackfillBatch batch) {
         List<String> selectedFlowIds = readStringList(batch.getSelectedFlowIdsJson());
+        List<String> rootFlowIds = readStringList(batch.getRootFlowIdsJson());
+        if (rootFlowIds.isEmpty() && !isBlank(batch.getRootFlowId())) {
+            rootFlowIds = List.of(batch.getRootFlowId());
+        }
         List<String> plannedTimes = readStringList(batch.getPlannedTimesJson());
         return new BackfillBatchSummaryResponse(
                 batch.getId(),
@@ -905,6 +998,7 @@ public class BackfillService {
                 batch.getNamespace(),
                 batch.getRootFlowId(),
                 batch.getRootFlowPath(),
+                rootFlowIds,
                 Boolean.TRUE.equals(batch.getIncludeDownstream()),
                 selectedFlowIds,
                 batch.getSchedulePeriod(),
@@ -942,7 +1036,9 @@ public class BackfillService {
                 item.getFlowId(),
                 item.getFlowPath(),
                 item.getNamespace(),
+                item.getItemKey(),
                 readStringList(item.getUpstreamFlowIdsJson()),
+                readStringList(item.getUpstreamItemKeysJson()),
                 item.getStatus(),
                 item.getExecutionId(),
                 item.getErrorMessage(),

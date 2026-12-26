@@ -10,6 +10,7 @@ public record BackfillBatchSummaryResponse(
         String namespace,
         String rootFlowId,
         String rootFlowPath,
+        List<String> rootFlowIds,
         boolean includeDownstream,
         List<String> selectedFlowIds,
         String schedulePeriod,

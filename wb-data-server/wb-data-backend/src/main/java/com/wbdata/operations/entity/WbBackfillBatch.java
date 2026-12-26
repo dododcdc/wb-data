@@ -39,6 +39,8 @@ public class WbBackfillBatch {
 
     private String rootFlowPath;
 
+    private String rootFlowIdsJson;
+
     private Boolean includeDownstream;
 
     private String selectedFlowIdsJson;

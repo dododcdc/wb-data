@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Check, LoaderCircle, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import {
+    AlertTriangle,
+    ArrowLeft,
+    ArrowRight,
+    Check,
+    LoaderCircle,
+    Plus,
+    RotateCcw,
+    Search,
+    Trash2,
+    X,
+} from 'lucide-react';
 
 import {
     listBackfillCandidates,
@@ -22,6 +33,8 @@ import {
     DialogTitle,
 } from '../../components/ui/dialog';
 import { getErrorMessage } from '../../utils/error';
+import { BackfillDagCanvas } from './BackfillDagCanvas';
+import { formatSchedulePeriodBadge } from './backfillMeta';
 
 interface CreateBackfillDialogProps {
     open: boolean;
@@ -39,8 +52,10 @@ interface TimeRangeDraft {
     endTime: string;
 }
 
+const MAX_ROOT_FLOWS = 30;
 const MAX_TIME_RANGES = 20;
 const INITIAL_VISIBLE_CHIPS = 18;
+const ALL_DEPTH = 'ALL';
 
 function formatDateOffset(daysDelta: number): string {
     const d = new Date();
@@ -76,6 +91,11 @@ function createInitialRanges(): TimeRangeDraft[] {
     ];
 }
 
+function compactFolderPath(flowPath: string): string {
+    if (!flowPath) return '';
+    return flowPath.replace(/^_flows\//, '').replace(/\/flow\.yaml$/, '');
+}
+
 export function CreateBackfillDialog({
     open,
     groupId,
@@ -87,19 +107,22 @@ export function CreateBackfillDialog({
 }: CreateBackfillDialogProps) {
     const rangeSeqRef = useRef(2);
     const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null);
+    const [step, setStep] = useState<1 | 2>(1);
     const [name, setName] = useState('');
     const [branch, setBranch] = useState('');
-    const [rootFlowId, setRootFlowId] = useState('');
+    const [rootFlowIds, setRootFlowIds] = useState<string[]>([]);
+    const [rootSearch, setRootSearch] = useState('');
     const [timeRanges, setTimeRanges] = useState<TimeRangeDraft[]>(createInitialRanges);
     const [intradayMode, setIntradayMode] = useState<BackfillIntradayFilterMode>('ALL');
     const [lastCount, setLastCount] = useState(1);
     const [selectedDailyTimes, setSelectedDailyTimes] = useState<string[] | null>(null);
-    const [excludedPlannedTimes, setExcludedPlannedTimes] = useState<string[]>([]);
-    const [showAllTimePoints, setShowAllTimePoints] = useState(false);
+    const [excludedItemKeys, setExcludedItemKeys] = useState<string[]>([]);
+    const [showAllInstances, setShowAllInstances] = useState(false);
     const [runOrder, setRunOrder] = useState<'ASC' | 'DESC'>('ASC');
     const [maxConcurrency, setMaxConcurrency] = useState(1);
     const [failurePolicy, setFailurePolicy] = useState<'STOP_ON_FAILURE' | 'CONTINUE_ON_FAILURE'>('STOP_ON_FAILURE');
     const [includeDownstream, setIncludeDownstream] = useState(false);
+    const [downstreamDepth, setDownstreamDepth] = useState<string>(ALL_DEPTH);
     const [selectedFlowIds, setSelectedFlowIds] = useState<string[] | null>(null);
     const [bypassExternalGate, setBypassExternalGate] = useState(true);
     const [validationError, setValidationError] = useState('');
@@ -108,17 +131,21 @@ export function CreateBackfillDialog({
         if (!open) return;
         const preferred = syncedBranches.includes('main') ? 'main' : (syncedBranches[0] ?? '');
         setBranch((cur) => (cur && syncedBranches.includes(cur) ? cur : preferred));
+        setStep(1);
         setName('');
+        setRootFlowIds([]);
+        setRootSearch('');
         setTimeRanges(createInitialRanges());
         setIntradayMode('ALL');
         setLastCount(1);
         setSelectedDailyTimes(null);
-        setExcludedPlannedTimes([]);
-        setShowAllTimePoints(false);
+        setExcludedItemKeys([]);
+        setShowAllInstances(false);
         setRunOrder('ASC');
         setMaxConcurrency(1);
         setFailurePolicy('STOP_ON_FAILURE');
         setIncludeDownstream(false);
+        setDownstreamDepth(ALL_DEPTH);
         setSelectedFlowIds(null);
         setBypassExternalGate(true);
         setValidationError('');
@@ -132,24 +159,31 @@ export function CreateBackfillDialog({
 
     const candidates = useMemo(() => candidatesQuery.data ?? [], [candidatesQuery.data]);
 
+    // Auto-select first candidate once candidates arrive on open
     useEffect(() => {
-        if (!open) return;
-        if (candidates.length === 0) {
-            setRootFlowId('');
-            return;
-        }
-        if (!candidates.some((c) => c.flowId === rootFlowId)) {
-            setRootFlowId(candidates[0].flowId);
-            setSelectedFlowIds(null);
-            setIntradayMode('ALL');
-            setSelectedDailyTimes(null);
-            setExcludedPlannedTimes([]);
-        }
-    }, [open, candidates, rootFlowId]);
+        if (!open || candidates.length === 0) return;
+        setRootFlowIds((prev) => {
+            const validPrev = prev.filter((id) => candidates.some((c) => c.flowId === id));
+            if (validPrev.length > 0) return validPrev;
+            return [candidates[0].flowId];
+        });
+    }, [open, candidates]);
 
-    const selectedCandidate = useMemo(
-        () => candidates.find((c) => c.flowId === rootFlowId) ?? null,
-        [candidates, rootFlowId],
+    const filteredCandidates = useMemo(() => {
+        const q = rootSearch.trim().toLowerCase();
+        if (!q) return candidates;
+        return candidates.filter((c) =>
+            c.flowId.toLowerCase().includes(q) || (c.flowPath || '').toLowerCase().includes(q),
+        );
+    }, [candidates, rootSearch]);
+
+    const rootSet = useMemo(() => new Set(rootFlowIds), [rootFlowIds]);
+
+    const totalDetectedDownstreams = useMemo(
+        () => candidates
+            .filter((c) => rootSet.has(c.flowId))
+            .reduce((sum, c) => sum + (c.downstreamCount || 0), 0),
+        [candidates, rootSet],
     );
 
     const requestRanges = useMemo(
@@ -170,57 +204,121 @@ export function CreateBackfillDialog({
         [requestRanges],
     );
 
+    // Performance safeguard: in Step 1 only preview root flows; pull downstream graph when entering Step 2.
+    const effectiveIncludeDownstream = includeDownstream && step === 2;
+    const parsedMaxDepth = downstreamDepth === ALL_DEPTH ? undefined : Number(downstreamDepth);
+    const rootIdsKey = rootFlowIds.join(',');
+
     const previewQuery = useQuery({
         queryKey: [
             'backfill-preview',
             groupId,
             branch,
-            rootFlowId,
-            includeDownstream,
-            selectedFlowIds ? selectedFlowIds.join(',') : '__all__',
+            rootIdsKey,
+            effectiveIncludeDownstream,
+            effectiveIncludeDownstream ? (parsedMaxDepth ?? 'ALL') : 'NONE',
+            effectiveIncludeDownstream && selectedFlowIds ? selectedFlowIds.join(',') : '__all__',
             JSON.stringify(requestRanges),
             JSON.stringify(requestIntradayFilter ?? null),
             runOrder,
         ],
         queryFn: () => previewBackfill(groupId, {
             branch,
-            rootFlowId,
-            includeDownstream,
-            selectedFlowIds: includeDownstream && selectedFlowIds ? selectedFlowIds : undefined,
+            rootFlowId: rootFlowIds[0],
+            rootFlowIds,
+            includeDownstream: effectiveIncludeDownstream,
+            maxDownstreamDepth: effectiveIncludeDownstream ? parsedMaxDepth : undefined,
+            selectedFlowIds: effectiveIncludeDownstream && selectedFlowIds ? selectedFlowIds : undefined,
             startTime: requestRanges[0]?.startTime,
             endTime: requestRanges[requestRanges.length - 1]?.endTime,
             timeRanges: requestRanges,
             intradayFilter: requestIntradayFilter,
             runOrder,
         }),
-        enabled: open && Boolean(branch) && Boolean(rootFlowId) && hasValidRanges,
+        enabled: open && Boolean(branch) && rootFlowIds.length > 0 && hasValidRanges,
         placeholderData: keepPreviousData,
     });
 
-    const preview = previewQuery.data
-        && previewQuery.data.rootFlowId === rootFlowId
-        && previewQuery.data.branch === branch
-        ? previewQuery.data
-        : null;
+    const preview = useMemo(() => {
+        const data = previewQuery.data;
+        if (!data || data.branch !== branch) return null;
+        const dataRoots = (data.rootFlowIds && data.rootFlowIds.length > 0 ? data.rootFlowIds : [data.rootFlowId]).join(',');
+        if (dataRoots !== rootIdsKey) return null;
+        return data;
+    }, [previewQuery.data, branch, rootIdsKey]);
+
+    const previewInstances = useMemo(() => {
+        if (!preview) return [];
+        if (preview.instances && preview.instances.length > 0) {
+            return preview.instances;
+        }
+        // Fallback for minimal mock payloads in tests
+        const selectedFlows = preview.flows.filter((f) => f.selected);
+        return preview.timePoints.flatMap((tp) =>
+            selectedFlows.map((f) => ({
+                itemKey: `${f.flowId}@${tp.plannedTime}`,
+                flowId: f.flowId,
+                periodIndex: tp.periodIndex,
+                topoOrder: f.topoOrder,
+                scheduleKey: tp.scheduleKey,
+                plannedTime: tp.plannedTime,
+                upstreamItemKeys: [],
+            })),
+        );
+    }, [preview]);
 
     const activeExcludedSet = useMemo(() => {
-        if (!preview || excludedPlannedTimes.length === 0) return new Set<string>();
-        const validSet = new Set(preview.timePoints.map((tp) => tp.plannedTime));
-        return new Set(excludedPlannedTimes.filter((t) => validSet.has(t)));
-    }, [preview, excludedPlannedTimes]);
+        if (!preview || excludedItemKeys.length === 0) return new Set<string>();
+        const validKeys = new Set(previewInstances.map((i) => i.itemKey));
+        return new Set(excludedItemKeys.filter((k) => validKeys.has(k)));
+    }, [preview, previewInstances, excludedItemKeys]);
 
-    const effectiveTimePoints = useMemo(() => {
-        if (!preview) return [];
-        if (activeExcludedSet.size === 0) return preview.timePoints;
-        return preview.timePoints.filter((tp) => !activeExcludedSet.has(tp.plannedTime));
-    }, [preview, activeExcludedSet]);
+    const effectiveInstances = useMemo(() => {
+        if (activeExcludedSet.size === 0) return previewInstances;
+        return previewInstances.filter((i) => !activeExcludedSet.has(i.itemKey));
+    }, [previewInstances, activeExcludedSet]);
 
     const selectedFlowCount = useMemo(
-        () => (preview ? preview.flows.filter((f) => f.selected).length : 0),
-        [preview],
+        () => (preview ? preview.flows.filter((f) => f.selected).length : rootFlowIds.length),
+        [preview, rootFlowIds.length],
     );
-    const effectiveTotalInstances = effectiveTimePoints.length * selectedFlowCount;
+    const effectiveTotalInstances = effectiveInstances.length;
     const maxTotalInstances = preview?.maxTotalInstances || 2000;
+    const showFlowPrefixInChip = selectedFlowCount > 1;
+
+    const handleToggleRootFlow = (flowId: string) => {
+        setValidationError('');
+        setSelectedFlowIds(null);
+        setExcludedItemKeys([]);
+        setRootFlowIds((prev) => {
+            if (prev.includes(flowId)) {
+                return prev.filter((id) => id !== flowId);
+            }
+            if (prev.length >= MAX_ROOT_FLOWS) {
+                setValidationError(`单批次最多支持选择 ${MAX_ROOT_FLOWS} 个起点任务`);
+                return prev;
+            }
+            return [...prev, flowId];
+        });
+    };
+
+    const handleSelectFilteredRoots = () => {
+        setValidationError('');
+        setSelectedFlowIds(null);
+        setExcludedItemKeys([]);
+        const next = new Set(rootFlowIds);
+        for (const c of filteredCandidates) {
+            if (next.size >= MAX_ROOT_FLOWS) break;
+            next.add(c.flowId);
+        }
+        setRootFlowIds(Array.from(next));
+    };
+
+    const handleClearRoots = () => {
+        setSelectedFlowIds(null);
+        setExcludedItemKeys([]);
+        setRootFlowIds([]);
+    };
 
     const handleAddRange = () => {
         if (timeRanges.length >= MAX_TIME_RANGES) return;
@@ -256,12 +354,13 @@ export function CreateBackfillDialog({
         setSelectedDailyTimes(allSlots.filter((s) => current.has(s)));
     };
 
-    const handleExcludeTimePoint = (plannedTime: string) => {
-        setExcludedPlannedTimes((prev) => (prev.includes(plannedTime) ? prev : [...prev, plannedTime]));
+    const handleExcludeInstance = (itemKey: string) => {
+        setExcludedItemKeys((prev) => (prev.includes(itemKey) ? prev : [...prev, itemKey]));
     };
 
     const handleToggleDownstreamNode = (flowId: string) => {
         if (!preview) return;
+        if (rootSet.has(flowId)) return;
         const currentSelected = selectedFlowIds
             ? new Set(selectedFlowIds)
             : new Set(preview.flows.filter((f) => f.selected).map((f) => f.flowId));
@@ -270,26 +369,56 @@ export function CreateBackfillDialog({
         } else {
             currentSelected.add(flowId);
         }
-        currentSelected.add(rootFlowId);
+        rootFlowIds.forEach((id) => currentSelected.add(id));
         setSelectedFlowIds(Array.from(currentSelected));
     };
 
-    const handleSubmit = (event: React.FormEvent) => {
-        event.preventDefault();
+    const handleSelectAllDownstreams = () => {
+        if (!preview) return;
+        setSelectedFlowIds(preview.flows.map((f) => f.flowId));
+    };
+
+    const handleSelectRootsOnly = () => {
+        setSelectedFlowIds([...rootFlowIds]);
+    };
+
+    const handleGoStep2 = () => {
         if (!branch) {
             setValidationError('请先选择已开启调度同步的分支');
             return;
         }
-        if (!rootFlowId) {
-            setValidationError('请选择起点任务');
+        if (rootFlowIds.length === 0) {
+            setValidationError('请至少选择一个起点任务');
             return;
         }
         if (!hasValidRanges) {
             setValidationError('请填写完整的补数起止时间范围');
             return;
         }
-        if (preview && effectiveTimePoints.length === 0) {
-            setValidationError('选定时间范围内没有可执行的计划时间点');
+        setValidationError('');
+        setStep(2);
+    };
+
+    const handleSubmit = (event: React.FormEvent) => {
+        event.preventDefault();
+        if (includeDownstream && step === 1) {
+            handleGoStep2();
+            return;
+        }
+        if (!branch) {
+            setValidationError('请先选择已开启调度同步的分支');
+            return;
+        }
+        if (rootFlowIds.length === 0) {
+            setValidationError('请至少选择一个起点任务');
+            return;
+        }
+        if (!hasValidRanges) {
+            setValidationError('请填写完整的补数起止时间范围');
+            return;
+        }
+        if (preview && effectiveTotalInstances === 0) {
+            setValidationError('选定时间范围内没有可执行的计划实例');
             return;
         }
         if (preview && effectiveTotalInstances > maxTotalInstances) {
@@ -301,14 +430,16 @@ export function CreateBackfillDialog({
         onSubmit({
             name: name.trim() || undefined,
             branch,
-            rootFlowId,
+            rootFlowId: rootFlowIds[0],
+            rootFlowIds,
             includeDownstream,
+            maxDownstreamDepth: includeDownstream ? parsedMaxDepth : undefined,
             selectedFlowIds: includeDownstream && selectedFlowIds ? selectedFlowIds : undefined,
             startTime: requestRanges[0]?.startTime,
             endTime: requestRanges[requestRanges.length - 1]?.endTime,
             timeRanges: requestRanges,
             intradayFilter: preview?.supportsIntradayFilter ? requestIntradayFilter : undefined,
-            excludedPlannedTimes: excludedList.length > 0 ? excludedList : undefined,
+            excludedItemKeys: excludedList.length > 0 ? excludedList : undefined,
             runOrder,
             maxConcurrency,
             failurePolicy,
@@ -321,466 +452,634 @@ export function CreateBackfillDialog({
         [syncedBranches],
     );
 
-    const flowOptions = useMemo(
-        () => candidates.map((c) => ({
-            value: c.flowId,
-            label: c.downstreamCount > 0 ? `${c.flowId}（下游 ${c.downstreamCount}）` : c.flowId,
-        })),
-        [candidates],
-    );
-
-    const visibleTimePoints = showAllTimePoints
-        ? effectiveTimePoints
-        : effectiveTimePoints.slice(0, INITIAL_VISIBLE_CHIPS);
+    const visibleInstances = showAllInstances
+        ? effectiveInstances
+        : effectiveInstances.slice(0, INITIAL_VISIBLE_CHIPS);
 
     const dailySlots = preview?.dailyTimeSlots ?? [];
     const activeSlotSet = new Set(selectedDailyTimes ?? dailySlots);
 
+    const isWideStep = includeDownstream && step === 2;
+
+    const renderInstancePreview = () => {
+        if (previewQuery.isFetching && !preview) {
+            return (
+                <div className="ops-backfill-preview">
+                    <div className="ops-backfill-preview__head">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <LoaderCircle size={14} className="animate-spin" />
+                            正在计算补数计划预览…
+                        </span>
+                    </div>
+                </div>
+            );
+        }
+        if (previewQuery.isError) {
+            return (
+                <div className="ops-backfill-warning" role="alert">
+                    <AlertTriangle size={13} style={{ display: 'inline', marginRight: 6, verticalAlign: '-2px' }} />
+                    {getErrorMessage(previewQuery.error, '计算补数计划预览失败')}
+                </div>
+            );
+        }
+        if (!preview) return null;
+
+        return (
+            <div className="ops-backfill-preview">
+                <div className="ops-backfill-preview__head">
+                    <div className="ops-backfill-preview__head-left">
+                        <span>补数计划预览</span>
+                        {previewQuery.isFetching ? (
+                            <LoaderCircle size={13} className="animate-spin text-muted-foreground" />
+                        ) : null}
+                        {activeExcludedSet.size > 0 ? (
+                            <button
+                                type="button"
+                                className="ops-backfill-text-btn"
+                                onClick={() => setExcludedItemKeys([])}
+                            >
+                                <RotateCcw size={11} />
+                                恢复已剔除 ({activeExcludedSet.size})
+                            </button>
+                        ) : null}
+                    </div>
+                    <span className="ops-backfill-preview__summary">
+                        {selectedFlowCount} 个任务 · 共 <strong>{effectiveTotalInstances}</strong> 个执行实例
+                        （{preview.timezone}）
+                    </span>
+                </div>
+
+                {preview.warnings.map((w, idx) => (
+                    <div key={idx} className="ops-backfill-warning">
+                        <AlertTriangle size={13} style={{ display: 'inline', marginRight: 6, verticalAlign: '-2px' }} />
+                        {w}
+                    </div>
+                ))}
+
+                {effectiveInstances.length > 0 ? (
+                    <div className="ops-backfill-time-chips">
+                        {visibleInstances.map((inst) => {
+                            const label = showFlowPrefixInChip
+                                ? `${inst.flowId} · ${inst.scheduleKey}`
+                                : inst.scheduleKey;
+                            return (
+                                <span
+                                    key={inst.itemKey}
+                                    className="ops-backfill-time-chip"
+                                    title={`${inst.flowId} @ ${inst.scheduleKey}${inst.upstreamItemKeys.length > 0 ? `（等待 ${inst.upstreamItemKeys.length} 个批次内上游）` : ''}`}
+                                >
+                                    <span>{label}</span>
+                                    <button
+                                        type="button"
+                                        className="ops-backfill-time-chip__remove"
+                                        aria-label={`移除 ${label}`}
+                                        disabled={submitting}
+                                        onClick={() => handleExcludeInstance(inst.itemKey)}
+                                    >
+                                        <X size={11} />
+                                    </button>
+                                </span>
+                            );
+                        })}
+                        {effectiveInstances.length > INITIAL_VISIBLE_CHIPS ? (
+                            <button
+                                type="button"
+                                className="ops-backfill-time-chip ops-backfill-time-chip--toggle"
+                                onClick={() => setShowAllInstances((v) => !v)}
+                            >
+                                {showAllInstances
+                                    ? '收起'
+                                    : `展开全部（共 ${effectiveInstances.length} 个实例）`}
+                            </button>
+                        ) : null}
+                    </div>
+                ) : null}
+            </div>
+        );
+    };
+
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent ref={setDialogEl} style={{ maxWidth: '760px' }}>
+            <DialogContent
+                ref={setDialogEl}
+                style={{ maxWidth: isWideStep ? '1020px' : '760px' }}
+            >
                 <DialogHeader>
                     <DialogTitle>新建批量补数批次</DialogTitle>
                     <DialogDescription>
-                        按业务计划时间区间精确回刷已发布的离线任务；支持多段时间范围、高频任务日内筛选与同组下游联动。
+                        支持多起点任务与跨周期依赖自动对齐；可按需拉取下游依赖图勾选部分或全部下游。
                     </DialogDescription>
                 </DialogHeader>
 
                 <DialogBody>
                     <form id="create-backfill-form" className="ops-backfill-form" onSubmit={handleSubmit}>
-                        <div className="ops-backfill-grid-2">
-                            <div className="ops-backfill-field">
-                                <label htmlFor="backfill-branch">
-                                    分支<span className="ops-backfill-req">*</span>
-                                </label>
-                                <SimpleSelect
-                                    id="backfill-branch"
-                                    value={branch}
-                                    options={branchOptions}
-                                    placeholder={branchOptions.length === 0 ? '暂无已同步分支' : '选择分支'}
-                                    disabled={submitting || branchOptions.length === 0}
-                                    menuContainer={dialogEl}
-                                    onChange={(val) => {
-                                        setBranch(val);
-                                        setRootFlowId('');
-                                        setSelectedFlowIds(null);
-                                        setIntradayMode('ALL');
-                                        setSelectedDailyTimes(null);
-                                        setExcludedPlannedTimes([]);
-                                    }}
-                                />
-                            </div>
-                            <div className="ops-backfill-field">
-                                <label htmlFor="backfill-root-flow">
-                                    起点任务<span className="ops-backfill-req">*</span>
-                                </label>
-                                <SimpleSelect
-                                    id="backfill-root-flow"
-                                    value={rootFlowId}
-                                    options={flowOptions}
-                                    placeholder={candidatesQuery.isLoading ? '加载任务中...' : '选择任务'}
-                                    disabled={submitting || candidatesQuery.isLoading || flowOptions.length === 0}
-                                    menuContainer={dialogEl}
-                                    onChange={(val) => {
-                                        setRootFlowId(val);
-                                        setSelectedFlowIds(null);
-                                        setIntradayMode('ALL');
-                                        setSelectedDailyTimes(null);
-                                        setExcludedPlannedTimes([]);
-                                    }}
-                                />
-                            </div>
-                        </div>
-
-                        <div className="ops-backfill-field">
-                            <div className="ops-backfill-range-header">
-                                <div className="ops-backfill-range-header__left">
-                                    <label htmlFor="backfill-start-time-0">
-                                        补数时间范围<span className="ops-backfill-req">*</span>
-                                    </label>
-                                    {selectedCandidate?.scheduleCron ? (
-                                        <span className="ops-backfill-cron-badge" title="起点任务调度表达式">
-                                            Cron: {selectedCandidate.scheduleCron}
-                                        </span>
-                                    ) : null}
-                                </div>
+                        {includeDownstream ? (
+                            <div className="ops-backfill-steps" aria-label="补数配置步骤">
                                 <button
                                     type="button"
-                                    className="ops-backfill-add-range-btn"
-                                    disabled={submitting || timeRanges.length >= MAX_TIME_RANGES}
-                                    onClick={handleAddRange}
+                                    className={`ops-backfill-step${step === 1 ? ' is-active' : ' is-done'}`}
+                                    onClick={() => setStep(1)}
                                 >
-                                    <Plus size={13} />
-                                    添加时间段
+                                    <span className="ops-backfill-step__num">1</span>
+                                    <span>选择起点与时间</span>
+                                </button>
+                                <span className="ops-backfill-step__sep" aria-hidden="true">→</span>
+                                <button
+                                    type="button"
+                                    className={`ops-backfill-step${step === 2 ? ' is-active' : ''}`}
+                                    disabled={rootFlowIds.length === 0 || !hasValidRanges}
+                                    onClick={handleGoStep2}
+                                >
+                                    <span className="ops-backfill-step__num">2</span>
+                                    <span>确认下游依赖图</span>
                                 </button>
                             </div>
+                        ) : null}
 
-                            <div className="ops-backfill-range-list">
-                                {timeRanges.map((range, index) => (
-                                    <div key={range.id} className="ops-backfill-range-row">
-                                        <DateTimePicker
-                                            id={`backfill-start-time-${index}`}
-                                            mode="datetime"
-                                            showSeconds
-                                            defaultTimeBoundary="start"
-                                            value={range.startTime}
-                                            disabled={submitting}
-                                            className="datetime-picker__trigger--compact"
-                                            placeholder="选择开始时间"
-                                            ariaLabel={`第 ${index + 1} 段开始业务时间`}
-                                            container={dialogEl}
-                                            onChange={(val) => handleUpdateRange(range.id, 'startTime', val)}
+                        {step === 1 ? (
+                            <>
+                                <div className="ops-backfill-grid-2">
+                                    <div className="ops-backfill-field">
+                                        <label htmlFor="backfill-branch">
+                                            分支<span className="ops-backfill-req">*</span>
+                                        </label>
+                                        <SimpleSelect
+                                            id="backfill-branch"
+                                            value={branch}
+                                            options={branchOptions}
+                                            placeholder={branchOptions.length === 0 ? '暂无已同步分支' : '选择分支'}
+                                            disabled={submitting || branchOptions.length === 0}
+                                            menuContainer={dialogEl}
+                                            onChange={(val) => {
+                                                setBranch(val);
+                                                setRootFlowIds([]);
+                                                setSelectedFlowIds(null);
+                                                setIntradayMode('ALL');
+                                                setSelectedDailyTimes(null);
+                                                setExcludedItemKeys([]);
+                                            }}
                                         />
-                                        <span className="ops-backfill-range-sep">至</span>
-                                        <DateTimePicker
-                                            id={`backfill-end-time-${index}`}
-                                            mode="datetime"
-                                            showSeconds
-                                            defaultTimeBoundary="end"
-                                            value={range.endTime}
+                                    </div>
+                                    <div className="ops-backfill-field">
+                                        <label htmlFor="backfill-name">批次名称（可选）</label>
+                                        <input
+                                            id="backfill-name"
+                                            type="text"
+                                            className="ops-backfill-input"
+                                            placeholder="留空将自动按任务名与时间范围生成"
+                                            value={name}
                                             disabled={submitting}
-                                            className="datetime-picker__trigger--compact"
-                                            placeholder="选择结束时间"
-                                            ariaLabel={`第 ${index + 1} 段结束业务时间`}
-                                            align="end"
-                                            container={dialogEl}
-                                            onChange={(val) => handleUpdateRange(range.id, 'endTime', val)}
+                                            onChange={(e) => setName(e.target.value)}
                                         />
-                                        {timeRanges.length > 1 ? (
-                                            <button
-                                                type="button"
-                                                className="ops-backfill-remove-range-btn"
-                                                aria-label={`删除第 ${index + 1} 段`}
-                                                disabled={submitting}
-                                                onClick={() => handleRemoveRange(range.id)}
-                                            >
-                                                <Trash2 size={14} />
-                                            </button>
-                                        ) : null}
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-
-                        {preview?.supportsIntradayFilter ? (
-                            <div className="ops-backfill-intraday">
-                                <div className="ops-backfill-intraday__head">
-                                    <div>
-                                        <div className="ops-backfill-intraday__title">日内触发点筛选</div>
-                                        <div className="ops-backfill-intraday__desc">
-                                            当前任务单日多次触发，可按需只保留每日最后 N 次或指定时刻点。
-                                        </div>
-                                    </div>
-                                    <div className="ops-backfill-seg-group" role="group" aria-label="日内触发点筛选模式">
-                                        <button
-                                            type="button"
-                                            className={`ops-backfill-seg-btn${intradayMode === 'ALL' ? ' is-active' : ''}`}
-                                            disabled={submitting}
-                                            onClick={() => handleSwitchIntradayMode('ALL')}
-                                        >
-                                            全部命中点
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className={`ops-backfill-seg-btn${intradayMode === 'LAST_N' ? ' is-active' : ''}`}
-                                            disabled={submitting}
-                                            onClick={() => handleSwitchIntradayMode('LAST_N')}
-                                        >
-                                            每日最后 N 次
-                                        </button>
-                                        {dailySlots.length > 0 ? (
-                                            <button
-                                                type="button"
-                                                className={`ops-backfill-seg-btn${intradayMode === 'SELECTED_TIMES' ? ' is-active' : ''}`}
-                                                disabled={submitting}
-                                                onClick={() => handleSwitchIntradayMode('SELECTED_TIMES')}
-                                            >
-                                                指定每日时刻
-                                            </button>
-                                        ) : null}
                                     </div>
                                 </div>
 
-                                {intradayMode === 'LAST_N' ? (
-                                    <div className="ops-backfill-intraday__body">
-                                        <span className="ops-backfill-intraday__label">每日仅保留最后</span>
-                                        <input
-                                            type="number"
-                                            min={1}
-                                            max={1440}
-                                            aria-label="每日保留最后次数"
-                                            className="ops-backfill-input ops-backfill-intraday__num"
-                                            value={lastCount}
-                                            disabled={submitting}
-                                            onChange={(e) => {
-                                                const parsed = parseInt(e.target.value, 10);
-                                                setLastCount(Number.isNaN(parsed) ? 1 : Math.min(1440, Math.max(1, parsed)));
-                                            }}
-                                        />
-                                        <span className="ops-backfill-intraday__label">次执行</span>
-                                        <div className="ops-backfill-intraday__quick">
-                                            {[1, 2, 3].map((n) => (
+                                <div className="ops-backfill-field">
+                                    <div className="ops-backfill-range-header">
+                                        <div className="ops-backfill-range-header__left">
+                                            <label htmlFor="backfill-root-search">
+                                                起点任务<span className="ops-backfill-req">*</span>
+                                            </label>
+                                            <span className="ops-backfill-root-count">
+                                                已选 {rootFlowIds.length} / {MAX_ROOT_FLOWS}
+                                            </span>
+                                        </div>
+                                        <div className="ops-backfill-root-actions">
+                                            <button
+                                                type="button"
+                                                className="ops-backfill-text-btn"
+                                                disabled={submitting || filteredCandidates.length === 0}
+                                                onClick={handleSelectFilteredRoots}
+                                            >
+                                                全选当前筛选
+                                            </button>
+                                            {rootFlowIds.length > 0 ? (
                                                 <button
-                                                    key={n}
                                                     type="button"
-                                                    className={`ops-backfill-slot-chip${lastCount === n ? ' is-active' : ''}`}
+                                                    className="ops-backfill-text-btn"
                                                     disabled={submitting}
-                                                    onClick={() => setLastCount(n)}
+                                                    onClick={handleClearRoots}
                                                 >
-                                                    最后 {n} 次
+                                                    清空
                                                 </button>
-                                            ))}
+                                            ) : null}
                                         </div>
                                     </div>
-                                ) : null}
 
-                                {intradayMode === 'SELECTED_TIMES' && dailySlots.length > 0 ? (
-                                    <div className="ops-backfill-intraday__slots-wrap">
-                                        <div className="ops-backfill-intraday__slots">
-                                            {dailySlots.map((slot) => {
-                                                const active = activeSlotSet.has(slot);
-                                                return (
-                                                    <button
-                                                        key={slot}
-                                                        type="button"
-                                                        className={`ops-backfill-slot-chip${active ? ' is-active' : ''}`}
-                                                        aria-pressed={active}
-                                                        disabled={submitting}
-                                                        onClick={() => handleToggleDailySlot(slot)}
-                                                    >
-                                                        {active ? <Check size={11} /> : null}
-                                                        <span>{slot}</span>
-                                                    </button>
-                                                );
-                                            })}
+                                    <div className="ops-backfill-root-picker">
+                                        <div className="ops-backfill-root-picker__search">
+                                            <Search size={13} />
+                                            <input
+                                                id="backfill-root-search"
+                                                type="text"
+                                                placeholder="搜索任务名或目录路径，可多选起点任务…"
+                                                value={rootSearch}
+                                                disabled={submitting || candidatesQuery.isLoading}
+                                                onChange={(e) => setRootSearch(e.target.value)}
+                                            />
                                         </div>
-                                        {dailySlots.length > 2 ? (
-                                            <div className="ops-backfill-intraday__slot-actions">
+
+                                        {rootFlowIds.length > 0 ? (
+                                            <div className="ops-backfill-root-chips">
+                                                {rootFlowIds.map((id) => (
+                                                    <span key={id} className="ops-backfill-root-chip">
+                                                        <span>{id}</span>
+                                                        <button
+                                                            type="button"
+                                                            aria-label={`取消起点 ${id}`}
+                                                            disabled={submitting}
+                                                            onClick={() => handleToggleRootFlow(id)}
+                                                        >
+                                                            <X size={11} />
+                                                        </button>
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        ) : null}
+
+                                        <div className="ops-backfill-root-picker__list" role="listbox" aria-label="起点任务列表">
+                                            {candidatesQuery.isLoading ? (
+                                                <div className="ops-backfill-root-picker__empty">加载任务中…</div>
+                                            ) : filteredCandidates.length === 0 ? (
+                                                <div className="ops-backfill-root-picker__empty">暂无匹配的已发布任务</div>
+                                            ) : (
+                                                filteredCandidates.map((cand) => {
+                                                    const checked = rootSet.has(cand.flowId);
+                                                    return (
+                                                        <label
+                                                            key={cand.flowId}
+                                                            className={`ops-backfill-root-row${checked ? ' is-checked' : ''}`}
+                                                        >
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={checked}
+                                                                disabled={submitting}
+                                                                onChange={() => handleToggleRootFlow(cand.flowId)}
+                                                            />
+                                                            <span className="ops-backfill-root-row__id">{cand.flowId}</span>
+                                                            <span className="backfill-dag-period-pill">
+                                                                {formatSchedulePeriodBadge(cand.schedulePeriod)}
+                                                            </span>
+                                                            {cand.downstreamCount > 0 ? (
+                                                                <span className="ops-backfill-root-row__down">
+                                                                    下游 {cand.downstreamCount}
+                                                                </span>
+                                                            ) : null}
+                                                            <span className="ops-backfill-root-row__path" title={cand.flowPath}>
+                                                                {compactFolderPath(cand.flowPath)}
+                                                            </span>
+                                                        </label>
+                                                    );
+                                                })
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="ops-backfill-field">
+                                    <div className="ops-backfill-range-header">
+                                        <label htmlFor="backfill-start-time-0">
+                                            补数时间范围<span className="ops-backfill-req">*</span>
+                                        </label>
+                                        <button
+                                            type="button"
+                                            className="ops-backfill-add-range-btn"
+                                            disabled={submitting || timeRanges.length >= MAX_TIME_RANGES}
+                                            onClick={handleAddRange}
+                                        >
+                                            <Plus size={13} />
+                                            添加时间段
+                                        </button>
+                                    </div>
+
+                                    <div className="ops-backfill-range-list">
+                                        {timeRanges.map((range, index) => (
+                                            <div key={range.id} className="ops-backfill-range-row">
+                                                <DateTimePicker
+                                                    id={`backfill-start-time-${index}`}
+                                                    mode="datetime"
+                                                    showSeconds
+                                                    defaultTimeBoundary="start"
+                                                    value={range.startTime}
+                                                    disabled={submitting}
+                                                    className="datetime-picker__trigger--compact"
+                                                    placeholder="选择开始时间"
+                                                    ariaLabel={`第 ${index + 1} 段开始业务时间`}
+                                                    container={dialogEl}
+                                                    onChange={(val) => handleUpdateRange(range.id, 'startTime', val)}
+                                                />
+                                                <span className="ops-backfill-range-sep">至</span>
+                                                <DateTimePicker
+                                                    id={`backfill-end-time-${index}`}
+                                                    mode="datetime"
+                                                    showSeconds
+                                                    defaultTimeBoundary="end"
+                                                    value={range.endTime}
+                                                    disabled={submitting}
+                                                    className="datetime-picker__trigger--compact"
+                                                    placeholder="选择结束时间"
+                                                    ariaLabel={`第 ${index + 1} 段结束业务时间`}
+                                                    align="end"
+                                                    container={dialogEl}
+                                                    onChange={(val) => handleUpdateRange(range.id, 'endTime', val)}
+                                                />
+                                                {timeRanges.length > 1 ? (
+                                                    <button
+                                                        type="button"
+                                                        className="ops-backfill-remove-range-btn"
+                                                        aria-label={`删除第 ${index + 1} 段`}
+                                                        disabled={submitting}
+                                                        onClick={() => handleRemoveRange(range.id)}
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                ) : null}
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                {preview?.supportsIntradayFilter ? (
+                                    <div className="ops-backfill-intraday">
+                                        <div className="ops-backfill-intraday__head">
+                                            <div>
+                                                <div className="ops-backfill-intraday__title">高频任务日内筛选</div>
+                                                <div className="ops-backfill-intraday__desc">
+                                                    仅对单日多次触发的任务生效（天/周/月任务仍按自身周期正常执行）。
+                                                </div>
+                                            </div>
+                                            <div className="ops-backfill-seg-group" role="group" aria-label="日内触发点筛选模式">
                                                 <button
                                                     type="button"
-                                                    className="ops-backfill-text-btn"
+                                                    className={`ops-backfill-seg-btn${intradayMode === 'ALL' ? ' is-active' : ''}`}
                                                     disabled={submitting}
-                                                    onClick={() => setSelectedDailyTimes([...dailySlots])}
+                                                    onClick={() => handleSwitchIntradayMode('ALL')}
                                                 >
-                                                    全选
+                                                    全部命中点
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    className="ops-backfill-text-btn"
+                                                    className={`ops-backfill-seg-btn${intradayMode === 'LAST_N' ? ' is-active' : ''}`}
                                                     disabled={submitting}
-                                                    onClick={() => setSelectedDailyTimes([dailySlots[dailySlots.length - 1]])}
+                                                    onClick={() => handleSwitchIntradayMode('LAST_N')}
                                                 >
-                                                    仅最后一次
+                                                    每日最后 N 次
                                                 </button>
+                                                {dailySlots.length > 0 ? (
+                                                    <button
+                                                        type="button"
+                                                        className={`ops-backfill-seg-btn${intradayMode === 'SELECTED_TIMES' ? ' is-active' : ''}`}
+                                                        disabled={submitting}
+                                                        onClick={() => handleSwitchIntradayMode('SELECTED_TIMES')}
+                                                    >
+                                                        指定每日时刻
+                                                    </button>
+                                                ) : null}
+                                            </div>
+                                        </div>
+
+                                        {intradayMode === 'LAST_N' ? (
+                                            <div className="ops-backfill-intraday__body">
+                                                <span className="ops-backfill-intraday__label">每日仅保留最后</span>
+                                                <input
+                                                    type="number"
+                                                    min={1}
+                                                    max={1440}
+                                                    aria-label="每日保留最后次数"
+                                                    className="ops-backfill-input ops-backfill-intraday__num"
+                                                    value={lastCount}
+                                                    disabled={submitting}
+                                                    onChange={(e) => {
+                                                        const parsed = parseInt(e.target.value, 10);
+                                                        setLastCount(Number.isNaN(parsed) ? 1 : Math.min(1440, Math.max(1, parsed)));
+                                                    }}
+                                                />
+                                                <span className="ops-backfill-intraday__label">次执行</span>
+                                                <div className="ops-backfill-intraday__quick">
+                                                    {[1, 2, 3].map((n) => (
+                                                        <button
+                                                            key={n}
+                                                            type="button"
+                                                            className={`ops-backfill-slot-chip${lastCount === n ? ' is-active' : ''}`}
+                                                            disabled={submitting}
+                                                            onClick={() => setLastCount(n)}
+                                                        >
+                                                            最后 {n} 次
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        ) : null}
+
+                                        {intradayMode === 'SELECTED_TIMES' && dailySlots.length > 0 ? (
+                                            <div className="ops-backfill-intraday__slots-wrap">
+                                                <div className="ops-backfill-intraday__slots">
+                                                    {dailySlots.map((slot) => {
+                                                        const active = activeSlotSet.has(slot);
+                                                        return (
+                                                            <button
+                                                                key={slot}
+                                                                type="button"
+                                                                className={`ops-backfill-slot-chip${active ? ' is-active' : ''}`}
+                                                                aria-pressed={active}
+                                                                disabled={submitting}
+                                                                onClick={() => handleToggleDailySlot(slot)}
+                                                            >
+                                                                {active ? <Check size={11} /> : null}
+                                                                <span>{slot}</span>
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                                {dailySlots.length > 2 ? (
+                                                    <div className="ops-backfill-intraday__slot-actions">
+                                                        <button
+                                                            type="button"
+                                                            className="ops-backfill-text-btn"
+                                                            disabled={submitting}
+                                                            onClick={() => setSelectedDailyTimes([...dailySlots])}
+                                                        >
+                                                            全选
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            className="ops-backfill-text-btn"
+                                                            disabled={submitting}
+                                                            onClick={() => setSelectedDailyTimes([dailySlots[dailySlots.length - 1]])}
+                                                        >
+                                                            仅最后一次
+                                                        </button>
+                                                    </div>
+                                                ) : null}
                                             </div>
                                         ) : null}
                                     </div>
                                 ) : null}
-                            </div>
-                        ) : null}
 
-                        <div className="ops-backfill-grid-3">
-                            <div className="ops-backfill-field">
-                                <label htmlFor="backfill-run-order">执行顺序</label>
-                                <SimpleSelect
-                                    id="backfill-run-order"
-                                    value={runOrder}
-                                    disabled={submitting}
-                                    menuContainer={dialogEl}
-                                    options={[
-                                        { value: 'ASC', label: '从早到晚（推荐）' },
-                                        { value: 'DESC', label: '从晚到早' },
-                                    ]}
-                                    onChange={(val) => setRunOrder(val as 'ASC' | 'DESC')}
-                                />
-                            </div>
-                            <div className="ops-backfill-field">
-                                <label htmlFor="backfill-concurrency">并发度</label>
-                                <SimpleSelect
-                                    id="backfill-concurrency"
-                                    value={String(maxConcurrency)}
-                                    disabled={submitting}
-                                    menuContainer={dialogEl}
-                                    options={[
-                                        { value: '1', label: '1（串行，推荐）' },
-                                        { value: '2', label: '2 并发' },
-                                        { value: '3', label: '3 并发' },
-                                        { value: '4', label: '4 并发' },
-                                        { value: '5', label: '5 并发' },
-                                    ]}
-                                    onChange={(val) => setMaxConcurrency(Number(val))}
-                                />
-                            </div>
-                            <div className="ops-backfill-field">
-                                <label htmlFor="backfill-failure-policy">失败策略</label>
-                                <SimpleSelect
-                                    id="backfill-failure-policy"
-                                    value={failurePolicy}
-                                    disabled={submitting}
-                                    menuContainer={dialogEl}
-                                    options={[
-                                        { value: 'STOP_ON_FAILURE', label: '失败中止后续日期' },
-                                        { value: 'CONTINUE_ON_FAILURE', label: '失败继续执行后续日期' },
-                                    ]}
-                                    onChange={(val) => setFailurePolicy(val as 'STOP_ON_FAILURE' | 'CONTINUE_ON_FAILURE')}
-                                />
-                            </div>
-                        </div>
-
-                        <div className="ops-backfill-options">
-                            <label className="ops-backfill-option-row">
-                                <input
-                                    type="checkbox"
-                                    checked={includeDownstream}
-                                    disabled={submitting}
-                                    onChange={(e) => {
-                                        setIncludeDownstream(e.target.checked);
-                                        setSelectedFlowIds(null);
-                                    }}
-                                />
-                                <div>
-                                    <div className="ops-backfill-option-title">
-                                        连带下游依赖任务一起补数
-                                        {selectedCandidate && selectedCandidate.downstreamCount > 0
-                                            ? `（检测到 ${selectedCandidate.downstreamCount} 个同组下游）`
-                                            : ''}
+                                <div className="ops-backfill-grid-3">
+                                    <div className="ops-backfill-field">
+                                        <label htmlFor="backfill-run-order">执行顺序</label>
+                                        <SimpleSelect
+                                            id="backfill-run-order"
+                                            value={runOrder}
+                                            disabled={submitting}
+                                            menuContainer={dialogEl}
+                                            options={[
+                                                { value: 'ASC', label: '从早到晚（推荐）' },
+                                                { value: 'DESC', label: '从晚到早' },
+                                            ]}
+                                            onChange={(val) => setRunOrder(val as 'ASC' | 'DESC')}
+                                        />
                                     </div>
-                                    <div className="ops-backfill-option-desc">
-                                        同一业务期内严格按拓扑顺序执行，上游成功后才触发下游；可在下方预览中按需取消勾选部分下游。
+                                    <div className="ops-backfill-field">
+                                        <label htmlFor="backfill-concurrency">并发度</label>
+                                        <SimpleSelect
+                                            id="backfill-concurrency"
+                                            value={String(maxConcurrency)}
+                                            disabled={submitting}
+                                            menuContainer={dialogEl}
+                                            options={[
+                                                { value: '1', label: '1（串行，推荐）' },
+                                                { value: '2', label: '2 并发' },
+                                                { value: '3', label: '3 并发' },
+                                                { value: '4', label: '4 并发' },
+                                                { value: '5', label: '5 并发' },
+                                            ]}
+                                            onChange={(val) => setMaxConcurrency(Number(val))}
+                                        />
+                                    </div>
+                                    <div className="ops-backfill-field">
+                                        <label htmlFor="backfill-failure-policy">失败策略</label>
+                                        <SimpleSelect
+                                            id="backfill-failure-policy"
+                                            value={failurePolicy}
+                                            disabled={submitting}
+                                            menuContainer={dialogEl}
+                                            options={[
+                                                { value: 'STOP_ON_FAILURE', label: '失败中止后续日期' },
+                                                { value: 'CONTINUE_ON_FAILURE', label: '失败继续执行后续日期' },
+                                            ]}
+                                            onChange={(val) => setFailurePolicy(val as 'STOP_ON_FAILURE' | 'CONTINUE_ON_FAILURE')}
+                                        />
                                     </div>
                                 </div>
-                            </label>
-                            <label className="ops-backfill-option-row">
-                                <input
-                                    type="checkbox"
-                                    checked={bypassExternalGate}
-                                    disabled={submitting}
-                                    onChange={(e) => setBypassExternalGate(e.target.checked)}
-                                />
-                                <div>
-                                    <div className="ops-backfill-option-title">忽略外部上游门禁检查（推荐）</div>
-                                    <div className="ops-backfill-option-desc">
-                                        补历史日期时跳过批次外上游的依赖闸门；本批次内联动的上下游仍由补数引擎严格按顺序等待。
-                                    </div>
-                                </div>
-                            </label>
-                        </div>
 
-                        <div className="ops-backfill-field">
-                            <label htmlFor="backfill-name">批次名称（可选）</label>
-                            <input
-                                id="backfill-name"
-                                type="text"
-                                className="ops-backfill-input"
-                                placeholder="留空将自动按任务名与日期区间生成"
-                                value={name}
-                                disabled={submitting}
-                                onChange={(e) => setName(e.target.value)}
-                            />
-                        </div>
-
-                        {previewQuery.isFetching && !preview ? (
-                            <div className="ops-backfill-preview">
-                                <div className="ops-backfill-preview__head">
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                                        <LoaderCircle size={14} className="animate-spin" />
-                                        正在计算补数计划预览…
-                                    </span>
-                                </div>
-                            </div>
-                        ) : previewQuery.isError ? (
-                            <div className="ops-backfill-warning" role="alert">
-                                <AlertTriangle size={13} style={{ display: 'inline', marginRight: 6, verticalAlign: '-2px' }} />
-                                {getErrorMessage(previewQuery.error, '计算补数计划预览失败')}
-                            </div>
-                        ) : preview ? (
-                            <div className="ops-backfill-preview">
-                                <div className="ops-backfill-preview__head">
-                                    <div className="ops-backfill-preview__head-left">
-                                        <span>补数计划预览</span>
-                                        {previewQuery.isFetching ? (
-                                            <LoaderCircle size={13} className="animate-spin text-muted-foreground" />
-                                        ) : null}
-                                        {activeExcludedSet.size > 0 ? (
-                                            <button
-                                                type="button"
-                                                className="ops-backfill-text-btn"
-                                                onClick={() => setExcludedPlannedTimes([])}
-                                            >
-                                                <RotateCcw size={11} />
-                                                恢复已剔除 ({activeExcludedSet.size})
-                                            </button>
-                                        ) : null}
-                                    </div>
-                                    <span className="ops-backfill-preview__summary">
-                                        {effectiveTimePoints.length} 个业务期 × {selectedFlowCount} 个任务 = <strong>{effectiveTotalInstances}</strong> 个执行实例
-                                        （{preview.timezone}）
-                                    </span>
-                                </div>
-
-                                {preview.warnings.map((w, idx) => (
-                                    <div key={idx} className="ops-backfill-warning">
-                                        <AlertTriangle size={13} style={{ display: 'inline', marginRight: 6, verticalAlign: '-2px' }} />
-                                        {w}
-                                    </div>
-                                ))}
-
-                                {includeDownstream && preview.flows.length > 1 ? (
-                                    <div className="ops-backfill-flow-list">
-                                        {preview.flows.map((node) => (
-                                            <label key={node.flowId} className="ops-backfill-flow-item">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={node.selected}
-                                                    disabled={node.root || submitting}
-                                                    onChange={() => handleToggleDownstreamNode(node.flowId)}
-                                                />
-                                                <span className="ops-backfill-flow-order">{node.topoOrder + 1}</span>
-                                                <span className="ops-backfill-flow-id">{node.flowId}</span>
-                                                {node.root ? (
-                                                    <span className="ops-backfill-tag">起点</span>
-                                                ) : null}
-                                                {node.upstreamFlowIds.length > 0 ? (
-                                                    <span className="ops-backfill-flow-up">
-                                                        依赖: {node.upstreamFlowIds.join(', ')}
-                                                    </span>
-                                                ) : null}
-                                            </label>
-                                        ))}
-                                    </div>
-                                ) : null}
-
-                                {effectiveTimePoints.length > 0 ? (
-                                    <div className="ops-backfill-time-chips">
-                                        {visibleTimePoints.map((tp) => (
-                                            <span key={tp.plannedTime} className="ops-backfill-time-chip" title={tp.plannedTime}>
-                                                <span>{tp.scheduleKey}</span>
-                                                <button
-                                                    type="button"
-                                                    className="ops-backfill-time-chip__remove"
-                                                    aria-label={`移除 ${tp.scheduleKey}`}
+                                <div className="ops-backfill-options">
+                                    <div className="ops-backfill-option-row ops-backfill-option-row--with-control">
+                                        <label className="ops-backfill-option-main">
+                                            <input
+                                                type="checkbox"
+                                                checked={includeDownstream}
+                                                disabled={submitting}
+                                                onChange={(e) => {
+                                                    setIncludeDownstream(e.target.checked);
+                                                    setSelectedFlowIds(null);
+                                                    if (!e.target.checked) setStep(1);
+                                                }}
+                                            />
+                                            <div>
+                                                <div className="ops-backfill-option-title">
+                                                    连带下游依赖任务一起补数
+                                                    {totalDetectedDownstreams > 0
+                                                        ? `（检测到同组下游，下一步可在依赖图中可视化勾选）`
+                                                        : ''}
+                                                </div>
+                                                <div className="ops-backfill-option-desc">
+                                                    多起点共享下游自动合并去重，跨周期依赖自动按调度规则对齐；进入下一步可按需跳过部分下游。
+                                                </div>
+                                            </div>
+                                        </label>
+                                        {includeDownstream ? (
+                                            <div className="ops-backfill-depth-control">
+                                                <SimpleSelect
+                                                    id="backfill-downstream-depth"
+                                                    size="sm"
+                                                    value={downstreamDepth}
                                                     disabled={submitting}
-                                                    onClick={() => handleExcludeTimePoint(tp.plannedTime)}
-                                                >
-                                                    <X size={11} />
-                                                </button>
-                                            </span>
-                                        ))}
-                                        {effectiveTimePoints.length > INITIAL_VISIBLE_CHIPS ? (
-                                            <button
-                                                type="button"
-                                                className="ops-backfill-time-chip ops-backfill-time-chip--toggle"
-                                                onClick={() => setShowAllTimePoints((v) => !v)}
-                                            >
-                                                {showAllTimePoints
-                                                    ? '收起'
-                                                    : `展开全部（共 ${effectiveTimePoints.length} 期）`}
-                                            </button>
+                                                    menuContainer={dialogEl}
+                                                    options={[
+                                                        { value: ALL_DEPTH, label: '全部下游' },
+                                                        { value: '1', label: '仅 1 层下游' },
+                                                        { value: '2', label: '仅 2 层下游' },
+                                                        { value: '3', label: '仅 3 层下游' },
+                                                    ]}
+                                                    onChange={(val) => {
+                                                        setDownstreamDepth(val);
+                                                        setSelectedFlowIds(null);
+                                                    }}
+                                                />
+                                            </div>
                                         ) : null}
                                     </div>
-                                ) : null}
-                            </div>
-                        ) : null}
+
+                                    <label className="ops-backfill-option-row">
+                                        <input
+                                            type="checkbox"
+                                            checked={bypassExternalGate}
+                                            disabled={submitting}
+                                            onChange={(e) => setBypassExternalGate(e.target.checked)}
+                                        />
+                                        <div>
+                                            <div className="ops-backfill-option-title">忽略外部上游门禁检查（推荐）</div>
+                                            <div className="ops-backfill-option-desc">
+                                                补历史日期时跳过批次外上游的依赖闸门；本批次内联动的上下游仍由补数引擎严格按顺序等待。
+                                            </div>
+                                        </div>
+                                    </label>
+                                </div>
+
+                                {!includeDownstream ? renderInstancePreview() : null}
+                            </>
+                        ) : (
+                            <>
+                                <div className="ops-backfill-step2-bar">
+                                    <div className="ops-backfill-step2-bar__info">
+                                        点击依赖图中的下游节点即可切换<strong>「本次补数 / 跳过」</strong>；跳过中间节点时仍自动保留传递上游顺序。
+                                    </div>
+                                    <div className="ops-backfill-depth-control">
+                                        <SimpleSelect
+                                            id="backfill-downstream-depth-step2"
+                                            size="sm"
+                                            value={downstreamDepth}
+                                            disabled={submitting}
+                                            menuContainer={dialogEl}
+                                            options={[
+                                                { value: ALL_DEPTH, label: '全部下游' },
+                                                { value: '1', label: '仅 1 层下游' },
+                                                { value: '2', label: '仅 2 层下游' },
+                                                { value: '3', label: '仅 3 层下游' },
+                                            ]}
+                                            onChange={(val) => {
+                                                setDownstreamDepth(val);
+                                                setSelectedFlowIds(null);
+                                            }}
+                                        />
+                                    </div>
+                                </div>
+
+                                {preview && !(previewQuery.isPlaceholderData && preview.edges.length === 0 && totalDetectedDownstreams > 0) ? (
+                                    <BackfillDagCanvas
+                                        flows={preview.flows}
+                                        edges={preview.edges ?? []}
+                                        disabled={submitting}
+                                        onToggleNode={handleToggleDownstreamNode}
+                                        onSelectAll={handleSelectAllDownstreams}
+                                        onSelectRootsOnly={handleSelectRootsOnly}
+                                    />
+                                ) : (
+                                    <div className="ops-backfill-preview">
+                                        <div className="ops-backfill-preview__head">
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                                <LoaderCircle size={14} className="animate-spin" />
+                                                正在拉取下游依赖拓扑图…
+                                            </span>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {renderInstancePreview()}
+                            </>
+                        )}
 
                         {validationError || serverError ? (
                             <p className="text-xs text-destructive" role="alert">
@@ -791,25 +1090,48 @@ export function CreateBackfillDialog({
                 </DialogBody>
 
                 <DialogFooter>
+                    {includeDownstream && step === 2 ? (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            style={{ marginRight: 'auto' }}
+                            disabled={submitting}
+                            onClick={() => setStep(1)}
+                        >
+                            <ArrowLeft size={14} />
+                            上一步
+                        </Button>
+                    ) : null}
                     <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
                         取消
                     </Button>
-                    <Button
-                        type="submit"
-                        form="create-backfill-form"
-                        disabled={
-                            submitting
-                            || !branch
-                            || !rootFlowId
-                            || !hasValidRanges
-                            || previewQuery.isFetching
-                            || previewQuery.isError
-                            || (preview != null && (effectiveTimePoints.length === 0 || effectiveTotalInstances > maxTotalInstances))
-                        }
-                    >
-                        {submitting ? <LoaderCircle size={14} className="animate-spin" /> : null}
-                        {submitting ? '创建并启动中…' : '创建并启动补数'}
-                    </Button>
+                    {includeDownstream && step === 1 ? (
+                        <Button
+                            type="button"
+                            disabled={submitting || !branch || rootFlowIds.length === 0 || !hasValidRanges}
+                            onClick={handleGoStep2}
+                        >
+                            下一步：确认下游依赖
+                            <ArrowRight size={14} />
+                        </Button>
+                    ) : (
+                        <Button
+                            type="submit"
+                            form="create-backfill-form"
+                            disabled={
+                                submitting
+                                || !branch
+                                || rootFlowIds.length === 0
+                                || !hasValidRanges
+                                || previewQuery.isFetching
+                                || previewQuery.isError
+                                || (preview != null && (effectiveTotalInstances === 0 || effectiveTotalInstances > maxTotalInstances))
+                            }
+                        >
+                            {submitting ? <LoaderCircle size={14} className="animate-spin" /> : null}
+                            {submitting ? '创建并启动中…' : '创建并启动补数'}
+                        </Button>
+                    )}
                 </DialogFooter>
             </DialogContent>
         </Dialog>

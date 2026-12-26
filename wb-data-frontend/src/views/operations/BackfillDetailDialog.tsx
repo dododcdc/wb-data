@@ -104,7 +104,7 @@ export function BackfillDetailDialog({
                     <DialogTitle>{batch ? batch.name : '补数批次详情'}</DialogTitle>
                     <DialogDescription>
                         {batch
-                            ? `分支 ${batch.branch} · 起点任务 ${batch.rootFlowId} · 并发 ${batch.maxConcurrency} · ${batch.failurePolicy === 'STOP_ON_FAILURE' ? '失败中止' : '失败继续'}${batch.bypassExternalGate ? ' · 忽略外部上游门禁' : ''}`
+                            ? `分支 ${batch.branch} · 起点 ${(batch.rootFlowIds?.length ?? 0) > 1 ? `${batch.rootFlowIds![0]} 等 ${batch.rootFlowIds!.length} 个` : batch.rootFlowId} · 并发 ${batch.maxConcurrency} · ${batch.failurePolicy === 'STOP_ON_FAILURE' ? '失败中止' : '失败继续'}${batch.bypassExternalGate ? ' · 忽略外部上游门禁' : ''}`
                             : '正在加载补数明细…'}
                     </DialogDescription>
                 </DialogHeader>
