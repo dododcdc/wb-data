@@ -84,6 +84,7 @@ describe('OperationsTopologyPanel', () => {
                 {
                     flowId: 'ods_orders_d',
                     flowPath: '_flows/ods_orders_d/flow.yaml',
+                    hasSchedule: true,
                     schedulePeriod: 'DAILY',
                     scheduleCron: '0 2 * * *',
                     scheduleEnabled: true,
@@ -104,6 +105,7 @@ describe('OperationsTopologyPanel', () => {
                 {
                     flowId: 'dwd_orders_d',
                     flowPath: '_flows/dwd_orders_d/flow.yaml',
+                    hasSchedule: true,
                     schedulePeriod: 'DAILY',
                     scheduleCron: '0 3 * * *',
                     scheduleEnabled: true,
@@ -124,6 +126,7 @@ describe('OperationsTopologyPanel', () => {
                 {
                     flowId: 'ads_revenue_d',
                     flowPath: '_flows/ads_revenue_d/flow.yaml',
+                    hasSchedule: true,
                     schedulePeriod: 'DAILY',
                     scheduleCron: '0 4 * * *',
                     scheduleEnabled: true,
@@ -164,5 +167,81 @@ describe('OperationsTopologyPanel', () => {
             rootFlowIds: ['dwd_orders_d'],
             includeDownstream: true,
         }));
+    });
+
+    it('separates stopped flows from not-run, disables backfill for unscheduled rows in list view, and reveals isolated root cause', async () => {
+        apiMocks.getOperationsTopology.mockResolvedValue({
+            branch: 'main',
+            syncedBranches: ['main'],
+            namespace: 'wb.g4',
+            date: '2026-12-26',
+            timezone: 'Asia/Shanghai',
+            summary: { totalFlows: 2, success: 0, failed: 1, running: 0, stopped: 1, notRun: 0 },
+            flows: [
+                {
+                    flowId: 'isolated_fail_d',
+                    flowPath: '_flows/isolated_fail_d/flow.yaml',
+                    hasSchedule: true,
+                    schedulePeriod: 'DAILY',
+                    scheduleCron: '0 2 * * *',
+                    scheduleEnabled: true,
+                    ownerUserId: 1,
+                    ownerName: 'Alice',
+                    ownerUsername: 'alice',
+                    upstreamCount: 0,
+                    externalUpstreamCount: 0,
+                    downstreamCount: 0,
+                    latestStatus: 'FAILED',
+                    latestExecutionId: 'exec-fail',
+                    latestStartDate: '2026-12-26T02:00:00Z',
+                    latestEndDate: '2026-12-26T02:00:10Z',
+                    latestDurationMs: 10000,
+                    runCountOnDate: 1,
+                    failedCountOnDate: 1,
+                },
+                {
+                    flowId: 'adhoc_stopped',
+                    flowPath: '_flows/adhoc_stopped/flow.yaml',
+                    hasSchedule: false,
+                    schedulePeriod: null,
+                    scheduleCron: null,
+                    scheduleEnabled: false,
+                    ownerUserId: 1,
+                    ownerName: 'Alice',
+                    ownerUsername: 'alice',
+                    upstreamCount: 0,
+                    externalUpstreamCount: 0,
+                    downstreamCount: 0,
+                    latestStatus: 'KILLED',
+                    latestExecutionId: 'exec-kill',
+                    latestStartDate: '2026-12-26T03:00:00Z',
+                    latestEndDate: '2026-12-26T03:00:10Z',
+                    latestDurationMs: 10000,
+                    runCountOnDate: 1,
+                    failedCountOnDate: 0,
+                },
+            ],
+            edges: [],
+        });
+
+        renderPanel();
+
+        // Stopped pill shows 1, Not-run pill shows 0
+        const stoppedPill = await screen.findByRole('button', { name: /已停止 1/ });
+        expect(stoppedPill).toBeTruthy();
+        expect(screen.getByRole('button', { name: /未执行 0/ })).toBeTruthy();
+
+        // Switch to list view and verify unscheduled flow's backfill button is disabled
+        fireEvent.click(screen.getByRole('button', { name: '列表' }));
+        const backfillBtns = screen.getAllByRole('button', { name: '补数' });
+        expect(backfillBtns[0]).toHaveProperty('disabled', false);
+        expect(backfillBtns[1]).toHaveProperty('disabled', true);
+
+        // Toggle "仅看有依赖链路" hides isolated flows, then clicking "定位失败根因" resets it and reveals isolated_fail_d
+        fireEvent.click(screen.getByLabelText('仅看有依赖链路'));
+        expect(screen.getByText('当前筛选条件下没有匹配的任务。')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: /定位失败根因 \(1\)/ }));
+        expect(screen.queryByText('当前筛选条件下没有匹配的任务。')).toBeNull();
+        expect(screen.getAllByText('isolated_fail_d').length).toBeGreaterThanOrEqual(1);
     });
 });

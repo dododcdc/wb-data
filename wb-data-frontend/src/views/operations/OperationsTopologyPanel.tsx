@@ -41,14 +41,15 @@ import { StatusPill } from '../../components/ui/list/StatusPill';
 import { autoLayout } from '../../lib/dagLayout';
 import { formatBrowserDateTime, formatDurationCompact } from '../../lib/dateTime';
 import { getErrorMessage } from '../../utils/error';
-import { formatSchedulePeriodBadge } from './backfillMeta';
+import { formatSchedulePeriodBadge, toDayBackfillRange } from './backfillMeta';
 import type { BackfillCreatePreset } from './CreateBackfillDialog';
 import './OperationsTopologyPanel.css';
 
 const AUTO_LIST_THRESHOLD = 80;
 const FIT_VIEW_OPTIONS = { padding: 0.16, maxZoom: 0.98 };
+const UNSCHEDULED_BACKFILL_REASON = '未配置定时调度的任务暂不支持发起补数';
 
-type StatusFilterBucket = 'ALL' | 'FAILED' | 'RUNNING' | 'SUCCESS' | 'NOT_RUN';
+type StatusFilterBucket = 'ALL' | 'FAILED' | 'RUNNING' | 'STOPPED' | 'SUCCESS' | 'NOT_RUN';
 
 interface OperationsTopologyPanelProps {
     groupId: number;
@@ -67,45 +68,42 @@ interface TopologyDagNodeData extends Record<string, unknown> {
     onSelect: () => void;
 }
 
-function todayDateString(): string {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+interface TopologyStatusMeta {
+    bucket: Exclude<StatusFilterBucket, 'ALL'>;
+    pillTone: 'success' | 'teal' | 'danger' | 'info' | 'neutral';
+    cardClass: string;
+    label: string;
+    isAnimatedRunning: boolean;
 }
 
-function classifyStatusBucket(status: string): StatusFilterBucket {
+function getTopologyStatusMeta(status: string): TopologyStatusMeta {
     const upper = (status || 'NOT_RUN').toUpperCase();
-    if (upper === 'SUCCESS' || upper === 'WARNING' || upper === 'FORCE_SUCCESS') return 'SUCCESS';
-    if (upper === 'FAILED') return 'FAILED';
-    if (upper === 'RUNNING' || upper === 'CREATED' || upper === 'QUEUED' || upper === 'RETRYING' || upper === 'RESTARTED' || upper === 'PAUSED') {
-        return 'RUNNING';
+    if (upper === 'FORCE_SUCCESS') {
+        return { bucket: 'SUCCESS', pillTone: 'teal', cardClass: 'is-success', label: getExecutionStatusLabel(upper), isAnimatedRunning: false };
     }
-    return 'NOT_RUN';
+    if (upper === 'SUCCESS' || upper === 'WARNING') {
+        return { bucket: 'SUCCESS', pillTone: 'success', cardClass: 'is-success', label: getExecutionStatusLabel(upper), isAnimatedRunning: false };
+    }
+    if (upper === 'FAILED') {
+        return { bucket: 'FAILED', pillTone: 'danger', cardClass: 'is-failed', label: getExecutionStatusLabel(upper), isAnimatedRunning: false };
+    }
+    if (upper === 'RUNNING' || upper === 'CREATED' || upper === 'QUEUED' || upper === 'RETRYING' || upper === 'RESTARTED' || upper === 'PAUSED') {
+        return {
+            bucket: 'RUNNING',
+            pillTone: 'info',
+            cardClass: 'is-running',
+            label: getExecutionStatusLabel(upper),
+            isAnimatedRunning: isRunningStatus(upper),
+        };
+    }
+    if (upper === 'KILLED' || upper === 'CANCELLED') {
+        return { bucket: 'STOPPED', pillTone: 'neutral', cardClass: 'is-not-run', label: getExecutionStatusLabel(upper), isAnimatedRunning: false };
+    }
+    return { bucket: 'NOT_RUN', pillTone: 'neutral', cardClass: 'is-not-run', label: getExecutionStatusLabel('NOT_RUN'), isAnimatedRunning: false };
 }
 
-function statusPillTone(status: string): 'success' | 'teal' | 'danger' | 'info' | 'neutral' {
-    const upper = (status || 'NOT_RUN').toUpperCase();
-    if (upper === 'FORCE_SUCCESS') return 'teal';
-    if (upper === 'SUCCESS' || upper === 'WARNING') return 'success';
-    if (upper === 'FAILED') return 'danger';
-    if (isRunningStatus(upper)) return 'info';
-    return 'neutral';
-}
-
-function statusCardClass(status: string): string {
-    const upper = (status || 'NOT_RUN').toUpperCase();
-    if (upper === 'FORCE_SUCCESS' || upper === 'SUCCESS' || upper === 'WARNING') return 'is-success';
-    if (upper === 'FAILED') return 'is-failed';
-    if (isRunningStatus(upper)) return 'is-running';
-    return 'is-not-run';
-}
-
-function statusLabel(status: string): string {
-    const upper = (status || 'NOT_RUN').toUpperCase();
-    if (upper === 'NOT_RUN') return '未执行';
-    return getExecutionStatusLabel(upper);
+function canBackfillTopologyFlow(flow: OperationsTopologyFlowNode): boolean {
+    return Boolean(flow.hasSchedule && flow.scheduleCron?.trim());
 }
 
 function computeLineageSet(targetId: string, edges: OperationsTopologyEdge[]): Set<string> {
@@ -140,8 +138,9 @@ function computeLineageSet(targetId: string, edges: OperationsTopologyEdge[]): S
 function TopologyDagNode({ data }: NodeProps<Node<TopologyDagNodeData>>) {
     const { flow, selected, dimmed, isRootCauseFailure, onSelect } = data;
     const StatusIcon = getTaskStatusIcon(flow.latestStatus);
-    const toneClass = statusCardClass(flow.latestStatus);
-    const label = statusLabel(flow.latestStatus);
+    const statusMeta = getTopologyStatusMeta(flow.latestStatus);
+    const toneClass = statusMeta.cardClass;
+    const label = statusMeta.label;
 
     return (
         <div
@@ -175,7 +174,7 @@ function TopologyDagNode({ data }: NodeProps<Node<TopologyDagNodeData>>) {
                 <span className={`ops-topo-status-badge ${toneClass}`}>
                     <StatusIcon
                         size={11}
-                        className={isRunningStatus(flow.latestStatus) ? 'animate-spin' : undefined}
+                        className={statusMeta.isAnimatedRunning ? 'animate-spin' : undefined}
                     />
                     <span>{label}</span>
                 </span>
@@ -204,7 +203,7 @@ export function OperationsTopologyPanel({
     onTriggerBackfill,
 }: OperationsTopologyPanelProps) {
     const [branch, setBranch] = useState(defaultBranch?.trim() || '');
-    const [date, setDate] = useState(todayDateString);
+    const [date, setDate] = useState('');
     const [keyword, setKeyword] = useState('');
     const [statusBucket, setStatusBucket] = useState<StatusFilterBucket>('ALL');
     const [onlyConnected, setOnlyConnected] = useState(false);
@@ -217,12 +216,13 @@ export function OperationsTopologyPanel({
         queryKey: ['operations-topology', groupId, branch, date],
         queryFn: () => getOperationsTopology(groupId, {
             branch: branch || undefined,
-            date,
+            date: date || undefined,
         }),
         placeholderData: (prev) => prev,
     });
 
     const data = topologyQuery.data ?? null;
+    const effectiveDate = date || data?.date || '';
     const allFlows = useMemo(() => data?.flows ?? [], [data?.flows]);
     const allEdges = useMemo(() => data?.edges ?? [], [data?.edges]);
 
@@ -236,7 +236,7 @@ export function OperationsTopologyPanel({
     // Identify root-cause failures: FAILED flows whose intra-group upstreams are NOT FAILED
     const rootCauseFailureIds = useMemo(() => {
         const failedSet = new Set(
-            allFlows.filter((f) => classifyStatusBucket(f.latestStatus) === 'FAILED').map((f) => f.flowId),
+            allFlows.filter((f) => getTopologyStatusMeta(f.latestStatus).bucket === 'FAILED').map((f) => f.flowId),
         );
         if (failedSet.size === 0) return [];
         const hasFailedUpstream = new Set<string>();
@@ -263,7 +263,7 @@ export function OperationsTopologyPanel({
 
         const matched = allFlows.filter((f) => {
             if (onlyConnected && !connectedIds.has(f.flowId)) return false;
-            if (statusBucket !== 'ALL' && classifyStatusBucket(f.latestStatus) !== statusBucket) return false;
+            if (statusBucket !== 'ALL' && getTopologyStatusMeta(f.latestStatus).bucket !== statusBucket) return false;
             if (q && !f.flowId.toLowerCase().includes(q) && !(f.flowPath || '').toLowerCase().includes(q)) return false;
             return true;
         });
@@ -347,7 +347,7 @@ export function OperationsTopologyPanel({
         return visibleEdges.map((e) => {
             const inLineage = lineageSet == null || (lineageSet.has(e.source) && lineageSet.has(e.target));
             const srcStatus = flowMap.get(e.source)?.latestStatus ?? 'NOT_RUN';
-            const srcFailed = classifyStatusBucket(srcStatus) === 'FAILED';
+            const srcFailed = getTopologyStatusMeta(srcStatus).bucket === 'FAILED';
             const color = !inLineage
                 ? 'rgba(120, 113, 108, 0.2)'
                 : srcFailed
@@ -380,6 +380,7 @@ export function OperationsTopologyPanel({
         const target = rootCauseFailureIds[rootCauseCursor % rootCauseFailureIds.length];
         setStatusBucket('ALL');
         setKeyword('');
+        setOnlyConnected(false);
         setSelectedFlowId(target);
         setRootCauseCursor((c) => c + 1);
     };
@@ -389,8 +390,7 @@ export function OperationsTopologyPanel({
             branch: data?.branch || branch,
             rootFlowIds: [flow.flowId],
             includeDownstream,
-            startTime: `${date} 00:00:00`,
-            endTime: `${date} 23:59:59`,
+            ...toDayBackfillRange(effectiveDate),
         });
     };
 
@@ -415,7 +415,7 @@ export function OperationsTopologyPanel({
                     <DateTimePicker
                         id="topology-date-picker"
                         mode="date"
-                        value={date}
+                        value={effectiveDate}
                         className="datetime-picker__trigger--compact"
                         ariaLabel="业务日期"
                         onChange={setDate}
@@ -531,6 +531,13 @@ export function OperationsTopologyPanel({
                 </button>
                 <button
                     type="button"
+                    className={`ops-topo-pill${statusBucket === 'STOPPED' ? ' is-active' : ''}`}
+                    onClick={() => setStatusBucket((s) => (s === 'STOPPED' ? 'ALL' : 'STOPPED'))}
+                >
+                    已停止 <strong>{summary.stopped}</strong>
+                </button>
+                <button
+                    type="button"
                     className={`ops-topo-pill is-success${statusBucket === 'SUCCESS' ? ' is-active' : ''}`}
                     onClick={() => setStatusBucket((s) => (s === 'SUCCESS' ? 'ALL' : 'SUCCESS'))}
                 >
@@ -620,13 +627,16 @@ export function OperationsTopologyPanel({
                                     <th>周期</th>
                                     <th>负责人</th>
                                     <th>依赖关系</th>
-                                    <th>当日状态 ({date})</th>
+                                    <th>当日状态 ({effectiveDate || '当日'})</th>
                                     <th>最近耗时</th>
                                     <th style={{ textAlign: 'right' }}>操作</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {visibleFlows.map((flow) => (
+                                {visibleFlows.map((flow) => {
+                                    const rowStatusMeta = getTopologyStatusMeta(flow.latestStatus);
+                                    const rowCanBackfill = canBackfillTopologyFlow(flow);
+                                    return (
                                     <tr
                                         key={flow.flowId}
                                         className={selectedFlowId === flow.flowId ? 'is-selected' : undefined}
@@ -651,8 +661,8 @@ export function OperationsTopologyPanel({
                                             {flow.externalUpstreamCount > 0 ? `（跨组 +${flow.externalUpstreamCount}）` : ''}
                                         </td>
                                         <td>
-                                            <StatusPill tone={statusPillTone(flow.latestStatus)}>
-                                                {statusLabel(flow.latestStatus)}
+                                            <StatusPill tone={rowStatusMeta.pillTone}>
+                                                {rowStatusMeta.label}
                                             </StatusPill>
                                         </td>
                                         <td className="ops-topo-mono">
@@ -664,6 +674,8 @@ export function OperationsTopologyPanel({
                                                     type="button"
                                                     variant="outline"
                                                     size="sm"
+                                                    disabled={!rowCanBackfill}
+                                                    title={!rowCanBackfill ? UNSCHEDULED_BACKFILL_REASON : undefined}
                                                     onClick={(e) => {
                                                         e.stopPropagation();
                                                         triggerQuickBackfill(flow, flow.downstreamCount > 0);
@@ -675,21 +687,25 @@ export function OperationsTopologyPanel({
                                             ) : null}
                                         </td>
                                     </tr>
-                                ))}
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>
                 )}
             </div>
 
-            {selectedFlow ? (
+            {selectedFlow ? (() => {
+                const selectedStatusMeta = getTopologyStatusMeta(selectedFlow.latestStatus);
+                const selectedCanBackfill = canBackfillTopologyFlow(selectedFlow);
+                return (
                 <div className="ops-topo-inspector" aria-label="选中任务操作栏">
                     <div className="ops-topo-inspector__info">
                         <strong className="ops-topo-inspector__name">
                             {selectedFlow.flowId}
                         </strong>
-                        <StatusPill tone={statusPillTone(selectedFlow.latestStatus)}>
-                            {statusLabel(selectedFlow.latestStatus)}
+                        <StatusPill tone={selectedStatusMeta.pillTone}>
+                            {selectedStatusMeta.label}
                         </StatusPill>
                         <span className="ops-topo-period-pill">
                             {formatSchedulePeriodBadge(selectedFlow.schedulePeriod)}
@@ -744,8 +760,8 @@ export function OperationsTopologyPanel({
                                     type="button"
                                     variant="outline"
                                     size="sm"
-                                    disabled={!selectedFlow.scheduleCron?.trim()}
-                                    title={!selectedFlow.scheduleCron?.trim() ? '未配置定时调度的任务暂不支持发起补数' : undefined}
+                                    disabled={!selectedCanBackfill}
+                                    title={!selectedCanBackfill ? UNSCHEDULED_BACKFILL_REASON : undefined}
                                     onClick={() => triggerQuickBackfill(selectedFlow, false)}
                                 >
                                     <CalendarClock size={12} />
@@ -755,8 +771,8 @@ export function OperationsTopologyPanel({
                                     <Button
                                         type="button"
                                         size="sm"
-                                        disabled={!selectedFlow.scheduleCron?.trim()}
-                                        title={!selectedFlow.scheduleCron?.trim() ? '未配置定时调度的任务暂不支持发起补数' : undefined}
+                                        disabled={!selectedCanBackfill}
+                                        title={!selectedCanBackfill ? UNSCHEDULED_BACKFILL_REASON : undefined}
                                         onClick={() => triggerQuickBackfill(selectedFlow, true)}
                                     >
                                         <CalendarClock size={12} />
@@ -767,7 +783,8 @@ export function OperationsTopologyPanel({
                         ) : null}
                     </div>
                 </div>
-            ) : null}
+                );
+            })() : null}
         </div>
     );
 }

@@ -90,7 +90,7 @@ export function OperationsBackfillPanel({
 
     const creatorsQuery = useQuery({
         queryKey: ['backfill-creators', groupId],
-        queryFn: () => Promise.resolve(listBackfillCreators?.(groupId)).then((res) => res ?? []),
+        queryFn: () => listBackfillCreators(groupId),
         staleTime: 30_000,
     });
 

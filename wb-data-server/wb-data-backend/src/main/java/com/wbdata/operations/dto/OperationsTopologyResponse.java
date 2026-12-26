@@ -26,6 +26,7 @@ public record OperationsTopologyResponse(
     public record TopologyFlowNode(
             String flowId,
             String flowPath,
+            boolean hasSchedule,
             String schedulePeriod,
             String scheduleCron,
             boolean scheduleEnabled,

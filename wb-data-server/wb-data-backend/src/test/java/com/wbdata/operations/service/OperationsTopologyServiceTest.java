@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.springframework.web.server.ResponseStatusException;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -102,6 +104,7 @@ class OperationsTopologyServiceTest {
         Map<String, OperationsTopologyResponse.TopologyFlowNode> byId = new java.util.HashMap<>();
         res.flows().forEach(n -> byId.put(n.flowId(), n));
         assertThat(byId.get("ods_orders_d").latestStatus()).isEqualTo("FORCE_SUCCESS");
+        assertThat(byId.get("ods_orders_d").hasSchedule()).isTrue();
         assertThat(byId.get("ods_orders_d").externalUpstreamCount()).isEqualTo(1);
         assertThat(byId.get("ods_orders_d").downstreamCount()).isEqualTo(2);
         assertThat(byId.get("ods_orders_d").ownerName()).isEqualTo("Alice");
@@ -119,6 +122,24 @@ class OperationsTopologyServiceTest {
         assertThat(res.summary().totalFlows()).isZero();
     }
 
+    @Test
+    void throwsBadGatewayWhenKestraSearchFailsInsteadOfFakeNotRun() {
+        when(gitSyncConfigService.listEnabledSyncConfigs(4L)).thenReturn(List.of(
+                new GitSyncConfigResponse(1L, 4L, "main", "prod", "生产环境", "wb.g4", "sync-main", true,
+                        null, "SUCCESS", null, null, null, null)
+        ));
+        WbOfflineFlowIndex ods = flow(1L, 4L, "ods_orders_d", 10L);
+        when(flowIndexMapper.findByGroupAndBranch(4L, "main")).thenReturn(List.of(ods));
+        when(dependencyMapper.findByFlowIndexIds(List.of(1L))).thenReturn(List.of());
+        when(groupOwnerService.resolveOwners(eq(4L), org.mockito.ArgumentMatchers.anySet())).thenReturn(Map.of());
+        when(kestraClient.searchExecutionsPage(anyMap(), anyInt(), anyInt(), anyString()))
+                .thenThrow(new RuntimeException("kestra connection refused"));
+
+        assertThatThrownBy(() -> service.getTopology(4L, "main", "2026-12-26"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("查询 Kestra 执行记录失败");
+    }
+
     private static WbOfflineFlowIndex flow(Long id, Long groupId, String flowId, Long ownerId) {
         WbOfflineFlowIndex f = new WbOfflineFlowIndex();
         f.setId(id);
@@ -126,6 +147,7 @@ class OperationsTopologyServiceTest {
         f.setBranch("main");
         f.setFlowId(flowId);
         f.setFlowPath("_flows/" + flowId + "/flow.yaml");
+        f.setHasSchedule(true);
         f.setSchedulePeriod("DAILY");
         f.setScheduleCron("0 2 * * *");
         f.setScheduleEnabled(true);

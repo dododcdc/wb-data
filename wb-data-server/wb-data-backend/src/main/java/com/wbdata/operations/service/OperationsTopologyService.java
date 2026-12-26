@@ -167,16 +167,17 @@ public class OperationsTopologyService {
             FlowDayStats stats = statsByFlow.get(f.getFlowId());
             String latestStatus = stats == null ? STATUS_NOT_RUN : stats.latestStatus;
             switch (classifyBucket(latestStatus)) {
-                case "SUCCESS" -> successCount++;
-                case "FAILED" -> failedCount++;
-                case "RUNNING" -> runningCount++;
-                case "STOPPED" -> stoppedCount++;
-                default -> notRunCount++;
+                case SUCCESS -> successCount++;
+                case FAILED -> failedCount++;
+                case RUNNING -> runningCount++;
+                case STOPPED -> stoppedCount++;
+                case NOT_RUN -> notRunCount++;
             }
             GroupOwnerInfo owner = f.getOwnerUserId() == null ? null : ownerMap.get(f.getOwnerUserId());
             nodes.add(new OperationsTopologyResponse.TopologyFlowNode(
                     f.getFlowId(),
                     f.getFlowPath(),
+                    BackfillService.isScheduledFlow(f),
                     f.getSchedulePeriod(),
                     f.getScheduleCron(),
                     Boolean.TRUE.equals(f.getScheduleEnabled()),
@@ -268,7 +269,7 @@ public class OperationsTopologyService {
             } catch (RuntimeException ex) {
                 log.warn("拉取全景图当日执行记录失败 namespace={}, date={}, page={}: {}",
                         namespace, date, page, ex.getMessage());
-                break;
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "查询 Kestra 执行记录失败，请稍后重试", ex);
             }
             List<KestraExecutionSnapshot> rows = result == null ? List.of() : result.results();
             if (rows == null || rows.isEmpty()) {
@@ -281,7 +282,7 @@ public class OperationsTopologyService {
                 String effectiveStatus = OperationsForceSuccess.effectiveStatus(snap);
                 FlowDayStats stats = map.computeIfAbsent(snap.flowId(), k -> new FlowDayStats());
                 stats.runCount++;
-                if ("FAILED".equals(classifyBucket(effectiveStatus))) {
+                if (classifyBucket(effectiveStatus) == StatusBucket.FAILED) {
                     stats.failedCount++;
                 }
                 // Results are ordered startDate DESC; first encountered is latest (also guard with instant compare)
@@ -314,16 +315,24 @@ public class OperationsTopologyService {
         return Duration.between(start, end).toMillis();
     }
 
-    static String classifyBucket(@Nullable String status) {
+    enum StatusBucket {
+        SUCCESS,
+        FAILED,
+        RUNNING,
+        STOPPED,
+        NOT_RUN
+    }
+
+    static StatusBucket classifyBucket(@Nullable String status) {
         if (status == null || status.isBlank() || STATUS_NOT_RUN.equalsIgnoreCase(status)) {
-            return STATUS_NOT_RUN;
+            return StatusBucket.NOT_RUN;
         }
         return switch (status.trim().toUpperCase(Locale.ROOT)) {
-            case "SUCCESS", "WARNING", "FORCE_SUCCESS" -> "SUCCESS";
-            case "FAILED" -> "FAILED";
-            case "RUNNING", "CREATED", "QUEUED", "RESTARTED", "RETRYING", "PAUSED" -> "RUNNING";
-            case "KILLED", "CANCELLED" -> "STOPPED";
-            default -> STATUS_NOT_RUN;
+            case "SUCCESS", "WARNING", "FORCE_SUCCESS" -> StatusBucket.SUCCESS;
+            case "FAILED" -> StatusBucket.FAILED;
+            case "RUNNING", "CREATED", "QUEUED", "RESTARTED", "RETRYING", "PAUSED" -> StatusBucket.RUNNING;
+            case "KILLED", "CANCELLED" -> StatusBucket.STOPPED;
+            default -> StatusBucket.NOT_RUN;
         };
     }
 

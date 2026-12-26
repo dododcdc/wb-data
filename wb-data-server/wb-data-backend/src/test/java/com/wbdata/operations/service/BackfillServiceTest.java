@@ -11,6 +11,7 @@ import com.wbdata.offline.mapper.WbOfflineFlowDependencyMapper;
 import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
 import com.wbdata.offline.parameter.service.ExecutionParameterSnapshotRegistry;
 import com.wbdata.operations.dto.BackfillBatchDetailResponse;
+import com.wbdata.operations.dto.BackfillBatchFilter;
 import com.wbdata.operations.dto.BackfillBatchListResponse;
 import com.wbdata.operations.dto.BackfillCandidateFlowResponse;
 import com.wbdata.operations.dto.BackfillCreatorSummary;
@@ -593,13 +594,13 @@ class BackfillServiceTest {
                 eq(LocalDateTime.of(2026, 12, 3, 23, 59, 59)))).thenReturn(0L);
 
         BackfillBatchListResponse res = backfillService.listBatches(
-                4L, "RUNNING", null, "ods", 9L, "2026-12-01", "2026-12-03", 1, 20
+                4L, new BackfillBatchFilter("RUNNING", null, "ods", 9L, "2026-12-01", "2026-12-03"), 1, 20
         );
         assertThat(res.total()).isZero();
         assertThat(res.records()).isEmpty();
 
         assertThatThrownBy(() -> backfillService.listBatches(
-                4L, null, null, null, null, "2026-12-05 10:00:00", "2026-12-04 10:00:00", 1, 20
+                4L, new BackfillBatchFilter(null, null, null, null, "2026-12-05 10:00:00", "2026-12-04 10:00:00"), 1, 20
         )).isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("开始时间不能晚于结束时间");
 

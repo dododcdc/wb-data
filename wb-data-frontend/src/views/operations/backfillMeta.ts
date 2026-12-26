@@ -49,6 +49,43 @@ export function formatBackfillTime(raw: string | null): string {
     return formatLocalDateTime(parsed);
 }
 
+export const DEFAULT_FLOW_TIMEZONE = 'Asia/Shanghai';
+
+export function formatDateInTimeZone(
+    raw: string | Date | null | undefined,
+    timeZone: string = DEFAULT_FLOW_TIMEZONE,
+): string | null {
+    if (!raw) return null;
+    const parsed = raw instanceof Date ? raw : new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return null;
+    try {
+        const parts = new Intl.DateTimeFormat('en-US', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).formatToParts(parsed);
+        const year = parts.find((p) => p.type === 'year')?.value;
+        const month = parts.find((p) => p.type === 'month')?.value;
+        const day = parts.find((p) => p.type === 'day')?.value;
+        if (year && month && day) {
+            return `${year}-${month}-${day}`;
+        }
+    } catch {
+        // Fallback below if runtime lacks the requested IANA timezone
+    }
+    return parsed.toISOString().slice(0, 10);
+}
+
+export function toDayBackfillRange(dateStr: string | null | undefined): { startTime: string; endTime: string } | Record<string, never> {
+    const trimmed = dateStr?.trim();
+    if (!trimmed) return {};
+    return {
+        startTime: `${trimmed} 00:00:00`,
+        endTime: `${trimmed} 23:59:59`,
+    };
+}
+
 export function canRetryBackfillBatch(batch: BackfillBatchSummary | null, canOperate: boolean): boolean {
     return Boolean(
         canOperate

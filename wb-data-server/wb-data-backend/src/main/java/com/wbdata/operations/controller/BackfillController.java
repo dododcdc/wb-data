@@ -5,6 +5,7 @@ import com.wbdata.auth.context.RequireGroupAuth;
 import com.wbdata.auth.enums.Permission;
 import com.wbdata.common.Result;
 import com.wbdata.operations.dto.BackfillBatchDetailResponse;
+import com.wbdata.operations.dto.BackfillBatchFilter;
 import com.wbdata.operations.dto.BackfillBatchListResponse;
 import com.wbdata.operations.dto.BackfillCandidateFlowResponse;
 import com.wbdata.operations.dto.BackfillCreatorSummary;
@@ -62,7 +63,10 @@ public class BackfillController {
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer pageSize) {
         return Result.success(backfillService.listBatches(
-                context.groupId(), status, branch, keyword, createdBy, createdFrom, createdTo, page, pageSize));
+                context.groupId(),
+                new BackfillBatchFilter(status, branch, keyword, createdBy, createdFrom, createdTo),
+                page,
+                pageSize));
     }
 
     @GetMapping("/{batchId}")

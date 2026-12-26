@@ -725,4 +725,62 @@ describe('OperationsBackfillPanel', () => {
             expect(lastCall?.createdTo).toBeUndefined();
         });
     });
+
+    it('preserves in-progress dialog edits when syncedBranches changes and warns instead of substituting missing preset root', async () => {
+        apiMocks.listBackfillBatches.mockResolvedValue({ records: [], total: 0, page: 1, pageSize: 20 });
+        apiMocks.listBackfillCandidates.mockResolvedValue([
+            {
+                flowId: 'other_synced_d',
+                flowPath: '_flows/other_synced_d/flow.yaml',
+                branch: 'main',
+                namespace: 'wb.g4',
+                hasSchedule: true,
+                scheduleEnabled: true,
+                schedulePeriod: 'DAILY',
+                scheduleCron: '0 2 * * *',
+                scheduleTimezone: 'Asia/Shanghai',
+                downstreamCount: 0,
+            },
+        ]);
+
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const { rerender } = render(
+            <TooltipProvider>
+                <QueryClientProvider client={queryClient}>
+                    <OperationsBackfillPanel
+                        groupId={4}
+                        canOperate
+                        syncedBranches={['main']}
+                        quickCreatePreset={{ branch: 'main', rootFlowIds: ['unsynced_draft_d'] }}
+                        onOpenExecution={vi.fn()}
+                    />
+                </QueryClientProvider>
+            </TooltipProvider>,
+        );
+
+        // Missing preset root must show warning and must NOT silently select other_synced_d
+        await waitFor(() => {
+            expect(screen.getByRole('alert').textContent).toContain('unsynced_draft_d');
+            expect(screen.getByText('已选 0 / 30')).toBeTruthy();
+        });
+
+        // Type custom batch name, then rerender with a new syncedBranches array reference (simulating 5s poll)
+        const nameInput = screen.getByLabelText('批次名称（可选）') as HTMLInputElement;
+        fireEvent.change(nameInput, { target: { value: '自定义不丢失' } });
+
+        rerender(
+            <TooltipProvider>
+                <QueryClientProvider client={queryClient}>
+                    <OperationsBackfillPanel
+                        groupId={4}
+                        canOperate
+                        syncedBranches={['main', 'dev']}
+                        onOpenExecution={vi.fn()}
+                    />
+                </QueryClientProvider>
+            </TooltipProvider>,
+        );
+
+        expect((screen.getByLabelText('批次名称（可选）') as HTMLInputElement).value).toBe('自定义不丢失');
+    });
 });

@@ -117,11 +117,15 @@ export function CreateBackfillDialog({
     onSubmit,
 }: CreateBackfillDialogProps) {
     const rangeSeqRef = useRef(2);
+    const wasOpenRef = useRef(false);
+    const initialPresetRef = useRef<BackfillCreatePreset | null>(null);
+    const userTouchedRootsRef = useRef(false);
     const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null);
     const [step, setStep] = useState<1 | 2>(1);
     const [name, setName] = useState('');
     const [branch, setBranch] = useState('');
     const [rootFlowIds, setRootFlowIds] = useState<string[]>([]);
+    const [missingPresetRoots, setMissingPresetRoots] = useState<string[]>([]);
     const [rootSearch, setRootSearch] = useState('');
     const [timeRanges, setTimeRanges] = useState<TimeRangeDraft[]>(createInitialRanges);
     const [intradayMode, setIntradayMode] = useState<BackfillIntradayFilterMode>('ALL');
@@ -138,8 +142,18 @@ export function CreateBackfillDialog({
     const [bypassExternalGate, setBypassExternalGate] = useState(true);
     const [validationError, setValidationError] = useState('');
 
+    // Initialize form state strictly on the false -> true open transition so background
+    // polling or async branch reloads never wipe in-progress user edits.
     useEffect(() => {
-        if (!open) return;
+        if (!open) {
+            wasOpenRef.current = false;
+            return;
+        }
+        if (wasOpenRef.current) return;
+        wasOpenRef.current = true;
+        initialPresetRef.current = initialPreset;
+        userTouchedRootsRef.current = false;
+
         const presetBranch = initialPreset?.branch?.trim();
         const preferred = (presetBranch && syncedBranches.includes(presetBranch))
             ? presetBranch
@@ -148,6 +162,7 @@ export function CreateBackfillDialog({
         setStep(1);
         setName('');
         setRootFlowIds(initialPreset?.rootFlowIds?.length ? [...initialPreset.rootFlowIds] : []);
+        setMissingPresetRoots([]);
         setRootSearch('');
         if (initialPreset?.startTime && initialPreset?.endTime) {
             setTimeRanges([{
@@ -173,6 +188,17 @@ export function CreateBackfillDialog({
         setValidationError('');
     }, [open, syncedBranches, initialPreset]);
 
+    // If syncedBranches arrived asynchronously after opening, fill branch once without resetting form fields.
+    useEffect(() => {
+        if (!open || syncedBranches.length === 0) return;
+        setBranch((current) => {
+            if (current && syncedBranches.includes(current)) return current;
+            const presetBranch = initialPresetRef.current?.branch?.trim();
+            if (presetBranch && syncedBranches.includes(presetBranch)) return presetBranch;
+            return syncedBranches.includes('main') ? 'main' : syncedBranches[0];
+        });
+    }, [open, syncedBranches]);
+
     const candidatesQuery = useQuery({
         queryKey: ['backfill-candidates', groupId, branch],
         queryFn: () => listBackfillCandidates(groupId, branch),
@@ -181,15 +207,27 @@ export function CreateBackfillDialog({
 
     const candidates = useMemo(() => candidatesQuery.data ?? [], [candidatesQuery.data]);
 
-    // Auto-select first candidate once candidates arrive on open
+    // Validate preset roots once candidates finish loading; only auto-pick candidates[0]
+    // when no explicit preset was requested (never silently substitute a wrong task).
     useEffect(() => {
-        if (!open || candidates.length === 0) return;
-        setRootFlowIds((prev) => {
-            const validPrev = prev.filter((id) => candidates.some((c) => c.flowId === id));
-            if (validPrev.length > 0) return validPrev;
-            return [candidates[0].flowId];
-        });
-    }, [open, candidates]);
+        if (!open || !candidatesQuery.isSuccess || userTouchedRootsRef.current) return;
+        const candidateIds = new Set(candidates.map((c) => c.flowId));
+        const presetRoots = initialPresetRef.current?.rootFlowIds ?? [];
+        if (presetRoots.length > 0) {
+            const valid = presetRoots.filter((id) => candidateIds.has(id));
+            const missing = presetRoots.filter((id) => !candidateIds.has(id));
+            setMissingPresetRoots(missing);
+            setRootFlowIds(valid);
+            return;
+        }
+        setMissingPresetRoots([]);
+        if (candidates.length > 0) {
+            setRootFlowIds((prev) => {
+                const validPrev = prev.filter((id) => candidateIds.has(id));
+                return validPrev.length > 0 ? validPrev : [candidates[0].flowId];
+            });
+        }
+    }, [open, candidatesQuery.isSuccess, candidates]);
 
     const filteredCandidates = useMemo(() => {
         const q = rootSearch.trim().toLowerCase();
@@ -312,6 +350,8 @@ export function CreateBackfillDialog({
     const showFlowPrefixInChip = selectedFlowCount > 1;
 
     const handleToggleRootFlow = (flowId: string) => {
+        userTouchedRootsRef.current = true;
+        setMissingPresetRoots([]);
         setValidationError('');
         setSelectedFlowIds(null);
         setSelectedDailyTimes(null);
@@ -329,6 +369,8 @@ export function CreateBackfillDialog({
     };
 
     const handleSelectFilteredRoots = () => {
+        userTouchedRootsRef.current = true;
+        setMissingPresetRoots([]);
         setValidationError('');
         setSelectedFlowIds(null);
         setSelectedDailyTimes(null);
@@ -342,6 +384,8 @@ export function CreateBackfillDialog({
     };
 
     const handleClearRoots = () => {
+        userTouchedRootsRef.current = true;
+        setMissingPresetRoots([]);
         setSelectedFlowIds(null);
         setSelectedDailyTimes(null);
         setExcludedItemKeys([]);
@@ -780,6 +824,8 @@ export function CreateBackfillDialog({
                                             disabled={submitting || branchOptions.length === 0}
                                             menuContainer={dialogEl}
                                             onChange={(val) => {
+                                                userTouchedRootsRef.current = true;
+                                                setMissingPresetRoots([]);
                                                 setBranch(val);
                                                 setRootFlowIds([]);
                                                 setSelectedFlowIds(null);
@@ -836,6 +882,12 @@ export function CreateBackfillDialog({
                                     </div>
 
                                     <div className="ops-backfill-root-picker">
+                                        {missingPresetRoots.length > 0 ? (
+                                            <div className="ops-backfill-warning" role="alert" style={{ margin: '8px 10px 0' }}>
+                                                <AlertTriangle size={13} style={{ display: 'inline', marginRight: 6, verticalAlign: '-2px' }} />
+                                                任务 {missingPresetRoots.join('、')} 尚未发布同步到分支 {branch} 或未配置定时调度，无法自动选中。
+                                            </div>
+                                        ) : null}
                                         <div className="ops-backfill-root-picker__search">
                                             <Search size={13} />
                                             <input
@@ -1051,7 +1103,9 @@ export function CreateBackfillDialog({
                                                 </div>
                                             </div>
                                         </label>
-                                        {includeDownstream ? renderDepthSelect('backfill-downstream-depth') : null}
+                                        <div className="ops-backfill-option-control-slot">
+                                            {includeDownstream ? renderDepthSelect('backfill-downstream-depth') : null}
+                                        </div>
                                     </div>
 
                                     <label className="ops-backfill-option-row">

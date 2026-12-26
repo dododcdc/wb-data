@@ -13,6 +13,7 @@ export interface OperationsTopologySummary {
 export interface OperationsTopologyFlowNode {
     flowId: string;
     flowPath: string;
+    hasSchedule: boolean;
     schedulePeriod: string | null;
     scheduleCron: string | null;
     scheduleEnabled: boolean;

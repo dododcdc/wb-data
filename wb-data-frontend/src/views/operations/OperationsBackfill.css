@@ -825,6 +825,15 @@
     line-height: 1.45;
 }
 
+.ops-backfill-option-control-slot {
+    flex: 0 0 124px;
+    width: 124px;
+    min-height: 32px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-end;
+}
+
 .ops-backfill-preview {
     display: flex;
     flex-direction: column;

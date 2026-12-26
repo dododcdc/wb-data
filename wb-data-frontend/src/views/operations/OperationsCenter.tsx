@@ -27,6 +27,7 @@ import './OperationsCenter.css';
 import './OperationsAlerts.css';
 import { AlertDeliveriesPanel } from './AlertDeliveriesPanel';
 import { AlertRulesPanel } from './AlertRulesPanel';
+import { DEFAULT_FLOW_TIMEZONE, formatDateInTimeZone, toDayBackfillRange } from './backfillMeta';
 import type { BackfillCreatePreset } from './CreateBackfillDialog';
 import { OperationsBackfillPanel } from './OperationsBackfillPanel';
 import { OperationsRerunDialog } from './OperationsRerunDialog';
@@ -155,28 +156,6 @@ export default function OperationsCenter() {
         setSearchParams(cleaned, { replace: true });
     }, [searchParams, setSearchParams]);
 
-    // Support deep-link quick backfill from OfflineWorkbench toolbar (?tab=backfills&openCreate=1&rootFlowId=...)
-    useEffect(() => {
-        if (searchParams.get('openCreate') !== '1' || !canOperate) return;
-        const rootFlowId = searchParams.get('rootFlowId')?.trim();
-        const presetBranch = searchParams.get('branch')?.trim();
-        const dateParam = searchParams.get('date')?.trim();
-        const includeDownstream = searchParams.get('includeDownstream') === '1';
-        setQuickBackfillPreset({
-            branch: presetBranch || undefined,
-            rootFlowIds: rootFlowId ? [rootFlowId] : undefined,
-            includeDownstream,
-            ...(dateParam ? { startTime: `${dateParam} 00:00:00`, endTime: `${dateParam} 23:59:59` } : {}),
-        });
-        const cleaned = new URLSearchParams(searchParams);
-        cleaned.delete('openCreate');
-        cleaned.delete('rootFlowId');
-        cleaned.delete('date');
-        cleaned.delete('includeDownstream');
-        cleaned.set('tab', 'backfills');
-        setSearchParams(cleaned, { replace: true });
-    }, [searchParams, canOperate, setSearchParams]);
-
     const handleQuickBackfill = useCallback((preset: BackfillCreatePreset) => {
         setQuickBackfillPreset(preset);
         const nextParams = new URLSearchParams(searchParams);
@@ -186,21 +165,12 @@ export default function OperationsCenter() {
 
     const handleQuickBackfillFromRow = useCallback((row: OperationsExecutionListItem) => {
         const ts = row.plannedAt || row.startDate;
-        let dateStr: string | null = null;
-        if (ts) {
-            const parsed = new Date(ts);
-            if (!Number.isNaN(parsed.getTime())) {
-                const y = parsed.getFullYear();
-                const m = String(parsed.getMonth() + 1).padStart(2, '0');
-                const d = String(parsed.getDate()).padStart(2, '0');
-                dateStr = `${y}-${m}-${d}`;
-            }
-        }
+        const dateStr = formatDateInTimeZone(ts, DEFAULT_FLOW_TIMEZONE);
         handleQuickBackfill({
             branch: row.branch || undefined,
             rootFlowIds: [row.flowId],
             includeDownstream: false,
-            ...(dateStr ? { startTime: `${dateStr} 00:00:00`, endTime: `${dateStr} 23:59:59` } : {}),
+            ...toDayBackfillRange(dateStr),
         });
     }, [handleQuickBackfill]);
 
@@ -493,13 +463,18 @@ export default function OperationsCenter() {
         navigate(`/operations/instances?execution=${encodeURIComponent(executionId)}`);
     };
 
-    const syncedBranches = useMemo(() => {
+    const syncedBranchesKey = useMemo(() => {
         const set = new Set<string>(executionsQuery.data?.branches ?? []);
         if (repoStatusQuery.data?.branch) {
             set.add(repoStatusQuery.data.branch);
         }
-        return Array.from(set);
+        return Array.from(set).join('\u0000');
     }, [executionsQuery.data?.branches, repoStatusQuery.data?.branch]);
+
+    const syncedBranches = useMemo(
+        () => (syncedBranchesKey ? syncedBranchesKey.split('\u0000') : []),
+        [syncedBranchesKey],
+    );
 
     if (groupId == null) {
         return (

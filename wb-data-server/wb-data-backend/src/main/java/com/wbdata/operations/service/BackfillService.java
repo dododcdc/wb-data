@@ -15,6 +15,7 @@ import com.wbdata.offline.parameter.service.ExecutionParameterSnapshotRegistry;
 import com.wbdata.offline.parameter.service.ExecutionTimeContext;
 import com.wbdata.offline.parameter.service.FlowParameterMetadata;
 import com.wbdata.operations.dto.BackfillBatchDetailResponse;
+import com.wbdata.operations.dto.BackfillBatchFilter;
 import com.wbdata.operations.dto.BackfillBatchListResponse;
 import com.wbdata.operations.dto.BackfillBatchSummaryResponse;
 import com.wbdata.operations.dto.BackfillCandidateFlowResponse;
@@ -420,25 +421,17 @@ public class BackfillService {
     }
 
     public BackfillBatchListResponse listBatches(Long groupId,
-                                                 String status,
-                                                 String branch,
-                                                 String keyword,
-                                                 Integer page,
-                                                 Integer pageSize) {
-        return listBatches(groupId, status, branch, keyword, null, null, null, page, pageSize);
-    }
-
-    public BackfillBatchListResponse listBatches(Long groupId,
-                                                 String status,
-                                                 String branch,
-                                                 String keyword,
-                                                 Long createdBy,
-                                                 String createdFrom,
-                                                 String createdTo,
+                                                 BackfillBatchFilter filter,
                                                  Integer page,
                                                  Integer pageSize) {
         int safePage = page == null || page < 1 ? 1 : page;
         int safeSize = pageSize == null || pageSize < 1 ? 20 : Math.min(pageSize, 100);
+        String status = filter == null ? null : filter.status();
+        String branch = filter == null ? null : filter.branch();
+        String keyword = filter == null ? null : filter.keyword();
+        Long createdBy = filter == null ? null : filter.createdBy();
+        String createdFrom = filter == null ? null : filter.createdFrom();
+        String createdTo = filter == null ? null : filter.createdTo();
         String normalizedStatus = isBlank(status) ? null : status.trim().toUpperCase(Locale.ROOT);
         String normalizedBranch = isBlank(branch) ? null : branch.trim();
         String keywordLike = isBlank(keyword) ? null : "%" + WbOfflineFlowIndexMapper.escapeLikeValue(keyword.trim()) + "%";
