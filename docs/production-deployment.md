@@ -74,15 +74,32 @@ docker compose --env-file docker/.env.prod -f docker/docker-compose.prod.yml up 
 
 > 升级前建议先备份元数据库与密钥；不要执行 `docker compose down -v`，否则会删除所有持久化卷。
 
-## 6. 必须纳入备份的资产
+## 6. 备份与隔离恢复演练
+
+必须纳入备份的 4 类资产：
 
 1. `mysql-data` 卷（`mysqldump` 定期导出 `wb_data`）
 2. `kestra-postgres-data` 卷与 `kestra-data` 卷
 3. `backend-repos` 卷（以及各项目组绑定的远端 Git 仓库）
-4. `docker/.env.prod` 中的 `WB_DATA_SECRET_KEY` 与 `WB_DATA_KESTRA_ENCRYPTION_KEY`
+4. `docker/.env.prod` 中的 `WB_DATA_SECRET_KEY` 与 `WB_DATA_KESTRA_ENCRYPTION_KEY`（**务必与数据库备份分开加密保管**）
 
-## 7. 安全与运行边界提醒
+仓库已提供可直接纳入定时任务（cron）的备份与隔离演练脚本：
 
+```bash
+# 1. 一键备份（导出 wb_data.sql.gz、kestra.dump、kestra-data.tar.gz、backend-repos.tar.gz、manifest.json 与 SHA256SUMS）
+#    脚本不会把明文密钥写入备份包，仅记录密钥 SHA-256 前 16 位指纹用于核对。
+scripts/ops/backup-prod.sh --output-dir /var/backups/wb-data
+
+# 2. 非破坏性隔离恢复演练（不触碰线上容器与数据卷）
+#    自动校验 SHA256SUMS，拉起临时 MySQL/PostgreSQL 导入并逐表比对精确行数，结束后自动销毁临时容器。
+scripts/ops/restore-verify.sh /var/backups/wb-data/wb-data-backup-<timestamp>
+```
+
+> 建议至少每月执行一次 `restore-verify.sh` 演练；如需同步校验 Flyway 迁移与 `WB_DATA_SECRET_KEY` 解密可用性，可追加 `--backend-jar`、`--secret-key` 与 `--verify-datasource <groupId>:<dataSourceId>:<TYPE>`。
+
+## 7. 资源基线、安全与运行边界提醒
+
+- **单机资源与连接池默认值**：[docker-compose.prod.yml](../docker/docker-compose.prod.yml) 已默认配置容器内存上限（`mysql 2g`、`kestra-postgres 1g`、`kestra 4g`、`backend 2g`、`nginx 256m`）、Docker `json-file` 日志轮转（单文件 `50m × 5`），以及后端 HikariCP 连接池上限 `30`（`WB_DATA_DB_POOL_MAX_SIZE`）与 `@Scheduled` 线程池 `4`（`WB_DATA_SCHEDULING_POOL_SIZE`），可通过 `docker/.env.prod` 按宿主机规格调整。
 - `kestra` 容器默认以 `user: root` 运行并挂载 `/var/run/docker.sock`，仅用于 SeaTunnel 的 Docker task runner。如运行环境不接受挂载 Docker socket，可切换 `WB_DATA_TRANSFER_RUNNER=process` 并部署独立 SeaTunnel runner。
 - 默认不暴露 MySQL、PostgreSQL、Kestra 和 Backend 端口到宿主机；排查问题时可通过 `docker compose exec` 或临时 SSH 隧道访问。
 - 生产环境禁止设置 `SPRING_PROFILES_ACTIVE=dev` 或 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE`。

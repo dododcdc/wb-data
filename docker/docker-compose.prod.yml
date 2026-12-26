@@ -1,9 +1,17 @@
 name: wb-data-prod
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${WB_DATA_DOCKER_LOG_MAX_SIZE:-50m}"
+    max-file: "${WB_DATA_DOCKER_LOG_MAX_FILE:-5}"
+
 services:
   mysql:
     image: ${WB_DATA_MYSQL_IMAGE:-mysql:8.0}
     restart: unless-stopped
+    mem_limit: ${WB_DATA_MYSQL_MEM_LIMIT:-2g}
+    logging: *default-logging
     environment:
       MYSQL_DATABASE: ${DB_NAME:-wb_data}
       MYSQL_USER: ${DB_USERNAME:-wbdata}
@@ -12,6 +20,7 @@ services:
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=${WB_DATA_MYSQL_MAX_CONNECTIONS:-200}
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:
@@ -24,6 +33,8 @@ services:
   kestra-postgres:
     image: ${WB_DATA_KESTRA_PG_IMAGE:-postgres:16-alpine}
     restart: unless-stopped
+    mem_limit: ${WB_DATA_KESTRA_PG_MEM_LIMIT:-1g}
+    logging: *default-logging
     environment:
       POSTGRES_DB: kestra
       POSTGRES_USER: kestra
@@ -44,6 +55,9 @@ services:
         KESTRA_VERSION: ${WB_DATA_KESTRA_VERSION:-v1.3.7}
     image: ${WB_DATA_KESTRA_IMAGE:-wb-data/kestra:prod-v1.3.7}
     restart: unless-stopped
+    mem_limit: ${WB_DATA_KESTRA_MEM_LIMIT:-4g}
+    stop_grace_period: 30s
+    logging: *default-logging
     # Note: root + docker.sock are required only for the default SeaTunnel docker task runner.
     # For tighter isolation, switch WB_DATA_TRANSFER_RUNNER=process on hardened Kestra workers.
     user: root
@@ -61,6 +75,7 @@ services:
             driverClassName: org.postgresql.Driver
             username: kestra
             password: ${WB_DATA_KESTRA_DB_PASSWORD:?Set WB_DATA_KESTRA_DB_PASSWORD in .env.prod}
+            maximum-pool-size: ${WB_DATA_KESTRA_PG_POOL_MAX_SIZE:-20}
         kestra:
           encryption:
             secret-key: ${WB_DATA_KESTRA_ENCRYPTION_KEY:?Set WB_DATA_KESTRA_ENCRYPTION_KEY (base64 32-byte AES key)}
@@ -102,6 +117,9 @@ services:
       dockerfile: Dockerfile.backend
     image: ${WB_DATA_BACKEND_IMAGE:-wb-data/backend:prod}
     restart: unless-stopped
+    mem_limit: ${WB_DATA_BACKEND_MEM_LIMIT:-2g}
+    stop_grace_period: 30s
+    logging: *default-logging
     depends_on:
       mysql:
         condition: service_healthy
@@ -132,6 +150,8 @@ services:
       WB_DATA_ALERT_ALLOW_PRIVATE_NETWORK: ${WB_DATA_ALERT_ALLOW_PRIVATE_NETWORK:-false}
       WB_DATA_ALERT_DELIVERY_RETENTION_DAYS: ${WB_DATA_ALERT_DELIVERY_RETENTION_DAYS:-90}
       WB_DATA_LOGIN_TRUST_PROXY_HEADERS: ${WB_DATA_LOGIN_TRUST_PROXY_HEADERS:-false}
+      WB_DATA_DB_POOL_MAX_SIZE: ${WB_DATA_DB_POOL_MAX_SIZE:-30}
+      WB_DATA_SCHEDULING_POOL_SIZE: ${WB_DATA_SCHEDULING_POOL_SIZE:-4}
       JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError}
     volumes:
       - backend-repos:/app/data/repos
@@ -148,6 +168,8 @@ services:
       dockerfile: Dockerfile
     image: ${WB_DATA_FRONTEND_IMAGE:-wb-data/frontend:prod}
     restart: unless-stopped
+    mem_limit: ${WB_DATA_NGINX_MEM_LIMIT:-256m}
+    logging: *default-logging
     depends_on:
       backend:
         condition: service_healthy
