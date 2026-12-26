@@ -32,7 +32,8 @@ printf '%s' "<WB_DATA_TRANSFER_INTERNAL_TOKEN>" | base64 | tr -d '\n'
 
 关键说明：
 - **严禁提交 `docker/.env.prod` 到 Git**。
-- `WB_DATA_SECRET_KEY` 用于加解密数据库中的数据源密码与 Git PAT；`WB_DATA_KESTRA_ENCRYPTION_KEY` 用于 Kestra 内部加密。**两个密钥一旦启用必须持久化备份**，更换或丢失会导致历史加密数据无法解密。
+- `WB_DATA_SECRET_KEY` 用于加解密数据库中的数据源密码、Git PAT 与告警通知渠道凭据；`WB_DATA_KESTRA_ENCRYPTION_KEY` 用于 Kestra 内部加密。**两个密钥一旦启用必须持久化备份**，更换或丢失会导致历史加密数据无法解密。
+- `WB_DATA_ALERT_PUBLIC_BASE_URL` 建议填写真实访问域名（如 `https://wb-data.example.com`），告警卡片将自动附带直达运维实例详情页的链接；`WB_DATA_ALERT_ALLOW_PRIVATE_NETWORK` 在生产默认 `false`（禁止 Webhook 访问内网/环回地址防 SSRF），仅当需推送至内网自建网关时显式设为 `true`。
 - `INIT_ADMIN_USERNAME` / `INIT_ADMIN_PASSWORD` 仅在 `wb_user` 表为空时生效，已有数据时不会覆盖账号。
 - 默认 `mysql` 服务创建并使用非 `root` 账号 `wbdata`，后端默认通过 `sslMode=REQUIRED` 连接（未开启 `useSSL=false` 或 `allowPublicKeyRetrieval=true`）。
 

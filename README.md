@@ -87,7 +87,7 @@ WB Data 把这些环节串成了一条安全、可追溯的闭环：
 | **离线开发** | `/offline` | React Flow DAG 编排（单任务最多 20 节点）；标准周期调度与上游依赖门禁；草稿隔离调试 |
 | **Git 分支与发布** | `/offline` · `/group-settings` | 每项目组独立 Git 仓库 + 按用户 Worktree 分支隔离；开发者单任务提交推送，管理员掌控分支合并与 Kestra 同步 |
 | **参数组与多环境** | `/parameters` · `/system/*` | 项目组参数组、系统全局/共享参数组、多环境参数值治理与同步环境绑定 |
-| **运维中心** | `/operations` | 执行实例列表、节点级时间分布、快照 SQL 与日志查看、重跑/停止/置成功及跨页回跳画布 |
+| **运维中心与告警** | `/operations` · `/group-settings` | 执行实例列表、节点级耗时与日志排障、重跑/停止/置成功；按项目组配置飞书/企微/钉钉/Webhook 渠道及失败、门禁阻断、超时、恢复、SLA 破线与 Git 同步失败告警（含冷却与免打扰时段） |
 | **权限与安全** | `/users` · `/groups` | 系统管理员与项目组细粒度权限；AES-256-GCM 凭据加密、登录双维度防爆破限流、`AUDIT` 审计日志、Actuator 探针与 `traceId` |
 
 ---
@@ -192,7 +192,7 @@ cd wb-data-server && mvn clean verify
 
 ## 当前边界与文档
 
-> **坦诚说明当前定位**：WB Data 目前适合**中小团队单机自托管部署**。当前架构仍为单节点有状态（登录态在 Caffeine 内存、Git 仓库与导出文件在本地卷、定时任务无分布式锁，暂无内置调度失败告警 Webhook），暂不支持直接将后端水平扩容为多副本。
+> **坦诚说明当前定位**：WB Data 目前适合**中小团队单机自托管部署**。当前架构仍为单节点有状态（登录态在 Caffeine 内存、Git 仓库与导出文件在本地卷、定时任务无分布式锁），暂不支持直接将后端水平扩容为多副本。
 
 - [生产部署指南（docs/production-deployment.md）](docs/production-deployment.md)：Docker Compose 部署、HTTPS、升级与密钥备份
 - [本地开发指南（docs/local-development.md）](docs/local-development.md)：多组件组合启动、远端/本机 Docker 拓扑与 host 改写
