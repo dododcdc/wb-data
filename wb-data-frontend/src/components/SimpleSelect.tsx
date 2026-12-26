@@ -14,6 +14,7 @@ export type SimpleSelectProps = {
     placeholder?: string;
     disabled?: boolean;
     id?: string;
+    size?: 'default' | 'sm';
     menuPlacement?: 'auto' | 'up' | 'down';
     menuContainer?: HTMLElement | null;
     onChange: (value: string) => void;
@@ -28,6 +29,7 @@ export function SimpleSelect(props: SimpleSelectProps) {
         placeholder = '请选择',
         disabled = false,
         id,
+        size = 'default',
         menuPlacement = 'auto',
         menuContainer,
         onChange,
@@ -49,15 +51,17 @@ export function SimpleSelect(props: SimpleSelectProps) {
                 disabled={disabled}
                 aria-label={ariaLabel}
                 data-slot="select-trigger"
+                data-size={size}
                 className={cn(
-                    "flex w-full items-center justify-between gap-1.5 rounded-lg border border-input bg-transparent py-2 pr-2 pl-3 text-sm whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30 dark:hover:bg-input/50",
+                    "flex w-full items-center justify-between gap-1.5 rounded-lg border border-input bg-transparent whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/20 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30 dark:hover:bg-input/50",
+                    size === 'sm' ? "h-7 pr-1.5 pl-2.5 text-xs" : "h-8 pr-2 pl-2.5 text-sm",
                     className
                 )}
             >
                 <span data-slot="select-value" className="flex flex-1 text-left truncate">
                     {selectedOption ? selectedOption.label : <span className="text-muted-foreground">{placeholder}</span>}
                 </span>
-                <ChevronDownIcon className="size-4 text-muted-foreground pointer-events-none shrink-0" />
+                <ChevronDownIcon className={cn("text-muted-foreground pointer-events-none shrink-0", size === 'sm' ? "size-3.5" : "size-4")} />
             </PopoverPrimitive.Trigger>
             <PopoverPrimitive.Portal container={menuContainer}>
                 <PopoverPrimitive.Positioner

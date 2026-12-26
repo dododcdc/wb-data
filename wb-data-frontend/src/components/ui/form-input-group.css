@@ -32,6 +32,12 @@
     transition: border-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+.form-input-group [data-slot="select-trigger"] {
+    height: 38px;
+    padding: 0 10px 0 12px;
+    font-size: 0.92rem;
+}
+
 .form-input-group textarea {
     height: auto;
     min-height: 72px;

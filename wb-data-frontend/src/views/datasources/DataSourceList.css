@@ -1,6 +1,8 @@
 .datasource-owner-filter {
     flex: 0 0 184px;
     min-width: 148px;
+    background: var(--admin-list-board-bg);
+    font-size: 0.8125rem;
 }
 
 .datasource-page-skeleton .datasource-toolbar,

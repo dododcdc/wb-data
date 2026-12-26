@@ -775,6 +775,7 @@ export function OfflineWorkbenchSidebar({
                         <div className="offline-tree-owner-row">
                             <SimpleSelect
                                 id="offline-tree-owner-filter"
+                                size="sm"
                                 className="offline-tree-owner-select"
                                 value={ownerFilter}
                                 options={ownerFilterOptions}

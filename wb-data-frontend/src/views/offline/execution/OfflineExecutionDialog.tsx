@@ -334,6 +334,7 @@ export function OfflineExecutionDialog({
                             <span>用户</span>
                             <div className="offline-execution-filter-control">
                                 <SimpleSelect
+                                    size="sm"
                                     options={requestedByOptions}
                                     value={requestedByFilter == null ? 'ALL' : 'ME'}
                                     menuPlacement="down"

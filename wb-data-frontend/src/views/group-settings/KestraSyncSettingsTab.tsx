@@ -352,13 +352,13 @@ function KestraSyncTable({
             key: 'branch',
             header: '分支',
             primary: true,
-            width: '22%',
+            width: '24%',
             cell: (row) => <strong>{row.branch}</strong>,
         },
         {
             key: 'envCode',
             header: '运行环境',
-            width: 190,
+            width: 180,
             cell: (row) => {
                 if (row.branch === 'main') {
                     return (
@@ -374,6 +374,8 @@ function KestraSyncTable({
                 }
                 return (
                     <SimpleSelect
+                        size="sm"
+                        className="kestra-sync-env-select"
                         ariaLabel={`${row.branch} 运行环境`}
                         value={row.envCode}
                         disabled={row.isUpdatingEnv || row.isToggling}
@@ -388,7 +390,7 @@ function KestraSyncTable({
         {
             key: 'lastSyncStatus',
             header: '最近结果',
-            width: 140,
+            width: 136,
             cell: (row) => {
                 const status = row.item?.lastSyncStatus;
                 return (
@@ -416,7 +418,7 @@ function KestraSyncTable({
             key: 'lastSyncAt',
             header: '上次同步时间',
             mono: true,
-            width: 200,
+            width: 172,
             cell: (row) => row.item?.lastSyncAt
                 ? formatTimestamp(row.item.lastSyncAt)
                 : row.item ? '无' : '未开启自动同步',
@@ -424,7 +426,7 @@ function KestraSyncTable({
         {
             key: 'autoSync',
             header: '自动同步',
-            width: 120,
+            width: 96,
             cell: (row) => {
                 const enabled = row.item?.enabled ?? false;
                 return canEdit ? (
@@ -455,7 +457,7 @@ function KestraSyncTable({
             key: 'actions',
             header: '操作',
             align: 'right',
-            width: 100,
+            width: 76,
             cell: (row) => {
                 if (!row.item) return null;
                 const enabled = row.item.enabled;
@@ -492,7 +494,7 @@ function KestraSyncTable({
             columns={columns}
             rowKey={(row) => row.branch}
             ariaLabel="调度同步分支列表"
-            minWidth="760px"
+            minWidth="680px"
             className="wb-kestra-sync-grid wb-list-compact"
             state={isLoading ? 'loading' : rows.length === 0 ? 'empty' : 'ready'}
             emptyTitle="尚未添加同步分支"

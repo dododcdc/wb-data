@@ -159,7 +159,14 @@
 
 .wb-kestra-sync-grid .wb-list-scroll {
     max-height: none;
-    overflow: visible;
+    overflow-x: auto;
+    overflow-y: visible;
+}
+
+.kestra-sync-env-select {
+    width: 156px;
+    max-width: 100%;
+    background: var(--color-bg-primary);
 }
 
 .git-sync-result-cell {
