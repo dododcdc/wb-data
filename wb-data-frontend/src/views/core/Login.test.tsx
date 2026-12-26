@@ -160,4 +160,17 @@ describe('Login Component', () => {
         expect(document.activeElement).not.toBe(screen.getByLabelText('用户名'));
         expect(document.activeElement).not.toBe(screen.getByLabelText('密码'));
     });
+
+    it('toggles background visual motion without submitting the form', () => {
+        renderLogin();
+
+        const pauseButton = screen.getByRole('button', { name: '暂停背景动效' });
+        expect(pauseButton.getAttribute('aria-pressed')).toBe('false');
+
+        fireEvent.click(pauseButton);
+
+        const playButton = screen.getByRole('button', { name: '播放背景动效' });
+        expect(playButton.getAttribute('aria-pressed')).toBe('true');
+        expect(login).not.toHaveBeenCalled();
+    });
 });

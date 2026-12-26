@@ -9,12 +9,15 @@ import {
     Eye,
     EyeOff,
     Loader2,
+    Pause,
+    Play,
 } from 'lucide-react';
 
 import { login } from '@/api/auth';
 import { BrandLogo } from '@/components/BrandLogo';
 import { useAuthStore } from '@/utils/auth';
 import { getErrorMessage } from '@/utils/error';
+import { LoginAsciiBackdrop } from './LoginAsciiBackdrop';
 import './Login.css';
 
 const loginSchema = z.object({
@@ -31,12 +34,19 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
+function prefersReducedMotion(): boolean {
+    return typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 export default function Login() {
     const navigate = useNavigate();
     const location = useLocation();
     const token = useAuthStore((s) => s.token);
     const [showPassword, setShowPassword] = useState(false);
     const [serverError, setServerError] = useState('');
+    const [isVisualPaused, setIsVisualPaused] = useState(prefersReducedMotion);
 
     const redirectPath = useMemo(() => {
         const from = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from;
@@ -79,17 +89,24 @@ export default function Login() {
 
     return (
         <main className="login-page" aria-labelledby="login-heading">
-            <div className="login-pedestal">
-                    <div className="login-card">
-                        <header className="login-header">
-                            <BrandLogo variant="mark" size="lg" className="login-brand-mark" />
+            <LoginAsciiBackdrop paused={isVisualPaused} />
+            <div className="login-paper-veil" aria-hidden="true" />
+
+            <div className="login-layout">
+                <header className="login-topbar">
+                    <BrandLogo variant="lockup" size="md" />
+                </header>
+
+                <section className="login-main">
+                    <div className="login-form-panel">
+                        <div className="login-intro">
                             <h1 id="login-heading" className="login-title">
-                                登录 WB Data
+                                登录工作区
                             </h1>
                             <p className="login-subtitle">
                                 一站式数据研发、自助查询与离线调度中心
                             </p>
-                        </header>
+                        </div>
 
                         <form onSubmit={handleSubmit(onSubmit)} className="login-form" noValidate>
                             {serverError && (
@@ -171,10 +188,24 @@ export default function Login() {
                             </button>
                         </form>
                     </div>
+                </section>
 
-                    <footer className="login-footer">
-                        <span>如需开通账号或重置密码，请联系项目组或系统管理员</span>
-                    </footer>
+                <footer className="login-bottombar">
+                    <span className="login-footer-note">
+                        如需开通账号或重置密码，请联系项目组或系统管理员
+                    </span>
+
+                    <button
+                        type="button"
+                        className="login-motion-btn"
+                        onClick={() => setIsVisualPaused((prev) => !prev)}
+                        aria-pressed={isVisualPaused}
+                        aria-label={isVisualPaused ? '播放背景动效' : '暂停背景动效'}
+                        title={isVisualPaused ? '播放背景动效' : '暂停背景动效'}
+                    >
+                        {isVisualPaused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+                    </button>
+                </footer>
             </div>
         </main>
     );
