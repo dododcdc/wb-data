@@ -112,4 +112,15 @@ describe('DataSourceTable', () => {
         fireEvent.click(screen.getByRole('menuitem', { name: '转移负责人' }));
         expect(props.onTransferOwner).toHaveBeenCalledWith(departedSource);
     });
+
+    it('renders read-only badge only when queryReadOnly is enabled', () => {
+        renderTable({
+            data: [
+                { ...dataSource, id: 1, name: 'ProdRO', queryReadOnly: true },
+                { ...dataSource, id: 2, name: 'DevRW', queryReadOnly: false },
+            ],
+        });
+
+        expect(screen.getAllByText('只读')).toHaveLength(1);
+    });
 });

@@ -132,10 +132,20 @@ export const getMetadataTableDdl = (dataSourceId: number, databaseName: string, 
     );
 };
 
+export interface HighRiskConfirmationPayload {
+    code: 'HIGH_RISK_SQL_CONFIRMATION_REQUIRED';
+    kind: 'DROP' | 'TRUNCATE' | 'DELETE_NO_WHERE' | 'UPDATE_NO_WHERE';
+    label: string;
+    summary: string;
+    dataSourceName?: string;
+    databaseName?: string;
+}
+
 export interface ExecuteQueryOptions {
     page?: number;
     pageSize?: number;
     signal?: AbortSignal;
+    confirmHighRisk?: boolean;
 }
 
 export const executeQuery = (
@@ -153,6 +163,7 @@ export const executeQuery = (
         database,
         ...(options.page !== undefined ? { page: options.page } : {}),
         ...(options.pageSize !== undefined ? { pageSize: options.pageSize } : {}),
+        ...(options.confirmHighRisk ? { confirmHighRisk: true } : {}),
     }, {
         timeout: 65_000,
         ...(options.signal ? { signal: options.signal } : {}),

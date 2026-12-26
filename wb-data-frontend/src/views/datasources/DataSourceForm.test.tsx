@@ -368,4 +368,45 @@ describe('DataSourceForm', () => {
         fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
         expect(createDataSource).not.toHaveBeenCalled();
     });
+
+    it('submits queryReadOnly toggle on save and displays read-only status in detail mode', async () => {
+        renderForm();
+
+        fireEvent.change(await screen.findByLabelText(/数据源名称/), {
+            target: { value: 'prod_readonly_hive' },
+        });
+        fireEvent.change(screen.getByLabelText(/HiveServer2 地址/), {
+            target: { value: 'omarchy.local' },
+        });
+        fireEvent.change(screen.getByLabelText(/端口/), {
+            target: { value: '10000' },
+        });
+        fireEvent.change(screen.getByLabelText(/用户名/), {
+            target: { value: 'hive' },
+        });
+
+        const toggle = screen.getByLabelText('自助查询只读保护') as HTMLInputElement;
+        expect(toggle.checked).toBe(false);
+        fireEvent.click(toggle);
+        expect(toggle.checked).toBe(true);
+
+        fireEvent.click(screen.getByRole('button', { name: '确认保存' }));
+        await waitFor(() => {
+            expect(createDataSource).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    name: 'prod_readonly_hive',
+                    queryReadOnly: true,
+                }),
+                4,
+            );
+        });
+
+        cleanup();
+        getDataSourceById.mockResolvedValue({
+            ...existingHive,
+            queryReadOnly: true,
+        });
+        renderForm({ dataSourceId: 42, readOnly: true });
+        expect(await screen.findByText(/仅允许只读查询/)).toBeTruthy();
+    });
 });

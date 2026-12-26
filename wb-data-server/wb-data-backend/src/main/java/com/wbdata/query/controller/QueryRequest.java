@@ -7,6 +7,10 @@ public record QueryRequest(
         String sql,
         String database,
         Integer page,
-        Integer pageSize
+        Integer pageSize,
+        Boolean confirmHighRisk
 ) {
+    public QueryRequest(String sql, String database, Integer page, Integer pageSize) {
+        this(sql, database, page, pageSize, false);
+    }
 }

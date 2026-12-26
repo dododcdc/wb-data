@@ -2,6 +2,7 @@ package com.wbdata.query.service.impl;
 
 import com.wbdata.auth.context.AuthContext;
 import com.wbdata.auth.enums.Permission;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.plugin.api.ColumnMetadata;
@@ -98,6 +99,19 @@ public class QueryExportServiceImpl implements QueryExportService {
         DataSource dataSource = authorizedDataSourceService.requireEnabledDataSource(dataSourceId, Permission.QUERY_EXPORT);
         QuerySqlInspector.Inspection inspection = QuerySqlInspector.inspect(sql, dataSource.getType());
         if (!inspection.readOnlyQuery()) {
+            String snippet = sql == null ? "-" : sql.replaceAll("[\\r\\n\\t]+", " ").trim();
+            if (snippet.length() > 200) {
+                snippet = snippet.substring(0, 200) + "...";
+            }
+            SecurityAuditLogger.record(
+                    "QUERY_EXPORT_NON_READONLY_BLOCKED",
+                    ownerId,
+                    "group:" + dataSource.getGroupId() + "/datasource:" + dataSource.getId(),
+                    "DENIED",
+                    "db=" + (database != null && !database.isBlank() ? database : "-")
+                            + " keyword=" + (inspection.leadingKeyword() != null ? inspection.leadingKeyword() : "-")
+                            + " sql=" + snippet
+            );
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "异步导出仅支持只读查询语句（如 SELECT / WITH / SHOW / DESCRIBE / EXPLAIN）");
         }

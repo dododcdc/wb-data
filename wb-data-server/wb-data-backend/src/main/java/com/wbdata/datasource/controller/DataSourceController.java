@@ -142,6 +142,7 @@ public class DataSourceController {
         dataSource.setUsername(dto.getUsername());
         dataSource.setPassword(dto.getPassword());
         dataSource.setConnectionParams(dto.getConnectionParams());
+        dataSource.setQueryReadOnly(Boolean.TRUE.equals(dto.getQueryReadOnly()));
         dataSource.setOwnerUserId(ownerInfo.userId());
         dataSource.setOwner(ownerInfo.effectiveName());
         dataSource.setCreatedBy(context.user().id());
@@ -150,7 +151,8 @@ public class DataSourceController {
         boolean saved = dataSourceService.save(dataSource);
         if (saved) {
             SecurityAuditLogger.record("DATASOURCE_CREATE", context.user().id(),
-                    "group:" + context.groupId() + "/" + dto.getName(), "SUCCESS", "type=" + dto.getType());
+                    "group:" + context.groupId() + "/" + dto.getName(), "SUCCESS",
+                    "type=" + dto.getType() + " queryReadOnly=" + Boolean.TRUE.equals(dataSource.getQueryReadOnly()));
         }
         return Result.success(saved);
     }
@@ -176,6 +178,9 @@ public class DataSourceController {
             dataSource.setPassword(dto.getPassword());
         }
         dataSource.setConnectionParams(dto.getConnectionParams());
+        dataSource.setQueryReadOnly(dto.getQueryReadOnly() != null
+                ? dto.getQueryReadOnly()
+                : Boolean.TRUE.equals(existing.getQueryReadOnly()));
         if (dto.getOwnerUserId() != null && !Objects.equals(dto.getOwnerUserId(), existing.getOwnerUserId())) {
             GroupOwnerInfo ownerInfo = groupOwnerService.requireAssignableOwner(existing.getGroupId(), dto.getOwnerUserId());
             dataSource.setOwnerUserId(ownerInfo.userId());
@@ -191,7 +196,9 @@ public class DataSourceController {
         eventPublisher.publishEvent(new DataSourceInvalidatedEvent(id));
         if (updated) {
             SecurityAuditLogger.record("DATASOURCE_UPDATE", context.user().id(),
-                    "datasource:" + id, "SUCCESS", "group=" + existing.getGroupId() + " type=" + dto.getType());
+                    "datasource:" + id, "SUCCESS",
+                    "group=" + existing.getGroupId() + " type=" + dto.getType()
+                            + " queryReadOnly=" + Boolean.TRUE.equals(dataSource.getQueryReadOnly()));
         }
         return Result.success(updated);
     }

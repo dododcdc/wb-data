@@ -175,11 +175,26 @@ export function extractStatementAtCursor(
     return spans[0].text;
 }
 
-function collectTopLevelKeywords(sql: string, dataSourceType?: string): string[] {
-    const tokens: string[] = [];
+interface CollectedKeywords {
+    topLevelKeywords: string[];
+    withMainVerb: string | null;
+    withMainVerbIndex: number;
+    nestedCteRisk: 'DELETE_NO_WHERE' | 'UPDATE_NO_WHERE' | null;
+}
+
+function collectSqlKeywords(sql: string, dataSourceType?: string): CollectedKeywords {
+    const topLevelKeywords: string[] = [];
     const upperType = dataSourceType?.trim().toUpperCase();
     const isPostgres = upperType === 'POSTGRESQL';
     let parenDepth = 0;
+    let lastTopLevelKeyword: string | null = null;
+    let inCteBody = false;
+    let cteLeadingKeyword: string | null = null;
+    let cteSawWhere = false;
+    let awaitingPostCteToken = false;
+    let withMainVerb: string | null = null;
+    let withMainVerbIndex = -1;
+    let nestedCteRisk: 'DELETE_NO_WHERE' | 'UPDATE_NO_WHERE' | null = null;
     let i = 0;
 
     while (i < sql.length) {
@@ -221,12 +236,42 @@ function collectTopLevelKeywords(sql: string, dataSourceType?: string): string[]
             }
         }
         if (ch === '(') {
+            if (
+                parenDepth === 0
+                && topLevelKeywords[0] === 'WITH'
+                && withMainVerb === null
+                && (lastTopLevelKeyword === 'AS' || lastTopLevelKeyword === 'MATERIALIZED')
+            ) {
+                inCteBody = true;
+                cteLeadingKeyword = null;
+                cteSawWhere = false;
+            }
             parenDepth += 1;
             i += 1;
             continue;
         }
         if (ch === ')') {
-            parenDepth = Math.max(0, parenDepth - 1);
+            if (parenDepth > 0) {
+                parenDepth -= 1;
+                if (parenDepth === 0 && inCteBody) {
+                    if (nestedCteRisk === null && !cteSawWhere) {
+                        if (cteLeadingKeyword === 'DELETE') {
+                            nestedCteRisk = 'DELETE_NO_WHERE';
+                        } else if (cteLeadingKeyword === 'UPDATE') {
+                            nestedCteRisk = 'UPDATE_NO_WHERE';
+                        }
+                    }
+                    inCteBody = false;
+                    awaitingPostCteToken = true;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if (ch === ',') {
+            if (parenDepth === 0 && awaitingPostCteToken) {
+                awaitingPostCteToken = false;
+            }
             i += 1;
             continue;
         }
@@ -236,22 +281,35 @@ function collectTopLevelKeywords(sql: string, dataSourceType?: string): string[]
             while (i < sql.length && isIdentifierPart(sql[i])) {
                 i += 1;
             }
+            const word = sql.slice(start, i).toUpperCase();
             if (parenDepth === 0) {
-                tokens.push(sql.slice(start, i).toUpperCase());
+                if (awaitingPostCteToken && withMainVerb === null) {
+                    withMainVerb = word;
+                    withMainVerbIndex = topLevelKeywords.length;
+                    awaitingPostCteToken = false;
+                }
+                topLevelKeywords.push(word);
+                lastTopLevelKeyword = word;
+            } else if (parenDepth === 1 && inCteBody) {
+                if (cteLeadingKeyword === null) {
+                    cteLeadingKeyword = word;
+                } else if (word === 'WHERE') {
+                    cteSawWhere = true;
+                }
             }
             continue;
         }
         i += 1;
     }
 
-    return tokens;
+    return { topLevelKeywords, withMainVerb, withMainVerbIndex, nestedCteRisk };
 }
 
 /**
  * 识别需要弹窗二次确认的高危 SQL（DROP / TRUNCATE / 无 WHERE 的 DELETE 或 UPDATE，含 WITH CTE 前导）。
  */
 export function detectHighRiskSql(sql: string, dataSourceType?: string): HighRiskSqlMatch | null {
-    const tokens = collectTopLevelKeywords(sql, dataSourceType);
+    const { topLevelKeywords: tokens, withMainVerb, withMainVerbIndex, nestedCteRisk } = collectSqlKeywords(sql, dataSourceType);
     if (tokens.length === 0) {
         return null;
     }
@@ -285,16 +343,28 @@ export function detectHighRiskSql(sql: string, dataSourceType?: string): HighRis
         };
     }
     if (leading === 'WITH') {
-        const deleteIndex = tokens.indexOf('DELETE', 1);
-        if (deleteIndex >= 1 && tokens.indexOf('WHERE', deleteIndex + 1) === -1) {
+        if (withMainVerb === 'DELETE' && tokens.indexOf('WHERE', withMainVerbIndex + 1) === -1) {
             return {
                 kind: 'DELETE_NO_WHERE',
                 label: '无 WHERE 条件的 DELETE 语句',
                 summary: '未检测到 WHERE 过滤条件，将删除目标表中的全部数据。',
             };
         }
-        const updateIndex = tokens.indexOf('UPDATE', 1);
-        if (updateIndex >= 1 && tokens.indexOf('WHERE', updateIndex + 1) === -1) {
+        if (withMainVerb === 'UPDATE' && tokens.indexOf('WHERE', withMainVerbIndex + 1) === -1) {
+            return {
+                kind: 'UPDATE_NO_WHERE',
+                label: '无 WHERE 条件的 UPDATE 语句',
+                summary: '未检测到 WHERE 过滤条件，将更新目标表中的全部数据。',
+            };
+        }
+        if (nestedCteRisk === 'DELETE_NO_WHERE') {
+            return {
+                kind: 'DELETE_NO_WHERE',
+                label: '无 WHERE 条件的 DELETE 语句',
+                summary: '未检测到 WHERE 过滤条件，将删除目标表中的全部数据。',
+            };
+        }
+        if (nestedCteRisk === 'UPDATE_NO_WHERE') {
             return {
                 kind: 'UPDATE_NO_WHERE',
                 label: '无 WHERE 条件的 UPDATE 语句',
@@ -309,6 +379,6 @@ export function detectHighRiskSql(sql: string, dataSourceType?: string): HighRis
  * 判断语句是否为可能变更库/表结构的 DDL，用于在执行成功后自动失效元数据缓存。
  */
 export function isDdlSql(sql: string, dataSourceType?: string): boolean {
-    const tokens = collectTopLevelKeywords(sql, dataSourceType);
+    const { topLevelKeywords: tokens } = collectSqlKeywords(sql, dataSourceType);
     return tokens.length > 0 && DDL_LEADING_KEYWORDS.has(tokens[0]);
 }

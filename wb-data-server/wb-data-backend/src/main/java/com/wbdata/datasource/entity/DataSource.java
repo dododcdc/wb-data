@@ -40,6 +40,8 @@ public class DataSource {
 
     private String status; // ENABLED (启用), DISABLED (禁用)
 
+    private Boolean queryReadOnly;
+
     private String owner;
 
     private Long ownerUserId;

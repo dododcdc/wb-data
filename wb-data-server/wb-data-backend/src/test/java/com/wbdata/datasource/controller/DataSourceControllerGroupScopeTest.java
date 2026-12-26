@@ -4,6 +4,7 @@ import com.wbdata.auth.enums.Permission;
 
 import com.wbdata.auth.context.GroupAuthContext;
 import com.wbdata.auth.service.AuthSession;
+import com.wbdata.datasource.dto.DataSourceResponse;
 import com.wbdata.datasource.dto.DataSourceSaveDTO;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.datasource.entity.DataSource;
@@ -162,6 +163,66 @@ class DataSourceControllerGroupScopeTest {
         assertThat(response.updatedCount()).isEqualTo(10);
         assertThat(response.targetOwnerUserId()).isEqualTo(8L);
         assertThat(response.targetOwnerName()).isEqualTo("小红");
+    }
+
+    @Test
+    void saveAndUpdatePersistQueryReadOnlyAndFallbackWhenOmittedOnUpdate() {
+        DataSourceService dataSourceService = mock(DataSourceService.class);
+        DataSourcePluginRegistry pluginRegistry = mock(DataSourcePluginRegistry.class);
+        AuthorizedDataSourceService authorizedDataSourceService = mock(AuthorizedDataSourceService.class);
+        GroupOwnerService groupOwnerService = mock(GroupOwnerService.class);
+        DataSourcePlugin plugin = mock(DataSourcePlugin.class);
+        when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
+        when(groupOwnerService.requireAssignableOwner(4L, 1L))
+                .thenReturn(new GroupOwnerInfo(1L, "admin", "管理员", "ACTIVE"));
+        when(dataSourceService.save(any())).thenReturn(true);
+        when(dataSourceService.updateById(any())).thenReturn(true);
+
+        DataSourceController controller = new DataSourceController(
+                dataSourceService,
+                pluginRegistry,
+                mock(DataSourceConnectionPoolManager.class),
+                authorizedDataSourceService,
+                groupOwnerService,
+                mock(ApplicationEventPublisher.class)
+        );
+
+        DataSourceSaveDTO createDto = new DataSourceSaveDTO();
+        createDto.setName("prod-ro");
+        createDto.setType("MYSQL");
+        createDto.setHost("omarchy.local");
+        createDto.setPort(3306);
+        createDto.setDatabaseName("prod");
+        createDto.setUsername("ro");
+        createDto.setQueryReadOnly(true);
+        controller.save(context(4L), createDto);
+
+        ArgumentCaptor<DataSource> saveCaptor = ArgumentCaptor.forClass(DataSource.class);
+        verify(dataSourceService).save(saveCaptor.capture());
+        assertThat(saveCaptor.getValue().getQueryReadOnly()).isTrue();
+        assertThat(DataSourceResponse.from(saveCaptor.getValue()).getQueryReadOnly()).isTrue();
+
+        DataSource existing = new DataSource();
+        existing.setId(99L);
+        existing.setGroupId(4L);
+        existing.setQueryReadOnly(true);
+        existing.setOwnerUserId(1L);
+        existing.setOwner("管理员");
+        when(authorizedDataSourceService.requireDataSource(99L, Permission.DATASOURCE_WRITE)).thenReturn(existing);
+
+        DataSourceSaveDTO updateDto = new DataSourceSaveDTO();
+        updateDto.setName("prod-ro-renamed");
+        updateDto.setType("MYSQL");
+        updateDto.setHost("omarchy.local");
+        updateDto.setPort(3306);
+        updateDto.setDatabaseName("prod");
+        updateDto.setUsername("ro");
+        updateDto.setQueryReadOnly(null);
+        controller.update(context(4L), 99L, updateDto);
+
+        ArgumentCaptor<DataSource> updateCaptor = ArgumentCaptor.forClass(DataSource.class);
+        verify(dataSourceService).updateById(updateCaptor.capture());
+        assertThat(updateCaptor.getValue().getQueryReadOnly()).isTrue();
     }
 
     private GroupAuthContext context(Long groupId) {

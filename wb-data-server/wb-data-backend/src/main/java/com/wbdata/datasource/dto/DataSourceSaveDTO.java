@@ -48,6 +48,9 @@ public class DataSourceSaveDTO {
     @Schema(description = "额外连接参数")
     private Map<String, Object> connectionParams;
 
+    @Schema(description = "自助查询是否仅允许只读语句（不影响离线任务写入）")
+    private Boolean queryReadOnly;
+
     @Schema(description = "负责人")
     private String owner;
 

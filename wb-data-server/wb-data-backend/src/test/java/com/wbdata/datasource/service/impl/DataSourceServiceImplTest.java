@@ -59,6 +59,7 @@ class DataSourceServiceImplTest {
         ds.setPort(3306);
         ds.setPassword("PlainPass!123");
         ds.setConnectionParams(Map.of("useSSL", "true"));
+        ds.setQueryReadOnly(true);
 
         boolean saved = service.save(ds);
 
@@ -73,6 +74,7 @@ class DataSourceServiceImplTest {
         assertThat(persisted.getPassword()).isNotEqualTo("PlainPass!123");
         assertThat(cryptoService.decrypt(persisted.getPassword())).isEqualTo("PlainPass!123");
         assertThat(persisted.getConnectionParams()).containsEntry("useSSL", "true");
+        assertThat(persisted.getQueryReadOnly()).isTrue();
     }
 
     @Test

@@ -577,6 +577,7 @@ export default function Query() {
                         toggleSidebar={handleToggleSidebar}
                         isMac={isMac}
                         selectedDsId={selectedDsId}
+                        selectedDsQueryReadOnly={Boolean(selectedDs?.queryReadOnly)}
                         defaultDsId={defaultDsId}
                         toggleDefaultDataSource={toggleDefaultDataSource}
                         dataSourceOptions={dataSourceOptions}

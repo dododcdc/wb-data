@@ -42,6 +42,9 @@ public class DataSourceResponse {
     @Schema(description = "状态：ENABLED/DISABLED")
     private String status;
 
+    @Schema(description = "自助查询是否仅允许只读语句（不影响离线任务写入）")
+    private Boolean queryReadOnly;
+
     @Schema(description = "负责人展示名（兼容字段）")
     private String owner;
 
@@ -79,6 +82,7 @@ public class DataSourceResponse {
         response.setUsername(entity.getUsername());
         response.setConnectionParams(entity.getConnectionParams());
         response.setStatus(entity.getStatus());
+        response.setQueryReadOnly(Boolean.TRUE.equals(entity.getQueryReadOnly()));
         response.setOwnerUserId(entity.getOwnerUserId());
         if (ownerInfo != null) {
             String effectiveName = ownerInfo.effectiveName();

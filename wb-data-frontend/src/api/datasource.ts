@@ -13,6 +13,7 @@ export interface DataSource {
     username?: string;
     connectionParams: Record<string, unknown>;
     status: string;
+    queryReadOnly?: boolean;
     owner: string;
     ownerUserId?: number | null;
     ownerName?: string | null;
@@ -32,6 +33,7 @@ export interface DataSourceSavePayload {
     username?: string;
     password?: string;
     connectionParams?: Record<string, unknown>;
+    queryReadOnly?: boolean;
     owner?: string;
     ownerUserId?: number | null;
 }

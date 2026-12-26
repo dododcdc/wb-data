@@ -9,7 +9,10 @@ import com.wbdata.plugin.api.QueryRequest;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.plugin.api.QueryRowHandler;
 import com.wbdata.plugin.api.QueryStreamSummary;
+import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
+import com.wbdata.query.exception.QueryReadOnlyBlockedException;
 import com.wbdata.query.service.MetadataService;
+import com.wbdata.sql.QuerySqlInspector;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -135,12 +138,60 @@ class QueryServiceImplTest {
         when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
         when(plugin.executeQuery(any())).thenReturn(new QueryResult(List.of(), List.of(), 5L, "Affected rows: 0", false, 500));
 
-        service.executeQuery(1L, "DROP TABLE IF EXISTS tmp_orders", "crm_demo");
+        service.executeQuery(1L, "DROP TABLE IF EXISTS tmp_orders", "crm_demo", 500, true);
 
         QueryRequest sent = capturedRequest();
         assertThat(sent.connectionInfo().dataSourceId()).isEqualTo(1L);
         assertThat(sent.connectionInfo().databaseName()).isEqualTo("crm_demo");
         verify(metadataService).invalidate(1L);
+    }
+
+    @Test
+    void highRiskSqlRequiresConfirmationUnlessExplicitlyConfirmed() {
+        DataSource ds = dataSource();
+        ds.setName("analytics_mysql");
+        when(dataSourceService.getById(1L)).thenReturn(ds);
+        when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
+
+        assertThatThrownBy(() -> service.executeQuery(1L, "DROP TABLE tmp_orders", "crm_demo", 500, false))
+                .isInstanceOf(HighRiskSqlConfirmationRequiredException.class)
+                .satisfies(ex -> {
+                    HighRiskSqlConfirmationRequiredException hre = (HighRiskSqlConfirmationRequiredException) ex;
+                    assertThat(hre.getKind()).isEqualTo(QuerySqlInspector.HighRiskKind.DROP);
+                    assertThat(hre.getDataSourceName()).isEqualTo("analytics_mysql");
+                    assertThat(hre.getDatabaseName()).isEqualTo("crm_demo");
+                });
+        assertThatThrownBy(() -> service.executeQuery(1L, "DELETE FROM orders", "crm_demo", 500, false))
+                .isInstanceOf(HighRiskSqlConfirmationRequiredException.class)
+                .satisfies(ex -> assertThat(((HighRiskSqlConfirmationRequiredException) ex).getKind())
+                        .isEqualTo(QuerySqlInspector.HighRiskKind.DELETE_NO_WHERE));
+        verifyNoInteractions(plugin);
+
+        when(plugin.executeQuery(any())).thenReturn(new QueryResult(List.of(), List.of(), 4L, "Affected rows: 2", false, 500));
+        service.executeQuery(1L, "DELETE FROM orders", "crm_demo", 500, true);
+        assertThat(capturedRequest().sql()).isEqualTo("DELETE FROM orders");
+    }
+
+    @Test
+    void readOnlyDataSourceBlocksWritesEvenWhenConfirmedAndAllowsReadOnlyQueries() {
+        DataSource ds = dataSource();
+        ds.setName("prod_mysql");
+        ds.setQueryReadOnly(true);
+        when(dataSourceService.getById(1L)).thenReturn(ds);
+        when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
+
+        assertThatThrownBy(() -> service.executeQuery(1L, "DELETE FROM orders WHERE id = 1", "prod_db", 500, true))
+                .isInstanceOf(QueryReadOnlyBlockedException.class)
+                .hasMessageContaining("prod_mysql")
+                .hasMessageContaining("自助查询只读保护");
+        assertThatThrownBy(() -> service.executeQuery(1L, "DROP TABLE orders", "prod_db", 500, true))
+                .isInstanceOf(QueryReadOnlyBlockedException.class);
+        verifyNoInteractions(plugin);
+
+        QueryResult expected = new QueryResult(List.of(), List.of(), 2L, "OK", false, 500);
+        when(plugin.executeQuery(any())).thenReturn(expected);
+        assertThat(service.executeQuery(1L, "SELECT * FROM orders LIMIT 10", "prod_db", 500, false))
+                .isSameAs(expected);
     }
 
     @Test

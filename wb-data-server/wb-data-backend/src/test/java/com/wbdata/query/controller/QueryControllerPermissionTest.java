@@ -6,17 +6,22 @@ import com.wbdata.auth.enums.Permission;
 import com.wbdata.auth.service.AuthSession;
 import com.wbdata.common.dto.PageResult;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
+import com.wbdata.query.dto.HighRiskSqlConfirmationPayload;
 import com.wbdata.query.dto.QueryExportCreateRequest;
 import com.wbdata.query.dto.QueryHistoryItemResponse;
 import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.enums.ExportFormat;
+import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
+import com.wbdata.query.exception.QueryReadOnlyBlockedException;
 import com.wbdata.query.service.MetadataService;
 import com.wbdata.query.service.QueryExportService;
 import com.wbdata.query.service.QueryHistoryService;
 import com.wbdata.query.service.QueryResultPageService;
+import com.wbdata.sql.QuerySqlInspector;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpStatus;
 
 import java.lang.reflect.Method;
 import java.time.Instant;
@@ -41,10 +46,36 @@ class QueryControllerPermissionTest {
     void executeRequiresQueryUsePermission() {
         QueryPageResponse result = new QueryPageResponse(
                 "r1", List.of(), List.of(), 1L, "OK", false, 5000, 1, 100, 0, 0, false, false);
-        when(queryResultPageService.executePagedQuery(1L, "select 1", "db", null, 100)).thenReturn(result);
+        when(queryResultPageService.executePagedQuery(1L, "select 1", "db", null, 100, false)).thenReturn(result);
 
         assertThat(controller.execute(1L, new QueryRequest("select 1", "db", null, 100)).getData()).isSameAs(result);
         verify(authorizedDataSourceService).requireEnabledDataSource(1L, Permission.QUERY_USE);
+    }
+
+    @Test
+    void executeForwardsConfirmHighRiskAndMapsConflictResponse() {
+        QueryPageResponse result = new QueryPageResponse(
+                null, List.of(), List.of(), 5L, "OK", false, 5000, 1, 100, 0, 0, false, false);
+        when(queryResultPageService.executePagedQuery(1L, "DROP TABLE tmp_x", "db", 1, 100, true)).thenReturn(result);
+
+        assertThat(controller.execute(1L, new QueryRequest("DROP TABLE tmp_x", "db", 1, 100, true)).getData())
+                .isSameAs(result);
+
+        var response = controller.handleHighRiskConfirmation(
+                new HighRiskSqlConfirmationRequiredException(
+                        QuerySqlInspector.HighRiskKind.DROP, "prod_mysql", "db"));
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().getCode()).isEqualTo(409);
+        assertThat(response.getBody().getData().code())
+                .isEqualTo(HighRiskSqlConfirmationPayload.ERROR_CODE);
+        assertThat(response.getBody().getData().kind()).isEqualTo("DROP");
+
+        var roResponse = controller.handleQueryReadOnlyBlocked(new QueryReadOnlyBlockedException("prod_mysql"));
+        assertThat(roResponse.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(roResponse.getBody()).isNotNull();
+        assertThat(roResponse.getBody().getCode()).isEqualTo(403);
+        assertThat(roResponse.getBody().getData()).containsEntry("code", QueryReadOnlyBlockedException.ERROR_CODE);
     }
 
     @Test

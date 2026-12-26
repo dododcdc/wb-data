@@ -1,5 +1,7 @@
 package com.wbdata.sql;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -7,7 +9,7 @@ import java.util.Set;
  * 自助查询与异步导出 SQL 词法检查器：
  * <ul>
  *   <li>判断是否为单条非空语句（跳过引号、注释与 PostgreSQL dollar-quote 中的分号）</li>
- *   <li>识别语句引导关键字、只读查询、DDL、以及会污染连接会话状态的语句</li>
+ *   <li>识别语句引导关键字、只读查询、DDL、高危破坏性语句以及会污染连接会话状态的语句</li>
  * </ul>
  */
 public final class QuerySqlInspector {
@@ -30,14 +32,41 @@ public final class QuerySqlInspector {
             "ROLLBACK", "SAVEPOINT", "LOCK", "UNLOCK", "PREPARE", "DEALLOCATE"
     );
 
+    public enum HighRiskKind {
+        DROP("DROP 删除对象语句", "该语句将永久删除数据库对象，执行后不可撤销。"),
+        TRUNCATE("TRUNCATE 清空表语句", "该语句将清空整张表的数据，执行后不可撤销。"),
+        DELETE_NO_WHERE("无 WHERE 条件的 DELETE 语句", "未检测到 WHERE 过滤条件，将删除目标表中的全部数据。"),
+        UPDATE_NO_WHERE("无 WHERE 条件的 UPDATE 语句", "未检测到 WHERE 过滤条件，将更新目标表中的全部数据。");
+
+        private final String label;
+        private final String summary;
+
+        HighRiskKind(String label, String summary) {
+            this.label = label;
+            this.summary = summary;
+        }
+
+        public String label() {
+            return label;
+        }
+
+        public String summary() {
+            return summary;
+        }
+    }
+
     public record Inspection(
             boolean singleStatement,
             String leadingKeyword,
             boolean readOnlyQuery,
             boolean ddlStatement,
             boolean sessionMutating,
+            HighRiskKind highRiskKind,
             String executableSql
     ) {
+        public boolean highRisk() {
+            return highRiskKind != null;
+        }
     }
 
     private QuerySqlInspector() {
@@ -58,6 +87,16 @@ public final class QuerySqlInspector {
         String leadingKeyword = null;
         String secondKeyword = null;
         boolean hasForbiddenReadOnlyKeyword = false;
+        int parenDepth = 0;
+        List<String> topLevelKeywords = new ArrayList<>();
+        String lastTopLevelKeyword = null;
+        boolean inCteBody = false;
+        String cteLeadingKeyword = null;
+        boolean cteSawWhere = false;
+        boolean awaitingPostCteToken = false;
+        String withMainVerb = null;
+        int withMainVerbIndex = -1;
+        HighRiskKind nestedCteRisk = null;
 
         int i = 0;
         while (i < sql.length()) {
@@ -121,6 +160,38 @@ public final class QuerySqlInspector {
                     }
                     i = end + delimiter.length();
                 }
+            } else if (c == '(') {
+                if (parenDepth == 0
+                        && "WITH".equals(leadingKeyword)
+                        && withMainVerb == null
+                        && ("AS".equals(lastTopLevelKeyword) || "MATERIALIZED".equals(lastTopLevelKeyword))) {
+                    inCteBody = true;
+                    cteLeadingKeyword = null;
+                    cteSawWhere = false;
+                }
+                parenDepth++;
+                i++;
+            } else if (c == ')') {
+                if (parenDepth > 0) {
+                    parenDepth--;
+                    if (parenDepth == 0 && inCteBody) {
+                        if (nestedCteRisk == null && !cteSawWhere) {
+                            if ("DELETE".equals(cteLeadingKeyword)) {
+                                nestedCteRisk = HighRiskKind.DELETE_NO_WHERE;
+                            } else if ("UPDATE".equals(cteLeadingKeyword)) {
+                                nestedCteRisk = HighRiskKind.UPDATE_NO_WHERE;
+                            }
+                        }
+                        inCteBody = false;
+                        awaitingPostCteToken = true;
+                    }
+                }
+                i++;
+            } else if (c == ',') {
+                if (parenDepth == 0 && awaitingPostCteToken) {
+                    awaitingPostCteToken = false;
+                }
+                i++;
             } else if (isIdentifierStart(c)) {
                 int start = i;
                 do {
@@ -132,6 +203,22 @@ public final class QuerySqlInspector {
                     leadingKeyword = word;
                 } else if (secondKeyword == null) {
                     secondKeyword = word;
+                }
+
+                if (parenDepth == 0) {
+                    if (awaitingPostCteToken && withMainVerb == null) {
+                        withMainVerb = word;
+                        withMainVerbIndex = topLevelKeywords.size();
+                        awaitingPostCteToken = false;
+                    }
+                    topLevelKeywords.add(word);
+                    lastTopLevelKeyword = word;
+                } else if (parenDepth == 1 && inCteBody) {
+                    if (cteLeadingKeyword == null) {
+                        cteLeadingKeyword = word;
+                    } else if ("WHERE".equals(word)) {
+                        cteSawWhere = true;
+                    }
                 }
 
                 if (WRITE_OR_SIDE_EFFECT_KEYWORDS.contains(word)) {
@@ -160,16 +247,70 @@ public final class QuerySqlInspector {
                 && (SESSION_MUTATING_LEADING_KEYWORDS.contains(leadingKeyword)
                         || ("CREATE".equals(leadingKeyword)
                                 && ("TEMPORARY".equals(secondKeyword) || "TEMP".equals(secondKeyword))));
+        HighRiskKind highRiskKind = detectHighRiskKind(topLevelKeywords, withMainVerb, withMainVerbIndex, nestedCteRisk);
 
         String executableSql = trailingSemicolonIndex >= 0
                 ? sql.substring(0, trailingSemicolonIndex).trim()
                 : sql.trim();
 
-        return new Inspection(true, leadingKeyword, readOnlyQuery, ddlStatement, sessionMutating, executableSql);
+        return new Inspection(
+                true,
+                leadingKeyword,
+                readOnlyQuery,
+                ddlStatement,
+                sessionMutating,
+                highRiskKind,
+                executableSql
+        );
+    }
+
+    private static HighRiskKind detectHighRiskKind(List<String> topLevelKeywords,
+                                                   String withMainVerb,
+                                                   int withMainVerbIndex,
+                                                   HighRiskKind nestedCteRisk) {
+        if (topLevelKeywords.isEmpty()) {
+            return null;
+        }
+        String leading = topLevelKeywords.get(0);
+        if ("DROP".equals(leading)) {
+            return HighRiskKind.DROP;
+        }
+        if ("TRUNCATE".equals(leading)) {
+            return HighRiskKind.TRUNCATE;
+        }
+        if ("DELETE".equals(leading)) {
+            return topLevelKeywords.contains("WHERE") ? null : HighRiskKind.DELETE_NO_WHERE;
+        }
+        if ("UPDATE".equals(leading)) {
+            return topLevelKeywords.contains("WHERE") ? null : HighRiskKind.UPDATE_NO_WHERE;
+        }
+        if ("WITH".equals(leading)) {
+            if ("DELETE".equals(withMainVerb)
+                    && indexOfKeyword(topLevelKeywords, "WHERE", withMainVerbIndex + 1) < 0) {
+                return HighRiskKind.DELETE_NO_WHERE;
+            }
+            if ("UPDATE".equals(withMainVerb)
+                    && indexOfKeyword(topLevelKeywords, "WHERE", withMainVerbIndex + 1) < 0) {
+                return HighRiskKind.UPDATE_NO_WHERE;
+            }
+            if (nestedCteRisk != null) {
+                return nestedCteRisk;
+            }
+        }
+        return null;
+    }
+
+    private static int indexOfKeyword(List<String> keywords, String target, int fromIndex) {
+        for (int i = fromIndex; i < keywords.size(); i++) {
+            if (target.equals(keywords.get(i))) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static Inspection invalid() {
-        return new Inspection(false, null, false, false, false, "");
+        return new Inspection(false, null, false, false, false, null, "");
     }
 
     private static int skipQuoted(String sql, int start, char quote, boolean backslashEscape) {

@@ -4,16 +4,20 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.wbdata.auth.context.AuthContext;
 import com.wbdata.auth.enums.Permission;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.event.DataSourceInvalidatedEvent;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.plugin.api.ColumnMetadata;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.query.dto.QueryPageResponse;
+import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
+import com.wbdata.query.exception.QueryReadOnlyBlockedException;
 import com.wbdata.query.mapper.WbDatasourceQueryDailyMapper;
 import com.wbdata.query.service.QueryHistoryService;
 import com.wbdata.query.service.QueryResultPageService;
 import com.wbdata.query.service.QueryService;
+import com.wbdata.sql.QuerySqlInspector;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
@@ -103,19 +107,45 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
                                              String database,
                                              Integer requestedPage,
                                              Integer requestedPageSize) {
+        return executePagedQuery(dataSourceId, sql, database, requestedPage, requestedPageSize, false);
+    }
+
+    @Override
+    public QueryPageResponse executePagedQuery(Long dataSourceId,
+                                             String sql,
+                                             String database,
+                                             Integer requestedPage,
+                                             Integer requestedPageSize,
+                                             boolean confirmHighRisk) {
         Long ownerId = AuthContext.require().id();
         DataSource dataSource = authorizedDataSourceService.requireEnabledDataSource(dataSourceId, Permission.QUERY_USE);
         int pageSize = normalizePageSize(requestedPageSize);
         int page = requestedPage == null || requestedPage < 1 ? 1 : requestedPage;
+        QuerySqlInspector.Inspection inspection = QuerySqlInspector.inspect(sql, dataSource.getType());
+        WriteAuditContext auditCtx = new WriteAuditContext(ownerId, dataSource, database, inspection, confirmHighRisk, sql);
 
         long startNanos = System.nanoTime();
         QueryResult raw;
         try {
-            raw = queryService.executeQuery(dataSourceId, sql, database, interactiveFetchLimit);
+            raw = queryService.executeQuery(dataSourceId, sql, database, interactiveFetchLimit, confirmHighRisk);
+        } catch (HighRiskSqlConfirmationRequiredException ex) {
+            recordWriteAudit("QUERY_HIGH_RISK_PROMPTED", "BLOCKED", auditCtx);
+            throw ex;
+        } catch (QueryReadOnlyBlockedException ex) {
+            recordWriteAudit("QUERY_READONLY_BLOCKED", "DENIED", auditCtx);
+            throw ex;
         } catch (RuntimeException ex) {
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - startNanos));
             recordHistoryFailure(dataSource, ownerId, database, sql, elapsedMs, ex);
+            if (!inspection.singleStatement()) {
+                recordWriteAudit("QUERY_MULTI_STATEMENT_BLOCKED", "DENIED", auditCtx);
+            } else if (!inspection.readOnlyQuery()) {
+                recordWriteAudit("QUERY_WRITE_EXECUTE", "FAILED", auditCtx);
+            }
             throw ex;
+        }
+        if (inspection.singleStatement() && !inspection.readOnlyQuery()) {
+            recordWriteAudit("QUERY_WRITE_EXECUTE", "SUCCESS", auditCtx);
         }
         recordDailyQueryCount(dataSource);
         List<ColumnMetadata> columns = raw.columns() != null ? List.copyOf(raw.columns()) : List.of();
@@ -220,6 +250,45 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
         String errorMessage = resolveErrorMessage(ex);
         queryHistoryService.recordFailure(
                 dataSource.getGroupId(), userId, dataSource, database, sql, executionTimeMs, errorMessage);
+    }
+
+    private void recordWriteAudit(String event, String result, WriteAuditContext ctx) {
+        String target = "group:" + ctx.dataSource().getGroupId() + "/datasource:" + ctx.dataSource().getId();
+        String safeDb = (ctx.database() != null && !ctx.database().isBlank())
+                ? sanitizeAuditField(ctx.database(), 64)
+                : sanitizeAuditField(ctx.dataSource().getDatabaseName(), 64);
+        String keyword = ctx.inspection().leadingKeyword() != null ? ctx.inspection().leadingKeyword() : "-";
+        String highRisk = ctx.inspection().highRiskKind() != null ? ctx.inspection().highRiskKind().name() : "NONE";
+        String snippet = sanitizeAuditField(ctx.sql(), 200);
+        SecurityAuditLogger.record(
+                event,
+                ctx.actorUserId(),
+                target,
+                result,
+                "db=" + safeDb + " keyword=" + keyword + " highRisk=" + highRisk
+                        + " confirmed=" + ctx.confirmHighRisk() + " sql=" + snippet
+        );
+    }
+
+    private record WriteAuditContext(
+            Long actorUserId,
+            DataSource dataSource,
+            String database,
+            QuerySqlInspector.Inspection inspection,
+            boolean confirmHighRisk,
+            String sql
+    ) {
+    }
+
+    private static String sanitizeAuditField(@Nullable String value, int maxLen) {
+        if (value == null || value.isBlank()) {
+            return "-";
+        }
+        String singleLine = value.replaceAll("[\\r\\n\\t]+", " ").replaceAll(" {2,}", " ").trim();
+        if (singleLine.length() <= maxLen) {
+            return singleLine;
+        }
+        return singleLine.substring(0, maxLen) + "...";
     }
 
     private static String resolveErrorMessage(RuntimeException ex) {

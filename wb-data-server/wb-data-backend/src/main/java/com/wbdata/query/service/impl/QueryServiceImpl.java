@@ -10,6 +10,8 @@ import com.wbdata.plugin.api.QueryRequest;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.plugin.api.QueryRowHandler;
 import com.wbdata.plugin.api.QueryStreamSummary;
+import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
+import com.wbdata.query.exception.QueryReadOnlyBlockedException;
 import com.wbdata.query.service.MetadataService;
 import com.wbdata.query.service.QueryService;
 import com.wbdata.sql.QuerySqlInspector;
@@ -43,15 +45,36 @@ public class QueryServiceImpl implements QueryService {
 
     @Override
     public QueryResult executeQuery(Long dataSourceId, String sql, String database) {
-        return executeQuery(dataSourceId, sql, database, null);
+        return executeQuery(dataSourceId, sql, database, null, false);
     }
 
     @Override
     public QueryResult executeQuery(Long dataSourceId, String sql, String database, Integer rowLimit) {
+        return executeQuery(dataSourceId, sql, database, rowLimit, false);
+    }
+
+    @Override
+    public QueryResult executeQuery(Long dataSourceId, String sql, String database, Integer rowLimit, boolean confirmHighRisk) {
         PluginTarget target = resolvePluginTarget(dataSourceId);
         QuerySqlInspector.Inspection inspection = QuerySqlInspector.inspect(sql, target.dataSource().getType());
         if (!inspection.singleStatement()) {
             throw new IllegalArgumentException("自助查询仅支持单条 SQL 语句执行，请选中单条语句后再执行");
+        }
+        if (Boolean.TRUE.equals(target.dataSource().getQueryReadOnly()) && !inspection.readOnlyQuery()) {
+            String dsLabel = target.dataSource().getName() != null && !target.dataSource().getName().isBlank()
+                    ? target.dataSource().getName()
+                    : "#" + target.dataSource().getId();
+            throw new QueryReadOnlyBlockedException(dsLabel);
+        }
+        if (inspection.highRisk() && !confirmHighRisk) {
+            String effectiveDb = (database != null && !database.isBlank())
+                    ? database
+                    : target.dataSource().getDatabaseName();
+            throw new HighRiskSqlConfirmationRequiredException(
+                    inspection.highRiskKind(),
+                    target.dataSource().getName(),
+                    effectiveDb
+            );
         }
         DataSourceConnectionInfo connectionInfo = inspection.sessionMutating()
                 ? connectionInfoFactory.bypassingPool(target.dataSource(), database)

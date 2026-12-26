@@ -5,9 +5,15 @@ import com.wbdata.plugin.api.QueryRowHandler;
 import com.wbdata.plugin.api.QueryStreamSummary;
 
 public interface QueryService {
-    QueryResult executeQuery(Long dataSourceId, String sql, String database);
+    default QueryResult executeQuery(Long dataSourceId, String sql, String database) {
+        return executeQuery(dataSourceId, sql, database, null, false);
+    }
 
-    QueryResult executeQuery(Long dataSourceId, String sql, String database, Integer rowLimit);
+    default QueryResult executeQuery(Long dataSourceId, String sql, String database, Integer rowLimit) {
+        return executeQuery(dataSourceId, sql, database, rowLimit, false);
+    }
+
+    QueryResult executeQuery(Long dataSourceId, String sql, String database, Integer rowLimit, boolean confirmHighRisk);
 
     QueryStreamSummary streamQuery(Long dataSourceId, String sql, String database, Integer rowLimit,
                                    QueryRowHandler rowHandler);

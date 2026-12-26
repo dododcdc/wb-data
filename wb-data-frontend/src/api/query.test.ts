@@ -80,6 +80,18 @@ describe('query api', () => {
             },
         );
 
+        await executeQuery(7, 'DROP TABLE tmp_x', 'analytics', { page: 1, pageSize: 100, confirmHighRisk: true });
+        expect(postMock).toHaveBeenCalledWith(
+            '/api/v1/query/execute/7',
+            { sql: 'DROP TABLE tmp_x', database: 'analytics', page: 1, pageSize: 100, confirmHighRisk: true },
+            {
+                timeout: 65_000,
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+            },
+        );
+
         await getQueryResultPage('r/1#a', 3, 200);
         expect(getMock).toHaveBeenCalledWith(
             '/api/v1/query/results/r%2F1%23a?page=3&pageSize=200',

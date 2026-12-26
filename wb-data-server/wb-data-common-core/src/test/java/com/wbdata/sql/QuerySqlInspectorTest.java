@@ -102,4 +102,53 @@ class QuerySqlInspectorTest {
         assertThat(invalidMulti.singleStatement()).isFalse();
         assertThat(invalidMulti.executableSql()).isEmpty();
     }
+
+    @Test
+    void detectsHighRiskStatementsAndIgnoresSafeOrNestedWhereOnlyCases() {
+        assertThat(QuerySqlInspector.inspect("DROP TABLE IF EXISTS tmp_orders", "MYSQL").highRiskKind())
+                .isEqualTo(QuerySqlInspector.HighRiskKind.DROP);
+        assertThat(QuerySqlInspector.inspect("TRUNCATE TABLE orders", "POSTGRESQL").highRiskKind())
+                .isEqualTo(QuerySqlInspector.HighRiskKind.TRUNCATE);
+        assertThat(QuerySqlInspector.inspect("DELETE FROM orders", "MYSQL").highRiskKind())
+                .isEqualTo(QuerySqlInspector.HighRiskKind.DELETE_NO_WHERE);
+        assertThat(QuerySqlInspector.inspect("UPDATE orders SET status = 'DONE'", "MYSQL").highRiskKind())
+                .isEqualTo(QuerySqlInspector.HighRiskKind.UPDATE_NO_WHERE);
+        // Subquery WHERE must not mask a missing top-level WHERE on UPDATE
+        assertThat(QuerySqlInspector.inspect(
+                "UPDATE orders SET amount = (SELECT max(amount) FROM orders WHERE id = 1)", "MYSQL").highRiskKind())
+                .isEqualTo(QuerySqlInspector.HighRiskKind.UPDATE_NO_WHERE);
+        // CTE WHERE must not mask a missing top-level WHERE on DELETE
+        assertThat(QuerySqlInspector.inspect(
+                "WITH active AS (SELECT id FROM users WHERE enabled = 1) DELETE FROM orders", "POSTGRESQL").highRiskKind())
+                .isEqualTo(QuerySqlInspector.HighRiskKind.DELETE_NO_WHERE);
+        // PostgreSQL writable CTE without WHERE inside parentheses
+        assertThat(QuerySqlInspector.inspect(
+                "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d", "POSTGRESQL").highRiskKind())
+                .isEqualTo(QuerySqlInspector.HighRiskKind.DELETE_NO_WHERE);
+
+        // Safe cases with WHERE, or read-only/comments/string literals
+        assertThat(QuerySqlInspector.inspect("DELETE FROM orders WHERE id = 1", "MYSQL").highRisk()).isFalse();
+        assertThat(QuerySqlInspector.inspect("UPDATE orders SET status = 'DONE' WHERE id = 1", "MYSQL").highRisk()).isFalse();
+        assertThat(QuerySqlInspector.inspect(
+                "WITH d AS (DELETE FROM orders WHERE id = 1 RETURNING *) SELECT * FROM d", "POSTGRESQL").highRisk()).isFalse();
+        assertThat(QuerySqlInspector.inspect("SELECT 'DROP TABLE orders' AS msg", "MYSQL").highRisk()).isFalse();
+        assertThat(QuerySqlInspector.inspect("-- DROP TABLE orders\nSELECT 1", "MYSQL").highRisk()).isFalse();
+        assertThat(QuerySqlInspector.inspect("EXPLAIN DELETE FROM orders", "MYSQL").highRisk()).isFalse();
+        // CTE + INSERT ON CONFLICT / ON DUPLICATE KEY / SELECT FOR UPDATE / parenthesized expressions / CTE column list must NOT false-positive
+        assertThat(QuerySqlInspector.inspect(
+                "WITH c AS (SELECT 1) INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET v = 2", "POSTGRESQL").highRisk()).isFalse();
+        assertThat(QuerySqlInspector.inspect(
+                "WITH c AS (SELECT 1) INSERT INTO t SELECT 1 ON DUPLICATE KEY UPDATE v = 2", "MYSQL").highRisk()).isFalse();
+        assertThat(QuerySqlInspector.inspect(
+                "WITH c AS (SELECT 1) SELECT * FROM t FOR UPDATE", "POSTGRESQL").highRisk()).isFalse();
+        assertThat(QuerySqlInspector.inspect(
+                "WITH c AS (SELECT * FROM t WHERE (delete = 1)) SELECT * FROM c", "MYSQL").highRisk()).isFalse();
+        assertThat(QuerySqlInspector.inspect(
+                "WITH c (update) AS (SELECT 1) SELECT * FROM c", "POSTGRESQL").highRisk()).isFalse();
+        assertThat(QuerySqlInspector.inspect(
+                "WITH d AS MATERIALIZED (UPDATE orders SET flag = 1 RETURNING *) SELECT * FROM d", "POSTGRESQL").highRiskKind())
+                .isEqualTo(QuerySqlInspector.HighRiskKind.UPDATE_NO_WHERE);
+        assertThat(QuerySqlInspector.inspect(
+                "WITH c1 AS (SELECT 1), c2 AS (SELECT 2) UPDATE orders SET x = 1 WHERE id = 1", "POSTGRESQL").highRisk()).isFalse();
+    }
 }

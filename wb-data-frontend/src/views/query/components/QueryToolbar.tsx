@@ -1,5 +1,5 @@
 
-import { Play, Loader2, PanelLeftClose, PanelLeft, Star, Wand2, RefreshCw } from 'lucide-react';
+import { Play, Loader2, PanelLeftClose, PanelLeft, Star, Wand2, RefreshCw, Lock } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../../components/ui/tooltip';
 import { DataSourceSelect, type DataSourceOption } from '../../../components/DataSourceSelect';
 import type { DataSource } from '../../../api/datasource';
@@ -13,6 +13,7 @@ export interface QueryToolbarProps {
 
     // Toolbar - Data Source
     selectedDsId: string | null;
+    selectedDsQueryReadOnly?: boolean;
     defaultDsId: string | null;
     toggleDefaultDataSource: () => void;
     dataSourceOptions: DataSourceOption[];
@@ -49,6 +50,7 @@ export function QueryToolbar({
     toggleSidebar,
     isMac,
     selectedDsId,
+    selectedDsQueryReadOnly = false,
     defaultDsId,
     toggleDefaultDataSource,
     dataSourceOptions,
@@ -175,6 +177,22 @@ export function QueryToolbar({
                                     </TooltipTrigger>
                                     <TooltipContent className="tooltip-content" side="bottom">
                                         数据库加载失败，点击重试
+                                    </TooltipContent>
+                                </Tooltip>
+                            ) : null}
+                            {selectedDsQueryReadOnly ? (
+                                <Tooltip>
+                                    <TooltipTrigger asChild>
+                                        <span
+                                            className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300 shrink-0"
+                                            data-testid="query-readonly-badge"
+                                        >
+                                            <Lock size={11} aria-hidden="true" />
+                                            仅只读
+                                        </span>
+                                    </TooltipTrigger>
+                                    <TooltipContent className="tooltip-content" side="bottom">
+                                        该数据源已开启自助查询只读保护，仅允许只读查询；离线开发任务写入不受影响
                                     </TooltipContent>
                                 </Tooltip>
                             ) : null}

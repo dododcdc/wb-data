@@ -217,7 +217,16 @@ export function useQueryDataSources({
     useEffect(() => {
         if (selectedDsId) {
             const matched = dataSources.find((ds) => String(ds.id) === selectedDsId);
-            if (matched && (!selectedDs || String(selectedDs.id) !== selectedDsId)) {
+            if (
+                matched
+                && (
+                    !selectedDs
+                    || String(selectedDs.id) !== selectedDsId
+                    || Boolean(selectedDs.queryReadOnly) !== Boolean(matched.queryReadOnly)
+                    || selectedDs.name !== matched.name
+                    || selectedDs.updatedAt !== matched.updatedAt
+                )
+            ) {
                 setSelectedDs(matched);
             }
             return;

@@ -12,8 +12,11 @@ import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.plugin.api.ColumnMetadata;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.query.dto.QueryPageResponse;
+import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
+import com.wbdata.query.exception.QueryReadOnlyBlockedException;
 import com.wbdata.query.service.QueryHistoryService;
 import com.wbdata.query.service.QueryService;
+import com.wbdata.sql.QuerySqlInspector;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -86,7 +89,7 @@ class QueryResultPageServiceImplTest {
     void executePagedQueryFetchesInteractiveLimitAndSlicesPages() {
         List<ColumnMetadata> columns = List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true));
         List<Map<String, Object>> rows = rows(250);
-        when(queryService.executeQuery(1L, "SELECT id FROM orders", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+        when(queryService.executeQuery(1L, "SELECT id FROM orders", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false))
                 .thenReturn(new QueryResult(columns, rows, 42L, "Success", false, QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT));
 
         QueryPageResponse page1 = service.executePagedQuery(1L, "SELECT id FROM orders", "db", null, null);
@@ -100,7 +103,7 @@ class QueryResultPageServiceImplTest {
         assertThat(page1.rows()).hasSize(100);
         assertThat(page1.rows().get(0)).containsEntry("id", 1);
         assertThat(page1.rows().get(99)).containsEntry("id", 100);
-        verify(queryService).executeQuery(1L, "SELECT id FROM orders", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT);
+        verify(queryService).executeQuery(1L, "SELECT id FROM orders", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false);
 
         QueryPageResponse page3 = service.getPage(page1.resultId(), 3, 100);
         assertThat(page3.page()).isEqualTo(3);
@@ -123,7 +126,7 @@ class QueryResultPageServiceImplTest {
     @Test
     void clampsPageSizeToAllowedBounds() {
         List<ColumnMetadata> columns = List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true));
-        when(queryService.executeQuery(1L, "SELECT id FROM t", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+        when(queryService.executeQuery(1L, "SELECT id FROM t", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false))
                 .thenReturn(new QueryResult(columns, rows(30), 5L, "Success", false, QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT));
 
         QueryPageResponse minClamped = service.executePagedQuery(1L, "SELECT id FROM t", "db", 1, 1);
@@ -139,10 +142,10 @@ class QueryResultPageServiceImplTest {
 
     @Test
     void emptyOrNonTabularResultDoesNotAllocateCachedSession() {
-        when(queryService.executeQuery(1L, "DROP TABLE tmp_x", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+        when(queryService.executeQuery(1L, "DROP TABLE tmp_x", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, true))
                 .thenReturn(new QueryResult(List.of(), List.of(), 12L, "执行成功", false, QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT));
 
-        QueryPageResponse response = service.executePagedQuery(1L, "DROP TABLE tmp_x", "db", 1, 100);
+        QueryPageResponse response = service.executePagedQuery(1L, "DROP TABLE tmp_x", "db", 1, 100, true);
         assertThat(response.resultId()).isNull();
         assertThat(response.totalRows()).isZero();
         assertThat(response.totalPages()).isZero();
@@ -155,7 +158,7 @@ class QueryResultPageServiceImplTest {
     @ValueSource(strings = {"USER", "SYSTEM_ADMIN"})
     void otherUsersCannotReadOwnersCachedResultPage(String otherRole) {
         List<ColumnMetadata> columns = List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true));
-        when(queryService.executeQuery(1L, "SELECT 1", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+        when(queryService.executeQuery(1L, "SELECT 1", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false))
                 .thenReturn(new QueryResult(columns, rows(15), 3L, "Success", false, QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT));
 
         String resultId = service.executePagedQuery(1L, "SELECT 1", "db", 1, 10).resultId();
@@ -167,7 +170,7 @@ class QueryResultPageServiceImplTest {
     @Test
     void groupReassignmentInvalidatesAccessToCachedResultPage() {
         List<ColumnMetadata> columns = List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true));
-        when(queryService.executeQuery(1L, "SELECT 1", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+        when(queryService.executeQuery(1L, "SELECT 1", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false))
                 .thenReturn(new QueryResult(columns, rows(15), 3L, "Success", false, QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT));
 
         String resultId = service.executePagedQuery(1L, "SELECT 1", "db", 1, 10).resultId();
@@ -185,9 +188,9 @@ class QueryResultPageServiceImplTest {
         when(dataSourceService.getById(2L)).thenReturn(ds2);
 
         List<ColumnMetadata> columns = List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true));
-        when(queryService.executeQuery(1L, "SELECT 1", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+        when(queryService.executeQuery(1L, "SELECT 1", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false))
                 .thenReturn(new QueryResult(columns, rows(12), 2L, "Success", false, QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT));
-        when(queryService.executeQuery(2L, "SELECT 2", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+        when(queryService.executeQuery(2L, "SELECT 2", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false))
                 .thenReturn(new QueryResult(columns, rows(12), 2L, "Success", false, QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT));
 
         String r1 = service.executePagedQuery(1L, "SELECT 1", "db", 1, 10).resultId();
@@ -204,7 +207,7 @@ class QueryResultPageServiceImplTest {
         QueryResultPageServiceImpl bounded = new QueryResultPageServiceImpl(
                 queryService, authorizedDataSourceService, 20L, 100);
         List<ColumnMetadata> columns = List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true));
-        when(queryService.executeQuery(1L, "SELECT 1", "db", 100))
+        when(queryService.executeQuery(1L, "SELECT 1", "db", 100, false))
                 .thenReturn(new QueryResult(columns, rows(10), 2L, "Success", false, 100))
                 .thenReturn(new QueryResult(columns, rows(10), 2L, "Success", false, 100))
                 .thenReturn(new QueryResult(columns, rows(10), 2L, "Success", false, 100))
@@ -236,14 +239,14 @@ class QueryResultPageServiceImplTest {
         service.setQueryHistoryService(historyService);
 
         List<ColumnMetadata> columns = List.of(new ColumnMetadata("id", "BIGINT", 20, false, "", true));
-        when(queryService.executeQuery(1L, "SELECT id FROM orders", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+        when(queryService.executeQuery(1L, "SELECT id FROM orders", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false))
                 .thenReturn(new QueryResult(columns, rows(3), 45L, "Success", false, QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT));
 
         service.executePagedQuery(1L, "SELECT id FROM orders", "db", 1, 50);
 
         verify(historyService).recordSuccess(10L, 1L, dataSource, "db", "SELECT id FROM orders", 45L, 3);
 
-        when(queryService.executeQuery(1L, "SELECT * FROM missing_tbl", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT))
+        when(queryService.executeQuery(1L, "SELECT * FROM missing_tbl", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false))
                 .thenThrow(new IllegalStateException("Table 'db.missing_tbl' doesn't exist"));
 
         assertThatThrownBy(() -> service.executePagedQuery(1L, "SELECT * FROM missing_tbl", "db", 1, 50))
@@ -258,6 +261,25 @@ class QueryResultPageServiceImplTest {
                 Mockito.eq("SELECT * FROM missing_tbl"),
                 Mockito.anyLong(),
                 Mockito.eq("Table 'db.missing_tbl' doesn't exist"));
+    }
+
+    @Test
+    void guardrailBlocksDoNotPolluteQueryHistory() {
+        QueryHistoryService historyService = Mockito.mock(QueryHistoryService.class);
+        service.setQueryHistoryService(historyService);
+
+        when(queryService.executeQuery(1L, "DROP TABLE tmp_x", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false))
+                .thenThrow(new HighRiskSqlConfirmationRequiredException(
+                        QuerySqlInspector.HighRiskKind.DROP, "prod_mysql", "db"));
+        assertThatThrownBy(() -> service.executePagedQuery(1L, "DROP TABLE tmp_x", "db", 1, 50, false))
+                .isInstanceOf(HighRiskSqlConfirmationRequiredException.class);
+
+        when(queryService.executeQuery(1L, "DELETE FROM orders WHERE id = 1", "db", QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT, false))
+                .thenThrow(new QueryReadOnlyBlockedException("prod_mysql"));
+        assertThatThrownBy(() -> service.executePagedQuery(1L, "DELETE FROM orders WHERE id = 1", "db", 1, 50, false))
+                .isInstanceOf(QueryReadOnlyBlockedException.class);
+
+        Mockito.verifyNoInteractions(historyService);
     }
 
     private static List<Map<String, Object>> rows(int count) {

@@ -239,6 +239,7 @@ public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSou
         copy.setPassword(source.getPassword());
         copy.setConnectionParams(source.getConnectionParams());
         copy.setStatus(source.getStatus());
+        copy.setQueryReadOnly(source.getQueryReadOnly());
         copy.setOwner(source.getOwner());
         copy.setOwnerUserId(source.getOwnerUserId());
         copy.setCreatedBy(source.getCreatedBy());

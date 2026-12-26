@@ -8,11 +8,14 @@ import com.wbdata.common.Result;
 import com.wbdata.plugin.api.ColumnMetadata;
 import com.wbdata.plugin.api.PageResult;
 import com.wbdata.plugin.api.TableSummary;
+import com.wbdata.query.dto.HighRiskSqlConfirmationPayload;
 import com.wbdata.query.dto.QueryExportCreateRequest;
 import com.wbdata.query.dto.QueryExportTaskResponse;
 import com.wbdata.query.dto.QueryHistoryItemResponse;
 import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.enums.ExportFormat;
+import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
+import com.wbdata.query.exception.QueryReadOnlyBlockedException;
 import com.wbdata.query.service.MetadataService;
 import com.wbdata.query.service.QueryExportService;
 import com.wbdata.query.service.QueryHistoryService;
@@ -24,12 +27,14 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.MediaTypeFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 自助查询控制器
@@ -97,7 +102,31 @@ public class QueryController {
                                              @Valid @RequestBody QueryRequest request) {
         authorizedDataSourceService.requireEnabledDataSource(dataSourceId, Permission.QUERY_USE);
         return Result.success(queryResultPageService.executePagedQuery(
-                dataSourceId, request.sql(), request.database(), request.page(), request.pageSize()));
+                dataSourceId,
+                request.sql(),
+                request.database(),
+                request.page(),
+                request.pageSize(),
+                Boolean.TRUE.equals(request.confirmHighRisk())));
+    }
+
+    @ExceptionHandler(HighRiskSqlConfirmationRequiredException.class)
+    public ResponseEntity<Result<HighRiskSqlConfirmationPayload>> handleHighRiskConfirmation(
+            HighRiskSqlConfirmationRequiredException ex) {
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(Result.error(HttpStatus.CONFLICT.value(), ex.getMessage(), ex.toPayload()));
+    }
+
+    @ExceptionHandler(QueryReadOnlyBlockedException.class)
+    public ResponseEntity<Result<Map<String, String>>> handleQueryReadOnlyBlocked(
+            QueryReadOnlyBlockedException ex) {
+        return ResponseEntity
+                .status(HttpStatus.FORBIDDEN)
+                .body(Result.error(
+                        HttpStatus.FORBIDDEN.value(),
+                        ex.getMessage(),
+                        Map.of("code", QueryReadOnlyBlockedException.ERROR_CODE)));
     }
 
     /**

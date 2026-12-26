@@ -61,6 +61,7 @@ export interface DataSourceFormSuccessDetails {
         host: string;
         port?: number;
         databaseName: string;
+        queryReadOnly: boolean;
     };
 }
 
@@ -215,6 +216,7 @@ export default function DataSourceForm({ open, onOpenChange, dataSourceId, group
                         username: res.username || '',
                         password: readOnly ? '********' : '',
                         connectionParams: normalizeConnectionParams((res.connectionParams || {}) as Record<string, unknown>),
+                        queryReadOnly: Boolean(res.queryReadOnly),
                     });
                 })
                 .catch((error) => {
@@ -418,6 +420,7 @@ export default function DataSourceForm({ open, onOpenChange, dataSourceId, group
                 username: currentValues.username,
                 password: currentValues.password,
                 connectionParams: normalizeConnectionParams(currentValues.connectionParams),
+                queryReadOnly: Boolean(currentValues.queryReadOnly),
             };
             if (isEdit && dataSourceId) {
                 await updateDataSource(dataSourceId, payload, groupId!);
@@ -433,6 +436,7 @@ export default function DataSourceForm({ open, onOpenChange, dataSourceId, group
                         host: payload.host ?? '',
                         port: payload.port,
                         databaseName: payload.databaseName ?? '',
+                        queryReadOnly: payload.queryReadOnly,
                     },
                 });
             } else {
@@ -449,6 +453,7 @@ export default function DataSourceForm({ open, onOpenChange, dataSourceId, group
                         host: payload.host ?? '',
                         port: payload.port,
                         databaseName: payload.databaseName ?? '',
+                        queryReadOnly: payload.queryReadOnly,
                     },
                 });
             }
@@ -573,6 +578,25 @@ export default function DataSourceForm({ open, onOpenChange, dataSourceId, group
                                             readOnly={isView}
                                         />
                                     </FormFieldGroup>
+
+                                    <div className="datasource-readonly-toggle">
+                                        <label htmlFor="ds-query-readonly" className="datasource-readonly-checkbox">
+                                            <input
+                                                id="ds-query-readonly"
+                                                type="checkbox"
+                                                checked={Boolean(formData.queryReadOnly)}
+                                                onChange={(e) => {
+                                                    clearFeedback();
+                                                    setValue('queryReadOnly', e.target.checked, { shouldDirty: true });
+                                                }}
+                                                disabled={isView}
+                                            />
+                                            <span className="datasource-readonly-label">自助查询只读保护</span>
+                                        </label>
+                                        <p className="datasource-readonly-hint">
+                                            开启后，自助查询仅允许只读语句（SELECT / SHOW / EXPLAIN 等），不影响离线开发任务写入。
+                                        </p>
+                                    </div>
                                 </div>
                             </div>
 

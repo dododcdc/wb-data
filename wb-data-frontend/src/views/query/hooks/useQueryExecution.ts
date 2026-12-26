@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
 import type { DataSource } from '../../../api/datasource';
-import { executeQuery, type QueryResult } from '../../../api/query';
+import { executeQuery, type HighRiskConfirmationPayload, type QueryResult } from '../../../api/query';
 import type { FeedbackPayload } from '../../../hooks/useOperationFeedback';
 import { QUERY_EXECUTION_TIMEOUT_MS } from '../queryConstants';
 import {
@@ -210,19 +210,23 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
             return;
         }
 
-        if (!options?.skipRiskCheck) {
-            const activeDataSource = getActiveDataSource();
-            const risk = detectHighRiskSql(finalSql, activeDataSource?.type);
+        const activeDataSourceBeforeRun = getActiveDataSource();
+        if (!options?.skipRiskCheck && !activeDataSourceBeforeRun?.queryReadOnly) {
+            const risk = detectHighRiskSql(finalSql, activeDataSourceBeforeRun?.type);
             if (risk) {
                 setPendingDangerousExecution({
                     sql: finalSql,
                     risk,
-                    dataSourceName: activeDataSource?.name || `数据源 #${selectedDsId}`,
+                    dataSourceName: activeDataSourceBeforeRun?.name || `数据源 #${selectedDsId}`,
                     databaseName: selectedDb,
                 });
                 return;
             }
         }
+
+        const prevResult = result;
+        const prevQueryError = queryError;
+        const prevResultCollapsed = resultCollapsed;
 
         prepareForNewQuery();
         queryAbortControllerRef.current?.abort();
@@ -243,6 +247,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
                 page: 1,
                 pageSize: resultPageSize,
                 signal: controller.signal,
+                confirmHighRisk: Boolean(options?.skipRiskCheck),
             });
             if (reqSeq !== queryRequestSeqRef.current) {
                 return;
@@ -265,6 +270,28 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
                 || requestError.code === 'ERR_CANCELED'
                 || requestError.name === 'CanceledError'
             ) {
+                return;
+            }
+            const maybeHighRiskPayload = requestError.response?.status === 409
+                ? (requestError.response?.data?.data as HighRiskConfirmationPayload | undefined)
+                : undefined;
+            if (maybeHighRiskPayload?.code === 'HIGH_RISK_SQL_CONFIRMATION_REQUIRED') {
+                setResult(prevResult);
+                setQueryError(prevQueryError);
+                if (resultAutoOpen && prevResultCollapsed) {
+                    setResultPanelState(true);
+                }
+                const activeDataSource = getActiveDataSource();
+                setPendingDangerousExecution({
+                    sql: finalSql,
+                    risk: {
+                        kind: maybeHighRiskPayload.kind,
+                        label: maybeHighRiskPayload.label,
+                        summary: maybeHighRiskPayload.summary,
+                    },
+                    dataSourceName: maybeHighRiskPayload.dataSourceName || activeDataSource?.name || `数据源 #${selectedDsId}`,
+                    databaseName: maybeHighRiskPayload.databaseName || selectedDb,
+                });
                 return;
             }
             const responseMessage = requestError.response?.data?.message;
@@ -295,7 +322,10 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         onQuerySettled,
         onSchemaChanged,
         prepareForNewQuery,
+        queryError,
+        result,
         resultAutoOpen,
+        resultCollapsed,
         resultPageSize,
         selectedDb,
         selectedDsId,

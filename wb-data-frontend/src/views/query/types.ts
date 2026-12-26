@@ -2,7 +2,7 @@
  * Query 页面类型定义
  */
 
-import { QueryResult } from '../../api/query';
+import { HighRiskConfirmationPayload, QueryResult } from '../../api/query';
 import type * as Monaco from 'monaco-editor';
 
 // ==================== Monaco Editor ====================
@@ -14,8 +14,11 @@ export type MonacoEditorInstance = Monaco.editor.IStandaloneCodeEditor;
 export interface QueryEditorError {
     code?: string;
     response?: {
+        status?: number;
         data?: {
+            code?: number;
             message?: string;
+            data?: HighRiskConfirmationPayload | unknown;
         };
     };
     message?: string;

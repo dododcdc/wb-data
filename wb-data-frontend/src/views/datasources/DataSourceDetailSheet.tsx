@@ -104,6 +104,10 @@ export function DataSourceDetailSheet({
                         <label>备注描述</label>
                         <DetailValue value={formData.description} multiline />
                     </div>
+                    <div className="form-input-group">
+                        <label>自助查询保护</label>
+                        <DetailValue value={formData.queryReadOnly ? '仅允许只读查询（离线任务写入不受影响）' : '允许读写'} />
+                    </div>
                 </div>
             </div>
 

@@ -182,11 +182,113 @@ describe('useQueryExecution download feedback', () => {
             expect.objectContaining({
                 page: 1,
                 pageSize: 100,
+                confirmHighRisk: true,
                 signal: expect.any(AbortSignal),
             }),
         );
         expect(onSchemaChanged).toHaveBeenCalledWith('1');
         expect(result.current.pendingDangerousExecution).toBeNull();
+    });
+
+    it('opens confirmation dialog on backend 409 high-risk response, restores prior result, and skips confirm dialog for read-only datasources', async () => {
+        listQueryExportTasksMock.mockResolvedValue([]);
+        const onQuerySettled = vi.fn();
+        const setResult = vi.fn();
+        const setQueryError = vi.fn();
+        const previousResult: QueryResult = {
+            columns: [{ name: 'id', type: 'INT', size: 11, nullable: false, remarks: '', primaryKey: true }],
+            rows: [{ id: 1 }],
+            executionTimeMs: 4,
+            message: 'OK',
+            truncated: false,
+            rowLimit: 5000,
+        };
+        // Simulate a backend-only 409 high-risk response on a statement the client guard did not pre-flag
+        const backendFlaggedSql = 'CALL dangerous_cleanup()';
+        executeQueryMock
+            .mockRejectedValueOnce({
+                response: {
+                    status: 409,
+                    data: {
+                        code: 409,
+                        message: '检测到高危 SQL',
+                        data: {
+                            code: 'HIGH_RISK_SQL_CONFIRMATION_REQUIRED',
+                            kind: 'DELETE_NO_WHERE',
+                            label: '无 WHERE 条件的 DELETE 语句',
+                            summary: '未检测到 WHERE 过滤条件，将删除目标表中的全部数据。',
+                            dataSourceName: 'CRM MySQL',
+                            databaseName: 'crm_demo',
+                        },
+                    },
+                },
+            })
+            .mockResolvedValueOnce({
+                columns: [],
+                rows: [],
+                executionTimeMs: 9,
+                message: 'Affected rows: 2',
+                truncated: false,
+                rowLimit: 5000,
+            });
+
+        const { result } = renderHook(() => useQueryExecution(createHookParams({
+            result: previousResult,
+            setResult,
+            onQuerySettled,
+            setQueryError,
+        })));
+
+        await act(async () => {
+            await result.current.handleRunQuery(backendFlaggedSql);
+        });
+
+        expect(result.current.pendingDangerousExecution?.risk.kind).toBe('DELETE_NO_WHERE');
+        expect(setResult).toHaveBeenLastCalledWith(previousResult);
+        expect(onQuerySettled).not.toHaveBeenCalled();
+
+        await act(async () => {
+            await result.current.confirmDangerousExecution();
+        });
+
+        expect(executeQueryMock).toHaveBeenLastCalledWith(
+            1,
+            backendFlaggedSql,
+            'crm_demo',
+            expect.objectContaining({ confirmHighRisk: true }),
+        );
+        expect(onQuerySettled).toHaveBeenCalledTimes(1);
+
+        // Read-only datasource skips client high-risk prompt and surfaces backend 403 directly
+        const setRoError = vi.fn();
+        executeQueryMock.mockRejectedValueOnce({
+            response: {
+                status: 403,
+                data: { message: '数据源「Prod MySQL」已开启自助查询只读保护' },
+            },
+        });
+        const { result: roResult } = renderHook(() => useQueryExecution(createHookParams({
+            setQueryError: setRoError,
+            getActiveDataSource: () => ({
+                id: 1,
+                name: 'Prod MySQL',
+                type: 'MYSQL',
+                description: '',
+                connectionParams: {},
+                status: 'ENABLED',
+                queryReadOnly: true,
+                owner: 'admin',
+                createdAt: '',
+                updatedAt: '',
+            }),
+        })));
+
+        await act(async () => {
+            await roResult.current.handleRunQuery('DROP TABLE orders');
+        });
+
+        expect(roResult.current.pendingDangerousExecution).toBeNull();
+        expect(setRoError).toHaveBeenLastCalledWith('数据源「Prod MySQL」已开启自助查询只读保护');
     });
 
     it('ignores stale out-of-order query responses and preserves backend errors containing timeout', async () => {

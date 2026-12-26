@@ -375,3 +375,40 @@
     border-color: var(--color-border-strong);
     outline: none;
 }
+
+.datasource-readonly-toggle {
+    margin-top: 16px;
+    padding: 12px 14px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--color-bg-secondary) 45%, #FFFFFF);
+}
+
+.datasource-readonly-checkbox {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.datasource-readonly-checkbox input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--color-brand);
+    cursor: pointer;
+}
+
+.datasource-readonly-label {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.datasource-readonly-hint {
+    margin: 6px 0 0 23px;
+    font-size: 0.78rem;
+    line-height: 1.5;
+    color: var(--color-text-muted);
+}

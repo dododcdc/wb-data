@@ -23,6 +23,7 @@ export interface DataSourceFormValues {
     username: string;
     password: string;
     connectionParams: Record<string, unknown>;
+    queryReadOnly: boolean;
 }
 
 export const MASKED_PASSWORD = '••••••••';
@@ -43,6 +44,7 @@ export const EMPTY_FORM_VALUES: DataSourceFormValues = {
     username: '',
     password: '',
     connectionParams: {},
+    queryReadOnly: false,
 };
 
 export function createEmptyFormValues(defaultOwnerUserId: number | null = null): DataSourceFormValues {
@@ -200,6 +202,7 @@ const baseDataSourceSchema = z.object({
     username: z.string(),
     password: z.string(),
     connectionParams: z.record(z.string(), z.unknown()),
+    queryReadOnly: z.boolean(),
 });
 
 export function buildDataSourceSchema(

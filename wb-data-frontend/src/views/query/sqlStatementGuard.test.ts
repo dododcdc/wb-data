@@ -30,6 +30,10 @@ describe('sqlStatementGuard', () => {
         expect(detectHighRiskSql('DELETE FROM orders WHERE id = 1')).toBeNull();
         expect(detectHighRiskSql('UPDATE orders SET status = 1 WHERE id = 1')).toBeNull();
         expect(detectHighRiskSql('SELECT * FROM orders')).toBeNull();
+        expect(detectHighRiskSql('WITH c AS (SELECT 1) INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET v = 2', 'POSTGRESQL')).toBeNull();
+        expect(detectHighRiskSql('WITH c AS (SELECT 1) SELECT * FROM t FOR UPDATE', 'POSTGRESQL')).toBeNull();
+        expect(detectHighRiskSql('WITH c (update) AS (SELECT 1) SELECT * FROM c', 'POSTGRESQL')).toBeNull();
+        expect(detectHighRiskSql('WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d', 'POSTGRESQL')?.kind).toBe('DELETE_NO_WHERE');
     });
 
     it('identifies DDL statements accurately', () => {

@@ -111,15 +111,25 @@ export function DataSourceTable(props: DataSourceTableProps) {
             truncate: true,
             width: '20%',
             cell: (item) => (
-                <button
-                    type="button"
-                    className="wb-list-primary-action"
-                    title={item.name}
-                    aria-label={`查看数据源 ${item.name}`}
-                    onClick={() => onView(item.id)}
-                >
-                    {item.name}
-                </button>
+                <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                        type="button"
+                        className="wb-list-primary-action truncate"
+                        title={item.name}
+                        aria-label={`查看数据源 ${item.name}`}
+                        onClick={() => onView(item.id)}
+                    >
+                        {item.name}
+                    </button>
+                    {item.queryReadOnly ? (
+                        <span
+                            className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium leading-none text-amber-700 dark:text-amber-300"
+                            title="已开启自助查询只读保护（不影响离线开发任务写入）"
+                        >
+                            只读
+                        </span>
+                    ) : null}
+                </div>
             ),
         },
         {

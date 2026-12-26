@@ -73,7 +73,9 @@ request.interceptors.response.use(
             state.clearAuth();
             window.location.href = '/login';
         } else if (isCurrentSession && scope.groupId === state.currentGroup?.id
-            && error.response?.status === 403 && !url.includes('/auth/context')) {
+            && error.response?.status === 403
+            && !url.includes('/auth/context')
+            && error.response?.data?.data?.code !== 'QUERY_READ_ONLY_BLOCKED') {
             // Refresh the active query once; do not replay the forbidden operation.
             window.dispatchEvent(new Event(AUTH_CONTEXT_REFRESH_EVENT));
         }

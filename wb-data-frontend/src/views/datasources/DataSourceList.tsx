@@ -595,6 +595,8 @@ export default function DataSourceList() {
 
                     void queryClient.invalidateQueries({ queryKey: ['dataSources'] });
                     void queryClient.invalidateQueries({ queryKey: ['datasource-owners', groupId] });
+                    void queryClient.invalidateQueries({ queryKey: ['query', 'dataSources'] });
+                    void queryClient.invalidateQueries({ queryKey: ['query', 'preferredDataSource'] });
                     if (details.action === 'create') {
                         patchSearchParams((params) => {
                             params.delete('page');
