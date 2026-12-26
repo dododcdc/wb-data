@@ -27,6 +27,7 @@ final class OfflineNodeTaskCompiler {
     private final TaskAdapter hiveSqlAdapter = new HiveSqlTaskAdapter();
     private final TaskAdapter shellAdapter = new ShellTaskAdapter();
     private final TaskAdapter transferAdapter = new TransferTaskAdapter();
+    private final TaskAdapter dataQualityAdapter = new DataQualityTaskAdapter();
 
     OfflineNodeTaskCompiler() {
         this(new OfflineTransferProperties());
@@ -71,6 +72,10 @@ final class OfflineNodeTaskCompiler {
         adapterFor(node.kind()).compile(task, node, dataSourceMap);
         if ("TRANSFER".equalsIgnoreCase(node.kind())) {
             task.setInputFiles(Map.of("wb-data-transfer-parameters.json",
+                    parametersExpression == null ? "{}" : parametersExpression));
+        }
+        if ("DATA_QUALITY".equalsIgnoreCase(node.kind()) && node.dataSourceId() != null && dataSourceMap.containsKey(node.dataSourceId())) {
+            task.setInputFiles(Map.of("wb-data-quality-parameters.json",
                     parametersExpression == null ? "{}" : parametersExpression));
         }
         if (manageParameters && supportsInlineParameters(task)) {
@@ -165,6 +170,9 @@ final class OfflineNodeTaskCompiler {
     private TaskAdapter adapterFor(String kind) {
         if ("TRANSFER".equalsIgnoreCase(kind)) {
             return transferAdapter;
+        }
+        if ("DATA_QUALITY".equalsIgnoreCase(kind)) {
+            return dataQualityAdapter;
         }
         if (OfflineFlowNodeKinds.isJdbcSql(kind)) {
             return sqlAdapter;
@@ -313,6 +321,66 @@ final class OfflineNodeTaskCompiler {
             task.setNamespaceFiles(KestraNamespaceFiles.includeSingle(node.scriptPath()));
             task.setCommands(List.of("bash " + shellQuote(node.scriptPath())));
         }
+    }
+
+    private final class DataQualityTaskAdapter implements TaskAdapter {
+        @Override
+        public void compile(KestraStandardTask task,
+                            OfflineFlowNode node,
+                            Map<Long, DataSource> dataSourceMap) {
+            OfflineRepoPaths.validateScriptPath(node.scriptPath());
+            clearTaskFields(task);
+            task.setType(SHELL_COMMANDS_TASK_TYPE);
+            task.setNamespaceFiles(KestraNamespaceFiles.includeSingle(node.scriptPath()));
+
+            Long dataSourceId = node.dataSourceId();
+            DataSource dataSource = dataSourceId == null ? null : dataSourceMap.get(dataSourceId);
+            if (dataSource == null) {
+                task.setDescription(OfflineTaskMetadataCodec.mergeDataSource(
+                        blankToNull(task.getDescription()),
+                        null,
+                        node.dataSourceType(),
+                        "DATA_QUALITY"
+                ));
+                task.setCommands(List.of("cat " + shellQuote(node.scriptPath()) + " # No data source selected"));
+                return;
+            }
+
+            String type = dataSource.getType().toUpperCase(Locale.ROOT);
+            Long groupId = requireGroupId(dataSource);
+            task.setDescription(OfflineTaskMetadataCodec.mergeDataSource(
+                    blankToNull(task.getDescription()),
+                    dataSource.getId(),
+                    type,
+                    "DATA_QUALITY"
+            ));
+            Map<String, String> env = buildTransferEnv();
+            if (!env.isEmpty()) {
+                task.setEnv(env);
+            }
+            task.setCommands(buildQualityCommands(groupId, node.taskId(), dataSource.getId(), node.scriptPath()));
+        }
+    }
+
+    private List<String> buildQualityCommands(Long groupId, String taskId, Long dataSourceId, String configScriptPath) {
+        String requestPath = "/tmp/wb-data-quality/" + taskId + "-request.json";
+        String responsePath = "/tmp/wb-data-quality/" + taskId + "-response.txt";
+        return List.of(
+                "set -eu",
+                "mkdir -p /tmp/wb-data-quality",
+                "{ printf '%s' '{\"groupId\":" + groupId
+                        + ",\"flowId\":\"{{ flow.id }}\",\"executionId\":\"{{ execution.id }}\",\"taskId\":\""
+                        + taskId + "\",\"dataSourceId\":" + dataSourceId + ",\"configBase64\":\"'; base64 -w 0 "
+                        + shellQuote(configScriptPath)
+                        + "; printf '%s' '\",\"parameters\":'; cat 'wb-data-quality-parameters.json'; printf '%s' '}'; } > "
+                        + shellQuote(requestPath),
+                "HTTP_CODE=$(curl -sS -o " + shellQuote(responsePath) + " -w '%{http_code}' -H \"X-WB-Data-Internal-Token: ${"
+                        + transferRuntimeSettings.internalTokenEnv() + "}\" -H 'Content-Type: application/json' "
+                        + "--data-binary @" + shellQuote(requestPath) + " \"${"
+                        + transferRuntimeSettings.internalBaseUrlEnv() + "}/api/v1/internal/offline/quality/execute\")",
+                "cat " + shellQuote(responsePath),
+                "[ \"$HTTP_CODE\" -ge 200 ] && [ \"$HTTP_CODE\" -lt 300 ]"
+        );
     }
 
     private Long requireGroupId(DataSource dataSource) {

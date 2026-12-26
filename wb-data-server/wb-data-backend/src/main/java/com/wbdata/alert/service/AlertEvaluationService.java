@@ -643,6 +643,7 @@ public class AlertEvaluationService {
             case GATE_FAILED -> "【WB Data 告警】执行上游门禁阻断";
             case TIMEOUT -> "【WB Data 告警】任务运行超时";
             case SLA_BREACH -> "【WB Data 告警】SLA 截止时间未完成";
+            case QUALITY_WARN -> "【WB Data 告警】数据质量校验未通过";
             case GIT_SYNC_FAILED -> "【WB Data 告警】Git 同步调度失败";
             case RECOVERY -> "【WB Data 恢复】任务恢复成功";
             case KILLED -> "【WB Data 告警】执行被中止";

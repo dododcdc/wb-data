@@ -40,6 +40,14 @@ vi.mock('../../api/operations', () => ({
     stopOperationsExecution: vi.fn(),
 }));
 
+vi.mock('../../api/quality', async () => {
+    const actual = await vi.importActual<typeof import('../../api/quality')>('../../api/quality');
+    return {
+        ...actual,
+        getExecutionQualityLogs: vi.fn().mockResolvedValue([]),
+    };
+});
+
 vi.mock('@xyflow/react', () => ({
     ReactFlowProvider: ({ children }: { children: ReactNode }) => <div>{children}</div>,
     ReactFlow: ({

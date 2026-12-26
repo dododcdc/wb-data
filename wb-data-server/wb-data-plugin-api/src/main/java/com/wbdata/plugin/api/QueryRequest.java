@@ -4,6 +4,14 @@ public record QueryRequest(
     DataSourceConnectionInfo connectionInfo,
     String sql,
     Integer rowLimit,
-    Integer timeoutSeconds
+    Integer timeoutSeconds,
+    boolean readOnly
 ) {
+    public QueryRequest(
+            DataSourceConnectionInfo connectionInfo,
+            String sql,
+            Integer rowLimit,
+            Integer timeoutSeconds) {
+        this(connectionInfo, sql, rowLimit, timeoutSeconds, false);
+    }
 }

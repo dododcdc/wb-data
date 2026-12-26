@@ -1,4 +1,5 @@
 import type { OfflineExecutionDetail, OfflineFlowDocument } from '../../../api/offline';
+import { parseQualityConfig } from '../../../api/quality';
 import { validateSqlNodeDataSourceRequirement } from '../editor/nodeEditorDataSourceRules';
 import { flattenFlowDocumentNodes } from './flowDocumentMutations';
 
@@ -37,6 +38,18 @@ export function computeFlowNodeIssues(
         if (!validation.allowed && validation.feedback) {
             issues[node.taskId] = validation.feedback.detail || validation.feedback.title;
             return;
+        }
+        if (node.kind === 'DATA_QUALITY') {
+            const cfg = parseQualityConfig(node.scriptContent);
+            const enabledRules = cfg.rules.filter((r) => r.enabled);
+            if (enabledRules.length === 0) {
+                issues[node.taskId] = '至少启用一条校验规则';
+                return;
+            }
+            if (enabledRules.some((r) => r.type !== 'CUSTOM_SQL') && !cfg.table.trim()) {
+                issues[node.taskId] = '未选择目标校验表';
+                return;
+            }
         }
         if (activeRollbackIssues[node.taskId]) {
             issues[node.taskId] = activeRollbackIssues[node.taskId];

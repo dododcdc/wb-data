@@ -8,6 +8,7 @@ public enum AlertEventType {
     TIMEOUT,
     SLA_BREACH,
     GIT_SYNC_FAILED,
+    QUALITY_WARN,
     RECOVERY,
     KILLED,
     TEST;

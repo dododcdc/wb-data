@@ -25,6 +25,7 @@ import com.wbdata.offline.repo.service.WorkingTreeSnapshotFileAccess;
 import com.wbdata.offline.service.OfflineFlowDocumentStore.DocumentSnapshot;
 import com.wbdata.offline.transfer.service.TransferConfigFileService;
 import com.wbdata.offline.transfer.service.TransferParameters;
+import com.wbdata.quality.service.QualitySqlBuilder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
@@ -344,8 +345,11 @@ public class OfflineFlowDocumentService {
             if ("SHELL".equalsIgnoreCase(node.kind())) {
                 return List.copyOf(ScriptParameterRenderer.shellReferences(script, definedNames));
             }
+            if ("DATA_QUALITY".equalsIgnoreCase(node.kind())) {
+                return QualitySqlBuilder.extractParameterKeys(QualitySqlBuilder.parseStrictConfig(script));
+            }
             return List.copyOf(namedParameterScanner.scan(script).parameters());
-        } catch (IllegalArgumentException ex) {
+        } catch (RuntimeException ex) {
             return List.of();
         }
     }

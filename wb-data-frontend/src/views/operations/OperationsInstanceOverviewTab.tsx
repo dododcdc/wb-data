@@ -1,5 +1,6 @@
-import { Code2, Terminal } from 'lucide-react';
+import { Code2, ShieldCheck, Terminal } from 'lucide-react';
 import type { OperationsExecutionGraphNode, OperationsRerunGraphEdge } from '../../api/operations';
+import { getQualityStatusMeta, type QualityCheckRunResponse } from '../../api/quality';
 import {
     getExecutionPresentation,
     getExecutionStatusLabel,
@@ -8,9 +9,11 @@ import {
 } from '../../components/execution/executionPresentation';
 import { NodeKindIcon } from '../../components/execution/NodeKindIcon';
 import { isOfflineFlowNodeKind } from '../../components/execution/offlineNodeKinds';
+import { StatusPill } from '../../components/ui/list/StatusPill';
 import { formatBrowserDateTime, formatDurationCompact as formatDuration } from '../../lib/dateTime';
 import { getNodeInspectButtonLabel, type NodeTimelineSpan } from './instancePresentation';
 import { OperationsOverviewDag } from './OperationsOverviewDag';
+import { QualityResultsTable } from './OperationsQualityLogsPanel';
 
 interface OperationsInstanceOverviewTabProps {
     overviewMode: 'list' | 'dag';
@@ -21,6 +24,7 @@ interface OperationsInstanceOverviewTabProps {
     isExecutionActive: boolean;
     dagSelectedTaskId: string | null;
     timelineSpans: Map<string, NodeTimelineSpan>;
+    qualityLogs?: QualityCheckRunResponse[];
     onSelectDagTask: (taskId: string) => void;
     onInspectNode: (taskId: string) => void;
     onViewLogs: (taskId: string) => void;
@@ -35,6 +39,7 @@ export function OperationsInstanceOverviewTab({
     isExecutionActive,
     dagSelectedTaskId,
     timelineSpans,
+    qualityLogs = [],
     onSelectDagTask,
     onInspectNode,
     onViewLogs,
@@ -164,6 +169,31 @@ export function OperationsInstanceOverviewTab({
                     </table>
                 </div>
             )}
+
+            {qualityLogs.length > 0 ? (
+                <div className="ops-dq-instance-section" aria-label="数据质量校验结果">
+                    {qualityLogs.map((run) => {
+                        const statusMeta = getQualityStatusMeta(run.overallStatus);
+                        return (
+                            <div key={run.id ?? run.taskId} className="ops-dq-instance-card">
+                                <div className="ops-dq-instance-card__head">
+                                    <div className="ops-dq-instance-card__title">
+                                        <ShieldCheck size={15} style={{ color: '#15803d' }} />
+                                        <span>数据质量校验 · {run.taskId}</span>
+                                        <StatusPill tone={statusMeta.tone}>{statusMeta.label}</StatusPill>
+                                    </div>
+                                    <span className="ops-dq-sub ops-dq-mono">
+                                        {run.dataSourceName || `#${run.dataSourceId}`}
+                                        {run.table ? ` · ${run.database ? `${run.database}.${run.table}` : run.table}` : ''}
+                                        {` · 耗时 ${run.durationMs} ms`}
+                                    </span>
+                                </div>
+                                <QualityResultsTable run={run} />
+                            </div>
+                        );
+                    })}
+                </div>
+            ) : null}
         </section>
     );
 }

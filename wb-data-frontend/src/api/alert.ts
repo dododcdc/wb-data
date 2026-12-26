@@ -3,7 +3,7 @@ import { groupScopedPath } from './groupScoped';
 
 export type AlertChannelType = 'FEISHU' | 'WECOM' | 'DINGTALK' | 'WEBHOOK';
 export type AlertScopeType = 'SELECTED_FLOWS' | 'ALL_FLOWS';
-export type AlertEventType = 'FAILED' | 'GATE_FAILED' | 'TIMEOUT' | 'SLA_BREACH' | 'GIT_SYNC_FAILED' | 'RECOVERY' | 'KILLED' | 'TEST';
+export type AlertEventType = 'FAILED' | 'GATE_FAILED' | 'TIMEOUT' | 'SLA_BREACH' | 'GIT_SYNC_FAILED' | 'QUALITY_WARN' | 'RECOVERY' | 'KILLED' | 'TEST';
 export type AlertDeliveryStatus = 'PENDING' | 'SUCCESS' | 'FAILED';
 
 export interface AlertChannel {
@@ -156,6 +156,7 @@ export const ALERT_EVENT_TYPE_LABELS: Record<AlertEventType, string> = {
     TIMEOUT: '运行超时',
     SLA_BREACH: 'SLA 破线',
     GIT_SYNC_FAILED: '同步失败',
+    QUALITY_WARN: '质量告警',
     RECOVERY: '恢复成功',
     KILLED: '执行中止',
     TEST: '测试通知',

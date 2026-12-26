@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Bell, CalendarClock, History, Network, RefreshCw, Search } from 'lucide-react';
+import { Activity, Bell, CalendarClock, History, Network, RefreshCw, Search, ShieldCheck } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getOfflineFlowOwners, getOfflineRepoStatus } from '../../api/offline';
 import {
@@ -30,6 +30,7 @@ import { AlertRulesPanel } from './AlertRulesPanel';
 import { DEFAULT_FLOW_TIMEZONE, formatDateInTimeZone, toDayBackfillRange } from './backfillMeta';
 import type { BackfillCreatePreset } from './CreateBackfillDialog';
 import { OperationsBackfillPanel } from './OperationsBackfillPanel';
+import { OperationsQualityLogsPanel } from './OperationsQualityLogsPanel';
 import { OperationsRerunDialog } from './OperationsRerunDialog';
 import { OperationsTable } from './OperationsTable';
 import { OperationsTimeFilter } from './OperationsTimeFilter';
@@ -124,12 +125,12 @@ export default function OperationsCenter() {
     const canManageAlerts = canOperate || permissions.includes('group.settings');
 
     const tabParam = searchParams.get('tab');
-    const activeView: 'executions' | 'topology' | 'backfills' | 'rules' | 'deliveries' =
-        tabParam === 'topology' || tabParam === 'backfills' || tabParam === 'rules' || tabParam === 'deliveries'
+    const activeView: 'executions' | 'topology' | 'backfills' | 'quality' | 'rules' | 'deliveries' =
+        tabParam === 'topology' || tabParam === 'backfills' || tabParam === 'quality' || tabParam === 'rules' || tabParam === 'deliveries'
             ? tabParam
             : 'executions';
 
-    const handleViewChange = (nextView: 'executions' | 'topology' | 'backfills' | 'rules' | 'deliveries') => {
+    const handleViewChange = (nextView: 'executions' | 'topology' | 'backfills' | 'quality' | 'rules' | 'deliveries') => {
         const nextParams = new URLSearchParams(searchParams);
         if (nextView === 'executions') {
             nextParams.delete('tab');
@@ -521,6 +522,16 @@ export default function OperationsCenter() {
                     <button
                         type="button"
                         role="tab"
+                        aria-selected={activeView === 'quality'}
+                        className={`operations-tabs__btn ${activeView === 'quality' ? 'is-active' : ''}`}
+                        onClick={() => handleViewChange('quality')}
+                    >
+                        <ShieldCheck size={14} />
+                        质量记录
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
                         aria-selected={activeView === 'rules'}
                         className={`operations-tabs__btn ${activeView === 'rules' ? 'is-active' : ''}`}
                         onClick={() => handleViewChange('rules')}
@@ -558,6 +569,11 @@ export default function OperationsCenter() {
                         onConsumeQuickCreate={() => setQuickBackfillPreset(null)}
                         initialBatchId={deepLinkBatchId}
                         onConsumeInitialBatch={() => setDeepLinkBatchId(null)}
+                        onOpenExecution={openExecutionDetail}
+                    />
+                ) : activeView === 'quality' ? (
+                    <OperationsQualityLogsPanel
+                        groupId={groupId}
                         onOpenExecution={openExecutionDetail}
                     />
                 ) : activeView === 'rules' ? (

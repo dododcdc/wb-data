@@ -32,6 +32,7 @@ public class AuthFilter extends OncePerRequestFilter {
             "/api/v1/internal/offline/transfer/**",
             "/api/v1/internal/offline/script/**",
             "/api/v1/internal/offline/credentials/**",
+            "/api/v1/internal/offline/quality/**",
             "/v3/api-docs/**",
             "/swagger-ui/**",
             "/swagger-ui.html"

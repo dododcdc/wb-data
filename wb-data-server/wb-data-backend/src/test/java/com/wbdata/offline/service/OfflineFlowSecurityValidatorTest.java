@@ -186,10 +186,13 @@ class OfflineFlowSecurityValidatorTest {
         KestraStandardTask shellTask = compiler.compile(null,
                 new OfflineFlowNode("sh_1", "SHELL", "scripts/demo/sh_1.sh", null, null, null),
                 Map.of(), "{{ {\"dt\": inputs.dt} | toJson }}", true);
+        KestraStandardTask dqTask = compiler.compile(null,
+                new OfflineFlowNode("dq_1", "DATA_QUALITY", "scripts/demo/dq_1.json", 5L, "MYSQL", null),
+                Map.of(5L, ds), "{{ {\"dt\": inputs.dt} | toJson }}", true);
 
         FlowYamlCodec codec = new FlowYamlCodec();
         KestraFlowModel demo = KestraFlowModel.empty("demo", "pg-1");
-        demo.setTasks(List.of(sqlTask, transferTask, shellTask));
+        demo.setTasks(List.of(sqlTask, transferTask, shellTask, dqTask));
         String compiledYaml = codec.dump(demo);
 
         DataSourceService dataSourceService = Mockito.mock(DataSourceService.class);
@@ -197,5 +200,79 @@ class OfflineFlowSecurityValidatorTest {
 
         assertThatCode(() -> validator.validateForGroup(1L, compiledYaml, dataSourceService))
                 .doesNotThrowAnyException();
+    }
+
+    @Test
+    void rejectsTamperedOrMixedDataQualityCommands() {
+        OfflineTransferProperties props = new OfflineTransferProperties();
+        props.setInternalBaseUrl("http://backend:8080");
+        props.setInternalBaseUrlEnv("INTERNAL_BASE_URL");
+        props.setInternalTokenEnv("INTERNAL_TOKEN");
+        OfflineNodeTaskCompiler compiler = new OfflineNodeTaskCompiler(props);
+
+        DataSource ds1 = new DataSource();
+        ds1.setId(5L);
+        ds1.setGroupId(1L);
+        ds1.setType("MYSQL");
+
+        DataSource ds2 = new DataSource();
+        ds2.setId(99L);
+        ds2.setGroupId(2L);
+        ds2.setType("MYSQL");
+
+        DataSourceService dataSourceService = Mockito.mock(DataSourceService.class);
+        when(dataSourceService.getById(5L)).thenReturn(ds1);
+        when(dataSourceService.getById(99L)).thenReturn(ds2);
+
+        KestraStandardTask dqTask = compiler.compile(null,
+                new OfflineFlowNode("dq_1", "DATA_QUALITY", "scripts/demo/dq_1.json", 5L, "MYSQL", null),
+                Map.of(5L, ds1), "{{ {} | toJson }}", true);
+
+        FlowYamlCodec codec = new FlowYamlCodec();
+
+        // 1. Tampered groupId inside printf JSON payload
+        KestraStandardTask tamperedGroupTask = compiler.compile(null,
+                new OfflineFlowNode("dq_1", "DATA_QUALITY", "scripts/demo/dq_1.json", 5L, "MYSQL", null),
+                Map.of(5L, ds1), "{{ {} | toJson }}", true);
+        tamperedGroupTask.setCommands(dqTask.getCommands().stream()
+                .map(cmd -> cmd.replace("\"groupId\":1", "\"groupId\":2"))
+                .toList());
+        KestraFlowModel tamperedGroupFlow = KestraFlowModel.empty("demo", "pg-1");
+        tamperedGroupFlow.setTasks(List.of(tamperedGroupTask));
+        String tamperedGroupYaml = codec.dump(tamperedGroupFlow);
+        assertThatThrownBy(() -> validator.validateForGroup(1L, tamperedGroupYaml, dataSourceService))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
+                .isEqualTo(403);
+
+        // 2. Tampered dataSourceId belonging to another group
+        KestraStandardTask tamperedDsTask = compiler.compile(null,
+                new OfflineFlowNode("dq_1", "DATA_QUALITY", "scripts/demo/dq_1.json", 5L, "MYSQL", null),
+                Map.of(5L, ds1), "{{ {} | toJson }}", true);
+        tamperedDsTask.setCommands(dqTask.getCommands().stream()
+                .map(cmd -> cmd.replace("\"dataSourceId\":5", "\"dataSourceId\":99"))
+                .toList());
+        KestraFlowModel tamperedDsFlow = KestraFlowModel.empty("demo", "pg-1");
+        tamperedDsFlow.setTasks(List.of(tamperedDsTask));
+        String tamperedDsYaml = codec.dump(tamperedDsFlow);
+        assertThatThrownBy(() -> validator.validateForGroup(1L, tamperedDsYaml, dataSourceService))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
+                .isEqualTo(403);
+
+        // 3. Mixed extra shell command trying to leak secret
+        KestraStandardTask mixedShellTask = compiler.compile(null,
+                new OfflineFlowNode("dq_1", "DATA_QUALITY", "scripts/demo/dq_1.json", 5L, "MYSQL", null),
+                Map.of(5L, ds1), "{{ {} | toJson }}", true);
+        List<String> mixedCommands = new java.util.ArrayList<>(dqTask.getCommands());
+        mixedCommands.add("echo $INTERNAL_TOKEN");
+        mixedShellTask.setCommands(mixedCommands);
+        KestraFlowModel mixedShellFlow = KestraFlowModel.empty("demo", "pg-1");
+        mixedShellFlow.setTasks(List.of(mixedShellTask));
+        String mixedShellYaml = codec.dump(mixedShellFlow);
+        assertThatThrownBy(() -> validator.validateForGroup(1L, mixedShellYaml, dataSourceService))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
+                .isEqualTo(403);
     }
 }

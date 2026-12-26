@@ -133,7 +133,7 @@ public class AlertPayloadFormatter {
 
         String headerTemplate = switch (message.eventType()) {
             case RECOVERY -> "green";
-            case TIMEOUT, GATE_FAILED, SLA_BREACH -> "orange";
+            case TIMEOUT, GATE_FAILED, SLA_BREACH, QUALITY_WARN -> "orange";
             case TEST -> "blue";
             default -> "red";
         };
@@ -227,6 +227,7 @@ public class AlertPayloadFormatter {
             case GATE_FAILED -> "上游门禁阻断失败";
             case TIMEOUT -> "任务运行超时";
             case SLA_BREACH -> "SLA 截止时间未完成";
+            case QUALITY_WARN -> "数据质量校验告警";
             case GIT_SYNC_FAILED -> "Git 同步调度失败";
             case RECOVERY -> "任务恢复成功";
             case KILLED -> "执行被中止";

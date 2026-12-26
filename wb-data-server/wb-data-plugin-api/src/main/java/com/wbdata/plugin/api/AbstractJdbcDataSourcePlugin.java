@@ -391,6 +391,19 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
                     // 某些驱动不支持 setCatalog
                 }
             }
+            boolean readOnlyChanged = false;
+            boolean previousReadOnly = false;
+            if (request.readOnly()) {
+                try {
+                    previousReadOnly = connection.isReadOnly();
+                    if (!previousReadOnly) {
+                        connection.setReadOnly(true);
+                        readOnlyChanged = true;
+                    }
+                } catch (Exception ignored) {
+                    // 部分 JDBC 驱动（如 Hive/ClickHouse）不支持 setReadOnly
+                }
+            }
             boolean autoCommitChangedForStreaming = false;
             boolean previousAutoCommit = true;
             if (streaming && requiresAutoCommitDisabledForStreaming()) {
@@ -427,6 +440,12 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
                     }
                     try {
                         connection.setAutoCommit(previousAutoCommit);
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (readOnlyChanged) {
+                    try {
+                        connection.setReadOnly(previousReadOnly);
                     } catch (Exception ignored) {
                     }
                 }

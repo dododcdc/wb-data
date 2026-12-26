@@ -63,7 +63,8 @@ export type OfflineFlowNodeKind =
     | 'CLICKHOUSE'
     | 'HIVE_SQL'
     | 'SHELL'
-    | 'TRANSFER';
+    | 'TRANSFER'
+    | 'DATA_QUALITY';
 
 export interface OfflineFlowNode {
     taskId: string;

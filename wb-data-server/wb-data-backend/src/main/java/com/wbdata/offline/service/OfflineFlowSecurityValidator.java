@@ -47,6 +47,20 @@ final class OfflineFlowSecurityValidator {
             "^[^\\s;'\"`$&|<>\\r\\n]+/bin/seatunnel\\.sh --config /tmp/wb-data-transfer/[a-zA-Z0-9_]+\\.conf -m local$");
     private static final Pattern RENDERED_BASH_COMMAND = Pattern.compile(
             "^bash '/tmp/wb-data-script/[a-zA-Z0-9_]+(?:\\.[A-Za-z0-9_-]+)?'$");
+    private static final Pattern QUALITY_PRINTF_COMMAND = Pattern.compile(
+            "^\\{ printf '%s' '\\{\"groupId\":(\\d+),\"flowId\":\"\\{\\{ flow\\.id }}\",\"executionId\":\"\\{\\{ execution\\.id }}\","
+                    + "\"taskId\":\"[a-zA-Z0-9_]+\",\"dataSourceId\":(\\d+),\"configBase64\":\"'; base64 -w 0 '[^'\\r\\n]+'; "
+                    + "printf '%s' '\",\"parameters\":'; cat 'wb-data-quality-parameters\\.json'; printf '%s' '\\}'; \\} > "
+                    + "'/tmp/wb-data-quality/[a-zA-Z0-9_]+-request\\.json'$");
+    private static final Pattern QUALITY_CURL_COMMAND = Pattern.compile(
+            "^HTTP_CODE=\\$\\(curl -sS -o '/tmp/wb-data-quality/[a-zA-Z0-9_]+-response\\.txt' -w '%\\{http_code}' "
+                    + "-H \"X-WB-Data-Internal-Token: \\$\\{[A-Za-z_][A-Za-z0-9_]*}\" "
+                    + "-H 'Content-Type: application/json' --data-binary @'/tmp/wb-data-quality/[a-zA-Z0-9_]+-request\\.json' "
+                    + "\"\\$\\{[A-Za-z_][A-Za-z0-9_]*}/api/v1/internal/offline/quality/execute\"\\)$");
+    private static final Pattern QUALITY_CAT_COMMAND = Pattern.compile(
+            "^cat '/tmp/wb-data-quality/[a-zA-Z0-9_]+-response\\.txt'$");
+    private static final String QUALITY_STATUS_CHECK_COMMAND =
+            "[ \"$HTTP_CODE\" -ge 200 ] && [ \"$HTTP_CODE\" -lt 300 ]";
 
     private final FlowYamlCodec yaml;
 
@@ -107,7 +121,7 @@ final class OfflineFlowSecurityValidator {
                               @Nullable DataSourceService dataSourceService) {
         String taskType = readOptionalString(task, "type");
         validateTaskOwnership(authorizedGroupId, task, taskType, dataSourceService);
-        validateTaskSecretsAndCommands(authorizedGroupId, task, taskType);
+        validateTaskSecretsAndCommands(authorizedGroupId, task, taskType, dataSourceService);
 
         JsonNode childTasks = task.get("tasks");
         if (childTasks != null && !childTasks.isNull()) {
@@ -180,9 +194,10 @@ final class OfflineFlowSecurityValidator {
 
     private void validateTaskSecretsAndCommands(Long authorizedGroupId,
                                               JsonNode task,
-                                              @Nullable String taskType) {
+                                              @Nullable String taskType,
+                                              @Nullable DataSourceService dataSourceService) {
         boolean queryTask = isWbDataQueryTaskType(taskType);
-        boolean compilerShellCommands = isAllowedCompilerCommandsTask(task, taskType);
+        boolean compilerShellCommands = isAllowedCompilerCommandsTask(authorizedGroupId, task, taskType, dataSourceService);
 
         Iterator<Map.Entry<String, JsonNode>> fields = task.fields();
         while (fields.hasNext()) {
@@ -208,7 +223,10 @@ final class OfflineFlowSecurityValidator {
         rejectInternalCredentialCalls(task.get("commands"));
     }
 
-    private boolean isAllowedCompilerCommandsTask(JsonNode task, @Nullable String taskType) {
+    private boolean isAllowedCompilerCommandsTask(Long authorizedGroupId,
+                                                  JsonNode task,
+                                                  @Nullable String taskType,
+                                                  @Nullable DataSourceService dataSourceService) {
         if (!OfflineNodeTaskCompiler.SHELL_COMMANDS_TASK_TYPE.equals(taskType)) {
             return false;
         }
@@ -216,11 +234,23 @@ final class OfflineFlowSecurityValidator {
         if (commands == null || !commands.isArray() || commands.isEmpty()) {
             return false;
         }
-        boolean hasRenderCurl = false;
+        boolean hasQualityCommand = false;
         for (JsonNode item : commands) {
             if (item == null || !item.isTextual()) {
                 return false;
             }
+            String cmd = item.asText();
+            if (cmd.contains("/tmp/wb-data-quality") || cmd.contains("/api/v1/internal/offline/quality/execute")) {
+                hasQualityCommand = true;
+                break;
+            }
+        }
+        if (hasQualityCommand) {
+            return isAllowedQualityCommandsTask(authorizedGroupId, commands, dataSourceService);
+        }
+
+        boolean hasRenderCurl = false;
+        for (JsonNode item : commands) {
             String command = item.asText();
             if (command.toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
                 return false;
@@ -233,6 +263,42 @@ final class OfflineFlowSecurityValidator {
             }
         }
         return hasRenderCurl;
+    }
+
+    private boolean isAllowedQualityCommandsTask(Long authorizedGroupId,
+                                                 JsonNode commands,
+                                                 @Nullable DataSourceService dataSourceService) {
+        boolean hasPrintf = false;
+        boolean hasCurl = false;
+        for (JsonNode item : commands) {
+            String command = item.asText();
+            if (command.toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
+                return false;
+            }
+            Matcher dqMatcher = QUALITY_PRINTF_COMMAND.matcher(command);
+            if (dqMatcher.matches()) {
+                long embeddedGroupId = Long.parseLong(dqMatcher.group(1));
+                long embeddedDsId = Long.parseLong(dqMatcher.group(2));
+                if (!authorizedGroupId.equals(embeddedGroupId)) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "质量校验节点引用的项目组与当前项目组不一致");
+                }
+                assertDataSourceOwnedByGroup(authorizedGroupId, embeddedDsId, dataSourceService);
+                hasPrintf = true;
+                continue;
+            }
+            if (QUALITY_CURL_COMMAND.matcher(command).matches()) {
+                hasCurl = true;
+                continue;
+            }
+            if ("set -eu".equals(command)
+                    || "mkdir -p /tmp/wb-data-quality".equals(command)
+                    || QUALITY_CAT_COMMAND.matcher(command).matches()
+                    || QUALITY_STATUS_CHECK_COMMAND.equals(command)) {
+                continue;
+            }
+            return false;
+        }
+        return hasPrintf && hasCurl;
     }
 
     private boolean isAllowedCompilerCommandLine(String command) {

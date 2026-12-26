@@ -101,6 +101,7 @@ export function prefetchNodeEditorDataSources(groupId: number) {
 
 export function useNodeEditorDataSources(_params: UseNodeEditorDataSourcesParams): UseNodeEditorDataSourcesResult {
     const { open, kind, groupId, initialDataSourceId } = _params;
+    const supportsDataSource = isSqlEditorNodeKind(kind) || kind === 'DATA_QUALITY';
     const allowedDataSourceTypes = useMemo(() => getAllowedDataSourceTypes(kind), [kind]);
     const [currentDataSourceId, setCurrentDataSourceId] = useState<number | undefined>(initialDataSourceId);
     const [selectedDataSource, setSelectedDataSource] = useState<DataSource | null>(null);
@@ -130,7 +131,7 @@ export function useNodeEditorDataSources(_params: UseNodeEditorDataSourcesParams
         keyword: string;
         append: boolean;
     }) => {
-        if (!groupId || !open || !isSqlEditorNodeKind(kind)) {
+        if (!groupId || !open || !supportsDataSource) {
             return;
         }
 
@@ -173,12 +174,12 @@ export function useNodeEditorDataSources(_params: UseNodeEditorDataSourcesParams
                 }
             }
         }
-    }, [allowedDataSourceTypes, groupId, kind, open]);
+    }, [allowedDataSourceTypes, groupId, open, supportsDataSource]);
 
     useEffect(() => {
         clearSearchTimer();
 
-        if (!open || !isSqlEditorNodeKind(kind) || !groupId) {
+        if (!open || !supportsDataSource || !groupId) {
             setCurrentDataSourceId(initialDataSourceId);
             setSelectedDataSource(null);
             setDataSources([]);
@@ -197,10 +198,10 @@ export function useNodeEditorDataSources(_params: UseNodeEditorDataSourcesParams
         setPage(1);
         setHasMore(true);
         void loadDataSources({ page: 1, keyword: '', append: false });
-    }, [clearSearchTimer, groupId, initialDataSourceId, kind, loadDataSources, open]);
+    }, [clearSearchTimer, groupId, initialDataSourceId, loadDataSources, open, supportsDataSource]);
 
     useEffect(() => {
-        if (!open || !isSqlEditorNodeKind(kind)) {
+        if (!open || !supportsDataSource) {
             return;
         }
 
@@ -236,7 +237,7 @@ export function useNodeEditorDataSources(_params: UseNodeEditorDataSourcesParams
                 setSelectedDataSource(null);
                 console.error('Failed to resolve node editor data source', error);
             });
-    }, [allowedDataSourceTypes, currentDataSourceId, dataSources, groupId, kind, open]);
+    }, [allowedDataSourceTypes, currentDataSourceId, dataSources, groupId, open, supportsDataSource]);
 
     useEffect(() => clearSearchTimer, [clearSearchTimer]);
 

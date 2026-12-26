@@ -13,7 +13,8 @@ final class OfflineFlowNodeKinds {
     }
 
     static boolean requiresDataSource(String kind) {
-        return isJdbcSql(kind) || "HIVE_SQL".equals(normalize(kind));
+        String normalized = normalize(kind);
+        return isJdbcSql(kind) || "HIVE_SQL".equals(normalized) || "DATA_QUALITY".equals(normalized);
     }
 
     static String canonicalize(String kind, String dataSourceType) {

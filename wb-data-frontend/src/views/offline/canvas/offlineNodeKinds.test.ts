@@ -50,6 +50,7 @@ describe('offline node kinds', () => {
             'HIVE_SQL',
             'SHELL',
             'TRANSFER',
+            'DATA_QUALITY',
         ]);
     });
 });

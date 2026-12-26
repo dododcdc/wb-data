@@ -1,4 +1,4 @@
-import { ArrowRightLeft, TerminalSquare } from 'lucide-react';
+import { ArrowRightLeft, ShieldCheck, TerminalSquare } from 'lucide-react';
 
 import type { OfflineFlowNodeKind } from '../../api/offline';
 import {
@@ -39,6 +39,8 @@ export function NodeKindIcon({ kind, size = 16, decorative = false }: NodeKindIc
             return <TerminalSquare size={size} aria-hidden="true" />;
         case 'TRANSFER':
             return <ArrowRightLeft size={size} aria-hidden="true" />;
+        case 'DATA_QUALITY':
+            return <ShieldCheck size={size} aria-hidden="true" />;
         default:
             return <span className="sr-only">{label}</span>;
     }

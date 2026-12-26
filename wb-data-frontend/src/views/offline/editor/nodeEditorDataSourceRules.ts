@@ -23,7 +23,7 @@ export function validateSqlNodeDataSourceRequirement({
     allowed: boolean;
     feedback: FeedbackPayload | null;
 } {
-    if (!isSqlEditorNodeKind(kind)) {
+    if (!isSqlEditorNodeKind(kind) && kind !== 'DATA_QUALITY') {
         return { allowed: true, feedback: null };
     }
 
@@ -41,7 +41,9 @@ export function validateSqlNodeDataSourceRequirement({
                     ? `${nodePrefix}仅支持 Hive 数据源`
                     : kind === 'SQL'
                         ? `${nodePrefix}仅支持 MySQL / PostgreSQL / ClickHouse`
-                        : `${nodePrefix}仅支持 ${kindLabel} 数据源`,
+                        : kind === 'DATA_QUALITY'
+                            ? `${nodePrefix}仅支持 MySQL / PostgreSQL / ClickHouse / Hive`
+                            : `${nodePrefix}仅支持 ${kindLabel} 数据源`,
             },
         };
     }

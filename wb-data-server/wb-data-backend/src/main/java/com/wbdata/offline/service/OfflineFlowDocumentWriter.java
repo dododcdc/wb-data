@@ -16,6 +16,7 @@ import com.wbdata.offline.parameter.service.FlowParameterSnapshotStore;
 import com.wbdata.offline.schedule.dto.OfflineFlowSchedule;
 import com.wbdata.offline.service.FlowGraphDraftBuilder.GraphDraft;
 import com.wbdata.offline.service.OfflineFlowDocumentStore.DocumentSnapshot;
+import com.wbdata.quality.service.QualitySqlBuilder;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
 import org.springframework.web.server.ResponseStatusException;
@@ -208,6 +209,7 @@ final class OfflineFlowDocumentWriter {
                                     String flowSource,
                                     GraphDraft draft,
                                     FlowParameterSnapshot parameterSnapshot) {
+        validateDataQualityNodes(draft);
         FlowParameterCompiler.Compilation parameterCompilation = parameterCompiler.compile(
                 parameterSnapshot,
                 draft.nodes(),
@@ -222,6 +224,26 @@ final class OfflineFlowDocumentWriter {
                 parameterCompilation
         );
         return applyParameterSnapshotId(groupId, compiledYaml, parameterSnapshot);
+    }
+
+    private void validateDataQualityNodes(GraphDraft draft) {
+        for (OfflineFlowNode node : draft.nodes()) {
+            if (!"DATA_QUALITY".equalsIgnoreCase(node.kind())) {
+                continue;
+            }
+            String content = node.scriptPath() == null ? null : draft.scriptFileContents().get(node.scriptPath());
+            if (content == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "质量校验节点“" + node.taskId() + "”缺少规则配置");
+            }
+            String dsType = node.dataSourceType();
+            if ((dsType == null || dsType.isBlank()) && node.dataSourceId() != null) {
+                var ds = draft.dataSourceMap().get(node.dataSourceId());
+                if (ds != null) {
+                    dsType = ds.getType();
+                }
+            }
+            QualitySqlBuilder.validateStaticConfig(content, dsType);
+        }
     }
 
     private String applyParameterSnapshotId(Long groupId,

@@ -1,11 +1,14 @@
 package com.wbdata.offline.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wbdata.offline.parameter.dto.FlowParameterDefinitionSnapshot;
 import com.wbdata.offline.parameter.dto.FlowParameterSnapshot;
 import com.wbdata.offline.parameter.service.ExecutionTimeContext;
 import com.wbdata.offline.parameter.service.ScriptParameterRenderer;
 import com.wbdata.offline.transfer.dto.TransferConfig;
 import com.wbdata.offline.transfer.service.TransferParameters;
+import com.wbdata.quality.dto.QualityNodeConfig;
+import com.wbdata.quality.service.QualitySqlBuilder;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -23,6 +26,7 @@ final class FlowParameterCompiler {
     static final String ENV_INPUT = "wbdata_env";
 
     private final SqlNamedParameterScanner scanner = new SqlNamedParameterScanner();
+    private final ObjectMapper qualityJsonMapper = new ObjectMapper();
 
     Compilation compile(FlowParameterSnapshot snapshot,
                         List<OfflineFlowNode> nodes,
@@ -51,6 +55,7 @@ final class FlowParameterCompiler {
                     referenced = switch (nodeKind) {
                         case "HiveSQL" -> ScriptParameterRenderer.hiveReferences(script, definitions.keySet());
                         case "Shell" -> ScriptParameterRenderer.shellReferences(script, definitions.keySet());
+                        case "质量校验" -> extractQualityParameterReferences(script);
                         default -> scanner.scan(script).parameters();
                     };
                 }
@@ -86,7 +91,22 @@ final class FlowParameterCompiler {
         if ("SHELL".equalsIgnoreCase(kind)) {
             return "Shell";
         }
+        if ("DATA_QUALITY".equalsIgnoreCase(kind)) {
+            return "质量校验";
+        }
         return null;
+    }
+
+    private Set<String> extractQualityParameterReferences(String scriptJson) {
+        if (scriptJson == null || scriptJson.isBlank()) {
+            return Set.of();
+        }
+        try {
+            QualityNodeConfig cfg = qualityJsonMapper.readValue(scriptJson, QualityNodeConfig.class);
+            return new java.util.LinkedHashSet<>(QualitySqlBuilder.extractParameterKeys(cfg));
+        } catch (Exception ex) {
+            return Set.of();
+        }
     }
 
     private Map<String, FlowParameterDefinitionSnapshot> indexDefinitions(FlowParameterSnapshot snapshot) {

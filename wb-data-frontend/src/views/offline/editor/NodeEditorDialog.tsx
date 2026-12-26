@@ -17,6 +17,7 @@ import { formatSqlContent, type SqlFormatOptions } from '../../../components/sql
 import type { FlowParameterDefinitionSnapshot, OfflineFlowNode, OfflineFlowNodeKind } from '../../../api/offline';
 import type { TransferConfig } from '../transfer/transferTypes';
 import { TransferNodeDialog, type TransferNodeDraftState } from '../transfer/TransferNodeDialog';
+import { QualityNodePanel } from '../quality/QualityNodePanel';
 import { DataSourceSelect } from '../../../components/DataSourceSelect';
 import { SqlTableHoverCard } from '../../../components/sql-editor/hover/SqlTableHoverCard';
 import { useNodeEditorDataSources } from './useNodeEditorDataSources';
@@ -321,6 +322,8 @@ export function NodeEditorDialog({
     if (!activeNode) return null;
     const supportsParameters = supportsParameterInsertion(activeNode.kind);
     const isTransferNode = activeNode.kind === 'TRANSFER';
+    const isQualityNode = activeNode.kind === 'DATA_QUALITY';
+    const showDataSourceSelector = isSqlNode || isQualityNode;
     const hiveConfCount = currentHiveConf ? Object.keys(currentHiveConf).length : 0;
 
     const handleAttemptClose = () => onOpenChange(false);
@@ -353,7 +356,7 @@ export function NodeEditorDialog({
                         </div>
 
                         {/* Config Section */}
-                        {isSqlNode && (
+                        {showDataSourceSelector && (
                             <>
                                 <div className="h-4 w-[1px] bg-[var(--color-border)] shrink-0" />
                                 <div className="flex items-center gap-2.5">
@@ -520,6 +523,19 @@ export function NodeEditorDialog({
                             onChange={() => {}}
                             onDraftChange={readOnly ? undefined : handleTransferDraftChange}
                             menuContainer={dialogEl}
+                        />
+                    ) : isQualityNode ? (
+                        <QualityNodePanel
+                            groupId={groupId}
+                            dataSourceId={currentDataSourceId}
+                            dataSourceType={effectiveDataSourceType}
+                            content={content}
+                            readOnly={readOnly}
+                            parameterDefinitions={parameterDefinitions}
+                            menuContainer={dialogEl}
+                            onContentChange={(nextJson) => {
+                                if (!readOnly) onContentChange(nextJson);
+                            }}
                         />
                     ) : isSqlNode ? (
                         <SqlEditor

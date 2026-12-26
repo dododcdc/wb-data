@@ -27,6 +27,7 @@ import {
     type OperationsInstanceUpstreamItem,
     type OperationsRerunGraphEdge,
 } from '../../api/operations';
+import { listExecutionQualityLogs } from '../../api/quality';
 import {
     computeLogLevelCounts,
     getExecutionPresentation,
@@ -159,6 +160,15 @@ export default function OperationsInstancePage() {
         refetchInterval: (query) => (
             autoRefresh && (isActiveStatus(query.state.data?.status) || isDiagnosisActive) ? 5_000 : false
         ),
+    });
+    const qualityLogsQuery = useQuery({
+        queryKey: ['operations-execution-quality-logs', groupId, selectedExecutionId, detailQuery.data?.status ?? ''],
+        enabled: groupId != null && Boolean(selectedExecutionId),
+        queryFn: () => listExecutionQualityLogs(groupId ?? 0, selectedExecutionId ?? ''),
+        refetchInterval: () => (
+            autoRefresh && (isActiveStatus(detailQuery.data?.status) || isDiagnosisActive) ? 5_000 : false
+        ),
+        retry: false,
     });
     const detail = detailQuery.data ?? null;
     const isExecutionActive = isActiveStatus(detail?.status);
@@ -722,6 +732,7 @@ export default function OperationsInstancePage() {
                                     isExecutionActive={isExecutionActive}
                                     dagSelectedTaskId={dagSelectedTaskId}
                                     timelineSpans={timelineSpans}
+                                    qualityLogs={qualityLogsQuery.data ?? []}
                                     onSelectDagTask={setDagSelectedTaskId}
                                     onInspectNode={setSnapshotTaskId}
                                     onViewLogs={(taskId) => {

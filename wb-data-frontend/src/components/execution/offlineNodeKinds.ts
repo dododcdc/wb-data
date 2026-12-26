@@ -1,4 +1,5 @@
 import type { OfflineFlowNodeKind } from '../../api/offline';
+import { createDefaultQualityConfig, serializeQualityConfig } from '../../api/quality';
 
 export const OFFLINE_PALETTE_NODE_KINDS: OfflineFlowNodeKind[] = [
     'MYSQL',
@@ -7,6 +8,7 @@ export const OFFLINE_PALETTE_NODE_KINDS: OfflineFlowNodeKind[] = [
     'HIVE_SQL',
     'SHELL',
     'TRANSFER',
+    'DATA_QUALITY',
 ];
 
 const SQL_EDITOR_NODE_KINDS: OfflineFlowNodeKind[] = [
@@ -35,7 +37,8 @@ export function isOfflineFlowNodeKind(value: string): value is OfflineFlowNodeKi
         || value === 'CLICKHOUSE'
         || value === 'HIVE_SQL'
         || value === 'SHELL'
-        || value === 'TRANSFER';
+        || value === 'TRANSFER'
+        || value === 'DATA_QUALITY';
 }
 
 export function isSqlEditorNodeKind(kind: OfflineFlowNodeKind) {
@@ -54,6 +57,8 @@ export function getAllowedDataSourceTypes(kind: OfflineFlowNodeKind): string[] {
     switch (kind) {
         case 'SQL':
             return ['MYSQL', 'POSTGRESQL', 'CLICKHOUSE'];
+        case 'DATA_QUALITY':
+            return ['MYSQL', 'POSTGRESQL', 'CLICKHOUSE', 'HIVE'];
         case 'MYSQL':
             return ['MYSQL'];
         case 'POSTGRESQL':
@@ -81,6 +86,7 @@ export function getDefaultDataSourceType(kind: OfflineFlowNodeKind): string | un
         case 'SQL':
         case 'SHELL':
         case 'TRANSFER':
+        case 'DATA_QUALITY':
             return undefined;
         default:
             return assertNever(kind);
@@ -103,6 +109,8 @@ export function getOfflineNodeKindLabel(kind: OfflineFlowNodeKind) {
             return 'Shell';
         case 'TRANSFER':
             return 'Transfer';
+        case 'DATA_QUALITY':
+            return '质量校验';
         default:
             return assertNever(kind);
     }
@@ -124,6 +132,8 @@ export function getOfflineNodeKindDescription(kind: OfflineFlowNodeKind) {
             return 'Shell 节点';
         case 'TRANSFER':
             return '数据传输节点';
+        case 'DATA_QUALITY':
+            return '数据质量校验节点';
         default:
             return assertNever(kind);
     }
@@ -145,6 +155,8 @@ export function getOfflineNodeScriptExtension(kind: OfflineFlowNodeKind) {
             return 'sh';
         case 'TRANSFER':
             return '';
+        case 'DATA_QUALITY':
+            return 'json';
         default:
             return assertNever(kind);
     }
@@ -163,6 +175,8 @@ export function getOfflineNodeDefaultScript(kind: OfflineFlowNodeKind) {
             return '#!/bin/bash\necho "Hello World"\n';
         case 'TRANSFER':
             return '';
+        case 'DATA_QUALITY':
+            return serializeQualityConfig(createDefaultQualityConfig());
         default:
             return assertNever(kind);
     }

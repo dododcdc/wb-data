@@ -856,6 +856,11 @@ button.offline-tree-row {
     background: var(--color-bg-tertiary);
 }
 
+.offline-node-palette-item.is-data-quality .offline-node-palette-item-icon {
+    background: rgba(22, 163, 74, 0.12);
+    color: rgb(21, 128, 61);
+}
+
 .offline-node-palette-item.is-transfer .offline-node-palette-item-icon {
     color: inherit;
 }
@@ -1063,6 +1068,11 @@ button.offline-tree-row {
 .flow-canvas-node-kind.is-transfer {
     background: rgba(56, 137, 125, 0.14);
     color: rgb(31, 102, 92);
+}
+
+.flow-canvas-node-kind.is-data-quality {
+    background: rgba(22, 163, 74, 0.12);
+    color: rgb(21, 128, 61);
 }
 
 .flow-canvas-handle {
