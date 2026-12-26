@@ -40,19 +40,19 @@ const DialogContent = React.forwardRef<
           className
         )}
         onPointerDownOutside={(e) => {
-          if (e.target instanceof Element && e.target.closest('[data-slot="select-content"], [data-slot="combobox-content"]')) {
+          if (e.target instanceof Element && e.target.closest('[data-slot="select-content"], [data-slot="combobox-content"], [data-slot="datetime-picker-content"]')) {
             e.preventDefault()
           }
           props.onPointerDownOutside?.(e)
         }}
         onInteractOutside={(e) => {
-          if (e.target instanceof Element && e.target.closest('[data-slot="select-content"], [data-slot="combobox-content"]')) {
+          if (e.target instanceof Element && e.target.closest('[data-slot="select-content"], [data-slot="combobox-content"], [data-slot="datetime-picker-content"]')) {
             e.preventDefault()
           }
           props.onInteractOutside?.(e)
         }}
         onFocusOutside={(e) => {
-          if (e.target instanceof Element && e.target.closest('[data-slot="select-content"], [data-slot="combobox-content"]')) {
+          if (e.target instanceof Element && e.target.closest('[data-slot="select-content"], [data-slot="combobox-content"], [data-slot="datetime-picker-content"]')) {
             e.preventDefault()
           }
           props.onFocusOutside?.(e)

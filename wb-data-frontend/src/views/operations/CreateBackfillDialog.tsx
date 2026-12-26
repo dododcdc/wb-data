@@ -9,6 +9,7 @@ import {
 } from '../../api/backfill';
 import { SimpleSelect } from '../../components/SimpleSelect';
 import { Button } from '../../components/ui/button';
+import { DateTimePicker } from '../../components/ui/DateTimePicker';
 import {
     Dialog,
     DialogBody,
@@ -261,26 +262,33 @@ export function CreateBackfillDialog({
                                 <label htmlFor="backfill-start-time">
                                     开始业务时间<span className="ops-backfill-req">*</span>
                                 </label>
-                                <input
+                                <DateTimePicker
                                     id="backfill-start-time"
-                                    type={isHourly ? 'datetime-local' : 'date'}
-                                    className="ops-backfill-input"
+                                    mode={isHourly ? 'datetime' : 'date'}
                                     value={effectiveStartTime}
                                     disabled={submitting}
-                                    onChange={(e) => setStartTime(e.target.value)}
+                                    className="datetime-picker__trigger--compact"
+                                    placeholder={isHourly ? '选择开始时间' : '选择开始日期'}
+                                    ariaLabel="开始业务时间"
+                                    container={dialogEl}
+                                    onChange={setStartTime}
                                 />
                             </div>
                             <div className="ops-backfill-field">
                                 <label htmlFor="backfill-end-time">
                                     结束业务时间<span className="ops-backfill-req">*</span>
                                 </label>
-                                <input
+                                <DateTimePicker
                                     id="backfill-end-time"
-                                    type={isHourly ? 'datetime-local' : 'date'}
-                                    className="ops-backfill-input"
+                                    mode={isHourly ? 'datetime' : 'date'}
                                     value={effectiveEndTime}
                                     disabled={submitting}
-                                    onChange={(e) => setEndTime(e.target.value)}
+                                    className="datetime-picker__trigger--compact"
+                                    placeholder={isHourly ? '选择结束时间' : '选择结束日期'}
+                                    ariaLabel="结束业务时间"
+                                    align="end"
+                                    container={dialogEl}
+                                    onChange={setEndTime}
                                 />
                             </div>
                         </div>

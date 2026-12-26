@@ -8,12 +8,19 @@
     padding: 7px 12px;
     border: 1px solid var(--color-border);
     border-radius: 8px;
-    background: var(--color-surface);
+    background: var(--color-bg-primary, #ffffff);
     color: var(--color-text-primary);
     font-size: 0.85rem;
     font-family: inherit;
     cursor: pointer;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.datetime-picker__trigger--compact {
+    min-height: 32px;
+    height: 32px;
+    padding: 0 10px;
+    font-size: 0.84rem;
 }
 
 .datetime-picker__trigger:hover:not(:disabled) {
@@ -53,7 +60,7 @@
 .datetime-picker__timezone-badge {
     padding: 2px 7px;
     border-radius: 6px;
-    background: var(--color-surface-secondary);
+    background: var(--color-bg-secondary, #faf8f5);
     color: var(--color-text-muted);
     font-size: 0.72rem;
     font-family: var(--font-mono, monospace);
@@ -67,8 +74,8 @@
     z-index: 2200;
     border: 1px solid var(--color-border);
     border-radius: 12px;
-    background: var(--color-surface, #ffffff);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.15);
+    background: var(--color-bg-primary, #ffffff);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
     overflow: hidden;
     animation: datetime-picker-fade-in 0.15s ease;
 }
@@ -89,12 +96,16 @@
     border-bottom: 1px solid var(--color-border);
 }
 
+.datetime-picker__body--date-only {
+    border-bottom: none;
+}
+
 .datetime-picker__presets {
     display: flex;
     flex-direction: column;
-    width: 120px;
+    width: 108px;
     border-right: 1px solid var(--color-border);
-    background: var(--color-surface-secondary, #fafafa);
+    background: var(--color-bg-secondary, #faf8f5);
     padding: 12px 8px;
     gap: 4px;
 }
@@ -133,15 +144,60 @@
 }
 
 .datetime-picker__month-caption {
-    font-size: 0.86rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px 8px;
+}
+
+.datetime-picker__month-label {
+    font-size: 0.84rem;
     font-weight: 600;
-    text-align: center;
     color: var(--color-text-primary);
-    padding-bottom: 4px;
+    letter-spacing: 0.01em;
+}
+
+.datetime-picker__nav-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+}
+
+.datetime-picker__nav-btn:hover:not(:disabled) {
+    background: var(--color-surface-hover, rgba(0, 0, 0, 0.05));
+    color: var(--color-text-primary);
+}
+
+.datetime-picker__nav-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
 }
 
 .datetime-picker__calendar-col .rdp {
     margin: 0;
+    --rdp-cell-size: 32px;
+    --rdp-accent-color: var(--color-brand, #d97757);
+    --rdp-background-color: rgba(217, 119, 87, 0.1);
+}
+
+.datetime-picker__calendar-col .rdp-head_cell {
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--color-text-muted);
+}
+
+.datetime-picker__calendar-col .rdp-day {
+    font-size: 0.8rem;
+    border-radius: 8px;
 }
 
 .datetime-picker__calendar-col .rdp-day_selected {
@@ -183,7 +239,7 @@
     text-align: center;
     border: 1px solid var(--color-border);
     border-radius: 6px;
-    background: var(--color-surface);
+    background: var(--color-bg-primary, #ffffff);
     color: var(--color-text-primary);
     font-size: 0.8rem;
     font-family: var(--font-mono, monospace);
@@ -200,5 +256,5 @@
     justify-content: flex-end;
     gap: 8px;
     padding: 10px 14px;
-    background: var(--color-surface-secondary, #fafafa);
+    background: var(--color-bg-secondary, #faf8f5);
 }
