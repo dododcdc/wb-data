@@ -40,10 +40,7 @@ let resizeCallbacks: Array<() => void> = [];
 let resizeDisconnectMock = vi.fn();
 
 class MockResizeObserver {
-    private readonly cb: () => void;
-
     constructor(cb: () => void) {
-        this.cb = cb;
         resizeCallbacks.push(cb);
     }
 
@@ -111,6 +108,10 @@ describe('LoginAsciiBackdrop', () => {
         Object.defineProperty(document, 'visibilityState', {
             configurable: true,
             value: 'visible',
+        });
+        Object.defineProperty(document, 'fonts', {
+            configurable: true,
+            value: { ready: Promise.resolve() },
         });
         document.documentElement.classList.remove('dark');
     });
@@ -189,10 +190,12 @@ describe('LoginAsciiBackdrop', () => {
     it('re-renders on dark theme class toggle while paused', async () => {
         render(<LoginAsciiBackdrop paused={true} />);
         const mainCtx = contexts[1];
-        expect(mainCtx.clearRect).toHaveBeenCalledTimes(1);
+        // Flush initial document.fonts.ready microtask before asserting theme toggle redraw
+        await Promise.resolve();
+        mainCtx.clearRect.mockClear();
 
         document.documentElement.classList.add('dark');
         await Promise.resolve();
-        expect(mainCtx.clearRect).toHaveBeenCalledTimes(2);
+        expect(mainCtx.clearRect).toHaveBeenCalledTimes(1);
     });
 });

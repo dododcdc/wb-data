@@ -1,10 +1,23 @@
 import { useEffect, useRef } from 'react';
+import {
+    DARK_PALETTE,
+    LIGHT_PALETTE,
+    TORUS_MAJOR_RADIUS,
+    clamp,
+    computeTorusOrientation,
+    hash2,
+    smoothstep,
+    stepPointerLean,
+    torusSdf,
+    transformToRingLocal,
+    type LocalPoint3D,
+    type Rgb,
+} from './loginAsciiField';
 
 interface LoginAsciiBackdropProps {
     paused: boolean;
 }
 
-type Rgb = readonly [number, number, number];
 type MutableRgb = [number, number, number];
 
 const RAMP = ' .:;+*o%#@';
@@ -12,101 +25,22 @@ const TARGET_FPS = 30;
 const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
 const POSTER_TIME = 4.2;
 
-const LIGHT_PALETTE = {
-    paperDot: [198, 184, 172] as Rgb,
-    arc: [184, 166, 152] as Rgb,
-    silk: [178, 158, 144] as Rgb,
-    silkCrest: [132, 108, 92] as Rgb,
-    glass: [164, 136, 118] as Rgb,
-    rim: [104, 74, 58] as Rgb,
-    terracotta: [217, 119, 87] as Rgb, // WB-Data --color-brand
-    amber: [236, 148, 86] as Rgb,
-    deep: [176, 74, 38] as Rgb,
-    highlight: [248, 245, 240] as Rgb,
-};
-
-const DARK_PALETTE = {
-    paperDot: [92, 84, 76] as Rgb,
-    arc: [122, 108, 96] as Rgb,
-    silk: [118, 100, 88] as Rgb,
-    silkCrest: [168, 142, 124] as Rgb,
-    glass: [174, 146, 128] as Rgb,
-    rim: [236, 224, 212] as Rgb,
-    terracotta: [232, 136, 98] as Rgb,
-    amber: [245, 170, 108] as Rgb,
-    deep: [198, 92, 54] as Rgb,
-    highlight: [255, 248, 242] as Rgb,
-};
-
-const clamp = (v: number, lo = 0, hi = 1) => (v < lo ? lo : v > hi ? hi : v);
-const smoothstep = (e0: number, e1: number, x: number) => {
-    const t = clamp((x - e0) / (e1 - e0));
-    return t * t * (3 - 2 * t);
-};
 const writeRgb = (out: MutableRgb, src: Rgb) => {
     out[0] = src[0];
     out[1] = src[1];
     out[2] = src[2];
 };
+
 const mixRgbInto = (out: MutableRgb, a: Rgb, b: Rgb, k: number) => {
     out[0] = a[0] + (b[0] - a[0]) * k;
     out[1] = a[1] + (b[1] - a[1]) * k;
     out[2] = a[2] + (b[2] - a[2]) * k;
 };
-const hash2 = (x: number, y: number) => {
-    const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-    return h - Math.floor(h);
-};
-
-interface RotationState {
-    cosTilt: number;
-    sinTilt: number;
-    cosSpin: number;
-    sinSpin: number;
-    cosLean: number;
-    sinLean: number;
-    phaseTime: number;
-}
-
-const TORUS_MAJOR = 0.215;
-const TORUS_MINOR = 0.094;
 
 // Scratch buffers reused across the 30 FPS inner cell loop to avoid per-cell allocations
-const localPointScratch: [number, number, number] = [0, 0, 0];
+const hitPointScratch: LocalPoint3D = { x: 0, y: 0, z: 0 };
 const colorScratch: MutableRgb = [0, 0, 0];
 const warmScratch: MutableRgb = [0, 0, 0];
-
-function writeRingLocal(
-    x: number,
-    y: number,
-    z: number,
-    rot: RotationState,
-    out: [number, number, number],
-): void {
-    // Rotate about Z (lean), then X (tilt), then Y (spin).
-    const x1 = x * rot.cosLean - y * rot.sinLean;
-    const y1 = x * rot.sinLean + y * rot.cosLean;
-    const y2 = y1 * rot.cosTilt - z * rot.sinTilt;
-    const z2 = y1 * rot.sinTilt + z * rot.cosTilt;
-    out[0] = x1 * rot.cosSpin + z2 * rot.sinSpin;
-    out[1] = y2;
-    out[2] = -x1 * rot.sinSpin + z2 * rot.cosSpin;
-}
-
-function torusSdf(x: number, y: number, z: number, rot: RotationState): number {
-    writeRingLocal(x, y, z, rot, localPointScratch);
-    const lx = localPointScratch[0];
-    const ly = localPointScratch[1];
-    const lz = localPointScratch[2];
-    const theta = Math.atan2(lz, lx);
-    const ringRadiusDelta = Math.hypot(lx, lz) - TORUS_MAJOR;
-    const breathingTube = TORUS_MINOR * (
-        1
-        + 0.28 * Math.sin(2 * theta + rot.phaseTime * 0.55)
-        + 0.1 * Math.sin(3 * theta - rot.phaseTime * 0.35)
-    );
-    return Math.hypot(ringRadiusDelta, ly) - breathingTube;
-}
 
 function buildGlyphAtlas(cellW: number, cellH: number, fontFamily: string): HTMLCanvasElement {
     const atlas = document.createElement('canvas');
@@ -129,7 +63,11 @@ function buildGlyphAtlas(cellW: number, cellH: number, fontFamily: string): HTML
 
 function supportsCanvasBackdrop(): boolean {
     if (typeof window === 'undefined' || typeof document === 'undefined') return false;
-    if (typeof ResizeObserver === 'undefined' || typeof MutationObserver === 'undefined') {
+    if (
+        typeof ResizeObserver === 'undefined'
+        || typeof MutationObserver === 'undefined'
+        || !('fonts' in document)
+    ) {
         return false;
     }
     try {
@@ -181,16 +119,6 @@ export function LoginAsciiBackdrop({ paused }: LoginAsciiBackdropProps) {
         let pointerX = 0.64;
         let pointerY = 0.45;
         let pointerInside = false;
-
-        const rot: RotationState = {
-            cosTilt: 1,
-            sinTilt: 0,
-            cosSpin: 1,
-            sinSpin: 0,
-            cosLean: 1,
-            sinLean: 0,
-            phaseTime: 0,
-        };
 
         const readFont = () => {
             const raw = getComputedStyle(canvas).getPropertyValue('--ascii-font').trim();
@@ -246,20 +174,10 @@ export function LoginAsciiBackdrop({ paused }: LoginAsciiBackdropProps) {
             spinAngle += dt * 0.24;
             const targetLeanX = pointerInside ? clamp((pointerX - ringNx) * 0.65, -0.32, 0.32) : 0;
             const targetLeanY = pointerInside ? clamp((pointerY - ringNy) * 0.55, -0.26, 0.26) : 0;
-            const smooth = dt > 0 ? Math.min(1, dt * 2.4) : 0;
-            leanX += (targetLeanX - leanX) * smooth;
-            leanY += (targetLeanY - leanY) * smooth;
+            leanX = stepPointerLean(leanX, targetLeanX, dt);
+            leanY = stepPointerLean(leanY, targetLeanY, dt);
 
-            const tiltAngle = 0.92 + 0.07 * Math.sin(elapsed * 0.28) + leanY;
-            const leanAngle = 0.34 + leanX;
-            rot.cosTilt = Math.cos(tiltAngle);
-            rot.sinTilt = Math.sin(tiltAngle);
-            rot.cosSpin = Math.cos(spinAngle);
-            rot.sinSpin = Math.sin(spinAngle);
-            rot.cosLean = Math.cos(leanAngle);
-            rot.sinLean = Math.sin(leanAngle);
-            rot.phaseTime = elapsed * 0.7;
-
+            const orientation = computeTorusOrientation(elapsed, spinAngle, leanX, leanY);
             const bob = 0.011 * Math.sin(elapsed * 0.72);
             const glowPulse = 1.08 + 0.14 * Math.sin(elapsed * 1.15);
 
@@ -291,7 +209,7 @@ export function LoginAsciiBackdrop({ paused }: LoginAsciiBackdropProps) {
                         let z = -0.45;
                         let hitDist = 0;
                         for (let step = 0; step < 34; step++) {
-                            const d = torusSdf(lx, ly, z, rot);
+                            const d = torusSdf(lx, ly, z, orientation);
                             if (d < 0.0018) {
                                 hitRing = true;
                                 hitDist = d;
@@ -302,28 +220,24 @@ export function LoginAsciiBackdrop({ paused }: LoginAsciiBackdropProps) {
                         }
 
                         if (hitRing) {
-                            // Capture local hit point before gradient evaluations overwrite localPointScratch
-                            const px = localPointScratch[0];
-                            const py = localPointScratch[1];
-                            const pz = localPointScratch[2];
-
                             const eps = 0.0025;
-                            let nrmX = torusSdf(lx + eps, ly, z, rot) - hitDist;
-                            let nrmY = torusSdf(lx, ly + eps, z, rot) - hitDist;
-                            let nrmZ = torusSdf(lx, ly, z + eps, rot) - hitDist;
+                            let nrmX = torusSdf(lx + eps, ly, z, orientation) - hitDist;
+                            let nrmY = torusSdf(lx, ly + eps, z, orientation) - hitDist;
+                            let nrmZ = torusSdf(lx, ly, z + eps, orientation) - hitDist;
                             const nLen = Math.hypot(nrmX, nrmY, nrmZ) || 1;
                             nrmX /= nLen;
                             nrmY /= nLen;
                             nrmZ /= nLen;
 
-                            const theta = Math.atan2(pz, px);
+                            transformToRingLocal(lx, ly, z, orientation, hitPointScratch);
+                            const theta = Math.atan2(hitPointScratch.z, hitPointScratch.x);
                             const cosTheta = Math.cos(theta);
                             const sinTheta = Math.sin(theta);
-                            const ox = px - TORUS_MAJOR * cosTheta;
-                            const oz = pz - TORUS_MAJOR * sinTheta;
-                            const oLen = Math.hypot(ox, py, oz) || 1;
+                            const ox = hitPointScratch.x - TORUS_MAJOR_RADIUS * cosTheta;
+                            const oz = hitPointScratch.z - TORUS_MAJOR_RADIUS * sinTheta;
+                            const oLen = Math.hypot(ox, hitPointScratch.y, oz) || 1;
                             const innerFacing = -(ox * cosTheta + oz * sinTheta) / oLen;
-                            const underFacing = py / oLen;
+                            const underFacing = hitPointScratch.y / oLen;
 
                             const facing = Math.abs(nrmZ);
                             const fresnel = Math.pow(1 - facing, 2.2);
