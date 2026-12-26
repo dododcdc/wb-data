@@ -19,7 +19,7 @@ import {
     DialogTitle,
 } from '../../components/ui/dialog';
 import { getErrorMessage } from '../../utils/error';
-import { CreateBackfillDialog, type BackfillCreatePreset } from '../operations/CreateBackfillDialog';
+import { CreateBackfillDialog, type BackfillCreatePreset } from '../../components/backfill/CreateBackfillDialog';
 
 interface OfflineBackfillModalProps {
     open: boolean;

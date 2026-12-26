@@ -1,5 +1,6 @@
 package com.wbdata.offline.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wbdata.offline.parameter.dto.FlowParameterDefinitionSnapshot;
 import com.wbdata.offline.parameter.dto.FlowParameterSnapshot;
@@ -7,9 +8,8 @@ import com.wbdata.offline.parameter.service.ExecutionTimeContext;
 import com.wbdata.offline.parameter.service.ScriptParameterRenderer;
 import com.wbdata.offline.transfer.dto.TransferConfig;
 import com.wbdata.offline.transfer.service.TransferParameters;
-import com.wbdata.quality.dto.QualityNodeConfig;
-import com.wbdata.quality.service.QualitySqlBuilder;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.ZoneId;
@@ -25,8 +25,17 @@ import java.util.TreeMap;
 final class FlowParameterCompiler {
     static final String ENV_INPUT = "wbdata_env";
 
+    private static final java.util.regex.Pattern QUALITY_PARAM_PATTERN =
+            java.util.regex.Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)}");
+
     private final SqlNamedParameterScanner scanner = new SqlNamedParameterScanner();
     private final ObjectMapper qualityJsonMapper = new ObjectMapper();
+    @Nullable
+    private OfflineQualityConfigPort qualityConfigPort;
+
+    void setQualityConfigPort(@Nullable OfflineQualityConfigPort qualityConfigPort) {
+        this.qualityConfigPort = qualityConfigPort;
+    }
 
     Compilation compile(FlowParameterSnapshot snapshot,
                         List<OfflineFlowNode> nodes,
@@ -102,10 +111,44 @@ final class FlowParameterCompiler {
             return Set.of();
         }
         try {
-            QualityNodeConfig cfg = qualityJsonMapper.readValue(scriptJson, QualityNodeConfig.class);
-            return new java.util.LinkedHashSet<>(QualitySqlBuilder.extractParameterKeys(cfg));
+            if (qualityConfigPort != null) {
+                return new java.util.LinkedHashSet<>(qualityConfigPort.extractParameterKeys(scriptJson));
+            }
+            return new java.util.LinkedHashSet<>(extractQualityParametersFallback(qualityJsonMapper, scriptJson));
         } catch (Exception ex) {
             return Set.of();
+        }
+    }
+
+    static List<String> extractQualityParametersFallback(ObjectMapper mapper, String scriptJson) {
+        if (scriptJson == null || scriptJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            JsonNode root = mapper.readTree(scriptJson);
+            Set<String> keys = new java.util.LinkedHashSet<>();
+            collectQualityParams(root.path("whereClause").asText(null), keys);
+            JsonNode rules = root.path("rules");
+            if (rules.isArray()) {
+                for (JsonNode rule : rules) {
+                    if (rule != null && rule.path("enabled").asBoolean(true)) {
+                        collectQualityParams(rule.path("customSql").asText(null), keys);
+                    }
+                }
+            }
+            return List.copyOf(keys);
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private static void collectQualityParams(@Nullable String text, Set<String> keys) {
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        java.util.regex.Matcher matcher = QUALITY_PARAM_PATTERN.matcher(text);
+        while (matcher.find()) {
+            keys.add(matcher.group(1));
         }
     }
 

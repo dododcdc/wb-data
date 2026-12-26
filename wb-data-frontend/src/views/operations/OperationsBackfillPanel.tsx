@@ -28,10 +28,10 @@ import {
     BATCH_STATUS_META,
     canRetryBackfillBatch,
     formatBackfillTime,
-} from './backfillMeta';
-import { CreateBackfillDialog, type BackfillCreatePreset } from './CreateBackfillDialog';
+} from '../../components/backfill/backfillMeta';
+import { CreateBackfillDialog, type BackfillCreatePreset } from '../../components/backfill/CreateBackfillDialog';
 import { OperationsTimeFilter } from './OperationsTimeFilter';
-import './OperationsBackfill.css';
+import '../../components/backfill/OperationsBackfill.css';
 
 interface OperationsBackfillPanelProps {
     groupId: number;

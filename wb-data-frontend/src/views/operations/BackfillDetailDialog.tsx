@@ -26,7 +26,7 @@ import {
     canRetryBackfillBatch,
     formatBackfillTime,
     ITEM_STATUS_META,
-} from './backfillMeta';
+} from '../../components/backfill/backfillMeta';
 
 interface BackfillDetailDialogProps {
     groupId: number;

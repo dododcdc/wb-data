@@ -13,7 +13,7 @@ import { StatusPill } from '../../components/ui/list/StatusPill';
 import { formatBrowserDateTime, formatDurationCompact as formatDuration } from '../../lib/dateTime';
 import { getNodeInspectButtonLabel, type NodeTimelineSpan } from './instancePresentation';
 import { OperationsOverviewDag } from './OperationsOverviewDag';
-import { QualityResultsTable } from './OperationsQualityLogsPanel';
+import { QualityResultsTable } from '../../components/quality/QualityResultsTable';
 
 interface OperationsInstanceOverviewTabProps {
     overviewMode: 'list' | 'dag';

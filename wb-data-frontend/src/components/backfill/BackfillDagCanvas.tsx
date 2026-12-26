@@ -19,8 +19,8 @@ import {
 } from 'lucide-react';
 
 import type { BackfillPreviewFlowEdge, BackfillPreviewFlowNode } from '../../api/backfill';
-import { buildDagEdgeMarker, buildDagLayoutKey } from '../../components/dag/dagCanvasConfig';
-import { ReadOnlyDagCanvas } from '../../components/dag/ReadOnlyDagCanvas';
+import { buildDagEdgeMarker, buildDagLayoutKey } from '../dag/dagCanvasConfig';
+import { ReadOnlyDagCanvas } from '../dag/ReadOnlyDagCanvas';
 import { autoLayout } from '../../lib/dagLayout';
 import { formatSchedulePeriodBadge } from './backfillMeta';
 import './BackfillDagCanvas.css';

@@ -41,8 +41,8 @@ import { StatusPill } from '../../components/ui/list/StatusPill';
 import { autoLayout } from '../../lib/dagLayout';
 import { formatBrowserDateTime, formatDurationCompact } from '../../lib/dateTime';
 import { getErrorMessage } from '../../utils/error';
-import { formatSchedulePeriodBadge, toDayBackfillRange } from './backfillMeta';
-import type { BackfillCreatePreset } from './CreateBackfillDialog';
+import { formatSchedulePeriodBadge, toDayBackfillRange } from '../../components/backfill/backfillMeta';
+import type { BackfillCreatePreset } from '../../components/backfill/CreateBackfillDialog';
 import './OperationsTopologyPanel.css';
 
 const AUTO_LIST_THRESHOLD = 80;

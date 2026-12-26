@@ -1,0 +1,96 @@
+.ops-dq-mono {
+    font-family: var(--font-mono);
+    font-size: 0.77rem;
+}
+
+.ops-dq-results-wrap {
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    overflow: hidden;
+}
+
+.ops-dq-results-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.78rem;
+}
+
+.ops-dq-results-table th {
+    text-align: left;
+    padding: 8px 10px;
+    background: var(--color-bg-secondary);
+    color: var(--color-text-muted);
+    font-weight: 600;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.ops-dq-results-table td {
+    padding: 8px 10px;
+    vertical-align: top;
+    border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.ops-dq-results-table tr:last-child td {
+    border-bottom: none;
+}
+
+.ops-dq-rule-name {
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.ops-dq-rule-err {
+    margin-top: 3px;
+    font-size: 0.74rem;
+    color: var(--color-error);
+    line-height: 1.4;
+}
+
+.ops-dq-sql-btn {
+    margin-top: 4px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: none;
+    background: transparent;
+    padding: 0;
+    color: var(--color-text-muted);
+    font-size: 0.72rem;
+    cursor: pointer;
+}
+
+.ops-dq-sql-btn:hover {
+    color: var(--color-brand);
+}
+
+.ops-dq-sql-box {
+    margin: 5px 0 0;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--color-bg-secondary);
+    border: 1px solid var(--color-border-subtle);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.ops-dq-sev-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 5px;
+    font-size: 0.7rem;
+    font-weight: 600;
+}
+
+.ops-dq-sev-pill.is-block {
+    background: color-mix(in srgb, var(--color-error) 12%, var(--color-bg-primary));
+    color: var(--color-error);
+}
+
+.ops-dq-sev-pill.is-warn {
+    background: color-mix(in srgb, #d97706 14%, var(--color-bg-primary));
+    color: #b45309;
+}

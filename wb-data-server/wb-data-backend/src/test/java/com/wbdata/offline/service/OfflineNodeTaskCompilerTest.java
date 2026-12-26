@@ -458,6 +458,34 @@ class OfflineNodeTaskCompilerTest {
         assertThat(parameterized).containsEntry("scriptPath", "scripts/hive_1.sql");
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void compile_emitsProcessRunnerAndIsolatedWorkingDirForDataQuality() {
+        OfflineNodeTaskCompiler compiler = new OfflineNodeTaskCompiler();
+        DataSource mysql = dataSource(7L, "MYSQL");
+
+        Map<String, Object> dqTask = toMap(compiler.compile(
+                null,
+                new OfflineFlowNode("dq_orders", "DATA_QUALITY", "scripts/orders/dq_orders.json", 7L, "MYSQL", null),
+                Map.of(7L, mysql),
+                "{{ {\"bizdate\": inputs.bizdate} | toJson }}",
+                true
+        ));
+
+        assertThat(dqTask).containsEntry("type", "io.kestra.plugin.scripts.shell.Commands");
+        assertThat(dqTask).containsEntry("taskRunner", Map.of("type", "io.kestra.plugin.core.runner.Process"));
+        assertThat(dqTask).containsEntry("inputFiles", Map.of(
+                "wb-data-quality-parameters.json", "{{ {\"bizdate\": inputs.bizdate} | toJson }}"
+        ));
+        List<String> commands = (List<String>) dqTask.get("commands");
+        assertThat(commands).contains("mkdir -p .wb-data-quality");
+        assertThat(String.join("\n", commands))
+                .contains("base64 -w 0 'scripts/orders/dq_orders.json'")
+                .contains(".wb-data-quality/dq_orders-request.json")
+                .contains(".wb-data-quality/dq_orders-response.txt")
+                .doesNotContain("/tmp/wb-data-quality");
+    }
+
     private DataSource dataSource(Long id, String type) {
         DataSource dataSource = new DataSource();
         dataSource.setId(id);

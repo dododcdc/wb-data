@@ -16,7 +16,6 @@ import com.wbdata.offline.parameter.service.FlowParameterSnapshotStore;
 import com.wbdata.offline.schedule.dto.OfflineFlowSchedule;
 import com.wbdata.offline.service.FlowGraphDraftBuilder.GraphDraft;
 import com.wbdata.offline.service.OfflineFlowDocumentStore.DocumentSnapshot;
-import com.wbdata.quality.service.QualitySqlBuilder;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
 import org.springframework.web.server.ResponseStatusException;
@@ -49,6 +48,12 @@ final class OfflineFlowDocumentWriter {
     private final OfflineFlowDocumentStore store;
     @Nullable
     private final OfflineFlowIndexService offlineFlowIndexService;
+    @Nullable
+    private OfflineQualityConfigPort qualityConfigPort;
+
+    void setQualityConfigPort(@Nullable OfflineQualityConfigPort qualityConfigPort) {
+        this.qualityConfigPort = qualityConfigPort;
+    }
 
     OfflineFlowDocumentWriter(OfflineProperties offlineProperties,
                               OfflineFlowContentService offlineFlowContentService,
@@ -242,7 +247,9 @@ final class OfflineFlowDocumentWriter {
                     dsType = ds.getType();
                 }
             }
-            QualitySqlBuilder.validateStaticConfig(content, dsType);
+            if (qualityConfigPort != null) {
+                qualityConfigPort.validateStaticConfig(content, dsType);
+            }
         }
     }
 

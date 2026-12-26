@@ -25,7 +25,6 @@ import com.wbdata.offline.repo.service.WorkingTreeSnapshotFileAccess;
 import com.wbdata.offline.service.OfflineFlowDocumentStore.DocumentSnapshot;
 import com.wbdata.offline.transfer.service.TransferConfigFileService;
 import com.wbdata.offline.transfer.service.TransferParameters;
-import com.wbdata.quality.service.QualitySqlBuilder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
@@ -63,11 +62,15 @@ public class OfflineFlowDocumentService {
 
     private final RepoLockManager repoLockManager;
     private final SqlNamedParameterScanner namedParameterScanner = new SqlNamedParameterScanner();
+    private final ObjectMapper qualityFallbackMapper = new ObjectMapper();
+    private final FlowParameterCompiler parameterCompiler;
     private final OfflineFlowDocumentStore store;
     private final OfflineFlowDocumentWriter writer;
     private final OfflineFlowDocumentRollback rollback;
     @Nullable
     private GroupOwnerService groupOwnerService;
+    @Nullable
+    private OfflineQualityConfigPort qualityConfigPort;
 
     public OfflineFlowDocumentService(OfflineProperties offlineProperties,
                                       OfflineFlowContentService offlineFlowContentService,
@@ -136,7 +139,7 @@ public class OfflineFlowDocumentService {
                                       @Nullable OfflineFlowIndexService offlineFlowIndexService) {
         this.repoLockManager = repoLockManager;
         OfflineFlowYamlSupport yamlSupport = new OfflineFlowYamlSupport(transferProperties);
-        FlowParameterCompiler parameterCompiler = new FlowParameterCompiler();
+        this.parameterCompiler = new FlowParameterCompiler();
         ObjectMapper objectMapper = new ObjectMapper();
         this.store = new OfflineFlowDocumentStore(
                 offlineProperties,
@@ -180,6 +183,13 @@ public class OfflineFlowDocumentService {
     @Autowired(required = false)
     public void setGroupOwnerService(@Nullable GroupOwnerService groupOwnerService) {
         this.groupOwnerService = groupOwnerService;
+    }
+
+    @Autowired(required = false)
+    public void setQualityConfigPort(@Nullable OfflineQualityConfigPort qualityConfigPort) {
+        this.qualityConfigPort = qualityConfigPort;
+        this.writer.setQualityConfigPort(qualityConfigPort);
+        this.parameterCompiler.setQualityConfigPort(qualityConfigPort);
     }
 
     public OfflineFlowDocumentResponse getFlowDocument(Long groupId, String path) {
@@ -346,7 +356,9 @@ public class OfflineFlowDocumentService {
                 return List.copyOf(ScriptParameterRenderer.shellReferences(script, definedNames));
             }
             if ("DATA_QUALITY".equalsIgnoreCase(node.kind())) {
-                return QualitySqlBuilder.extractParameterKeys(QualitySqlBuilder.parseStrictConfig(script));
+                return qualityConfigPort != null
+                        ? qualityConfigPort.extractParameterKeys(script)
+                        : FlowParameterCompiler.extractQualityParametersFallback(qualityFallbackMapper, script);
             }
             return List.copyOf(namedParameterScanner.scan(script).parameters());
         } catch (RuntimeException ex) {

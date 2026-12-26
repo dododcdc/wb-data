@@ -106,9 +106,10 @@ public class QualityExecutionService {
         String taskId = isBlank(request.taskId()) ? "quality_check" : request.taskId().trim();
         String executionId = isBlank(request.executionId()) ? null : request.executionId().trim();
 
+        boolean debugRun = !isBlank(request.namespace()) && request.namespace().trim().startsWith("wb-debug-");
         QualityCheckRunResponse summary = runRules(
-                request.groupId(), executionId, flowId, taskId, ds, config, request.parameters(), true);
-        String logOutput = formatLogOutput(summary);
+                request.groupId(), executionId, flowId, taskId, ds, config, request.parameters(), !debugRun);
+        String logOutput = formatLogOutput(summary, debugRun);
         boolean blocked = WbQualityCheckLog.STATUS_BLOCKED.equals(summary.overallStatus())
                 || WbQualityCheckLog.STATUS_ERROR.equals(summary.overallStatus());
         return new InternalExecutionOutcome(summary, logOutput, blocked);
@@ -439,7 +440,7 @@ public class QualityExecutionService {
         return base + "/operations/instances?execution=" + URLEncoder.encode(executionId, StandardCharsets.UTF_8);
     }
 
-    private String formatLogOutput(QualityCheckRunResponse summary) {
+    private String formatLogOutput(QualityCheckRunResponse summary, boolean debugRun) {
         StringBuilder sb = new StringBuilder();
         sb.append("========== WB-Data 数据质量校验报告 ==========\n");
         sb.append("任务: ").append(summary.flowId()).append(" / 节点: ").append(summary.taskId()).append('\n');
@@ -469,7 +470,9 @@ public class QualityExecutionService {
             }
             sb.append('\n');
         }
-        if (summary.alertSent()) {
+        if (debugRun) {
+            sb.append("（画布调试执行：不推送真实告警，不写入运维中心正式质量记录）\n");
+        } else if (summary.alertSent()) {
             sb.append("弱规则告警已推送至配置的通知渠道。\n");
         }
         sb.append("==============================================\n");

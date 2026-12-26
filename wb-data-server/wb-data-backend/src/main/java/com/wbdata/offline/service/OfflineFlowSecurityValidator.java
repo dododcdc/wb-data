@@ -48,17 +48,17 @@ final class OfflineFlowSecurityValidator {
     private static final Pattern RENDERED_BASH_COMMAND = Pattern.compile(
             "^bash '/tmp/wb-data-script/[a-zA-Z0-9_]+(?:\\.[A-Za-z0-9_-]+)?'$");
     private static final Pattern QUALITY_PRINTF_COMMAND = Pattern.compile(
-            "^\\{ printf '%s' '\\{\"groupId\":(\\d+),\"flowId\":\"\\{\\{ flow\\.id }}\",\"executionId\":\"\\{\\{ execution\\.id }}\","
+            "^\\{ printf '%s' '\\{\"groupId\":(\\d+)(?:,\"namespace\":\"\\{\\{ flow\\.namespace }}\")?,\"flowId\":\"\\{\\{ flow\\.id }}\",\"executionId\":\"\\{\\{ execution\\.id }}\","
                     + "\"taskId\":\"[a-zA-Z0-9_]+\",\"dataSourceId\":(\\d+),\"configBase64\":\"'; base64 -w 0 '[^'\\r\\n]+'; "
                     + "printf '%s' '\",\"parameters\":'; cat 'wb-data-quality-parameters\\.json'; printf '%s' '\\}'; \\} > "
-                    + "'/tmp/wb-data-quality/[a-zA-Z0-9_]+-request\\.json'$");
+                    + "'(?:\\.wb-data-quality|/tmp/wb-data-quality)/[a-zA-Z0-9_]+-request\\.json'$");
     private static final Pattern QUALITY_CURL_COMMAND = Pattern.compile(
-            "^HTTP_CODE=\\$\\(curl -sS -o '/tmp/wb-data-quality/[a-zA-Z0-9_]+-response\\.txt' -w '%\\{http_code}' "
+            "^HTTP_CODE=\\$\\(curl -sS -o '(?:\\.wb-data-quality|/tmp/wb-data-quality)/[a-zA-Z0-9_]+-response\\.txt' -w '%\\{http_code}' "
                     + "-H \"X-WB-Data-Internal-Token: \\$\\{[A-Za-z_][A-Za-z0-9_]*}\" "
-                    + "-H 'Content-Type: application/json' --data-binary @'/tmp/wb-data-quality/[a-zA-Z0-9_]+-request\\.json' "
+                    + "-H 'Content-Type: application/json' --data-binary @'(?:\\.wb-data-quality|/tmp/wb-data-quality)/[a-zA-Z0-9_]+-request\\.json' "
                     + "\"\\$\\{[A-Za-z_][A-Za-z0-9_]*}/api/v1/internal/offline/quality/execute\"\\)$");
     private static final Pattern QUALITY_CAT_COMMAND = Pattern.compile(
-            "^cat '/tmp/wb-data-quality/[a-zA-Z0-9_]+-response\\.txt'$");
+            "^cat '(?:\\.wb-data-quality|/tmp/wb-data-quality)/[a-zA-Z0-9_]+-response\\.txt'$");
     private static final String QUALITY_STATUS_CHECK_COMMAND =
             "[ \"$HTTP_CODE\" -ge 200 ] && [ \"$HTTP_CODE\" -lt 300 ]";
 
@@ -240,7 +240,9 @@ final class OfflineFlowSecurityValidator {
                 return false;
             }
             String cmd = item.asText();
-            if (cmd.contains("/tmp/wb-data-quality") || cmd.contains("/api/v1/internal/offline/quality/execute")) {
+            if (cmd.contains(".wb-data-quality")
+                    || cmd.contains("/tmp/wb-data-quality")
+                    || cmd.contains("/api/v1/internal/offline/quality/execute")) {
                 hasQualityCommand = true;
                 break;
             }
@@ -291,6 +293,7 @@ final class OfflineFlowSecurityValidator {
                 continue;
             }
             if ("set -eu".equals(command)
+                    || "mkdir -p .wb-data-quality".equals(command)
                     || "mkdir -p /tmp/wb-data-quality".equals(command)
                     || QUALITY_CAT_COMMAND.matcher(command).matches()
                     || QUALITY_STATUS_CHECK_COMMAND.equals(command)) {

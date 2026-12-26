@@ -34,7 +34,7 @@ import {
 import { SimpleSelect } from '../../../components/SimpleSelect';
 import { Button } from '../../../components/ui/button';
 import { getErrorMessage } from '../../../utils/error';
-import { QualityResultsTable } from '../../operations/OperationsQualityLogsPanel';
+import { QualityResultsTable } from '../../../components/quality/QualityResultsTable';
 import './QualityNodePanel.css';
 
 interface QualityNodePanelProps {

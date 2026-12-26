@@ -663,7 +663,7 @@ export default function OfflineWorkbench() {
                 onCreateBranch={handleCreateBranchConfirm}
             />
 
-            {groupId != null ? (
+            {groupId != null && backfillDialogOpen ? (
                 <OfflineBackfillModal
                     open={backfillDialogOpen}
                     groupId={groupId}

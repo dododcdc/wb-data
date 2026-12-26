@@ -20,9 +20,9 @@ import {
     type BackfillIntradayFilterMode,
     type CreateBackfillRequest,
 } from '../../api/backfill';
-import { SimpleSelect } from '../../components/SimpleSelect';
-import { Button } from '../../components/ui/button';
-import { DateTimePicker } from '../../components/ui/DateTimePicker';
+import { SimpleSelect } from '../SimpleSelect';
+import { Button } from '../ui/button';
+import { DateTimePicker } from '../ui/DateTimePicker';
 import {
     Dialog,
     DialogBody,
@@ -31,7 +31,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from '../../components/ui/dialog';
+} from '../ui/dialog';
 import { getErrorMessage } from '../../utils/error';
 import { BackfillDagCanvas } from './BackfillDagCanvas';
 import { formatSchedulePeriodBadge } from './backfillMeta';

@@ -232,4 +232,36 @@ class QualityExecutionServiceTest {
         assertThat(kestraRes.blocked()).isFalse();
         assertThat(kestraRes.summary().overallStatus()).isEqualTo(WbQualityCheckLog.STATUS_PASSED);
     }
+
+    @Test
+    void debugNamespaceSkipsWebhookAlertsAndFormalQualityLogPersistence() {
+        DataSource ds = new DataSource();
+        ds.setId(12L);
+        ds.setGroupId(4L);
+        ds.setName("prod-mysql");
+        ds.setType("MYSQL");
+        when(dataSourceService.getById(12L)).thenReturn(ds);
+        when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
+        when(connectionInfoFactory.pooled(ds, "dwd_db")).thenReturn(null);
+
+        ColumnMetadata metricCol = new ColumnMetadata("metric_val", "BIGINT", 20, false, "", false);
+        when(plugin.executeQuery(any(QueryRequest.class)))
+                .thenReturn(new QueryResult(List.of(metricCol), List.of(Map.of("metric_val", 0)), 4L, "", false, 2));
+
+        QualityNodeConfig cfg = new QualityNodeConfig(
+                1, "dwd_db", "dwd_orders", null, 60, List.of(99L),
+                List.of(new QualityRuleConfig("r1", "行数非空", "ROW_COUNT", List.of(), null, "GT", BigDecimal.ZERO, null, null, "WARN", true))
+        );
+        var outcome = service.executeFromKestra(
+                "secret-token",
+                new QualityExecuteRequest(4L, "wb-debug-g4-bmain-f123-u1", "dwd_orders_d", "exec-dbg", "dq_check", 12L, cfg, null, Map.of())
+        );
+
+        assertThat(outcome.blocked()).isFalse();
+        assertThat(outcome.summary().overallStatus()).isEqualTo(WbQualityCheckLog.STATUS_WARNED);
+        assertThat(outcome.summary().alertSent()).isFalse();
+        assertThat(outcome.logOutput()).contains("画布调试执行");
+        verify(checkLogMapper, never()).insert(any(WbQualityCheckLog.class));
+        verify(alertDeliveryLogMapper, never()).insert(any(WbAlertDeliveryLog.class));
+    }
 }

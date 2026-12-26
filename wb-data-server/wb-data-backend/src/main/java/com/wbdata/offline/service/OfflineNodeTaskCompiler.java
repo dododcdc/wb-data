@@ -358,18 +358,21 @@ final class OfflineNodeTaskCompiler {
             if (!env.isEmpty()) {
                 task.setEnv(env);
             }
+            KestraTaskRunner processRunner = new KestraTaskRunner();
+            processRunner.setType("io.kestra.plugin.core.runner.Process");
+            task.setTaskRunner(processRunner);
             task.setCommands(buildQualityCommands(groupId, node.taskId(), dataSource.getId(), node.scriptPath()));
         }
     }
 
     private List<String> buildQualityCommands(Long groupId, String taskId, Long dataSourceId, String configScriptPath) {
-        String requestPath = "/tmp/wb-data-quality/" + taskId + "-request.json";
-        String responsePath = "/tmp/wb-data-quality/" + taskId + "-response.txt";
+        String requestPath = ".wb-data-quality/" + taskId + "-request.json";
+        String responsePath = ".wb-data-quality/" + taskId + "-response.txt";
         return List.of(
                 "set -eu",
-                "mkdir -p /tmp/wb-data-quality",
+                "mkdir -p .wb-data-quality",
                 "{ printf '%s' '{\"groupId\":" + groupId
-                        + ",\"flowId\":\"{{ flow.id }}\",\"executionId\":\"{{ execution.id }}\",\"taskId\":\""
+                        + ",\"namespace\":\"{{ flow.namespace }}\",\"flowId\":\"{{ flow.id }}\",\"executionId\":\"{{ execution.id }}\",\"taskId\":\""
                         + taskId + "\",\"dataSourceId\":" + dataSourceId + ",\"configBase64\":\"'; base64 -w 0 "
                         + shellQuote(configScriptPath)
                         + "; printf '%s' '\",\"parameters\":'; cat 'wb-data-quality-parameters.json'; printf '%s' '}'; } > "
