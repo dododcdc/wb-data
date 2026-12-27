@@ -44,6 +44,8 @@ final class OfflineRepoPaths {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final String TARGET_CONFLICT_MESSAGE = "目标位置已存在同名任务或目录，请更换名称";
     private static final String MIRROR_CONFLICT_MESSAGE = "目标任务标识与其他任务冲突，请更换任务名称";
+    private static final Set<String> SELF_PATH_REFERENCE_FIELDS =
+            Set.of("include", "scriptPath", "script", "transferConfigPath", "commands");
 
     private OfflineRepoPaths() {
     }
@@ -478,8 +480,9 @@ final class OfflineRepoPaths {
         if (!(node instanceof ScalarNode scalar)) {
             return;
         }
-        if ("id".equals(fieldName)
-                || ("description".equalsIgnoreCase(fieldName) && !scalar.getValue().startsWith("[wbdata-meta]"))) {
+        boolean isMetaDescription = "description".equalsIgnoreCase(fieldName)
+                && scalar.getValue().startsWith("[wbdata-meta]");
+        if (!isMetaDescription && (fieldName == null || !SELF_PATH_REFERENCE_FIELDS.contains(fieldName))) {
             return;
         }
         int totalCp = yaml.codePointCount(0, yaml.length());

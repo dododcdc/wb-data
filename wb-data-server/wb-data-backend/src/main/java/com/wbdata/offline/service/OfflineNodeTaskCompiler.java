@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
 final class OfflineNodeTaskCompiler {
     static final String SHELL_COMMANDS_TASK_TYPE = "io.kestra.plugin.scripts.shell.Commands";
@@ -39,7 +40,7 @@ final class OfflineNodeTaskCompiler {
                 transferProperties.getDockerNetwork(),
                 transferProperties.getInternalBaseUrlEnv(),
                 transferProperties.getInternalTokenEnv(),
-                transferProperties.getInternalBaseUrl(),
+                transferProperties::getInternalBaseUrl,
                 transferProperties.getDockerVolumes(),
                 transferProperties.getRunner(),
                 transferProperties.getSeatunnelHome(),
@@ -496,11 +497,14 @@ final class OfflineNodeTaskCompiler {
             String dockerNetwork,
             String internalBaseUrlEnv,
             String internalTokenEnv,
-            String internalBaseUrl,
+            Supplier<String> internalBaseUrlSupplier,
             List<String> dockerVolumes,
             TransferRunner runner,
             String seatunnelHome,
             String hiveSqlImage
     ) {
+        String internalBaseUrl() {
+            return internalBaseUrlSupplier.get();
+        }
     }
 }

@@ -211,7 +211,8 @@ class OfflineTransferBaseUrlResolverTest {
 
         assertThat(props.getInternalBaseUrl()).isEqualTo("http://192.168.1.4:18082");
         assertThat(props.getDockerVolumes()).containsExactly("wb-data_hive-warehouse:/opt/hive/data/warehouse");
-        assertThat(props.getInternalToken()).isNotEmpty().isEqualTo("test-sentinel-internal-token");
+        assertThat(props.getInternalToken() != null && !props.getInternalToken().isEmpty()
+                && "test-sentinel-internal-token".equals(props.getInternalToken())).isTrue();
 
         MockEnvironment envWithExplicit = new MockEnvironment()
                 .withProperty("server.port", "18082")

@@ -74,11 +74,9 @@ final class OfflineFlowNameRules {
     static void assertMoveSourcePathRaw(String rawPath) {
         RawTaskPathParts parts = parseRawParts(rawPath, PATH_SHAPE_MESSAGE);
         String rawLeaf = parts.rawLeaf();
-        if (rawLeaf.isEmpty() || ".".equals(rawLeaf)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, NAME_RULE_MESSAGE);
-        }
-        if (rawLeaf.contains("..")) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, CONSECUTIVE_DOTS_MESSAGE);
+        // 源路径仅拒绝整段不安全段（空段、.、..）；含 a..b 子串的历史目录允许改名自救
+        if (rawLeaf.isEmpty() || ".".equals(rawLeaf) || "..".equals(rawLeaf)) {
+            throw new IllegalArgumentException(PATH_SHAPE_MESSAGE);
         }
         assertRawParentSegmentsValid(parts);
     }
@@ -153,9 +151,46 @@ final class OfflineFlowNameRules {
     }
 
     /**
-     * 将顶层 {@code id} 所在键行连同其块标量值行整体替换为规范单行 {@code id: '<newName>'}（单引号保证字符串类型）。
-     * 行尾分隔符严格跟随原位置行尾；保留其前注释/空行与块后 {@code namespace:} 等后续行完整字节。
+     * 提取键行未加引号行内注释及其前导空格/制表符间隔（如 {@code "  # note"}），无注释时返回空串。
      */
+    private static String extractInlineCommentWithGap(String line) {
+        boolean inSingle = false;
+        boolean inDouble = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (inSingle) {
+                if (c == '\'') {
+                    if (i + 1 < line.length() && line.charAt(i + 1) == '\'') {
+                        i++;
+                    } else {
+                        inSingle = false;
+                    }
+                }
+                continue;
+            }
+            if (inDouble) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    inDouble = false;
+                }
+                continue;
+            }
+            if (c == '\'') {
+                inSingle = true;
+            } else if (c == '"') {
+                inDouble = true;
+            } else if (c == '#' && (i == 0 || line.charAt(i - 1) == ' ' || line.charAt(i - 1) == '\t')) {
+                int gapStart = i;
+                while (gapStart > 0 && (line.charAt(gapStart - 1) == ' ' || line.charAt(gapStart - 1) == '\t')) {
+                    gapStart--;
+                }
+                return line.substring(gapStart);
+            }
+        }
+        return "";
+    }
+
     static String rewriteTopLevelFlowId(String yamlContent, String newFlowId) {
         Node root = new Yaml().compose(new StringReader(yamlContent));
         if (!(root instanceof MappingNode mapping)) {
@@ -174,6 +209,9 @@ final class OfflineFlowNameRules {
                 int lineStart = keyStartChar <= 0 ? 0 : yamlContent.lastIndexOf('\n', keyStartChar - 1) + 1;
                 int firstNl = yamlContent.indexOf('\n', lineStart);
                 String lineSep = firstNl > 0 && yamlContent.charAt(firstNl - 1) == '\r' ? "\r\n" : "\n";
+                int headerLineEnd = firstNl < 0 ? yamlContent.length()
+                        : (firstNl > lineStart && yamlContent.charAt(firstNl - 1) == '\r' ? firstNl - 1 : firstNl);
+                String suffixComment = extractInlineCommentWithGap(yamlContent.substring(lineStart, headerLineEnd));
 
                 int regionEnd;
                 if (endChar <= lineStart || endChar > yamlContent.length()) {
@@ -187,7 +225,7 @@ final class OfflineFlowNameRules {
                     regionEnd = nl < 0 ? yamlContent.length() : nl + 1;
                 }
                 return yamlContent.substring(0, lineStart)
-                        + "id: '" + newFlowId + "'" + lineSep
+                        + "id: '" + newFlowId + "'" + suffixComment + lineSep
                         + yamlContent.substring(regionEnd);
             }
         }

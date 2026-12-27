@@ -656,7 +656,7 @@ class OfflineFlowTaskNameConsistencyTest {
 
         fixture.contentService.moveFlow(1L, "_flows/旧中文名/flow.yaml", "_flows/valid_task_1/flow.yaml");
 
-        String expected = original.replace("id: '旧中文名'  # 行尾注释也要保留", "id: 'valid_task_1'")
+        String expected = original.replace("id: '旧中文名'", "id: 'valid_task_1'")
                 .replace("scripts/旧中文名/", "scripts/valid_task_1/");
         Path newFlowFile = repo.resolve("_flows/valid_task_1/flow.yaml");
         assertThat(Files.readString(newFlowFile, StandardCharsets.UTF_8)).isEqualTo(expected);
@@ -985,7 +985,8 @@ class OfflineFlowTaskNameConsistencyTest {
                 + String.join(lineSep, blockValueLines) + lineSep
                 + String.join(lineSep, suffixLines) + lineSep;
         String newName = "block_new_name";
-        String expected = prefix + "id: '" + newName + "'" + lineSep
+        String expectedCommentSuffix = idHeader.contains(" #") ? idHeader.substring(idHeader.indexOf(" #")) : "";
+        String expected = prefix + "id: '" + newName + "'" + expectedCommentSuffix + lineSep
                 + String.join(lineSep, suffixLines) + lineSep;
 
         Path repo = fixture.properties.resolveRepoPath(1L);
@@ -1312,6 +1313,186 @@ class OfflineFlowTaskNameConsistencyTest {
         assertThat(fixture.properties.resolveRepoPath(1L).resolve("_flows/missing_direct")).doesNotExist();
         assertThat(fixture.indexFixture.flows.stream().noneMatch(r -> String.valueOf(r.getFlowPath()).contains("missing_direct")))
                 .isTrue();
+    }
+
+    @Test
+    void moveSourceWithDoubleDotSubstringAllowsSelfRescueWhileWholeDotSegmentsRejected() throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
+        Path repo = fixture.properties.resolveRepoPath(1L);
+
+        // 1) 历史 a..b 目录与内部 id 自救
+        String legacyDotsYaml = "# 历史双点注释保留\nid: 'a..b'\nnamespace: pg-1\ntasks: []\n";
+        writeFile(repo.resolve("_flows/a..b/flow.yaml"), legacyDotsYaml);
+        writeFile(repo.resolve(".wb-data/kestra-flows/a..b.yaml"), legacyDotsYaml);
+        fixture.indexFixture.indexService.onFlowSaved(1L, "_flows/a..b/flow.yaml", legacyDotsYaml, repo.resolve("_flows/a..b/flow.yaml"));
+
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/a..b/flow.yaml\",\"newPath\":\"_flows/rescued_dots_ok/flow.yaml\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        Path newMain = repo.resolve("_flows/rescued_dots_ok/flow.yaml");
+        Path newMirror = repo.resolve(".wb-data/kestra-flows/rescued_dots_ok.yaml");
+        assertThat(repo.resolve("_flows/a..b")).doesNotExist();
+        assertThat(repo.resolve(".wb-data/kestra-flows/a..b.yaml")).doesNotExist();
+        assertThat(Files.readString(newMain, StandardCharsets.UTF_8))
+                .isEqualTo("# 历史双点注释保留\nid: 'rescued_dots_ok'\nnamespace: pg-1\ntasks: []\n");
+        assertThat(Files.readString(newMirror, StandardCharsets.UTF_8)).isEqualTo(Files.readString(newMain, StandardCharsets.UTF_8));
+        assertThat(FlowYamlMapper.parse(Files.readString(newMain, StandardCharsets.UTF_8)).getId()).isEqualTo("rescued_dots_ok");
+
+        // 父目录段含 a..b 子串但不是 . / .. 整段，源路径同样放行
+        writeFile(repo.resolve("_flows/parent..x/task_leaf/flow.yaml"), "id: task_leaf\nnamespace: pg-1\ntasks: []\n");
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/parent..x/task_leaf/flow.yaml\",\"newPath\":\"_flows/moved_from_dot_parent/flow.yaml\"}"))
+                .andExpect(status().isOk());
+
+        // 目标 newPath 仍执行完整三条规则：含 a..b 依然 400 DOTS
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/rescued_dots_ok/flow.yaml\",\"newPath\":\"_flows/new..bad/flow.yaml\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(CONSECUTIVE_DOTS_MESSAGE));
+
+        // 2) 源路径含真实整段 . / .. / 空段拒绝 HTTP 400 且零移动
+        Map<String, String> beforeBadSource = filesSnapshot();
+        List<String> beforeBadIndex = indexSnapshot(fixture);
+        for (String badSrc : List.of("_flows/a/../flow.yaml", "_flows/a/./flow.yaml", "_flows/../flow.yaml",
+                "_flows/./flow.yaml", "_flows/a//flow.yaml", "_flows/pfalse/q/../flow.yaml")) {
+            mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"path\":\"" + badSrc + "\",\"newPath\":\"_flows/should_not_exist_dst/flow.yaml\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(400));
+        }
+        assertThat(filesSnapshot()).isEqualTo(beforeBadSource);
+        assertThat(indexSnapshot(fixture)).isEqualTo(beforeBadIndex);
+        assertThat(repo.resolve("_flows/should_not_exist_dst")).doesNotExist();
+    }
+
+    static Stream<Arguments> inlineCommentIdCases() {
+        return Stream.of(
+                Arguments.of("id: 'old_plain'  # 行尾注释也要保留", List.of(), "  # 行尾注释也要保留"),
+                Arguments.of("id: old_plain # 单空格注释", List.of(), " # 单空格注释"),
+                Arguments.of("id: |- # note", List.of("  block_old"), " # note"),
+                Arguments.of("id: |-   # 多空格块头注释", List.of("  block_old"), "   # 多空格块头注释"),
+                Arguments.of("id: >- # folded", List.of("  block_folded"), " # folded"),
+                Arguments.of("id: |", List.of("  block_old"), "")
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("inlineCommentIdCases")
+    void idInlineCommentAndLeadingGapPreservedForPlainAndBlockScalarLfAndCrlf(
+            String idLine, List<String> blockLines, String expectedSuffixComment) throws Exception {
+        for (String lineSep : new String[]{"\n", "\r\n"}) {
+            Fixture fixture = new Fixture(tempDir.resolve("sep_" + lineSep.length()), true);
+            MockMvc mvc = fixture.mvc();
+            String newName = "comment_keep_ok";
+            String topComments = "# 顶部注释 1" + lineSep + "# 顶部注释 2" + lineSep;
+            String betweenComment = "# id 块后相邻注释保留" + lineSep;
+            String tailLines = String.join(lineSep, List.of("namespace: review.dprobe", "description: \"原描述\"", "tasks: []")) + lineSep;
+
+            String original = topComments + idLine + lineSep
+                    + (blockLines.isEmpty() ? "" : String.join(lineSep, blockLines) + lineSep)
+                    + betweenComment + tailLines;
+            String expected = topComments + "id: '" + newName + "'" + expectedSuffixComment + lineSep
+                    + betweenComment + tailLines;
+
+            Path repo = fixture.properties.resolveRepoPath(1L);
+            writeFile(repo.resolve("_flows/old_comment_task/flow.yaml"), original);
+            writeFile(repo.resolve(".wb-data/kestra-flows/old_comment_task.yaml"), original);
+
+            ObjectMapper mapper = new ObjectMapper();
+            String moveBody = mapper.writeValueAsString(Map.of(
+                    "path", "_flows/old_comment_task/flow.yaml", "newPath", "_flows/" + newName + "/flow.yaml"));
+            mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                            .contentType(MediaType.APPLICATION_JSON).content(moveBody))
+                    .andExpect(status().isOk());
+
+            Path main = repo.resolve("_flows/" + newName + "/flow.yaml");
+            Path mirror = repo.resolve(".wb-data/kestra-flows/" + newName + ".yaml");
+            String mainText = Files.readString(main, StandardCharsets.UTF_8);
+            String mirrorText = Files.readString(mirror, StandardCharsets.UTF_8);
+            assertThat(mainText).as("lineSep len " + lineSep.length()).isEqualTo(expected);
+            assertThat(mirrorText).isEqualTo(expected);
+            assertThat(FlowYamlMapper.parse(mainText).getId()).isEqualTo(newName);
+            assertThat(FlowYamlMapper.parseTree(mainText).get("namespace").asText()).isEqualTo("review.dprobe");
+            if (lineSep.equals("\n")) {
+                assertThat(mainText).doesNotContain("\r");
+            } else {
+                assertThat(mainText.replace("\r\n", "")).doesNotContain("\n");
+            }
+        }
+    }
+
+    @Test
+    void selfPathReplacementRestrictedToReferenceFieldsNotLabelsNotesOrFreeText() throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
+        Path repo = fixture.properties.resolveRepoPath(1L);
+        List<String> originalLines = List.of(
+                "# scripts/old_ref/n.sh 注释不动",
+                "id: old_ref",
+                "namespace: pg-1",
+                "script: scripts/old_ref/n.sh",
+                "description: \"备注描述 scripts/old_ref/n.sh 不动\"",
+                "notes: scripts/old_ref/n.sh",
+                "remark: \"备注见 scripts/old_ref/n.sh 不改\"",
+                "labels:",
+                "  note: scripts/old_ref/n.sh",
+                "  memo: scripts/old_ref/n.sh",
+                "tasks:",
+                "  - id: n1",
+                "    type: io.kestra.plugin.scripts.shell.Commands",
+                "    namespaceFiles:",
+                "      enabled: true",
+                "      include:",
+                "        - scripts/old_ref/n.sh",
+                "    commands:",
+                "      - \"bash scripts/old_ref/n.sh && cat /opt/scripts/old_ref/n.sh\""
+        );
+        String original = String.join("\n", originalLines) + "\n";
+        writeFile(repo.resolve("_flows/old_ref/flow.yaml"), original);
+        writeFile(repo.resolve("scripts/old_ref/n.sh"), "echo ok\n");
+
+        ObjectMapper mapper = new ObjectMapper();
+        String moveBody = mapper.writeValueAsString(Map.of(
+                "path", "_flows/old_ref/flow.yaml", "newPath", "_flows/new_ref/flow.yaml"));
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON).content(moveBody))
+                .andExpect(status().isOk());
+
+        List<String> expectedLines = List.of(
+                "# scripts/old_ref/n.sh 注释不动",
+                "id: 'new_ref'",
+                "namespace: pg-1",
+                "script: scripts/new_ref/n.sh",
+                "description: \"备注描述 scripts/old_ref/n.sh 不动\"",
+                "notes: scripts/old_ref/n.sh",
+                "remark: \"备注见 scripts/old_ref/n.sh 不改\"",
+                "labels:",
+                "  note: scripts/old_ref/n.sh",
+                "  memo: scripts/old_ref/n.sh",
+                "tasks:",
+                "  - id: n1",
+                "    type: io.kestra.plugin.scripts.shell.Commands",
+                "    namespaceFiles:",
+                "      enabled: true",
+                "      include:",
+                "        - scripts/new_ref/n.sh",
+                "    commands:",
+                "      - \"bash scripts/new_ref/n.sh && cat /opt/scripts/old_ref/n.sh\""
+        );
+        String expected = String.join("\n", expectedLines) + "\n";
+        Path main = repo.resolve("_flows/new_ref/flow.yaml");
+        Path mirror = repo.resolve(".wb-data/kestra-flows/new_ref.yaml");
+        assertThat(Files.readString(main, StandardCharsets.UTF_8)).isEqualTo(expected);
+        assertThat(Files.readString(mirror, StandardCharsets.UTF_8)).isEqualTo(expected);
+        assertThat(FlowYamlMapper.parse(Files.readString(main, StandardCharsets.UTF_8)).getId()).isEqualTo("new_ref");
     }
 
     private static List<String> indexSnapshot(Fixture fixture) {
