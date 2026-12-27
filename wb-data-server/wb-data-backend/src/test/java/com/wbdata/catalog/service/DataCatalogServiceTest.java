@@ -167,7 +167,7 @@ class DataCatalogServiceTest {
         latestQ.setCreatedAt(LocalDateTime.of(2026, 12, 27, 8, 0));
         when(qualityLogMapper.findLatestPerTableByGroup(4L)).thenReturn(List.of(latestQ));
 
-        CatalogTableListResponse list = service.listTables(4L, null, null, null, null, false, 1, 20);
+        CatalogTableListResponse list = service.listTables(4L, null, null, null, false, 1, 20);
         assertThat(list.allTableCount()).isEqualTo(3);
         assertThat(list.totalTables()).isEqualTo(3);
         assertThat(list.producedTables()).isEqualTo(2);
@@ -190,7 +190,6 @@ class DataCatalogServiceTest {
         when(qualityExecutionService.listRecentByTable(4L, 20L, "dw", "ods_orders", 10)).thenReturn(List.of());
 
         CatalogTableDetailResponse detail = service.getTableDetail(4L, 20L, "dw", "ods_orders");
-        assertThat(detail.summary().layer()).isEqualTo("ODS");
         assertThat(detail.producers()).hasSize(1);
         assertThat(detail.producers().get(0).flowId()).isEqualTo("ods_orders_sync");
         assertThat(detail.consumers()).hasSize(1);

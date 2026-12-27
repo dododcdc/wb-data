@@ -191,32 +191,6 @@ public final class SqlTableLineageParser {
         return new LineageResult(allReads, allWrites, List.copyOf(stmtResults));
     }
 
-    public static String inferLayer(@Nullable String tableName) {
-        if (tableName == null || tableName.isBlank()) {
-            return "OTHER";
-        }
-        String lower = normalizeIdentifier(tableName).toLowerCase(Locale.ROOT);
-        if (lower.startsWith("ods_") || lower.startsWith("ods-") || lower.equals("ods")) {
-            return "ODS";
-        }
-        if (lower.startsWith("dwd_") || lower.startsWith("dwd-") || lower.equals("dwd")) {
-            return "DWD";
-        }
-        if (lower.startsWith("dws_") || lower.startsWith("dws-") || lower.equals("dws")) {
-            return "DWS";
-        }
-        if (lower.startsWith("ads_") || lower.startsWith("ads-") || lower.startsWith("dm_") || lower.startsWith("app_")) {
-            return "ADS";
-        }
-        if (lower.startsWith("dim_") || lower.startsWith("dim-")) {
-            return "DIM";
-        }
-        if (lower.startsWith("tmp_") || lower.startsWith("temp_") || lower.startsWith("stg_")) {
-            return "TMP";
-        }
-        return "OTHER";
-    }
-
     static Set<String> extractCteNames(String statement) {
         Set<String> ctes = new LinkedHashSet<>();
         Matcher withMatcher = Pattern.compile("(?is)\\bWITH\\s+(?:RECURSIVE\\s+)?").matcher(statement);

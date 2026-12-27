@@ -3,8 +3,6 @@ import { groupScopedPath } from './groupScoped';
 import type { QualityCheckRunResponse } from './quality';
 import type { ColumnMetadata } from './query';
 
-export type CatalogLayer = 'ODS' | 'DWD' | 'DWS' | 'ADS' | 'DIM' | 'TMP' | 'OTHER';
-
 export interface CatalogTableSummary {
     tableKey: string;
     dataSourceId: number;
@@ -12,7 +10,6 @@ export interface CatalogTableSummary {
     dataSourceType: string;
     database: string;
     table: string;
-    layer: CatalogLayer | string;
     producerCount: number;
     consumerCount: number;
     qualityRuleTaskCount: number;
@@ -58,7 +55,6 @@ export interface CatalogLineageNode {
     dataSourceType: string;
     database: string;
     table: string;
-    layer: CatalogLayer | string;
     depth: number;
     center: boolean;
     latestQualityStatus: 'PASSED' | 'WARNED' | 'BLOCKED' | 'ERROR' | null;
@@ -87,42 +83,11 @@ export interface CatalogTableDetailResponse {
     recentQualityLogs: QualityCheckRunResponse[];
 }
 
-export const CATALOG_LAYER_OPTIONS: Array<{ value: string; label: string }> = [
-    { value: '__all__', label: '全部层级' },
-    { value: 'ODS', label: 'ODS 贴源层' },
-    { value: 'DWD', label: 'DWD 明细层' },
-    { value: 'DWS', label: 'DWS 汇总层' },
-    { value: 'ADS', label: 'ADS 应用层' },
-    { value: 'DIM', label: 'DIM 维度层' },
-    { value: 'TMP', label: 'TMP 临时层' },
-    { value: 'OTHER', label: '其他' },
-];
-
-export function getCatalogLayerLabel(layer?: string | null): string {
-    switch ((layer || '').toUpperCase()) {
-        case 'ODS':
-            return 'ODS';
-        case 'DWD':
-            return 'DWD';
-        case 'DWS':
-            return 'DWS';
-        case 'ADS':
-            return 'ADS';
-        case 'DIM':
-            return 'DIM';
-        case 'TMP':
-            return 'TMP';
-        default:
-            return '表';
-    }
-}
-
 export function listCatalogTables(
     groupId: number,
     params: {
         keyword?: string;
         dataSourceId?: number;
-        layer?: string;
         qualityStatus?: string;
         refresh?: boolean;
         page?: number;

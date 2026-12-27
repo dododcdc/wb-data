@@ -61,17 +61,6 @@ class SqlTableLineageParserTest {
     }
 
     @Test
-    void infersStandardWarehouseLayersFromTablePrefix() {
-        assertThat(SqlTableLineageParser.inferLayer("ods_crm_orders")).isEqualTo("ODS");
-        assertThat(SqlTableLineageParser.inferLayer("dwd_orders_d")).isEqualTo("DWD");
-        assertThat(SqlTableLineageParser.inferLayer("dws_sales_summary")).isEqualTo("DWS");
-        assertThat(SqlTableLineageParser.inferLayer("ads_kpi_daily")).isEqualTo("ADS");
-        assertThat(SqlTableLineageParser.inferLayer("dim_customer")).isEqualTo("DIM");
-        assertThat(SqlTableLineageParser.inferLayer("tmp_dedup_stage")).isEqualTo("TMP");
-        assertThat(SqlTableLineageParser.inferLayer("orders_raw")).isEqualTo("OTHER");
-    }
-
-    @Test
     void separatesMultiStatementLineageAndHandlesTempTablesPgMaterializedCteAndDeleteAlias() {
         String sql = """
                 CREATE TEMPORARY TABLE tmp_stage AS

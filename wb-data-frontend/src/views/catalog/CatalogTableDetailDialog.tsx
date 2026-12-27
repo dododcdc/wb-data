@@ -17,7 +17,6 @@ import {
 import { useNavigate } from 'react-router-dom';
 
 import {
-    getCatalogLayerLabel,
     getCatalogTableDetail,
     type CatalogFlowRef,
     type CatalogLineageNode,
@@ -41,7 +40,7 @@ import { CatalogLineageGraph } from './CatalogLineageGraph';
 
 interface CatalogTableDetailDialogProps {
     groupId: number;
-    target: Pick<CatalogTableSummary, 'dataSourceId' | 'database' | 'table' | 'dataSourceName' | 'dataSourceType' | 'layer'> | null;
+    target: Pick<CatalogTableSummary, 'dataSourceId' | 'database' | 'table' | 'dataSourceName' | 'dataSourceType'> | null;
     canUseQuery: boolean;
     canOperateBackfill: boolean;
     onClose: () => void;
@@ -195,11 +194,6 @@ export function CatalogTableDetailDialog({
                 <DialogHeader>
                     <div className="cat-detail-head">
                         <div className="cat-detail-head__title">
-                            {target ? (
-                                <span className={`cat-layer-pill is-${String(target.layer || 'other').toLowerCase()}`}>
-                                    {getCatalogLayerLabel(target.layer)}
-                                </span>
-                            ) : null}
                             <DialogTitle className="cat-detail-mono">{fullTableName}</DialogTitle>
                             {qMeta ? <StatusPill tone={qMeta.tone}>{qMeta.label}</StatusPill> : null}
                         </div>

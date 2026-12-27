@@ -3,7 +3,6 @@ import { Handle, Position, type Edge, type Node, type NodeProps, type NodeTypes 
 import { GitFork, List, Maximize2 } from 'lucide-react';
 
 import {
-    getCatalogLayerLabel,
     type CatalogLineageEdge,
     type CatalogLineageNode,
 } from '../../api/catalog';
@@ -28,7 +27,6 @@ const NODE_HEIGHT = 82;
 
 function LineageTableNode({ data }: NodeProps<Node<LineageNodeData>>) {
     const { item, onSelect } = data;
-    const layerClass = `is-${String(item.layer || 'other').toLowerCase()}`;
     const qStatus = item.latestQualityStatus;
 
     return (
@@ -50,8 +48,7 @@ function LineageTableNode({ data }: NodeProps<Node<LineageNodeData>>) {
         >
             <Handle type="target" position={Position.Left} className="cat-lineage-handle" />
             <div className="cat-lineage-node__top">
-                <span className={`cat-layer-pill ${layerClass}`}>{getCatalogLayerLabel(item.layer)}</span>
-                <span className="cat-lineage-node__ds">{item.dataSourceType}</span>
+                <span className="cat-ds-badge">{item.dataSourceType}</span>
                 {qStatus ? (
                     <span
                         className={`cat-lineage-qdot is-${qStatus.toLowerCase()}`}
@@ -214,9 +211,7 @@ export function CatalogLineageGraph({ nodes, edges, onSelectTable }: CatalogLine
                                 className="cat-lineage-list-item"
                                 onClick={() => onSelectTable(n)}
                             >
-                                <span className={`cat-layer-pill is-${String(n.layer).toLowerCase()}`}>
-                                    {getCatalogLayerLabel(n.layer)}
-                                </span>
+                                <span className="cat-ds-badge">{n.dataSourceType}</span>
                                 <span className="cat-lineage-list-item__name">
                                     {n.database ? `${n.database}.${n.table}` : n.table}
                                 </span>
@@ -235,9 +230,7 @@ export function CatalogLineageGraph({ nodes, edges, onSelectTable }: CatalogLine
                                 className="cat-lineage-list-item"
                                 onClick={() => onSelectTable(n)}
                             >
-                                <span className={`cat-layer-pill is-${String(n.layer).toLowerCase()}`}>
-                                    {getCatalogLayerLabel(n.layer)}
-                                </span>
+                                <span className="cat-ds-badge">{n.dataSourceType}</span>
                                 <span className="cat-lineage-list-item__name">
                                     {n.database ? `${n.database}.${n.table}` : n.table}
                                 </span>

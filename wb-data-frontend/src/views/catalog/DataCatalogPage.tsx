@@ -13,8 +13,6 @@ import { useNavigate } from 'react-router-dom';
 
 import { createBackfillBatch } from '../../api/backfill';
 import {
-    CATALOG_LAYER_OPTIONS,
-    getCatalogLayerLabel,
     listCatalogTables,
     type CatalogLineageNode,
     type CatalogTableSummary,
@@ -49,7 +47,7 @@ const QUALITY_FILTER_OPTIONS = [
 
 type SelectedTarget = Pick<
     CatalogTableSummary,
-    'dataSourceId' | 'database' | 'table' | 'dataSourceName' | 'dataSourceType' | 'layer'
+    'dataSourceId' | 'database' | 'table' | 'dataSourceName' | 'dataSourceType'
 >;
 
 export default function DataCatalogPage() {
@@ -66,7 +64,6 @@ export default function DataCatalogPage() {
     const [keyword, setKeyword] = useState('');
     const [debouncedKeyword, setDebouncedKeyword] = useState('');
     const [dataSourceFilter, setDataSourceFilter] = useState(ALL);
-    const [layerFilter, setLayerFilter] = useState(ALL);
     const [qualityFilter, setQualityFilter] = useState(ALL);
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(20);
@@ -88,7 +85,6 @@ export default function DataCatalogPage() {
         setKeyword('');
         setDebouncedKeyword('');
         setDataSourceFilter(ALL);
-        setLayerFilter(ALL);
         setQualityFilter(ALL);
         setPage(1);
         setSelectedTarget(null);
@@ -115,7 +111,6 @@ export default function DataCatalogPage() {
             groupId,
             debouncedKeyword,
             dataSourceFilter,
-            layerFilter,
             qualityFilter,
             page,
             pageSize,
@@ -126,7 +121,6 @@ export default function DataCatalogPage() {
             return listCatalogTables(groupId!, {
                 keyword: debouncedKeyword || undefined,
                 dataSourceId: dataSourceFilter === ALL ? undefined : Number(dataSourceFilter),
-                layer: layerFilter === ALL ? undefined : layerFilter,
                 qualityStatus: qualityFilter === ALL ? undefined : qualityFilter,
                 refresh: shouldRefresh,
                 page,
@@ -170,7 +164,6 @@ export default function DataCatalogPage() {
     const total = data?.totalTables ?? 0;
     const hasFilter = Boolean(debouncedKeyword)
         || dataSourceFilter !== ALL
-        || layerFilter !== ALL
         || qualityFilter !== ALL;
 
     const handleSwitchLineageTarget = useCallback((node: CatalogLineageNode) => {
@@ -180,21 +173,17 @@ export default function DataCatalogPage() {
             table: node.table,
             dataSourceName: node.dataSourceName,
             dataSourceType: node.dataSourceType,
-            layer: node.layer,
         });
     }, []);
 
     const columns: DataListColumn<CatalogTableSummary>[] = useMemo(() => [
         {
             key: 'table',
-            header: '数据表 / 层级',
+            header: '数据表',
             primary: true,
             cell: (row) => (
                 <div>
                     <div className="cat-table-title-row">
-                        <span className={`cat-layer-pill is-${String(row.layer || 'other').toLowerCase()}`}>
-                            {getCatalogLayerLabel(row.layer)}
-                        </span>
                         <button
                             type="button"
                             className="cat-table-name-btn"
@@ -368,17 +357,6 @@ export default function DataCatalogPage() {
                 />
 
                 <SimpleSelect
-                    className="cat-select is-layer"
-                    value={layerFilter}
-                    options={CATALOG_LAYER_OPTIONS}
-                    onChange={(v) => {
-                        setLayerFilter(v);
-                        setPage(1);
-                    }}
-                    ariaLabel="按数仓层级筛选"
-                />
-
-                <SimpleSelect
                     className="cat-select is-quality"
                     value={qualityFilter}
                     options={QUALITY_FILTER_OPTIONS}
@@ -432,7 +410,6 @@ export default function DataCatalogPage() {
                             onClick={() => {
                                 setKeyword('');
                                 setDataSourceFilter(ALL);
-                                setLayerFilter(ALL);
                                 setQualityFilter(ALL);
                                 setPage(1);
                             }}

@@ -114,7 +114,6 @@ public class DataCatalogService {
     public CatalogTableListResponse listTables(Long groupId,
                                                @Nullable String keyword,
                                                @Nullable Long dataSourceId,
-                                               @Nullable String layer,
                                                @Nullable String qualityStatus,
                                                boolean refresh,
                                                @Nullable Integer page,
@@ -124,7 +123,6 @@ public class DataCatalogService {
         int safeSize = pageSize == null || pageSize < 1 ? 20 : Math.min(pageSize, 100);
 
         String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
-        String layerFilter = layer == null ? "" : layer.trim().toUpperCase(Locale.ROOT);
         String qualityFilter = qualityStatus == null ? "" : qualityStatus.trim().toUpperCase(Locale.ROOT);
 
         List<CatalogTableSummary> all = snapshot.allSummaries();
@@ -146,9 +144,6 @@ public class DataCatalogService {
         List<CatalogTableSummary> filtered = new ArrayList<>();
         for (CatalogTableSummary item : all) {
             if (dataSourceId != null && !dataSourceId.equals(item.dataSourceId())) {
-                continue;
-            }
-            if (!layerFilter.isEmpty() && !layerFilter.equals(item.layer())) {
                 continue;
             }
             if (!qualityFilter.isEmpty()) {
@@ -356,7 +351,6 @@ public class DataCatalogService {
                     entry.dataSourceType,
                     entry.database,
                     entry.table,
-                    entry.layer,
                     entry.producers.size(),
                     entry.consumers.size(),
                     entry.qualityTasks.size(),
@@ -621,7 +615,6 @@ public class DataCatalogService {
                     s.dataSourceType(),
                     s.database(),
                     s.table(),
-                    s.layer(),
                     e.getValue(),
                     s.tableKey().equals(centerKey),
                     s.latestQualityStatus(),
@@ -657,8 +650,7 @@ public class DataCatalogService {
         return tableEntries.computeIfAbsent(key, ignored -> {
             String dsName = ds != null ? ds.getName() : (!isBlank(fallbackDsName) ? fallbackDsName : "数据源 #" + dataSourceId);
             String dsType = ds != null ? ds.getType() : "UNKNOWN";
-            return new MutableTableEntry(key, dataSourceId, dsName, dsType, cleanDb, cleanTbl,
-                    SqlTableLineageParser.inferLayer(cleanTbl));
+            return new MutableTableEntry(key, dataSourceId, dsName, dsType, cleanDb, cleanTbl);
         });
     }
 
@@ -803,7 +795,6 @@ public class DataCatalogService {
         final String dataSourceType;
         final String database;
         final String table;
-        final String layer;
         final Map<String, CatalogFlowRef> producers = new LinkedHashMap<>();
         final Map<String, CatalogFlowRef> consumers = new LinkedHashMap<>();
         final Map<String, CatalogFlowRef> qualityTasks = new LinkedHashMap<>();
@@ -812,14 +803,13 @@ public class DataCatalogService {
         String latestQualityExecutionId;
 
         MutableTableEntry(String tableKey, Long dataSourceId, String dataSourceName,
-                          String dataSourceType, String database, String table, String layer) {
+                          String dataSourceType, String database, String table) {
             this.tableKey = tableKey;
             this.dataSourceId = dataSourceId;
             this.dataSourceName = dataSourceName;
             this.dataSourceType = dataSourceType;
             this.database = database;
             this.table = table;
-            this.layer = layer;
         }
 
         @Nullable

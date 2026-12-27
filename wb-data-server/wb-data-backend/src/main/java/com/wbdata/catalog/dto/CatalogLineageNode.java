@@ -7,7 +7,6 @@ public record CatalogLineageNode(
         String dataSourceType,
         String database,
         String table,
-        String layer,
         int depth,
         boolean center,
         String latestQualityStatus,

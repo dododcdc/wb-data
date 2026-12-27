@@ -31,13 +31,12 @@ public class CatalogController {
             @RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Long dataSourceId,
-            @RequestParam(required = false) String layer,
             @RequestParam(required = false) String qualityStatus,
             @RequestParam(defaultValue = "false") boolean refresh,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer pageSize) {
         return Result.success(catalogService.listTables(
-                context.groupId(), keyword, dataSourceId, layer, qualityStatus, refresh, page, pageSize));
+                context.groupId(), keyword, dataSourceId, qualityStatus, refresh, page, pageSize));
     }
 
     @Operation(summary = "查询指定数据表的血缘图、关联任务、表结构 DDL 与最近质量记录")

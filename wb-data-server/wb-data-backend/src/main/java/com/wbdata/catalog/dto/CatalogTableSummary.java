@@ -9,7 +9,6 @@ public record CatalogTableSummary(
         String dataSourceType,
         String database,
         String table,
-        String layer,
         int producerCount,
         int consumerCount,
         int qualityRuleTaskCount,
