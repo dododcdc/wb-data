@@ -60,16 +60,13 @@ export function formatPendingDeletionsNote(count: number): string {
 
 export function buildPushWarningDetail(options: {
     warning?: string | null;
+    // Kept optional for call-site compatibility; warning presence follows backend `warning`.
     syncTriggered?: boolean;
     pendingDeletions?: string[];
 }): string {
     const parts: string[] = [];
     const warningText = options.warning?.trim() ?? '';
     if (warningText) parts.push(warningText);
-
-    if (options.syncTriggered === false && !warningText.includes('同步')) {
-        parts.push('自动同步未触发，请稍后手动同步并确认运行版本');
-    }
 
     const pendingCount = options.pendingDeletions?.length ?? 0;
     if (pendingCount > 0) {

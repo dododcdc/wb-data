@@ -54,12 +54,18 @@ describe('pushFeedback helpers', () => {
         expect(extractPendingDeletionPaths(null)).toEqual([]);
     });
 
-    it('builds warning detail combining warning, missing sync and remaining deletions', () => {
+    it('builds warning detail only from non-empty warning and remaining deletions', () => {
         expect(buildPushWarningDetail({
             warning: '自动同步触发失败',
             syncTriggered: false,
             pendingDeletions: ['_flows/a/flow.yaml'],
         })).toBe('自动同步触发失败；仍有 1 个已删除文件未提交，可在仓库提交中一并处理');
+        expect(buildPushWarningDetail({ warning: null, syncTriggered: false, pendingDeletions: [] })).toBe('');
         expect(buildPushWarningDetail({ warning: null, syncTriggered: true, pendingDeletions: [] })).toBe('');
+        expect(buildPushWarningDetail({
+            warning: null,
+            syncTriggered: false,
+            pendingDeletions: ['_flows/a/flow.yaml'],
+        })).toBe('仍有 1 个已删除文件未提交，可在仓库提交中一并处理');
     });
 });

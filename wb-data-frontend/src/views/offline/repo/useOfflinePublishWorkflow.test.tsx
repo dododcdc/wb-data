@@ -357,6 +357,31 @@ describe('useOfflinePublishWorkflow commit-and-push dialog states', () => {
         expect(useFeedbackStore.getState().current).toBeNull();
     });
 
+    it('treats pushed=true with syncTriggered=false and warning=null as normal success without persistent warning card', async () => {
+        vi.mocked(pushOfflineCurrentFlow).mockResolvedValueOnce(makeFlowPushResult({
+            pushed: true,
+            syncTriggered: false,
+            warning: null,
+        }));
+        renderPublishHarness();
+
+        const dialog = await openFlowCommitDialogAndFill();
+        fireEvent.click(within(dialog).getByRole('button', { name: '提交并推送' }));
+
+        await waitFor(() => {
+            expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull();
+        });
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(document.querySelector('section[data-tone="warning"]')).toBeNull();
+        const toast = screen.getByRole('status');
+        expect(toast.getAttribute('data-tone')).toBe('success');
+        expect(toast.textContent).toContain('已推送到远端分支 feature/demo');
+        expect(toast.textContent).not.toContain('自动同步未触发');
+        expect(useFeedbackStore.getState().timerId).not.toBeNull();
+        expect(document.body.textContent).not.toContain('已发布生效');
+        expect(document.body.textContent).not.toContain('已生效');
+    });
+
     it('falls back to legacy success field when pushed is omitted in push response', async () => {
         vi.mocked(pushOfflineCurrentFlow).mockResolvedValueOnce({
             success: true,
