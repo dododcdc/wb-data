@@ -45,6 +45,7 @@ describe('useOfflineRepositoryWorkflow', () => {
         vi.mocked(offlineApi.pushOfflineRepo).mockReset();
         vi.mocked(offlineApi.getOfflineRepoStatus).mockReset();
         vi.mocked(offlineApi.getOfflineRepoRemote).mockReset();
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockResolvedValue(makeRepoStatus());
         clearSelectedOfflineBranch(1);
         clearSelectedOfflineBranch(2);
     });
@@ -118,6 +119,9 @@ describe('useOfflineRepositoryWorkflow', () => {
         });
 
         await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
             await result.current.push();
         });
         expect(showFeedback).toHaveBeenCalledWith({
@@ -142,6 +146,9 @@ describe('useOfflineRepositoryWorkflow', () => {
 
         const { result } = renderRepositoryWorkflow(showFeedback);
 
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
         await act(async () => {
             result.current.setPushDialogOpen(true);
         });
@@ -179,6 +186,9 @@ describe('useOfflineRepositoryWorkflow', () => {
 
         const { result } = renderRepositoryWorkflow(showFeedback);
         await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
             result.current.setPushDialogOpen(true);
         });
 
@@ -195,6 +205,9 @@ describe('useOfflineRepositoryWorkflow', () => {
             result.current.setPushDialogOpen(false);
         });
         expect(result.current.pushError).toBeNull();
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
         await act(async () => {
             result.current.setPushDialogOpen(true);
         });
@@ -215,6 +228,9 @@ describe('useOfflineRepositoryWorkflow', () => {
         vi.mocked(offlineApi.pushOfflineRepo).mockReturnValueOnce(pendingPush);
 
         const { result } = renderRepositoryWorkflow();
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
         await act(async () => {
             result.current.setPushDialogOpen(true);
         });
@@ -242,13 +258,15 @@ describe('useOfflineRepositoryWorkflow', () => {
 
     it('pins frozen branch for repo push and old group finally never releases new group push lock', async () => {
         setSelectedOfflineBranch(1, 'branch-A');
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockImplementation(async (gid: number) => ({ ...makeRepoStatus(), branch: gid === 2 ? 'branch-B' : 'branch-A' }));
+        const { result, rerender } = renderRepositoryWorkflow(vi.fn(), 1);
+        await act(async () => { await result.current.refreshRepoStatus(); });
         const dOld = deferredRepoPush();
         const dNew = deferredRepoPush();
         vi.mocked(offlineApi.pushOfflineRepo)
             .mockImplementationOnce(() => dOld.promise)
             .mockImplementationOnce(() => dNew.promise);
 
-        const { result, rerender } = renderRepositoryWorkflow(vi.fn(), 1);
         await act(async () => { result.current.setPushDialogOpen(true); });
         let pOld!: Promise<void>;
         await act(async () => { pOld = result.current.push(); });
@@ -259,6 +277,7 @@ describe('useOfflineRepositoryWorkflow', () => {
 
         setSelectedOfflineBranch(2, 'branch-B');
         await act(async () => { rerender({ gid: 2 }); });
+        await act(async () => { await result.current.refreshRepoStatus(); });
         await act(async () => { result.current.setPushDialogOpen(true); });
         let pNew!: Promise<void>;
         await act(async () => { pNew = result.current.push(); });
@@ -300,6 +319,7 @@ describe('useOfflineRepositoryWorkflow', () => {
         }));
 
         const { result } = renderRepositoryWorkflow();
+        await act(async () => { await result.current.refreshRepoStatus(); });
         await act(async () => { result.current.setPushDialogOpen(true); });
         const settled = result.current.push().then(() => null, (err: unknown) => err);
         let escapedError: unknown = 'unsettled';
@@ -370,10 +390,12 @@ describe('useOfflineRepositoryWorkflow', () => {
             remoteDeleted: false,
             warning: '已推送成功，但自动同步触发失败，请稍后手动同步',
         });
-        vi.mocked(offlineApi.getOfflineRepoStatus).mockRejectedValue(new Error('后台状态查询失败'));
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockReset();
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockResolvedValueOnce(makeRepoStatus()).mockRejectedValue(new Error('后台状态查询失败'));
         vi.mocked(offlineApi.getOfflineRepoRemote).mockRejectedValue(new Error('后台远端查询失败'));
 
         const { result } = renderRepositoryWorkflow(showFeedback);
+        await act(async () => { await result.current.refreshRepoStatus(); });
         await act(async () => { result.current.setPushDialogOpen(true); });
         const settled = result.current.push().then(() => null, (err: unknown) => err);
         await act(async () => {
@@ -445,6 +467,9 @@ describe('useOfflineRepositoryWorkflow', () => {
         const { result } = renderRepositoryWorkflow(showFeedback);
 
         await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
             result.current.setPushDialogOpen(true);
         });
         await act(async () => {
@@ -470,6 +495,9 @@ describe('useOfflineRepositoryWorkflow', () => {
         }));
 
         const { result } = renderRepositoryWorkflow(showFeedback);
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
         await act(async () => {
             result.current.setPushDialogOpen(true);
         });

@@ -113,6 +113,7 @@ export function useOfflineRepositoryWorkflow({
         setPushDialogOpenState(open);
     }, []);
     const [pushError, setPushError] = useState<string | null>(null);
+    const [pushDriftBlocked, setPushDriftBlocked] = useState(false);
     const pushInFlightRef = useRef(false);
     const pushOpSeqRef = useRef(0);
     const lastRepoPushAttemptRef = useRef<{ groupId: number; branch: string; opSeq: number } | null>(null);
@@ -164,6 +165,7 @@ export function useOfflineRepositoryWorkflow({
             setPushLoading(false);
             setPushDialogOpenStateSync(false);
             setPushError(null);
+            setPushDriftBlocked(false);
             setRebuildDialogOpen(false);
             setBranchMenuOpen(false);
             setCreateBranchDialogOpen(false);
@@ -514,45 +516,47 @@ export function useOfflineRepositoryWorkflow({
         return () => window.removeEventListener('wbdata:offline-branch-changed', onBranchChanged);
     }, [groupId, resetRepoPushContext]);
 
+    const pageBranchRef = useRef<string>(repoStatus?.branch ?? '');
+    pageBranchRef.current = repoStatus?.branch ?? '';
+
     const setPushDialogOpen = useCallback((open: boolean) => {
         if (!open) {
             if (pushInFlightRef.current) return;
             setPushDialogOpenStateSync(false);
             setPushError(null);
+            setPushDriftBlocked(false);
             lastRepoPushAttemptRef.current = null;
             frozenRepoPushContextRef.current = null;
             return;
         }
         if (pushDialogOpenRef.current) return;
-        const openBranch = groupId
-            ? (getActiveOfflineBranchForRequest(groupId)
-                ?? repoStatusRef.current?.branch
-                ?? (branchLabel !== '未初始化' ? branchLabel : 'main'))
-            : '';
+        // Freeze the branch displayed on the page (repoStatus.branch), never raw localStorage.
+        const openBranch = groupId ? pageBranchRef.current : '';
         frozenRepoPushContextRef.current = groupId ? { groupId, branch: openBranch } : null;
         setPushDialogOpenStateSync(true);
         setPushError(null);
-    }, [branchLabel, groupId, setPushDialogOpenStateSync]);
+        setPushDriftBlocked(false);
+    }, [groupId, setPushDialogOpenStateSync]);
 
     const push = useCallback(async () => {
         if (!groupId || pushInFlightRef.current || !mountedRef.current) return;
-        const currentBranchNow = getActiveOfflineBranchForRequest(groupId)
-            ?? repoStatusRef.current?.branch
-            ?? (branchLabel !== '未初始化' ? branchLabel : 'main');
+        const storageBranch = getActiveOfflineBranchForRequest(groupId) ?? '';
+        const pageBranchNow = pageBranchRef.current;
         const frozenAtOpen = frozenRepoPushContextRef.current;
         const frozenTarget = pushDialogOpenRef.current && frozenAtOpen
             ? frozenAtOpen
-            : { groupId, branch: currentBranchNow };
+            : { groupId, branch: pageBranchNow };
 
-        // Confirm/retry drift check against shared store branch at click time.
-        const storeBranchNow = getActiveOfflineBranchForRequest(groupId);
-        if (frozenTarget.groupId !== groupId
-            || (storeBranchNow !== null && storeBranchNow !== frozenTarget.branch)) {
+        // Confirm/retry drift check: frozen page branch must be non-empty and equal current storage branch.
+        if (!frozenTarget.branch
+            || frozenTarget.groupId !== groupId
+            || storageBranch !== frozenTarget.branch) {
             pushOpSeqRef.current += 1;
             pushInFlightRef.current = false;
             lastRepoPushAttemptRef.current = null;
             setPushLoading(false);
-            setPushError(`当前仓库分支已从 ${frozenTarget.branch} 切换为 ${storeBranchNow ?? currentBranchNow}，为避免提交或推送到错误分支，请关闭弹窗后按当前分支重新确认`);
+            setPushDriftBlocked(true);
+            setPushError(`页面显示分支为 ${frozenTarget.branch || '未知'}，当前分支状态已变化为 ${storageBranch || '未知'}，为避免推错分支请刷新页面或重新选择分支后再操作`);
             return;
         }
 
@@ -567,6 +571,7 @@ export function useOfflineRepositoryWorkflow({
         lastRepoPushAttemptRef.current = { groupId: targetGroupId, branch: targetBranch, opSeq };
         setPushLoading(true);
         setPushError(null);
+        setPushDriftBlocked(false);
 
         const triggerBackgroundRefresh = () => {
             try {
@@ -657,7 +662,7 @@ export function useOfflineRepositoryWorkflow({
                 if (mountedRef.current) setPushLoading(false);
             }
         }
-    }, [branchLabel, groupId, refreshRemoteStatus, refreshRepoStatus, setPushDialogOpenStateSync, showFeedback]);
+    }, [groupId, refreshRemoteStatus, refreshRepoStatus, setPushDialogOpenStateSync, showFeedback]);
 
     const commitRepo = useCallback(async (message: string, options: CommitRepoOptions = {}) => {
         if (!groupId) return false;
@@ -712,6 +717,7 @@ export function useOfflineRepositoryWorkflow({
         pushLoading,
         pushDialogOpen,
         pushError,
+        pushDriftBlocked,
         setPushDialogOpen,
         rebuildLoading,
         rebuildDialogOpen,

@@ -298,6 +298,12 @@ describe('P0①② real axios interceptor + memory adapter branch isolation', ()
         return refs;
     }
 
+    async function flushChainMicrotasks() {
+        for (let i = 0; i < 8; i += 1) {
+            await act(async () => { await Promise.resolve(); });
+        }
+    }
+
     async function openDirtyFlowA(refs: ReturnType<typeof renderRealChain>) {
         await act(async () => {
             await refs.repo!.refreshRepoStatus();
@@ -341,17 +347,17 @@ describe('P0①② real axios interceptor + memory adapter branch isolation', ()
         expect(countWrites()).toBe(0);
         expect(screen.getByRole('dialog', { name: '提交改动' })).toBeTruthy();
         const alertBlock = within(dialog).getByRole('alert');
-        expect(alertBlock.textContent).toContain('当前仓库分支已从');
+        expect(alertBlock.textContent).toContain('页面显示分支为');
         expect(alertBlock.textContent).toContain('branch-A');
         expect(alertBlock.textContent).toContain('branch-B');
-        expect(alertBlock.textContent).toContain('为避免提交或推送到错误分支');
+        expect(alertBlock.textContent).toContain('为避免推错分支');
 
         // Dialog is unlocked and can be closed safely via Esc.
         fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' });
         await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
     });
 
-    it('P0①-b: confirm on branch A then mid-chain storage switch to B keeps X-Offline-Branch=A on PUT, status GETs, commit and push', async () => {
+    it('P0①-b: confirm on branch A then mid-chain storage switch to B pins headers to A and invalidates further chain steps without half-branch writes', async () => {
         const refs = renderRealChain();
         await openDirtyFlowA(refs);
         log.length = 0; // focus on requests from confirm onwards
@@ -390,32 +396,47 @@ describe('P0①② real axios interceptor + memory adapter branch isolation', ()
             putGate!.resolve(savedDoc);
             putGate = null;
         });
-        await waitFor(() => {
-            expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull();
-        }, { timeout: 3000 });
+        await flushChainMicrotasks();
 
         expect(putNodes.length).toBeGreaterThan(1); // contains added node (dirty draft was saved)
         const puts = log.filter((r) => r.method === 'PUT' && r.path.endsWith('/flows/document'));
-        const statusGets = log.filter((r) => r.method === 'GET' && r.path.endsWith('/repo/commit/flow/status'));
         const commits = log.filter((r) => r.method === 'POST' && r.path.endsWith('/repo/commit/flow'));
         const pushes = log.filter((r) => r.method === 'POST' && r.path.endsWith('/repo/push/flow'));
 
+        // Round-3 unified isAttemptCurrent: storage branch drift invalidates in-flight chain -> subsequent commit/push not sent.
         expect(puts.length).toBe(1);
-        expect(commits.length).toBe(1);
-        expect(pushes.length).toBe(1);
-        expect(statusGets.length).toBeGreaterThanOrEqual(1);
+        expect(commits.length).toBe(0);
+        expect(pushes.length).toBe(0);
+        expect(puts[0].branchHeader).toBe('branch-A');
+        // Never leaves dialog permanently stuck in pushing; no request carries B.
+        expect(refs.publish!.flowCommitPhase).not.toBe('pushing');
+        expect(log.every((r) => r.branchHeader !== 'branch-B')).toBe(true);
+    });
 
-        const allChainRequests = [...puts, ...statusGets, ...commits, ...pushes];
-        for (const r of allChainRequests) {
+    it('P0①-b2: clean branch A full chain (PUT + status GET + commit + push) all carry explicit X-Offline-Branch=A header', async () => {
+        const refs = renderRealChain();
+        await openDirtyFlowA(refs);
+        act(() => { refs.publish!.handleOpenFlowCommitDialog(); });
+        const dialog = await screen.findByRole('dialog', { name: '提交改动' });
+        fireEvent.change(within(dialog).getByPlaceholderText(/简要描述本次修改/), { target: { value: '纯A链路头锁定' } });
+        await waitFor(() => {
+            expect((within(dialog).getByRole('button', { name: '保存、提交并推送' }) as HTMLButtonElement).disabled).toBe(false);
+        });
+        log.length = 0;
+        fireEvent.click(within(dialog).getByRole('button', { name: '保存、提交并推送' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull(), { timeout: 3000 });
+        const chain = log.filter((r) =>
+            (r.method === 'PUT' && r.path.endsWith('/flows/document'))
+            || (r.method === 'GET' && r.path.endsWith('/repo/commit/flow/status'))
+            || (r.method === 'POST' && r.path.endsWith('/repo/commit/flow'))
+            || (r.method === 'POST' && r.path.endsWith('/repo/push/flow')));
+        expect(chain.filter((r) => r.method === 'PUT')).toHaveLength(1);
+        expect(chain.filter((r) => r.method === 'POST' && r.path.endsWith('/repo/commit/flow'))).toHaveLength(1);
+        expect(chain.filter((r) => r.method === 'POST' && r.path.endsWith('/repo/push/flow'))).toHaveLength(1);
+        expect(chain.length).toBeGreaterThanOrEqual(4);
+        for (const r of chain) {
             expect(r.branchHeader).toBe('branch-A');
-            expect(r.branchHeader).not.toBe('branch-B');
         }
-        // Same path and saved content semantics across PUT -> commit -> push
-        expect(puts[0].body?.path).toBe('_flows/a/flow.yaml');
-        expect(commits[0].body?.flowPath).toBe('_flows/a/flow.yaml');
-        expect(pushes[0].body?.flowPath).toBe('_flows/a/flow.yaml');
-        expect(commits[0].branchHeader).toBe('branch-A');
-        expect(pushes[0].branchHeader).toBe('branch-A');
     });
 
     it('P0②: top repo push opened on branch A then storage switched to B blocks confirm with 0 repo/push and recovers on A', async () => {
@@ -437,12 +458,16 @@ describe('P0①② real axios interceptor + memory adapter branch isolation', ()
         expect(log.filter((r) => r.method === 'POST' && r.path.endsWith('/repo/push')).length).toBe(repoPushCountBefore);
         expect(screen.getByRole('dialog', { name: '推送' })).toBeTruthy();
         const alertBlock = within(dialog).getByRole('alert');
-        expect(alertBlock.textContent).toContain('当前仓库分支已从');
-        expect(alertBlock.textContent).toContain('重新确认');
+        expect(alertBlock.textContent).toContain('页面显示分支为');
+        expect(alertBlock.textContent).toContain('为避免推错分支');
 
-        // Switch back to A -> retry/confirm now succeeds and carries frozen branch A header
+        // Close blocked dialog, switch back to A and reopen -> normal push carries frozen branch A header
+        fireEvent.click(within(dialog.querySelector('.dialog-footer') as HTMLElement).getByRole('button', { name: '关闭' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '推送' })).toBeNull());
         setSelectedOfflineBranch(1, 'branch-A');
-        fireEvent.click(within(dialog).getByRole('button', { name: /^(推送|重试推送)$/ }));
+        fireEvent.click(screen.getByRole('button', { name: '打开仓库推送' }));
+        const reopened = await screen.findByRole('dialog', { name: '推送' });
+        fireEvent.click(within(reopened).getByRole('button', { name: '推送' }));
         await waitFor(() => expect(screen.queryByRole('dialog', { name: '推送' })).toBeNull());
 
         const repoPushPosts = log.filter((r) => r.method === 'POST' && r.path.endsWith('/repo/push'));

@@ -3,8 +3,6 @@ import { AxiosError } from 'axios';
 const DEFAULT_ERROR_FALLBACK = '操作失败，请稍后重试';
 const SERVER_ERROR_DEFAULT = '请求失败，请稍后重试';
 const STACK_FRAME_RE = /^\s*at\s+[\w$.]+\s*\(.*\)\s*$/;
-const JSON_FRAGMENT_RE = /\{\s*"(?:[^"\\]|\\.)+"\s*:/;
-const JSON_MESSAGE_FIELD_RE = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/;
 const HTML_BODY_RE = /<html\b|<!doctype\s+html/i;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -68,17 +66,6 @@ function stripStackLines(text: string): string {
         .trim();
 }
 
-function decodeJsonMessageFragment(fragment: string): string | null {
-    const match = JSON_MESSAGE_FIELD_RE.exec(fragment);
-    if (!match || typeof match[1] !== 'string') return null;
-    try {
-        const decoded = JSON.parse(`"${match[1]}"`);
-        return typeof decoded === 'string' && decoded.trim() ? decoded.trim() : null;
-    } catch {
-        return match[1].trim() || null;
-    }
-}
-
 function safeFallbackText(fallback: unknown, defaultFallback: string): string {
     return typeof fallback === 'string' && fallback.trim() ? fallback : defaultFallback;
 }
@@ -112,13 +99,24 @@ function cleanDisplayString(raw: string, fallback: string, depth = 0): string {
         return fallback;
     }
 
-    // Mixed JSON fragments (e.g. "前缀：{"code":500}") must never leak raw JSON to users.
-    if (JSON_FRAGMENT_RE.test(cleaned) || cleaned.includes('":') || /\[\s*\{/.test(cleaned)) {
-        const extractedMessage = decodeJsonMessageFragment(cleaned);
-        if (extractedMessage) {
-            return cleanDisplayString(extractedMessage, fallback, depth + 1);
+    // Only treat suffix starting at first '{' as JSON if JSON.parse genuinely succeeds on that suffix.
+    const firstBraceIndex = cleaned.indexOf('{');
+    if (firstBraceIndex >= 0) {
+        const suffix = cleaned.slice(firstBraceIndex);
+        try {
+            const suffixParsed: unknown = JSON.parse(suffix);
+            if (suffixParsed !== null && typeof suffixParsed === 'object') {
+                const innerMessage = isPlainRecord(suffixParsed)
+                    ? nonEmptyString(readPropSafely(suffixParsed, 'message'))
+                    : null;
+                if (innerMessage) {
+                    return cleanDisplayString(innerMessage, fallback, depth + 1);
+                }
+                return fallback;
+            }
+        } catch {
+            // Not valid JSON suffix -> treat as normal user text.
         }
-        return fallback;
     }
 
     return cleaned;

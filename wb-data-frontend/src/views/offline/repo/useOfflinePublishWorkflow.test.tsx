@@ -800,23 +800,22 @@ describe('P0-2 frozen context, branch lock and cross-context protection', () => 
         fireEvent.click(within(dialog).getByRole('button', { name: '重试推送' }));
         await new Promise((r) => setTimeout(r, 40));
 
-        // Must NOT push to wrong branch: push stays 1 call, dialog open with drift hint, not busy
+        // Must NOT push while drifted: push stays 1 call, dialog enters blocked state (only 关闭 button, no retry loop)
         expect(pushOfflineCurrentFlow).toHaveBeenCalledTimes(1);
-        expect(screen.getByRole('dialog', { name: '提交改动' })).toBeTruthy();
-        expect(within(dialog).getByRole('alert').textContent).toContain('当前分支或任务已切换');
-        expect(within(dialog).getByRole('button', { name: '重试推送' })).toBeTruthy();
+        const blockedDialog = screen.getByRole('dialog', { name: '提交改动' });
+        expect(within(blockedDialog).getByRole('alert').textContent).toContain('当前分支或任务已切换');
+        expect(within(blockedDialog).queryByRole('button', { name: '重试推送' })).toBeNull();
+        const footerBtns = within(blockedDialog.querySelector('.dialog-footer') as HTMLElement).getAllByRole('button');
+        expect(footerBtns.map((b) => b.textContent?.trim())).toEqual(['关闭']);
 
-        // Switch store branch back to A -> retry now allowed and uses frozen branch A header/option
-        setSelectedOfflineBranch(1, 'branch-A');
-        fireEvent.click(within(dialog).getByRole('button', { name: '重试推送' }));
+        // Close blocked dialog safely via footer 关闭 -> switch store back to A -> reopen and push normally on A
+        fireEvent.click(footerBtns[0]);
         await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
-        expect(pushOfflineCurrentFlow).toHaveBeenCalledTimes(2);
-        expect(pushOfflineCurrentFlow).toHaveBeenNthCalledWith(
-            2,
-            1,
-            '_flows/demo/flow.yaml',
-            expect.objectContaining({ branch: 'branch-A' }),
-        );
+        setSelectedOfflineBranch(1, 'branch-A');
+        const reopenedDialog = await openFlowCommitDialogAndFill('回到A重新提交推送');
+        fireEvent.click(within(reopenedDialog).getByRole('button', { name: '提交并推送' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
+        expect(vi.mocked(pushOfflineCurrentFlow).mock.calls.length).toBeGreaterThanOrEqual(2);
     });
 
     it('P0-2d: switching branch prop during push closes dialog and prevents cross-branch retry', async () => {

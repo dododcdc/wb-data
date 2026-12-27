@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
     getOfflineRepoStatus,
     pushOfflineCurrentFlow,
@@ -38,6 +38,7 @@ interface UseOfflinePublishWorkflowParams {
     flowDocument: OfflineFlowDocument | null;
     branchLabel?: string;
     currentBranch?: string | null;
+    sessionBranch?: string;
     isGroupAdmin: boolean;
     isDirty: boolean;
     activeRollbackIssues: Record<string, string>;
@@ -89,6 +90,7 @@ export function useOfflinePublishWorkflow({
     flowDocument,
     branchLabel,
     currentBranch,
+    sessionBranch,
     isGroupAdmin,
     isDirty,
     activeRollbackIssues,
@@ -150,9 +152,12 @@ export function useOfflinePublishWorkflow({
     const lastPushAttemptRef = useRef<FrozenContext | null>(null);
     const lastStandalonePushAttemptRef = useRef<FrozenContext | null>(null);
     const frozenPushExtrasRef = useRef<{ commitSha?: string | null; includePendingDeletions?: boolean } | null>(null);
+    const activeAttemptRef = useRef<{ frozen: FrozenContext; opSeq: number } | null>(null);
 
+    const pageBranch = cleanBranchLabel(currentBranch) ?? cleanBranchLabel(branchLabel) ?? '';
+    const sessionBranchClean = sessionBranch && sessionBranch !== '未初始化' ? sessionBranch : '';
     const effectiveBranch = groupId
-        ? (cleanBranchLabel(currentBranch) ?? cleanBranchLabel(branchLabel) ?? getActiveOfflineBranchForRequest(groupId) ?? '')
+        ? (pageBranch || getActiveOfflineBranchForRequest(groupId) || '')
         : '';
     const currentContextRef = useRef<{ groupId: number | null; branch: string; flowPath: string | null }>({
         groupId,
@@ -193,42 +198,48 @@ export function useOfflinePublishWorkflow({
         setFlowIncludePendingDeletionsState(checked);
     }, []);
 
-    // Single attempt currency check (mounted + opSeq + groupId + branch + flowPath of page context).
+    // Single attempt currency check: non-empty frozen branch matching both store branch and page context branch.
     const isAttemptCurrent = useCallback((frozen: FrozenContext, opSeq: number): boolean => {
+        if (!mountedRef.current || opSeqRef.current !== opSeq) return false;
+        if (!frozen.branch) return false;
+        if (currentContextRef.current.groupId !== frozen.groupId || currentContextRef.current.flowPath !== frozen.flowPath) return false;
+        const storeBranch = getActiveOfflineBranchForRequest(frozen.groupId);
+        if (storeBranch && storeBranch !== frozen.branch) return false;
         const ctxBranch = currentContextRef.current.branch;
-        return mountedRef.current
-            && opSeqRef.current === opSeq
-            && currentContextRef.current.groupId === frozen.groupId
-            && (!ctxBranch || ctxBranch === frozen.branch)
-            && currentContextRef.current.flowPath === frozen.flowPath;
+        if (ctxBranch && ctxBranch !== frozen.branch) return false;
+        return true;
     }, []);
 
     const evaluateContextDrift = useCallback((frozen: FrozenContext | null) => {
         const ctx = currentContextRef.current;
         const storeBranch = ctx.groupId ? getActiveOfflineBranchForRequest(ctx.groupId) : null;
+        const pageB = cleanBranchLabel(ctx.branch) || '';
         if (!frozen) {
-            const b = storeBranch || ctx.branch || '';
             return {
                 hasDrift: true,
-                messageForConfirm: `当前仓库分支已变化（当前 ${b || '未知'}），为避免提交或推送到错误分支，请关闭弹窗后按当前分支重新确认`,
+                messageForConfirm: `页面显示分支为 ${pageB || '未知'}，当前分支状态已变化为 ${storeBranch || '未知'}，为避免推错分支请刷新页面或重新选择分支后再操作`,
                 messageForRetry: RETRY_DRIFT_MESSAGE,
             };
         }
         const storeDrift = storeBranch !== null && storeBranch !== frozen.branch;
-        const pageBranchDrift = Boolean(ctx.branch && frozen.branch && ctx.branch !== frozen.branch);
+        const pageBranchDrift = Boolean(pageB && frozen.branch && pageB !== frozen.branch);
+        const sessionBranchDrift = Boolean(sessionBranchClean && pageB && sessionBranchClean !== pageB);
         const groupOrFlowDrift = ctx.groupId !== frozen.groupId || ctx.flowPath !== frozen.flowPath;
-        const currentBranchText = storeBranch || ctx.branch || frozen.branch;
-        const hasDrift = storeDrift || pageBranchDrift || groupOrFlowDrift;
+        const hasDrift = storeDrift || pageBranchDrift || sessionBranchDrift || groupOrFlowDrift;
+        const currentBranchText = storeBranch || pageB || frozen.branch || '未知';
         return {
             hasDrift,
-            messageForConfirm: storeDrift || pageBranchDrift
-                ? `当前仓库分支已从 ${frozen.branch} 切换为 ${currentBranchText}，为避免提交或推送到错误分支，请关闭弹窗后按当前分支重新确认`
+            messageForConfirm: (storeDrift || pageBranchDrift || sessionBranchDrift)
+                ? `页面显示分支为 ${frozen.branch || pageB || '未知'}，当前分支状态已变化为 ${currentBranchText}，为避免推错分支请刷新页面或重新选择分支后再操作`
                 : '当前打开的任务已切换，为避免提交或推送到错误任务，请关闭弹窗后重新确认',
-            messageForRetry: RETRY_DRIFT_MESSAGE,
+            messageForRetry: storeDrift || pageBranchDrift
+                ? RETRY_DRIFT_MESSAGE
+                : '当前分支或任务已切换，请回到原分支/任务后重试，或关闭弹窗',
         };
-    }, []);
+    }, [sessionBranchClean]);
 
     const unlockAllFlowOperations = useCallback(() => {
+        activeAttemptRef.current = null;
         flowActionInFlightRef.current = false;
         flowCommitBusyRef.current = false;
         flowPushBusyRef.current = false;
@@ -238,6 +249,30 @@ export function useOfflinePublishWorkflow({
             setCommitting(false);
         }
     }, []);
+
+    // Invalidate any stale in-flight attempt so dialog can never be locked in committing/pushing.
+    const cleanupInvalidatedAttempt = useCallback(() => {
+        const active = activeAttemptRef.current;
+        if (!active || isAttemptCurrent(active.frozen, active.opSeq)) return;
+        unlockAllFlowOperations();
+        if (mountedRef.current && (flowCommitPhaseRef.current === 'committing' || flowCommitPhaseRef.current === 'pushing')) {
+            setPhase('idle');
+            setFlowCommitError(null);
+            setFlowCommitPushError(null);
+        }
+    }, [isAttemptCurrent, setPhase, unlockAllFlowOperations]);
+
+    const isFlowDialogBusyLive = useCallback((): boolean => {
+        cleanupInvalidatedAttempt();
+        const active = activeAttemptRef.current;
+        if (!active) return false;
+        return (flowCommitPhaseRef.current === 'committing' || flowCommitPhaseRef.current === 'pushing')
+            && isAttemptCurrent(active.frozen, active.opSeq);
+    }, [cleanupInvalidatedAttempt, isAttemptCurrent]);
+
+    useLayoutEffect(() => {
+        cleanupInvalidatedAttempt();
+    });
 
     // Policy on page group/branch/task switch: close flow dialogs and clear retry/attempt refs.
     const invalidateFlowContext = useCallback(() => {
@@ -249,6 +284,7 @@ export function useOfflinePublishWorkflow({
         lastStandalonePushAttemptRef.current = null;
         frozenCommitContextRef.current = null;
         frozenStandaloneContextRef.current = null;
+        frozenPushExtrasRef.current = null;
         remainingDeletionsRef.current = [];
         unlockAllFlowOperations();
         if (!mountedRef.current) return;
@@ -477,8 +513,12 @@ export function useOfflinePublishWorkflow({
         pushExtras?: { commitSha?: string | null; includePendingDeletions?: boolean } | null;
     }) => {
         const { frozen, opSeq, fromDialog, remainingDeletions, fallbackBranchLabel, pushExtras } = params;
-        if (!isAttemptCurrent(frozen, opSeq)) return;
+        if (!isAttemptCurrent(frozen, opSeq)) {
+            if (mountedRef.current) cleanupInvalidatedAttempt();
+            return;
+        }
         frozenPushExtrasRef.current = pushExtras ? { ...pushExtras } : null;
+        activeAttemptRef.current = { frozen: { ...frozen }, opSeq };
 
         flowPushBusyRef.current = true;
         if (mountedRef.current) setPushingFlow(true);
@@ -494,7 +534,10 @@ export function useOfflinePublishWorkflow({
 
         try {
             const outcome = await runFlowPushRequest(frozen.groupId, frozen.flowPath, frozen.branch, pushExtras);
-            if (!isAttemptCurrent(frozen, opSeq)) return;
+            if (!isAttemptCurrent(frozen, opSeq)) {
+                if (mountedRef.current && activeAttemptRef.current?.opSeq === opSeq) cleanupInvalidatedAttempt();
+                return;
+            }
 
             if (outcome.kind === 'success') {
                 unlockAllFlowOperations();
@@ -570,7 +613,10 @@ export function useOfflinePublishWorkflow({
             }
             triggerBackgroundStatusRefresh(frozen.branch, { groupId: frozen.groupId, flowPath: frozen.flowPath });
         } catch (unexpected) {
-            if (!isAttemptCurrent(frozen, opSeq)) return;
+            if (!isAttemptCurrent(frozen, opSeq)) {
+                if (mountedRef.current && activeAttemptRef.current?.opSeq === opSeq) cleanupInvalidatedAttempt();
+                return;
+            }
             const msg = safeFormatError(unexpected, PUSH_FAILURE_FALLBACK, true);
             unlockAllFlowOperations();
             if (fromDialog === 'flowCommit') {
@@ -582,6 +628,7 @@ export function useOfflinePublishWorkflow({
             triggerBackgroundStatusRefresh(frozen.branch, { groupId: frozen.groupId, flowPath: frozen.flowPath });
         }
     }, [
+        cleanupInvalidatedAttempt,
         emitPushSuccessFeedback,
         isAttemptCurrent,
         isGroupAdmin,
@@ -605,36 +652,46 @@ export function useOfflinePublishWorkflow({
         if (flowActionInFlightRef.current) return;
         if (flowDeletionProbeStateRef.current === 'loading') return;
 
+        const frozenIntent = input.isRetry ? lastCommitIntentRef.current : null;
+        if (input.isRetry) {
+            // Never invent a default retry intent; only retry a recorded failed commit intent.
+            if (flowCommitPhaseRef.current !== 'commit-error' || !frozenIntent || !lastCommitContextRef.current) return;
+        }
+
         const frozenCtx: FrozenContext | null = input.isRetry
-            ? (lastCommitContextRef.current ?? frozenCommitContextRef.current)
+            ? lastCommitContextRef.current
             : (frozenCommitContextRef.current ?? (groupId && activeFlowPath
-                ? { groupId, branch: effectiveBranch, flowPath: activeFlowPath }
+                ? { groupId, branch: pageBranch || effectiveBranch, flowPath: activeFlowPath }
                 : null));
-        const drift = evaluateContextDrift(frozenCtx);
-        if (!frozenCtx || drift.hasDrift) {
+
+        if (!frozenCtx || !frozenCtx.branch || !pageBranch) {
             opSeqRef.current += 1;
-            probeSeqRef.current += 1;
             unlockAllFlowOperations();
-            if (input.isRetry) {
-                if (flowCommitPhaseRef.current === 'commit-error') {
-                    setFlowCommitError(drift.messageForRetry);
-                } else {
-                    setFlowCommitPushError(drift.messageForRetry);
-                    setPhase('push-error');
-                }
-            } else {
-                setFlowCommitError(drift.messageForConfirm);
-                setPhase('commit-error');
-            }
+            lastCommitIntentRef.current = null;
+            lastCommitContextRef.current = null;
+            frozenPushExtrasRef.current = null;
+            setFlowCommitError('分支信息尚未加载完成，请稍后再试');
+            setPhase('blocked');
             return;
         }
 
-        const frozenIntent = input.isRetry && lastCommitIntentRef.current
-            ? lastCommitIntentRef.current
-            : null;
-        const targetMode = frozenIntent ? frozenIntent.mode : input.mode;
-        const targetIntent = frozenIntent ? frozenIntent.intent : input.intent;
-        const includePendingDeletions = frozenIntent
+        const drift = evaluateContextDrift(frozenCtx);
+        if (drift.hasDrift) {
+            opSeqRef.current += 1;
+            probeSeqRef.current += 1;
+            unlockAllFlowOperations();
+            lastCommitIntentRef.current = null;
+            lastCommitContextRef.current = null;
+            lastPushAttemptRef.current = null;
+            frozenPushExtrasRef.current = null;
+            setFlowCommitError(input.isRetry ? drift.messageForRetry : drift.messageForConfirm);
+            setPhase('blocked');
+            return;
+        }
+
+        const targetMode = input.isRetry && frozenIntent ? frozenIntent.mode : input.mode;
+        const targetIntent = input.isRetry && frozenIntent ? frozenIntent.intent : input.intent;
+        const includePendingDeletions = input.isRetry && frozenIntent
             ? frozenIntent.includePendingDeletions
             : (flowDeletionProbeStateRef.current === 'ready' && flowPendingDeletionsRef.current.length > 0
                 ? flowIncludePendingDeletionsRef.current
@@ -649,6 +706,7 @@ export function useOfflinePublishWorkflow({
         lastCommitContextRef.current = { ...frozenCtx };
         lastCommitIntentRef.current = { mode: targetMode, intent: targetIntent, includePendingDeletions };
         lastPushAttemptRef.current = null;
+        activeAttemptRef.current = { frozen: { ...frozenCtx }, opSeq };
         flowActionInFlightRef.current = true;
         flowCommitBusyRef.current = true;
         probeSeqRef.current += 1;
@@ -666,7 +724,7 @@ export function useOfflinePublishWorkflow({
         try {
             committed = await commitCurrentFlow(frozenMessage, targetMode, {
                 includePendingDeletions,
-                branch: frozenBranch || undefined,
+                branch: frozenBranch,
                 suppressFeedback: true,
                 shouldContinue: () => isAttemptCurrent(frozenCtx, opSeq),
                 onSuccessResult: (result) => { commitResult = result; },
@@ -677,7 +735,11 @@ export function useOfflinePublishWorkflow({
             commitFailure = error;
         }
 
-        if (!mountedRef.current || !isAttemptCurrent(frozenCtx, opSeq)) return;
+        if (!mountedRef.current) return;
+        if (!isAttemptCurrent(frozenCtx, opSeq)) {
+            if (activeAttemptRef.current?.opSeq === opSeq) cleanupInvalidatedAttempt();
+            return;
+        }
         if (mountedRef.current) setCommitting(false);
 
         try {
@@ -735,7 +797,10 @@ export function useOfflinePublishWorkflow({
                 pushExtras: { commitSha: commitResult?.commitSha ?? null, includePendingDeletions },
             });
         } catch (unexpected) {
-            if (!isAttemptCurrent(frozenCtx, opSeq)) return;
+            if (!isAttemptCurrent(frozenCtx, opSeq)) {
+                if (activeAttemptRef.current?.opSeq === opSeq) cleanupInvalidatedAttempt();
+                return;
+            }
             unlockAllFlowOperations();
             const msg = safeFormatError(unexpected, COMMIT_FAILURE_FALLBACK, false);
             setFlowCommitError(msg || COMMIT_FAILURE_FALLBACK);
@@ -744,12 +809,14 @@ export function useOfflinePublishWorkflow({
     }, [
         activeFlowPath,
         branchLabel,
+        cleanupInvalidatedAttempt,
         commitCurrentFlow,
         effectiveBranch,
         evaluateContextDrift,
         executeFlowPushStage,
         groupId,
         isAttemptCurrent,
+        pageBranch,
         setCommitDialogOpenInternal,
         setPendingList,
         setPhase,
@@ -767,22 +834,24 @@ export function useOfflinePublishWorkflow({
     }, [commitMessage, startFlowCommit]);
 
     const handleRetryFlowCommit = useCallback(async () => {
-        if (flowCommitPhaseRef.current !== 'commit-error') return;
+        if (flowCommitPhaseRef.current !== 'commit-error' || !lastCommitIntentRef.current || flowActionInFlightRef.current) return;
+        const intent = lastCommitIntentRef.current;
         await startFlowCommit({
             isRetry: true,
-            mode: lastCommitIntentRef.current?.mode ?? 'saved-only',
-            intent: lastCommitIntentRef.current?.intent ?? 'commit-and-push',
+            mode: intent.mode,
+            intent: intent.intent,
             message: commitMessage,
         });
     }, [commitMessage, startFlowCommit]);
 
     const handleRetryFlowPush = useCallback(async () => {
-        // Manual retry must actually attempt push when context/drift allows — never silently return on retryable=false.
-        if (flowActionInFlightRef.current || !lastPushAttemptRef.current) return;
+        if (flowCommitPhaseRef.current !== 'push-error' || flowActionInFlightRef.current || !lastPushAttemptRef.current) return;
         const attempt = lastPushAttemptRef.current;
         const drift = evaluateContextDrift(attempt);
-        if (drift.hasDrift) {
-            setFlowCommitPushError(drift.messageForRetry);
+        if (drift.hasDrift || !attempt.branch) {
+            unlockAllFlowOperations();
+            setFlowCommitError(drift.hasDrift ? drift.messageForRetry : '分支信息尚未加载完成，请稍后再试');
+            setPhase('blocked');
             return;
         }
 
@@ -798,13 +867,17 @@ export function useOfflinePublishWorkflow({
             fallbackBranchLabel: branchLabel,
             pushExtras: frozenExtras,
         });
-    }, [branchLabel, evaluateContextDrift, executeFlowPushStage]);
+    }, [branchLabel, evaluateContextDrift, executeFlowPushStage, setPhase, unlockAllFlowOperations]);
 
     const handleConfirmPushCurrentFlow = useCallback(async () => {
         if (!groupId || !activeFlowPath || standalonePushInFlightRef.current || flowActionInFlightRef.current) return;
         const isRetry = flowPushDialogErrorRef.current !== null;
         const frozen: FrozenContext = frozenStandaloneContextRef.current
-            ?? { groupId, branch: effectiveBranch, flowPath: activeFlowPath };
+            ?? { groupId, branch: pageBranch || effectiveBranch, flowPath: activeFlowPath };
+        if (!frozen.branch || !pageBranch) {
+            setFlowPushDialogErrorSafe('分支信息尚未加载完成，请稍后再试');
+            return;
+        }
         const drift = evaluateContextDrift(frozen);
         if (drift.hasDrift) {
             opSeqRef.current += 1;
@@ -834,6 +907,7 @@ export function useOfflinePublishWorkflow({
         evaluateContextDrift,
         executeFlowPushStage,
         groupId,
+        pageBranch,
         setFlowPushDialogErrorSafe,
         unlockAllFlowOperations,
     ]);
@@ -860,11 +934,12 @@ export function useOfflinePublishWorkflow({
     // Single open-commit initialization shared by all entry points.
     const openFlowCommitSession = useCallback(() => {
         if (!groupId || !activeFlowPath) return;
-        const openBranch = getActiveOfflineBranchForRequest(groupId) ?? effectiveBranch;
+        const openBranch = pageBranch || effectiveBranch;
         frozenCommitContextRef.current = { groupId, branch: openBranch, flowPath: activeFlowPath };
         lastCommitIntentRef.current = null;
         lastCommitContextRef.current = null;
         lastPushAttemptRef.current = null;
+        frozenPushExtrasRef.current = null;
         remainingDeletionsRef.current = [];
         flowActionInFlightRef.current = false;
         flowCommitBusyRef.current = false;
@@ -883,6 +958,7 @@ export function useOfflinePublishWorkflow({
         activeFlowPath,
         effectiveBranch,
         groupId,
+        pageBranch,
         runDeletionProbe,
         setCommitDialogOpenInternal,
         setFlowIncludePendingDeletions,
@@ -893,10 +969,12 @@ export function useOfflinePublishWorkflow({
 
     const resetFlowCommitDialogState = useCallback(() => {
         probeSeqRef.current += 1;
+        unlockAllFlowOperations();
         lastCommitIntentRef.current = null;
         lastCommitContextRef.current = null;
         lastPushAttemptRef.current = null;
         frozenCommitContextRef.current = null;
+        frozenPushExtrasRef.current = null;
         remainingDeletionsRef.current = [];
         setPhase('idle');
         setFlowCommitError(null);
@@ -904,12 +982,11 @@ export function useOfflinePublishWorkflow({
         setFlowCommitRetryTarget('commit-and-push');
         setFlowFrozenIncludeDeletions(null);
         setCommitDialogOpenInternal(false);
-    }, [setCommitDialogOpenInternal, setPhase]);
+    }, [setCommitDialogOpenInternal, setPhase, unlockAllFlowOperations]);
 
     const handleFlowCommitDialogOpenChange = useCallback((open: boolean) => {
         if (!open) {
-            if (flowCommitBusyRef.current || flowActionInFlightRef.current
-                || flowCommitPhaseRef.current === 'committing' || flowCommitPhaseRef.current === 'pushing') return;
+            if (isFlowDialogBusyLive()) return;
             resetFlowCommitDialogState();
             setCommitMessage('');
             setPendingList([]);
@@ -920,6 +997,7 @@ export function useOfflinePublishWorkflow({
         if (flowCommitDialogOpenRef.current) return;
         openFlowCommitSession();
     }, [
+        isFlowDialogBusyLive,
         openFlowCommitSession,
         resetFlowCommitDialogState,
         setFlowIncludePendingDeletions,
@@ -938,10 +1016,10 @@ export function useOfflinePublishWorkflow({
         }
         frozenStandaloneContextRef.current = {
             groupId,
-            branch: getActiveOfflineBranchForRequest(groupId) ?? effectiveBranch,
+            branch: pageBranch || effectiveBranch,
             flowPath: activeFlowPath,
         };
-    }, [activeFlowPath, effectiveBranch, groupId, setFlowPushDialogErrorSafe]);
+    }, [activeFlowPath, effectiveBranch, groupId, pageBranch, setFlowPushDialogErrorSafe]);
 
     const handleOpenFlowCommitDialog = useCallback(() => {
         if (!groupId || !activeFlowPath || !flowDocument) return;
@@ -982,7 +1060,15 @@ export function useOfflinePublishWorkflow({
         return mismatch ? RETRY_DRIFT_MESSAGE : null;
     })();
 
+    const activeAttemptNow = activeAttemptRef.current;
+    const flowInFlightBusy = Boolean(
+        activeAttemptNow
+        && (flowCommitPhase === 'committing' || flowCommitPhase === 'pushing')
+        && isAttemptCurrent(activeAttemptNow.frozen, activeAttemptNow.opSeq),
+    );
     return {
+        flowInFlightBusy,
+        isFlowDialogBusyLive,
         flowCommitDialogOpen,
         setFlowCommitDialogOpen: handleFlowCommitDialogOpenChange,
         flowPushDialogOpen,

@@ -205,6 +205,7 @@ export default function OfflineWorkbench() {
         flowDocument,
         branchLabel: repoWorkflow.branchLabel,
         currentBranch: repoWorkflow.repoStatus?.branch ?? null,
+        sessionBranch: flowEditing.sessionBranch,
         isGroupAdmin,
         isDirty,
         activeRollbackIssues: versionWorkflow.activeRollbackIssues,
@@ -591,7 +592,8 @@ export default function OfflineWorkbench() {
                         nodeStatuses={nodeStatuses}
                         dirty={isDirty}
                         commitDirty={flowEditing.flowCommitDirty}
-                        flowAhead={flowEditing.flowAhead || flowEditing.flowCommitStatusStale}
+                        flowAhead={flowEditing.flowAhead}
+                        flowCommitStatusStale={flowEditing.flowCommitStatusStale}
                         committing={publishWorkflow.committing}
                         pushingFlow={publishWorkflow.pushingFlow}
                         staleDraft={!!flowEditing.staleDraft}

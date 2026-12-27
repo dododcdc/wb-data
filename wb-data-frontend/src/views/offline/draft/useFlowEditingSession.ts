@@ -174,6 +174,8 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const [sessionBranch, setSessionBranch] = useState<string>(() => (
         groupId ? (getActiveOfflineBranchForRequest(groupId) ?? '') : ''
     ));
+    const sessionBranchRef = useRef(sessionBranch);
+    sessionBranchRef.current = sessionBranch;
     const sessionKeyString = groupId && activeFlowPath ? `${groupId}::${sessionBranch}::${activeFlowPath}` : 'empty';
     const currentSessionInfoRef = useRef<{ groupId: number | null; flowPath: string | null; branch: string; key: string }>({
         groupId,
@@ -305,6 +307,9 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
             serverDocument: payload,
             snapshot,
         });
+        const loadedBranch = groupId ? (getActiveOfflineBranchForRequest(groupId) ?? '') : '';
+        sessionBranchRef.current = loadedBranch;
+        setSessionBranch(loadedBranch);
         clearPendingNodeEditorDraft();
         syncCanvasRefsFromDocument(nextSession.workingDraft);
         setActiveFlowPath(path);
@@ -714,6 +719,8 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         const savingFlowPath = sessionForSave.path;
         const isCurrentGroupAction = captureGroupActionGuard(groupId);
 
+        // Writes from a loaded draft session default to the branch this session belongs to, never bare localStorage.
+        const writeBranch = options?.branch ?? sessionBranchRef.current ?? (groupId ? getActiveOfflineBranchForRequest(groupId) ?? undefined : undefined);
         setSavingFlow(true);
         setDraftSaveState('saving');
         try {
@@ -721,7 +728,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
 
             const response = await persistFlowSession(
                 sessionForSave,
-                options?.branch ? { branch: options.branch } : undefined,
+                writeBranch ? { branch: writeBranch } : undefined,
             );
             const nextSession = rebaseFlowDraftSession(sessionForSave, response);
             removeRecoverySnapshot(groupId, sessionForSave.path);
@@ -731,7 +738,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
             if (activeFlowPathRef.current === savingFlowPath) {
                 setDraftSessionSync(nextSession);
                 await Promise.allSettled([
-                    refreshCurrentFlowCommitStatus(options?.branch ? { branch: options.branch } : undefined),
+                    refreshCurrentFlowCommitStatus(writeBranch ? { branch: writeBranch } : undefined),
                     options?.refreshRepo ? refreshRepoStatus() : Promise.resolve(),
                 ]);
                 setDraftSaveState('saved');
@@ -795,11 +802,28 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         if (!draftDirtyNow || saveConflictState || nodeEditorOpen) {
             return;
         }
-        const timer = setTimeout(() => {
-            void persistDraft();
-        }, 2000);
-        return () => clearTimeout(timer);
-    }, [draftDirtyNow, workingDraftSignature, saveConflictState, nodeEditorOpen, persistDraft]);
+        let cancelled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const scheduleCheck = () => {
+            timer = setTimeout(() => {
+                if (cancelled) return;
+                const sessionBranch = sessionBranchRef.current;
+                const globalBranch = groupId ? getActiveOfflineBranchForRequest(groupId) : null;
+                if (globalBranch && sessionBranch && globalBranch !== sessionBranch) {
+                    // Global storage branch drifted from loaded session branch: pause auto-save write
+                    // (keep dirty state and recovery snapshot, no error toast) and re-check next window.
+                    scheduleCheck();
+                    return;
+                }
+                void persistDraft();
+            }, 2000);
+        };
+        scheduleCheck();
+        return () => {
+            cancelled = true;
+            clearTimeout(timer!);
+        };
+    }, [draftDirtyNow, workingDraftSignature, saveConflictState, nodeEditorOpen, persistDraft, groupId]);
 
     const commitCurrentFlow = useCallback(async (
         message: string,
@@ -1003,6 +1027,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         flowCommitDirty,
         flowAhead,
         flowCommitStatusStale,
+        sessionBranch,
         saveConflictState,
         isSaveConflictPending: saveConflictPending,
         flowDocument,

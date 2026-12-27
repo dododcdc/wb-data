@@ -840,7 +840,7 @@ describe('OfflineWorkbench commit UI', () => {
                 dependencyConfig: { dependencies: [], failurePolicy: 'CONTINUE', crossGroupDependency: 'DENY' },
                 layout: { node_1: { x: 32, y: 48 } },
                 documentHash: 'base-hash',
-            }));
+            }), expect.objectContaining({ branch: expect.any(String) }));
         }, { timeout: 10000 });
         expect(await screen.findByText('保存失败')).toBeTruthy();
         expect(feedbackSpy).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'error' }));
@@ -920,7 +920,7 @@ describe('OfflineWorkbench commit UI', () => {
                     parameterGroupId: 8,
                     expectedVersion: 3,
                 },
-            }));
+            }), expect.objectContaining({ branch: expect.any(String) }));
         }, { timeout: 10000 });
     }, 15000);
 
@@ -1466,7 +1466,7 @@ describe('OfflineWorkbench commit UI', () => {
                     retryCount: null,
                     retryIntervalMinutes: null,
                 },
-            }));
+            }), expect.objectContaining({ branch: expect.any(String) }));
         }, { timeout: 10000 });
 
         fireEvent.click(screen.getByRole('button', { name: '提交当前任务' }));
@@ -1514,7 +1514,7 @@ describe('OfflineWorkbench commit UI', () => {
             expect(offlineApi.saveOfflineFlowDocument).toHaveBeenCalledWith(expect.objectContaining({
                 groupId: 1,
                 path: '_flows/example/flow.yaml',
-            }));
+            }), expect.objectContaining({ branch: expect.any(String) }));
             expect(offlineApi.getOfflineFlowDocument).toHaveBeenCalledWith(1, '_flows/second/flow.yaml');
         });
         expect((await screen.findByTestId('flow-canvas')).textContent).toContain('_flows/second/flow.yaml');

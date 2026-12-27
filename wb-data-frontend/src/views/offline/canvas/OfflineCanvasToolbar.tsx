@@ -43,6 +43,7 @@ interface OfflineCanvasToolbarProps {
     dirty: boolean;
     commitDirty: boolean;
     flowAhead?: boolean;
+    flowCommitStatusStale?: boolean;
     committing: boolean;
     pushingFlow?: boolean;
     draftSaveState: 'idle' | 'saving' | 'saved' | 'error';
@@ -116,6 +117,7 @@ export function OfflineCanvasToolbar({
     dirty,
     commitDirty,
     flowAhead = false,
+    flowCommitStatusStale = false,
     committing,
     pushingFlow = false,
     draftSaveState,
@@ -210,7 +212,7 @@ export function OfflineCanvasToolbar({
             {!isOnlineMode && onPushFlow ? (
                 <ToolbarButton
                     label="推送当前任务"
-                    disabled={editDisabled || !flowAhead || committing || pushingFlow}
+                    disabled={editDisabled || (!flowAhead && !flowCommitStatusStale) || committing || pushingFlow}
                     onClick={onPushFlow}
                 >
                     {pushingFlow ? (

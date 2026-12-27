@@ -281,6 +281,8 @@ export function OfflineWorkbenchDialogs({
                 flowRetryBlockedReason={publishWorkflow.flowRetryBlockedReason}
                 onRetryFlowCommit={() => void publishWorkflow.handleRetryFlowCommit()}
                 flowFrozenIncludeDeletions={publishWorkflow.flowFrozenIncludeDeletions}
+                flowInFlightBusy={publishWorkflow.flowInFlightBusy}
+                isFlowBusyLive={publishWorkflow.isFlowDialogBusyLive}
             />
 
             <OfflineFlowPushDialog
@@ -298,6 +300,7 @@ export function OfflineWorkbenchDialogs({
                 pushDialogOpen={repositoryWorkflow.pushDialogOpen}
                 pushLoading={repositoryWorkflow.pushLoading}
                 pushError={repositoryWorkflow.pushError}
+                pushDriftBlocked={repositoryWorkflow.pushDriftBlocked}
                 onPushDialogOpenChange={repositoryWorkflow.setPushDialogOpen}
                 onPush={() => void (async () => {
                     try {

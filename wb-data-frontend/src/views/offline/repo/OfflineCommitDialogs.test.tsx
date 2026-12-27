@@ -114,6 +114,18 @@ describe('OfflineCommitDialogs', () => {
         expect(onCommitAndPushFlow).toHaveBeenCalledWith('save-and-commit' satisfies CommitMode);
     });
 
+    it('keeps unknown-state cron risk note (role=note) visible even during busy pushing phase', () => {
+        renderDialogs({
+            flowCommitOpen: true,
+            commitMessage: '推送中保留风险提示',
+            flowDeletionProbeState: 'unknown',
+            flowCommitPhase: 'pushing',
+        });
+        const riskNote = screen.getByText(/仍可能继续在远端定时运行/);
+        expect(riskNote.getAttribute('role')).toBe('note');
+        expect(screen.getByRole('button', { name: '推送中…' })).toBeTruthy();
+    });
+
     it('shows cron continuation risk note only when deletions are NOT included (unchecked or unknown)', () => {
         const riskPattern = /未包含这些删除文件时，远端仍保留已删除的任务文件；若该任务已开启定时调度，推送和同步成功后仍可能继续在远端定时运行/;
         const view = render(

@@ -11,7 +11,7 @@ import {
 } from '../../../components/ui/dialog';
 
 export type CommitMode = 'save-and-commit' | 'saved-only';
-export type FlowCommitPhase = 'idle' | 'committing' | 'pushing' | 'commit-error' | 'push-error' | 'remote-deleted';
+export type FlowCommitPhase = 'idle' | 'committing' | 'pushing' | 'commit-error' | 'push-error' | 'remote-deleted' | 'blocked';
 export type FlowCommitRetryTarget = 'commit' | 'commit-and-push';
 export type FlowDeletionProbeState = 'loading' | 'ready' | 'unknown';
 
@@ -43,6 +43,8 @@ export interface OfflineCommitDialogsProps {
     flowRetryBlockedReason?: string | null;
     onRetryFlowCommit?: () => void;
     flowFrozenIncludeDeletions?: boolean | null;
+    flowInFlightBusy?: boolean;
+    isFlowBusyLive?: () => boolean;
 }
 
 const DELETION_CRON_RISK_NOTE = '未包含这些删除文件时，远端仍保留已删除的任务文件；若该任务已开启定时调度，推送和同步成功后仍可能继续在远端定时运行。';
@@ -73,6 +75,8 @@ interface CommitDialogShellProps {
     retryBlockedReason?: string | null;
     onRetryCommit?: () => void;
     frozenIncludeDeletions?: boolean | null;
+    inFlightBusy?: boolean;
+    isBusyLive?: () => boolean;
 }
 
 function CommitDialogShell(props: CommitDialogShellProps) {
@@ -102,12 +106,15 @@ function CommitDialogShell(props: CommitDialogShellProps) {
         retryBlockedReason = null,
         onRetryCommit,
         frozenIncludeDeletions = null,
+        inFlightBusy,
+        isBusyLive,
     } = props;
     const deletionCheckboxId = useId();
     const isFlow = kind === 'flow';
-    const busy = isFlow
-        ? phase === 'committing' || phase === 'pushing'
-        : committing;
+    const busy = isFlow && inFlightBusy !== undefined
+        ? inFlightBusy
+        : (isFlow ? (phase === 'committing' || phase === 'pushing') : committing);
+    const checkBusyNow = () => (isFlow && isBusyLive ? isBusyLive() : busy);
     const probeLoading = isFlow && deletionProbeState === 'loading';
     const canCommit = !!commitMessage.trim() && !committing && !busy && !probeLoading;
     const showSavedOnlyAction = draftDirty && savedDirty && phase === 'idle';
@@ -120,7 +127,7 @@ function CommitDialogShell(props: CommitDialogShellProps) {
         <Dialog
             open={open}
             onOpenChange={(nextOpen) => {
-                if (!nextOpen && busy) return;
+                if (!nextOpen && checkBusyNow()) return;
                 onOpenChange(nextOpen);
             }}
         >
@@ -128,13 +135,13 @@ function CommitDialogShell(props: CommitDialogShellProps) {
                 style={{ maxWidth: '500px' }}
                 hideClose={busy}
                 onEscapeKeyDown={(event) => {
-                    if (busy) event.preventDefault();
+                    if (checkBusyNow()) event.preventDefault();
                 }}
                 onPointerDownOutside={(event) => {
-                    if (busy) event.preventDefault();
+                    if (checkBusyNow()) event.preventDefault();
                 }}
                 onInteractOutside={(event) => {
-                    if (busy) event.preventDefault();
+                    if (checkBusyNow()) event.preventDefault();
                 }}
             >
                 <DialogHeader>
@@ -171,28 +178,41 @@ function CommitDialogShell(props: CommitDialogShellProps) {
                         </div>
                     ) : null}
 
-                    {isFlow && deletionProbeState === 'unknown' && !busy ? (
+                    {isFlow && deletionProbeState === 'unknown' ? (
                         <div className="offline-deletion-probe-unknown">
-                            <p className="offline-deletion-probe-title">未能获取当前未提交的删除文件清单</p>
-                            <p className="offline-deletion-probe-note">
-                                未确认清单时，本次仅提交当前任务内容（不包含其他删除）。
-                            </p>
+                            {!busy ? (
+                                <>
+                                    <p className="offline-deletion-probe-title">未能获取当前未提交的删除文件清单</p>
+                                    <p className="offline-deletion-probe-note">
+                                        未确认清单时，本次仅提交当前任务内容（不包含其他删除）。
+                                    </p>
+                                    {phase === 'idle' ? (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() => onRetryDeletionProbe?.()}
+                                        >
+                                            重新检查
+                                        </Button>
+                                    ) : (
+                                        <p className="offline-deletion-probe-note">
+                                            本次重试将沿用提交时的范围选择；如需修改删除文件包含范围，请关闭弹窗后重新确认。
+                                        </p>
+                                    )}
+                                </>
+                            ) : null}
                             <p className="offline-pending-deletions-risk-note" role="note">{DELETION_CRON_RISK_NOTE}</p>
-                            {phase === 'idle' ? (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={busy}
-                                    onClick={() => onRetryDeletionProbe?.()}
-                                >
-                                    重新检查
-                                </Button>
-                            ) : (
-                                <p className="offline-deletion-probe-note">
-                                    本次重试将沿用提交时的范围选择；如需修改删除文件包含范围，请关闭弹窗后重新确认。
-                                </p>
-                            )}
+                        </div>
+                    ) : null}
+
+                    {isFlow && phase === 'blocked' && commitError ? (
+                        <div className="offline-push-inline-error" role="alert">
+                            <AlertCircle size={16} className="offline-push-inline-error-icon" aria-hidden="true" />
+                            <div className="offline-push-inline-error-copy">
+                                <strong>已阻止本次操作</strong>
+                                <p>{commitError}</p>
+                            </div>
                         </div>
                     ) : null}
 
@@ -262,7 +282,16 @@ function CommitDialogShell(props: CommitDialogShellProps) {
                     ) : null}
                 </div>
                 <DialogFooter>
-                    {isFlow && phase === 'remote-deleted' ? (
+                    {isFlow && phase === 'blocked' ? (
+                        <Button
+                            type="button"
+                            variant="default"
+                            size="sm"
+                            onClick={() => onOpenChange(false)}
+                        >
+                            关闭
+                        </Button>
+                    ) : isFlow && phase === 'remote-deleted' ? (
                         <Button
                             type="button"
                             variant="outline"
@@ -436,6 +465,8 @@ export function OfflineCommitDialogs(props: OfflineCommitDialogsProps) {
         flowRetryBlockedReason = null,
         onRetryFlowCommit,
         flowFrozenIncludeDeletions = null,
+        flowInFlightBusy,
+        isFlowBusyLive,
     } = props;
 
     return (
@@ -466,6 +497,8 @@ export function OfflineCommitDialogs(props: OfflineCommitDialogsProps) {
                 retryBlockedReason={flowRetryBlockedReason}
                 onRetryCommit={onRetryFlowCommit}
                 frozenIncludeDeletions={flowFrozenIncludeDeletions}
+                inFlightBusy={flowInFlightBusy}
+                isBusyLive={isFlowBusyLive}
             />
             <CommitDialogShell
                 kind="repo"

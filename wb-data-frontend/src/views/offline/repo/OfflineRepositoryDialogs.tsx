@@ -36,6 +36,7 @@ interface OfflineRepositoryDialogsProps {
     pushDialogOpen: boolean;
     pushLoading: boolean;
     pushError?: string | null;
+    pushDriftBlocked?: boolean;
     onPushDialogOpenChange: (open: boolean) => void;
     onPush: () => void;
     discardBranchSwitchOpen: boolean;
@@ -63,6 +64,7 @@ export function OfflineRepositoryDialogs({
     pushDialogOpen,
     pushLoading,
     pushError = null,
+    pushDriftBlocked = false,
     onPushDialogOpenChange,
     onPush,
     discardBranchSwitchOpen,
@@ -148,20 +150,28 @@ export function OfflineRepositoryDialogs({
                             <div className="offline-push-inline-error" role="alert" style={{ marginTop: 0 }}>
                                 <AlertCircle size={16} className="offline-push-inline-error-icon" aria-hidden="true" />
                                 <div className="offline-push-inline-error-copy">
-                                    <strong>推送失败</strong>
+                                    <strong>{pushDriftBlocked ? '已阻止本次推送' : '推送失败'}</strong>
                                     <p>{pushError}</p>
                                 </div>
                             </div>
                         ) : null}
                     </div>
                     <DialogFooter>
-                        <Button variant="outline" onClick={() => onPushDialogOpenChange(false)} disabled={pushLoading}>
-                            {pushError && !pushLoading ? '关闭' : '取消'}
-                        </Button>
-                        <Button variant="default" onClick={onPush} disabled={pushLoading}>
-                            {pushLoading ? <LoaderCircle size={14} className="offline-spin" style={{ marginRight: 8 }} /> : null}
-                            {pushLoading ? '推送中…' : pushError ? '重试推送' : '推送'}
-                        </Button>
+                        {pushDriftBlocked && !pushLoading ? (
+                            <Button variant="default" onClick={() => onPushDialogOpenChange(false)}>
+                                关闭
+                            </Button>
+                        ) : (
+                            <>
+                                <Button variant="outline" onClick={() => onPushDialogOpenChange(false)} disabled={pushLoading}>
+                                    {pushError && !pushLoading ? '关闭' : '取消'}
+                                </Button>
+                                <Button variant="default" onClick={onPush} disabled={pushLoading}>
+                                    {pushLoading ? <LoaderCircle size={14} className="offline-spin" style={{ marginRight: 8 }} /> : null}
+                                    {pushLoading ? '推送中…' : pushError ? '重试推送' : '推送'}
+                                </Button>
+                            </>
+                        )}
                     </DialogFooter>
                 </DialogContent>
             </Dialog>

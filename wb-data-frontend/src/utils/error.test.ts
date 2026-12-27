@@ -68,6 +68,21 @@ describe('getErrorMessage', () => {
         );
     });
 
+    it('preserves normal Chinese strings containing braces or quotes without loose JSON guessing', () => {
+        for (const text of [
+            '配置项 "branch": 不能为空',
+            '字段 [{任务名}] 无效',
+            '[分支拒绝]',
+            '分支 {测试} at noon',
+            '分支 {名称} 已存在',
+        ]) {
+            expect(getUserFacingErrorMessage(new Error(text), '兜底')).toBe(text);
+            expect(getUserFacingErrorMessage(text, '兜底')).toBe(text);
+        }
+        expect(getUserFacingErrorMessage(new Error('前缀：{"code":500}'), '中文兜底')).toBe('中文兜底');
+        expect(getUserFacingErrorMessage(new Error('前缀：{"message":"远端拒绝推送"}'), '中文兜底')).toBe('远端拒绝推送');
+    });
+
     it('extracts Chinese server reason for push failures without dumping raw JSON or stacks', () => {
         const serverError = new AxiosError('Internal Server Error', 'ERR_BAD_RESPONSE', undefined, undefined, {
             data: { code: 500, message: '推送后远端分支校验未完成，请稍后重试推送' },
