@@ -13,6 +13,10 @@ public interface KestraClient {
     default void putNamespaceKv(String namespace, String key, String value) {
     }
 
+    default String getNamespaceKv(String namespace, String key) {
+        return null;
+    }
+
     default void deleteNamespaceKv(String namespace, String key) {
     }
 
