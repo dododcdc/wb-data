@@ -74,4 +74,18 @@ public interface OfflinePublishHistoryPort {
     default FlowPublishHistory loadFlowPublishHistory(Long groupId, String branch, String flowPath) {
         return null;
     }
+
+    /**
+     * 已存在的发布记录摘要：id 与是否已触发过同步执行（syncExecutionId 非空且 RUNNING/SUCCESS）。
+     */
+    record ExistingPublishRecord(Long id, boolean syncTriggered) {}
+
+    /**
+     * 按 (groupId, branch, afterSha) 只读查询已存在的推送发布记录；不存在返回 null。
+     * 默认实现返回 null 以兼容旧适配器；生产适配器覆写为真实只读查询以支撑幂等与重试自愈。
+     */
+    @Nullable
+    default ExistingPublishRecord findPublishRecord(Long groupId, String branch, String afterSha) {
+        return null;
+    }
 }

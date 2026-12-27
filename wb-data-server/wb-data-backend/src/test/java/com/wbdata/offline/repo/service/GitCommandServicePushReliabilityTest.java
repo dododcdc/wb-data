@@ -266,7 +266,9 @@ class GitCommandServicePushReliabilityTest {
         assertThat(commit.committedFiles()).containsAll(BETA_FILES);
         assertThat(commit.pendingDeletions()).isEmpty();
 
-        GitCommandService.PushResult push = h.service().pushCurrentFlow(1L, "_flows/alpha/flow.yaml", 9L);
+        assertThat(commit.commitSha()).isNotBlank();
+        GitCommandService.PushResult push = h.service().pushCurrentFlow(
+                1L, "_flows/alpha/flow.yaml", 9L, commit.commitSha(), true);
         assertThat(push.pushed()).isTrue();
         assertThat(push.warning()).isNull();
         String remoteTree = git(b.repo(), "ls-tree", "-r", "--name-only", push.afterSha());

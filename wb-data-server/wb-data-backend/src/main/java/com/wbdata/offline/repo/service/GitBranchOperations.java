@@ -41,7 +41,8 @@ class GitBranchOperations extends GitRepositoryOperations {
     }
 
     private void ensureClean(Path repoPath) {
-        workingTreeStatus.ensureClean(runGit(repoPath, "status", "--porcelain"));
+        workingTreeStatus.ensureClean(runGitRawUtf8(repoPath, "-c", "core.quotepath=false",
+                "status", "--porcelain=v2", "-z", "--untracked-files=all"));
     }
 
     void scrubLegacyHttpOriginIfNeeded(Long groupId) {

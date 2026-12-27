@@ -50,7 +50,8 @@ public class OfflineRepoStatusService {
         if (!Files.isDirectory(repoPath) || !OfflineProperties.isGitRepoInitialized(repoPath)) {
             return Set.of();
         }
-        String porcelain = runGitCommandRaw(repoPath, "status", "--porcelain");
+        String porcelain = runGitCommandRaw(repoPath, "-c", "core.quotepath=false",
+                "status", "--porcelain=v2", "-z", "--untracked-files=all");
         List<String> changedFlows = workingTreeStatus.inspect(porcelain).changedFlows();
         if (changedFlows == null || changedFlows.isEmpty()) {
             return Set.of();
@@ -101,7 +102,8 @@ public class OfflineRepoStatusService {
             );
         }
 
-        String statusOutput = runGitCommandRaw(repoPath, "-c", "core.quotepath=false", "status", "--porcelain=v2", "--branch");
+        String statusOutput = runGitCommandRaw(repoPath, "-c", "core.quotepath=false",
+                "status", "--porcelain=v2", "-z", "--branch");
         ParsedStatus parsed = parsePorcelainV2Status(statusOutput);
 
         String headCommitMessage = null;
@@ -139,39 +141,27 @@ public class OfflineRepoStatusService {
     }
 
     /**
-     * 直接从已读取的 porcelain v2 输出解析尚未提交的任务资产删除（暂存 D. 或工作树 .D），零额外 git 子进程。
+     * 从 porcelain v2 -z 原始 NUL 输出解析尚未提交的任务资产删除（X=='D' 已暂存删除或 Y=='D' 工作树删除，含改名工作树原路径），
+     * 零额外 git 子进程、零 C 引号转义、换行文件名不串记录。
      */
     List<String> parsePendingTaskDeletions(String statusOutput) {
-        if (statusOutput == null || statusOutput.isBlank()) {
+        if (statusOutput == null || statusOutput.isEmpty()) {
             return List.of();
         }
         Set<String> deleted = new TreeSet<>();
-        for (String line : statusOutput.split("\\R")) {
-            if (line.isEmpty() || line.startsWith("# ") || line.startsWith("? ")) {
-                continue;
-            }
-            if (line.startsWith("1 ")) {
-                String[] parts = line.split(" ", 9);
-                if (parts.length == 9 && parts[1].length() == 2) {
-                    String xy = parts[1];
-                    if (xy.charAt(0) == 'D' || xy.charAt(1) == 'D') {
-                        addIfTaskDeletionPath(deleted, parts[8]);
-                    }
+        for (GitPorcelainStatus.Entry entry : GitPorcelainStatus.parse(statusOutput)) {
+            char x = entry.x();
+            char y = entry.y();
+            if (entry.kind() == '1') {
+                if (x == 'D' || y == 'D') {
+                    addIfTaskDeletionPath(deleted, entry.path());
                 }
-            } else if (line.startsWith("2 ")) {
-                // 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\t<origPath>
-                String[] parts = line.split(" ", 10);
-                if (parts.length == 10 && parts[1].length() == 2) {
-                    String xy = parts[1];
-                    String rest = parts[9];
-                    int tab = rest.indexOf('\t');
-                    String newPath = tab >= 0 ? rest.substring(0, tab) : rest;
-                    String origPath = tab >= 0 ? rest.substring(tab + 1) : "";
-                    if (xy.charAt(1) == 'D') {
-                        addIfTaskDeletionPath(deleted, newPath);
-                    } else if (xy.charAt(1) == 'R' && !origPath.isEmpty()) {
-                        addIfTaskDeletionPath(deleted, origPath);
-                    }
+            } else if (entry.kind() == '2') {
+                if (x == 'D' || y == 'D') {
+                    addIfTaskDeletionPath(deleted, entry.path());
+                }
+                if (y == 'R' && entry.origPath() != null) {
+                    addIfTaskDeletionPath(deleted, entry.origPath());
                 }
             }
         }
@@ -191,27 +181,27 @@ public class OfflineRepoStatusService {
         boolean ahead = false;
         boolean dirty = false;
 
-        for (String line : statusOutput.split("\\R")) {
-            if (line.isBlank()) {
+        for (GitPorcelainStatus.Entry entry : GitPorcelainStatus.parse(statusOutput)) {
+            if (entry.kind() != '#') {
+                dirty = true;
                 continue;
             }
-            if (line.startsWith(OID_PREFIX)) {
-                String oid = line.substring(OID_PREFIX.length()).trim();
+            String token = entry.raw();
+            if (token.startsWith(OID_PREFIX)) {
+                String oid = token.substring(OID_PREFIX.length()).trim();
                 headCommitId = "(initial)".equals(oid) || oid.isBlank() ? null : oid;
-            } else if (line.startsWith(HEAD_PREFIX)) {
-                String head = line.substring(HEAD_PREFIX.length()).trim();
+            } else if (token.startsWith(HEAD_PREFIX)) {
+                String head = token.substring(HEAD_PREFIX.length()).trim();
                 if ("(detached)".equals(head)) {
                     branch = "HEAD";
                 } else if (!head.isBlank()) {
                     branch = head;
                 }
-            } else if (line.startsWith(UPSTREAM_PREFIX)) {
-                String upstream = line.substring(UPSTREAM_PREFIX.length()).trim();
+            } else if (token.startsWith(UPSTREAM_PREFIX)) {
+                String upstream = token.substring(UPSTREAM_PREFIX.length()).trim();
                 hasUpstream = !upstream.isBlank();
-            } else if (line.startsWith(AB_PREFIX)) {
-                ahead = parseAheadPositive(line.substring(AB_PREFIX.length()).trim());
-            } else if (!line.startsWith("# ")) {
-                dirty = true;
+            } else if (token.startsWith(AB_PREFIX)) {
+                ahead = parseAheadPositive(token.substring(AB_PREFIX.length()).trim());
             }
         }
         return new ParsedStatus(headCommitId, branch, hasUpstream, ahead, dirty);
@@ -233,10 +223,11 @@ public class OfflineRepoStatusService {
     private String runGitCommandRaw(Path repoPath, String... args) {
         try {
             GitProcessRunner.ExecutionResult result =
-                    GitProcessRunner.execute(repoPath, true, null, null, true, 30L, args);
+                    GitProcessRunner.execute(repoPath, true, null, null, false, 30L, args);
             String output = new String(result.stdout(), StandardCharsets.UTF_8);
             if (result.exitCode() != 0) {
-                throw new IllegalStateException("执行 git 命令失败: " + output.trim());
+                String stderr = new String(result.stderr(), StandardCharsets.UTF_8);
+                throw new IllegalStateException("执行 git 命令失败: " + (output + "\n" + stderr).trim());
             }
             return output;
         } catch (GitProcessRunner.ExecutionFailureException ex) {

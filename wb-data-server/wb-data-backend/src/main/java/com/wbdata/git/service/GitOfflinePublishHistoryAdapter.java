@@ -63,6 +63,28 @@ public class GitOfflinePublishHistoryAdapter implements OfflinePublishHistoryPor
     }
 
     @Override
+    @Nullable
+    public OfflinePublishHistoryPort.ExistingPublishRecord findPublishRecord(Long groupId, String branch, String afterSha) {
+        if (groupId == null || branch == null || afterSha == null) {
+            return null;
+        }
+        List<WbOfflinePublishRecord> found = publishRecordMapper.selectList(
+                new LambdaQueryWrapper<WbOfflinePublishRecord>()
+                        .eq(WbOfflinePublishRecord::getGroupId, groupId)
+                        .eq(WbOfflinePublishRecord::getBranch, branch)
+                        .eq(WbOfflinePublishRecord::getAfterSha, afterSha)
+                        .orderByDesc(WbOfflinePublishRecord::getId)
+                        .last("LIMIT 1"));
+        if (found == null || found.isEmpty()) {
+            return null;
+        }
+        WbOfflinePublishRecord record = found.get(0);
+        boolean triggered = record.getSyncExecutionId() != null
+                && ("RUNNING".equals(record.getSyncStatus()) || "SUCCESS".equals(record.getSyncStatus()));
+        return new OfflinePublishHistoryPort.ExistingPublishRecord(record.getId(), triggered);
+    }
+
+    @Override
     public OfflinePublishHistoryPort.PushSyncStatus resolvePostPushSync(Long groupId,
                                                                        String branch,
                                                                        @Nullable Long publishRecordId,

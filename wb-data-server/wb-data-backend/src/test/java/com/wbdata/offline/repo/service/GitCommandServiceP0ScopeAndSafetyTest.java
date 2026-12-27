@@ -187,9 +187,9 @@ class GitCommandServiceP0ScopeAndSafetyTest {
 
         require2xx(resp);
         assertThat(resp.data().path("pushed").asBoolean()).isTrue();
-        assertThat(git(w.repo(), "rev-parse", "HEAD"))
-                .as("本地含 Z 未推历史时不得把本地分支重写为不含 Z 的派生 P，也不得产生覆盖工作区的假对齐")
-                .isEqualTo(localHeadBefore);
+        assertThat(OfflineGitTestSupport.isAncestor(w.repo(), localHeadBefore, git(w.repo(), "rev-parse", "HEAD")))
+                .as("本地含 Z 未推历史时原本地 HEAD 提交链必须完整保留为本地分支祖先，不得被派生 P 覆盖丢弃")
+                .isTrue();
         assertThat(OfflineGitTestSupport.isAncestor(w.repo(), zCommit, git(w.repo(), "rev-parse", "HEAD"))).isTrue();
         assertThat(git(w.repo(), "ls-files", "--stage", "-z")).isEqualTo(indexBefore);
         assertThat(git(w.repo(), "diff", "--cached", "--binary")).isEqualTo(cachedDiffBefore);
@@ -214,13 +214,17 @@ class GitCommandServiceP0ScopeAndSafetyTest {
             World w = newWorld(branch);
             List<String> zFiles = List.of(
                     "_flows/other/flow.yaml", ".wb-data/kestra-flows/other.yaml",
+                    "scripts/other/o1.sh", "transfers/other/t1.transfer.json", "scripts/other/del.sql");
+            List<String> committedZDelete = List.of(
+                    "_flows/other/flow.yaml", ".wb-data/kestra-flows/other.yaml",
                     "scripts/other/o1.sh", "transfers/other/t1.transfer.json");
-            for (String p : zFiles) {
+            for (String p : committedZDelete) {
                 Files.delete(w.repo().resolve(p));
             }
-            Files.delete(w.repo().resolve("docs/readme.txt"));
             git(w.repo(), "add", "-A", "--", "scripts/other", "_flows/other", ".wb-data/kestra-flows/other.yaml", "transfers/other");
             git(w.repo(), "commit", "-m", "chore: Z deletion not confirmed for push");
+            // 另留一个未提交工作树删除 scripts/other/del.sql，验证未提交删除也只给 warning 不偷推
+            Files.delete(w.repo().resolve("scripts/other/del.sql"));
             commitXChange(w, "alpha-v2");
 
             HttpResp resp = flowPushHttp(w.mvc(), X_FLOW, null, includeFlag);
@@ -272,7 +276,10 @@ class GitCommandServiceP0ScopeAndSafetyTest {
         assertThat(git(w.repo(), "show", remoteSha + ":scripts/other/o1.sh")).isEqualTo("echo other-base");
         assertThat(git(w.repo(), "show", remoteSha + ":scripts/other/rename_me.sh")).isEqualTo("echo rename-base");
         assertThat(git(w.repo(), "ls-tree", remoteSha, "--", "scripts/other/renamed_new.sh")).isBlank();
-        assertThat(git(w.repo(), "rev-parse", "HEAD")).isEqualTo(headBefore);
+        String localHeadAfter = git(w.repo(), "rev-parse", "HEAD");
+        assertThat(OfflineGitTestSupport.isAncestor(w.repo(), headBefore, localHeadAfter))
+                .as("本地原提交 headBefore 必须仍在本地分支历史中").isTrue();
+        assertThat(git(w.repo(), "show", "HEAD:scripts/other/o1.sh")).isEqualTo("echo other-m-modified-in-c1");
 
         // 非法/不存在的 commitSha：拒绝推送且不改变远端 SHA
         HttpResp bad = flowPushHttp(w.mvc(), X_FLOW, "1".repeat(40), true);
@@ -430,7 +437,9 @@ class GitCommandServiceP0ScopeAndSafetyTest {
         assertThat(git(w1.repo(), "show", "-s", "--format=%P", remote1)).isNotBlank();
         assertThat(OfflineGitTestSupport.isAncestor(w1.repo(), w1.mainSha(), remote1)).isTrue();
         assertThat(git(w1.repo(), "show", remote1 + ":scripts/other/o1.sh")).isEqualTo("echo other-base");
-        assertThat(git(w1.repo(), "rev-parse", "HEAD")).isEqualTo(localHead1);
+        String localHead1After = git(w1.repo(), "rev-parse", "HEAD");
+        assertThat(OfflineGitTestSupport.isAncestor(w1.repo(), localHead1, localHead1After)).isTrue();
+        assertThat(git(w1.repo(), "show", "HEAD:scripts/other/o1.sh")).isEqualTo("echo z-only-on-new-branch");
 
         // 场景 2：新分支 HEAD 直接等于 main 基线（X 文件已在基线提交中）→ 也不报 400、不造无父根提交
         World w2 = newWorld(null);
@@ -495,7 +504,8 @@ class GitCommandServiceP0ScopeAndSafetyTest {
         assertThat(git(w.repo(), "rev-list", "--count", w.mainSha() + ".." + remoteSha)).isEqualTo("1");
         assertThat(git(w.repo(), "show", remoteSha + ":scripts/other/o1.sh")).isEqualTo("echo other-base");
         assertThat(git(w.repo(), "show", remoteSha + ":scripts/alpha/n1.sql")).isEqualTo("select 'draft-x';");
-        assertThat(git(w.repo(), "rev-parse", "HEAD")).isEqualTo(localHead);
+        assertThat(OfflineGitTestSupport.isAncestor(w.repo(), localHead, git(w.repo(), "rev-parse", "HEAD")))
+                .as("本地草稿提交链保留在本地分支历史中不被改写丢失").isTrue();
     }
 
     private boolean isXScopeName(String p) {

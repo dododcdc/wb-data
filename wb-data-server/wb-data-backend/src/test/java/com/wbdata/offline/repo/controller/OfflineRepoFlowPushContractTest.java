@@ -79,9 +79,10 @@ class OfflineRepoFlowPushContractTest {
     void commitCurrentFlow_parsesIncludePendingDeletionsAndReturnsPendingDeletionsAndCommittedFiles() throws Exception {
         when(gitCommandService.commitCurrentFlow(eq(7L), eq("_flows/a/flow.yaml"), eq("cleanup"), eq(true)))
                 .thenReturn(new GitCommandService.CommitResult(
-                        true, "当前任务 版本提交成功",
+                        true, "当前任务版本提交成功",
                         List.of("_flows/a/flow.yaml", "_flows/b/flow.yaml"),
-                        List.of("_flows/c/flow.yaml")));
+                        List.of("_flows/c/flow.yaml"),
+                        "c".repeat(40)));
 
         mockMvc.perform(post("/api/v1/groups/7/offline/repo/commit/flow")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -90,6 +91,7 @@ class OfflineRepoFlowPushContractTest {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.success").value(true))
                 .andExpect(jsonPath("$.data.committedFiles[0]").value("_flows/a/flow.yaml"))
+                .andExpect(jsonPath("$.data.commitSha").value("c".repeat(40)))
                 .andExpect(jsonPath("$.data.pendingDeletions[0]").value("_flows/c/flow.yaml"));
 
         when(gitCommandService.commitCurrentFlow(eq(7L), eq("_flows/a/flow.yaml"), eq("default"), eq(false)))
@@ -107,7 +109,7 @@ class OfflineRepoFlowPushContractTest {
     @Test
     void pushCurrentFlow_returnsRequiredContractFieldsOnSuccess() throws Exception {
         String sha = "a".repeat(40);
-        when(gitCommandService.pushCurrentFlow(7L, "_flows/a/flow.yaml", 9L))
+        when(gitCommandService.pushCurrentFlow(eq(7L), eq("_flows/a/flow.yaml"), eq(9L), any(), eq(false)))
                 .thenReturn(new GitCommandService.PushResult(
                         true, "当前任务推送成功", "https://example.invalid/r.git", false, false,
                         true, "feature/x", sha, true, null));
@@ -124,6 +126,47 @@ class OfflineRepoFlowPushContractTest {
                 .andExpect(jsonPath("$.data.syncTriggered").value(true))
                 .andExpect(jsonPath("$.data.warning").value(org.hamcrest.Matchers.nullValue()))
                 .andExpect(jsonPath("$.data.success").value(true));
+    }
+
+    @Test
+    void pushCurrentFlow_passesCommitShaAndIncludePendingDeletionsToServiceAndRemoteDeleted200Contract() throws Exception {
+        String sha = "b".repeat(40);
+        when(gitCommandService.pushCurrentFlow(7L, "_flows/a/flow.yaml", 9L, sha, true))
+                .thenReturn(new GitCommandService.PushResult(
+                        true, "当前任务推送成功", "https://example.invalid/r.git", false, false,
+                        true, "feature/x", "d".repeat(40), true, null));
+        mockMvc.perform(post("/api/v1/groups/7/offline/repo/push/flow")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"flowPath\":\"_flows/a/flow.yaml\",\"commitSha\":\"" + sha
+                                + "\",\"includePendingDeletions\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pushed").value(true))
+                .andExpect(jsonPath("$.data.remoteDeleted").value(false));
+
+        GitCommandService.PushResult deleted = new GitCommandService.PushResult(
+                false, "远程仓库已不存在", "https://example.invalid/r.git", false, true,
+                false, "feature/x", null, false, null);
+        when(gitCommandService.push(7L, 9L)).thenReturn(deleted);
+        when(gitCommandService.pushCurrentFlow(7L, "_flows/a/flow.yaml", 9L, null, false)).thenReturn(deleted);
+
+        mockMvc.perform(post("/api/v1/groups/7/offline/repo/push")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"groupId\":7}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.pushed").value(false))
+                .andExpect(jsonPath("$.data.success").value(false))
+                .andExpect(jsonPath("$.data.remoteDeleted").value(true))
+                .andExpect(jsonPath("$.data.message").value("远程仓库已不存在"));
+
+        mockMvc.perform(post("/api/v1/groups/7/offline/repo/push/flow")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"flowPath\":\"_flows/a/flow.yaml\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.pushed").value(false))
+                .andExpect(jsonPath("$.data.success").value(false))
+                .andExpect(jsonPath("$.data.remoteDeleted").value(true));
     }
 
     @Test
@@ -146,7 +189,7 @@ class OfflineRepoFlowPushContractTest {
 
     @Test
     void pushCurrentFlow_failureReturnsNon2xxWithPlainChineseMessageNotDoubleEncodedJson() throws Exception {
-        when(gitCommandService.pushCurrentFlow(eq(7L), eq("_flows/a/flow.yaml"), eq(9L)))
+        when(gitCommandService.pushCurrentFlow(eq(7L), eq("_flows/a/flow.yaml"), eq(9L), any(), eq(false)))
                 .thenThrow(new ResponseStatusException(
                         HttpStatus.GATEWAY_TIMEOUT,
                         "无法连接远端仓库或读取分支超时，请检查网络后重试"));

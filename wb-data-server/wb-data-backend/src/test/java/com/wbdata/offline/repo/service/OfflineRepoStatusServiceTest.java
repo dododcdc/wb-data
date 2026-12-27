@@ -163,16 +163,18 @@ class OfflineRepoStatusServiceTest {
         );
         assertThat(status.pendingDeletions()).noneMatch(p -> p.equals(".gitkeep") || p.startsWith("docs/"));
 
-        // 解析器直接验证 porcelain v2 重命名行与非任务路径过滤（纯字符串解析，不发 git 命令）
-        List<String> parsedRename = service.parsePendingTaskDeletions(String.join("\n",
+        // 解析器直接验证 porcelain v2 -z 重命名记录（两个 NUL 字段：newPath 在前、origPath 在后）与非任务路径过滤
+        List<String> parsedRename = service.parsePendingTaskDeletions(String.join("\u0000",
                 "# branch.oid abc",
                 "1 .D N... 100644 000000 100644 111 222 _flows/a/flow.yaml",
                 "1 .M N... 100644 100644 100644 111 222 _flows/b/flow.yaml",
-                "2 R. N... 100644 100644 100644 111 222 R100 _flows/new name/flow.yaml\t_flows/old name/flow.yaml",
-                "2 .R N... 100644 100644 100644 111 222 R100 _flows/renamed/flow.yaml\t_flows/原目录/flow.yaml",
+                "2 R. N... 100644 100644 100644 111 222 R100 _flows/new name/flow.yaml",
+                "_flows/old name/flow.yaml",
+                "2 .R N... 100644 100644 100644 111 222 R100 _flows/renamed/flow.yaml",
+                "_flows/原目录/flow.yaml",
                 "? _flows/untracked/flow.yaml",
                 "1 .D N... 100644 000000 100644 111 222 docs/guide.md"
-        ));
+        ) + "\u0000");
         assertThat(parsedRename).contains("_flows/a/flow.yaml", "_flows/原目录/flow.yaml")
                 .doesNotContain("_flows/b/flow.yaml", "_flows/new name/flow.yaml", "docs/guide.md");
 

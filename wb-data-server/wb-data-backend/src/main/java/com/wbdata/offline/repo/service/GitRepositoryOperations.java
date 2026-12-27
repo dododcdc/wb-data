@@ -43,6 +43,9 @@ abstract class GitRepositoryOperations {
             esac
             """;
 
+    /** 当前线程正在执行的推送请求绝对预算截止时间（nanoTime），用于把每次远端子命令超时压缩到剩余预算内。 */
+    private static final ThreadLocal<Long> REMOTE_DEADLINE_NANOS = new ThreadLocal<>();
+
     private static final FileAttribute<Set<PosixFilePermission>> OWNER_RWX_ATTR =
             PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
 
@@ -203,12 +206,10 @@ abstract class GitRepositoryOperations {
         env.put("GIT_TERMINAL_PROMPT", "0");
         env.put("GCM_INTERACTIVE", "never");
 
-        long timeoutSeconds = offlineProperties.getGitRemoteTimeoutSeconds() > 0
-                ? offlineProperties.getGitRemoteTimeoutSeconds()
-                : 60L;
+        long timeoutMillis = resolveRemoteTimeoutMillis();
 
         if (credentials.isEmpty()) {
-            return executeRemoteGit(repoPath, env, timeoutSeconds, args);
+            return executeRemoteGit(repoPath, env, timeoutMillis, args);
         }
 
         Path askPassScript = createAskPassScript();
@@ -221,7 +222,7 @@ abstract class GitRepositoryOperations {
             commandArgs[0] = "-c";
             commandArgs[1] = "credential.helper=";
             System.arraycopy(args, 0, commandArgs, 2, args.length);
-            return executeRemoteGit(repoPath, env, timeoutSeconds, commandArgs);
+            return executeRemoteGit(repoPath, env, timeoutMillis, commandArgs);
         } finally {
             try {
                 Files.deleteIfExists(askPassScript);
@@ -231,22 +232,58 @@ abstract class GitRepositoryOperations {
         }
     }
 
-    private String executeRemoteGit(Path repoPath, Map<String, String> env, long timeoutSeconds, String... args) {
+    /** 在指定绝对预算内执行 action，期间所有 runRemoteGit 子进程超时自动收敛到剩余毫秒预算。 */
+    protected <T> T withRemoteDeadline(long deadlineNanos, java.util.function.Supplier<T> action) {
+        Long previous = REMOTE_DEADLINE_NANOS.get();
+        REMOTE_DEADLINE_NANOS.set(deadlineNanos);
+        try {
+            return action.get();
+        } finally {
+            if (previous == null) {
+                REMOTE_DEADLINE_NANOS.remove();
+            } else {
+                REMOTE_DEADLINE_NANOS.set(previous);
+            }
+        }
+    }
+
+    protected long remainingPushBudgetMillis(long deadlineNanos) {
+        long diff = deadlineNanos - System.nanoTime();
+        if (diff <= 0) {
+            return 0L;
+        }
+        return diff / 1_000_000L + (diff % 1_000_000L == 0 ? 0L : 1L);
+    }
+
+    private long resolveRemoteTimeoutMillis() {
+        long singleLimitMs = offlineProperties.getGitRemoteTimeoutSeconds() * 1_000L;
+        Long deadline = REMOTE_DEADLINE_NANOS.get();
+        if (deadline == null) {
+            return Math.max(1L, singleLimitMs);
+        }
+        long remainingMs = remainingPushBudgetMillis(deadline);
+        if (remainingMs <= 0) {
+            throw new GitException("推送总预算已耗尽（远端操作超时）", -1L, true, false, false, null);
+        }
+        return Math.max(1L, Math.min(singleLimitMs, remainingMs));
+    }
+
+    private String executeRemoteGit(Path repoPath, Map<String, String> env, long timeoutMillis, String... args) {
         try {
             GitProcessRunner.ExecutionResult result =
-                    GitProcessRunner.execute(repoPath, false, env, null, false, timeoutSeconds, args);
+                    GitProcessRunner.executeWithinMillis(repoPath, false, env, null, false, timeoutMillis, args);
             String stdout = new String(result.stdout(), StandardCharsets.UTF_8).trim();
             if (result.exitCode() == 0) {
                 return stdout;
             }
             String stderr = new String(result.stderr(), StandardCharsets.UTF_8);
             String combined = sanitizeGitOutput((stdout + "\n" + stderr).trim(), env);
-            throw new GitException(combined);
+            throw GitException.fromExit(combined, result.exitCode());
         } catch (GitProcessRunner.ExecutionFailureException ex) {
             throw switch (ex.kind()) {
-                case TIMEOUT -> new GitException("远端 Git 操作超时", true, false, false);
-                case INTERRUPTED -> new GitException("远端 Git 操作被中断", false, false, false);
-                case IO_ERROR -> new GitException("启动远端 Git 命令失败", false, false, false);
+                case TIMEOUT -> new GitException("远端 Git 操作超时", -1L, true, false, false, ex);
+                case INTERRUPTED -> new GitException("远端 Git 操作被中断", -1L, false, false, false, ex);
+                case IO_ERROR -> new GitException("远端 Git 命令读写流失败或启动失败", -1L, false, false, false, ex);
             };
         }
     }
@@ -358,10 +395,40 @@ abstract class GitRepositoryOperations {
             }
             return output;
         } catch (GitProcessRunner.ExecutionFailureException ex) {
+            String detail = ex.getCause() != null && ex.getCause().getMessage() != null
+                    ? ex.getCause().getMessage() : ex.getMessage();
             throw switch (ex.kind()) {
                 case TIMEOUT -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行超时");
                 case INTERRUPTED -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令被中断", ex.getCause());
-                case IO_ERROR -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行失败: " + ex.getCause().getMessage(), ex.getCause());
+                case IO_ERROR -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行失败: " + detail, ex.getCause());
+            };
+        }
+    }
+
+    /**
+     * 读取原始 NUL 分隔等机器可读 git 输出的专用入口：mergeStderr=false（stderr 绝不混入 stdout），
+     * 且绝不 trim 首尾空白（保留最后一个路径末尾字符与 NUL 结构）。
+     */
+    protected String runGitRawUtf8(Path repoPath, String... args) {
+        return runGitRawUtf8(repoPath, Map.of(), args);
+    }
+
+    protected String runGitRawUtf8(Path repoPath, Map<String, String> env, String... args) {
+        try {
+            GitProcessRunner.ExecutionResult result =
+                    GitProcessRunner.execute(repoPath, false, env, null, false, 30L, args);
+            if (result.exitCode() != 0) {
+                String stderr = new String(result.stderr(), StandardCharsets.UTF_8).trim();
+                throw new GitException(sanitizeGitOutput(stderr, env));
+            }
+            return new String(result.stdout(), StandardCharsets.UTF_8);
+        } catch (GitProcessRunner.ExecutionFailureException ex) {
+            String detail = ex.getCause() != null && ex.getCause().getMessage() != null
+                    ? ex.getCause().getMessage() : ex.getMessage();
+            throw switch (ex.kind()) {
+                case TIMEOUT -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行超时");
+                case INTERRUPTED -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令被中断", ex.getCause());
+                case IO_ERROR -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行失败: " + detail, ex.getCause());
             };
         }
     }
@@ -370,14 +437,43 @@ abstract class GitRepositoryOperations {
         private final boolean timeout;
         private final boolean nonFastForward;
         private final boolean authFailure;
+        private final long exitCode;
 
         GitException(String message) {
-            super(message);
+            this(message, -1L, detectTimeout(message), detectNonFastForward(message), detectAuthFailure(message), null);
+        }
+
+        GitException(String message, boolean timeout, boolean nonFastForward, boolean authFailure) {
+            this(message, -1L, timeout, nonFastForward, authFailure, null);
+        }
+
+        GitException(String message, long exitCode, boolean timeout, boolean nonFastForward, boolean authFailure, Throwable cause) {
+            super(message, cause);
+            this.exitCode = exitCode;
+            this.timeout = timeout;
+            this.nonFastForward = nonFastForward;
+            this.authFailure = authFailure;
+        }
+
+        static GitException fromExit(String combined, long exitCode) {
+            return new GitException(combined, exitCode, detectTimeout(combined), detectNonFastForward(combined),
+                    detectAuthFailure(combined), null);
+        }
+
+        private static boolean detectTimeout(String message) {
             String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
-            this.timeout = lower.contains("timeout") || lower.contains("timed out") || lower.contains("超时");
-            this.nonFastForward = lower.contains("non-fast-forward") || lower.contains("fetch first")
+            return lower.contains("timeout") || lower.contains("timed out") || lower.contains("超时");
+        }
+
+        private static boolean detectNonFastForward(String message) {
+            String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
+            return lower.contains("non-fast-forward") || lower.contains("fetch first")
                     || lower.contains("tip of your current branch is behind") || lower.contains("stale info");
-            this.authFailure = lower.contains("authentication failed")
+        }
+
+        private static boolean detectAuthFailure(String message) {
+            String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
+            return lower.contains("authentication failed")
                     || lower.contains("invalid username or password")
                     || lower.contains("could not read username")
                     || lower.contains("could not read password")
@@ -386,13 +482,6 @@ abstract class GitRepositoryOperations {
                     || lower.contains("returned error: 403")
                     || lower.contains("permission denied")
                     || lower.contains("access denied");
-        }
-
-        GitException(String message, boolean timeout, boolean nonFastForward, boolean authFailure) {
-            super(message);
-            this.timeout = timeout;
-            this.nonFastForward = nonFastForward;
-            this.authFailure = authFailure;
         }
 
         boolean isTimeout() {
@@ -405,6 +494,10 @@ abstract class GitRepositoryOperations {
 
         boolean isAuthFailure() {
             return authFailure;
+        }
+
+        long exitCode() {
+            return exitCode;
         }
     }
 }

@@ -211,7 +211,7 @@ public class OfflineRepoController {
                 request.includePendingDeletions()
         );
         return Result.success(new CommitResponse(
-                result.success(), result.message(), result.committedFiles(), result.pendingDeletions()));
+                result.success(), result.message(), result.committedFiles(), result.pendingDeletions(), result.commitSha()));
     }
 
     @Operation(summary = "获取当前任务 的改动状态")
@@ -235,7 +235,9 @@ public class OfflineRepoController {
         GitCommandService.PushResult result = gitCommandService.pushCurrentFlow(
                 context.groupId(),
                 request.flowPath(),
-                context.user().id()
+                context.user().id(),
+                request.commitSha(),
+                Boolean.TRUE.equals(request.includePendingDeletions())
         );
         return Result.success(toPushResponse(result));
     }
@@ -250,7 +252,8 @@ public class OfflineRepoController {
                 context.groupId(),
                 request.message()
         );
-        return Result.success(new CommitResponse(result.success(), result.message()));
+        return Result.success(new CommitResponse(
+                result.success(), result.message(), result.committedFiles(), result.pendingDeletions(), result.commitSha()));
     }
 
     @Operation(summary = "推送本地仓库到远程仓库")
