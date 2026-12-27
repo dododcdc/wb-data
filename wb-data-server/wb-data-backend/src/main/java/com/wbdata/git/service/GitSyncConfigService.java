@@ -106,13 +106,16 @@ public class GitSyncConfigService {
         WbGitSyncConfig existing = syncConfigMapper.selectOne(groupBranchQuery(groupId, normalizedBranch));
         if (existing != null) {
             ensureEnvExclusivity(groupId, existing.getId(), resolvedEnvCode, replaceExisting);
-            existing.setGitConfigId(gitConfig.getId());
-            existing.setEnvCode(resolvedEnvCode);
-            upsertSyncFlow(existing);
-            if (Boolean.TRUE.equals(existing.getEnabled())) {
-                syncNamespaceEnvKv(groupId, normalizedBranch, resolvedEnvCode);
-            }
-            syncConfigMapper.updateById(existing);
+            WbGitSyncConfig before = snapshotConfig(existing);
+            executeExistingFlowWithCompensation(() -> {
+                existing.setGitConfigId(gitConfig.getId());
+                existing.setEnvCode(resolvedEnvCode);
+                upsertSyncFlow(existing);
+                if (Boolean.TRUE.equals(existing.getEnabled())) {
+                    syncNamespaceEnvKv(groupId, normalizedBranch, resolvedEnvCode);
+                }
+                syncConfigMapper.updateById(existing);
+            }, before);
             return toResponse(existing);
         }
 
@@ -124,9 +127,11 @@ public class GitSyncConfigService {
         config.setBranch(normalizedBranch);
         config.setEnvCode(resolvedEnvCode);
         config.setEnabled(true);
-        upsertSyncFlow(config);
-        syncNamespaceEnvKv(groupId, normalizedBranch, resolvedEnvCode);
-        syncConfigMapper.insert(config);
+        executeNewFlowWithCompensation(() -> {
+            upsertSyncFlow(config);
+            syncNamespaceEnvKv(groupId, normalizedBranch, resolvedEnvCode);
+            syncConfigMapper.insert(config);
+        }, config);
         return toResponse(config);
     }
 
@@ -154,15 +159,19 @@ public class GitSyncConfigService {
             WbGitSyncConfig config = existingByBranch.get(branch);
             if (config != null) {
                 existing++;
-                config.setGitConfigId(gitConfig.getId());
-                if (config.getEnvCode() == null || config.getEnvCode().isBlank()) {
-                    config.setEnvCode(MAIN_BRANCH.equals(branch) ? RuntimeEnvironmentService.PROD_CODE : defaultDebugEnv);
-                }
-                upsertSyncFlow(config);
-                if (Boolean.TRUE.equals(config.getEnabled())) {
-                    syncNamespaceEnvKv(groupId, branch, effectiveEnvCode(config));
-                }
-                syncConfigMapper.updateById(config);
+                WbGitSyncConfig existingConfig = config;
+                WbGitSyncConfig before = snapshotConfig(existingConfig);
+                executeExistingFlowWithCompensation(() -> {
+                    existingConfig.setGitConfigId(gitConfig.getId());
+                    if (existingConfig.getEnvCode() == null || existingConfig.getEnvCode().isBlank()) {
+                        existingConfig.setEnvCode(MAIN_BRANCH.equals(branch) ? RuntimeEnvironmentService.PROD_CODE : defaultDebugEnv);
+                    }
+                    upsertSyncFlow(existingConfig);
+                    if (Boolean.TRUE.equals(existingConfig.getEnabled())) {
+                        syncNamespaceEnvKv(groupId, branch, effectiveEnvCode(existingConfig));
+                    }
+                    syncConfigMapper.updateById(existingConfig);
+                }, before);
                 continue;
             }
             ensureNoIdentifierCollision(groupId, branch, accumulatedConfigs);
@@ -178,18 +187,20 @@ public class GitSyncConfigService {
                     hasActiveDefaultDebug = true;
                 }
             }
-            config = new WbGitSyncConfig();
-            config.setGroupId(groupId);
-            config.setGitConfigId(gitConfig.getId());
-            config.setBranch(branch);
-            config.setEnvCode(envCode);
-            config.setEnabled(shouldEnable);
-            upsertSyncFlow(config);
-            if (shouldEnable) {
-                syncNamespaceEnvKv(groupId, branch, envCode);
-            }
-            syncConfigMapper.insert(config);
-            accumulatedConfigs.add(config);
+            WbGitSyncConfig newConfig = new WbGitSyncConfig();
+            newConfig.setGroupId(groupId);
+            newConfig.setGitConfigId(gitConfig.getId());
+            newConfig.setBranch(branch);
+            newConfig.setEnvCode(envCode);
+            newConfig.setEnabled(shouldEnable);
+            executeNewFlowWithCompensation(() -> {
+                upsertSyncFlow(newConfig);
+                if (shouldEnable) {
+                    syncNamespaceEnvKv(groupId, branch, envCode);
+                }
+                syncConfigMapper.insert(newConfig);
+            }, newConfig);
+            accumulatedConfigs.add(newConfig);
             created++;
         }
 
@@ -214,15 +225,18 @@ public class GitSyncConfigService {
         if (enabled) {
             ensureEnvExclusivity(groupId, id, envCode, replaceExisting);
         }
-        config.setEnabled(enabled);
-        config.setEnvCode(envCode);
-        upsertSyncFlow(config);
-        if (enabled) {
-            syncNamespaceEnvKv(groupId, config.getBranch(), envCode);
-        } else {
-            cleanupNamespaceFlows(groupId, config.getBranch());
-        }
-        syncConfigMapper.updateById(config);
+        WbGitSyncConfig before = snapshotConfig(config);
+        executeExistingFlowWithCompensation(() -> {
+            config.setEnabled(enabled);
+            config.setEnvCode(envCode);
+            upsertSyncFlow(config);
+            if (enabled) {
+                syncNamespaceEnvKv(groupId, config.getBranch(), envCode);
+            } else {
+                cleanupNamespaceFlows(groupId, config.getBranch());
+            }
+            syncConfigMapper.updateById(config);
+        }, before);
         return toResponse(config);
     }
 
@@ -234,12 +248,15 @@ public class GitSyncConfigService {
         if (Boolean.TRUE.equals(config.getEnabled())) {
             ensureEnvExclusivity(groupId, id, nextEnvCode, replaceExisting);
         }
-        config.setEnvCode(nextEnvCode);
-        upsertSyncFlow(config);
-        if (Boolean.TRUE.equals(config.getEnabled())) {
-            syncNamespaceEnvKv(groupId, config.getBranch(), nextEnvCode);
-        }
-        syncConfigMapper.updateById(config);
+        WbGitSyncConfig before = snapshotConfig(config);
+        executeExistingFlowWithCompensation(() -> {
+            config.setEnvCode(nextEnvCode);
+            upsertSyncFlow(config);
+            if (Boolean.TRUE.equals(config.getEnabled())) {
+                syncNamespaceEnvKv(groupId, config.getBranch(), nextEnvCode);
+            }
+            syncConfigMapper.updateById(config);
+        }, before);
         return toResponse(config);
     }
 
@@ -383,6 +400,62 @@ public class GitSyncConfigService {
         } catch (RuntimeException ex) {
             log.warn("清理已停用同步分支的 Kestra Flow 失败: groupId={}, branch={}, namespace={}, reason={}",
                     groupId, branch, namespace, ex.getMessage());
+        }
+    }
+
+    private WbGitSyncConfig snapshotConfig(WbGitSyncConfig config) {
+        WbGitSyncConfig copy = new WbGitSyncConfig();
+        copy.setId(config.getId());
+        copy.setGroupId(config.getGroupId());
+        copy.setGitConfigId(config.getGitConfigId());
+        copy.setBranch(config.getBranch());
+        copy.setEnvCode(config.getEnvCode());
+        copy.setEnabled(config.getEnabled());
+        return copy;
+    }
+
+    private void executeNewFlowWithCompensation(Runnable action, WbGitSyncConfig target) {
+        try {
+            action.run();
+        } catch (RuntimeException ex) {
+            String syncFlowId = GitSyncFlowSourceBuilder.buildSyncFlowId(target.getGroupId(), target.getBranch());
+            try {
+                kestraClient.deleteFlow(SYSTEM_NAMESPACE, syncFlowId);
+            } catch (RuntimeException cleanupError) {
+                log.warn("同步配置失败且补偿删除 Kestra 同步流失败: syncFlowId={}, reason={}",
+                        syncFlowId, cleanupError.getMessage());
+            }
+            throw ex;
+        }
+    }
+
+    private void executeExistingFlowWithCompensation(Runnable action, WbGitSyncConfig before) {
+        try {
+            action.run();
+        } catch (RuntimeException ex) {
+            restorePreviousSyncFlow(before);
+            throw ex;
+        }
+    }
+
+    private void restorePreviousSyncFlow(WbGitSyncConfig before) {
+        Long groupId = before.getGroupId();
+        String branch = before.getBranch();
+        String syncFlowId = GitSyncFlowSourceBuilder.buildSyncFlowId(groupId, branch);
+        try {
+            upsertSyncFlow(before);
+            if (Boolean.TRUE.equals(before.getEnabled())) {
+                syncNamespaceEnvKv(groupId, branch, effectiveEnvCode(before));
+            }
+        } catch (RuntimeException restoreError) {
+            log.warn("同步配置失败后恢复 Kestra 同步流失败，降级删除同步流以保证宁停勿跑: syncFlowId={}, reason={}",
+                    syncFlowId, restoreError.getMessage());
+            try {
+                kestraClient.deleteFlow(SYSTEM_NAMESPACE, syncFlowId);
+            } catch (RuntimeException deleteError) {
+                log.warn("降级删除 Kestra 同步流仍失败: syncFlowId={}, reason={}",
+                        syncFlowId, deleteError.getMessage());
+            }
         }
     }
 
