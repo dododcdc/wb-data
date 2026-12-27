@@ -438,6 +438,84 @@ describe('OperationsInstancePage', () => {
         expect(screen.getByRole('button', { name: '返回执行列表' })).toBeTruthy();
     });
 
+    it('passes targetExecutionId to periodic diagnosis when an execution is selected', async () => {
+        renderPage();
+
+        await waitFor(() => expect(getOperationsInstanceDiagnosisMock).toHaveBeenCalledWith(4, expect.objectContaining({
+            branch: 'feature/policy-review',
+            flowId: 'daily_policy',
+            scheduleKey: '2026-06-07',
+            targetExecutionId: 'exec-1',
+        })));
+    });
+
+    it('keeps target execution detail visible even when period diagnosis list omits it', async () => {
+        const otherItem = {
+            id: 'exec-other', status: 'SUCCESS', plannedAt: '2026-06-07T00:00:00Z',
+            startDate: '2026-06-07T02:00:00Z', endDate: '2026-06-07T02:01:00Z', durationMs: 60000,
+            rerun: false, createdAt: '2026-06-07T02:00:00Z',
+        };
+        getOperationsInstanceDiagnosisMock.mockResolvedValue(buildDiagnosis({ executions: [otherItem] }));
+        const base = await getOperationsExecutionMock(4, 'exec-1');
+        getOperationsExecutionMock.mockImplementation((_groupId: number, id: string) => Promise.resolve({ ...base, id }));
+
+        renderPage('/operations/instances?branch=feature%2Fpolicy-review&flowId=daily_policy&period=2026-06-07&execution=exec-target');
+
+        await waitFor(() => expect(getOperationsExecutionMock).toHaveBeenCalledWith(4, 'exec-target'));
+        await waitFor(() => expect(screen.queryByLabelText('无执行实例')).toBeNull());
+        expect(getOperationsExecutionMock).not.toHaveBeenCalledWith(4, 'exec-other');
+    });
+
+    it('also renders target detail when period diagnosis returns zero executions', async () => {
+        getOperationsInstanceDiagnosisMock.mockResolvedValue(buildDiagnosis({ executions: [] }));
+        renderPage('/operations/instances?branch=feature%2Fpolicy-review&flowId=daily_policy&period=2026-06-07&execution=exec-target');
+
+        await waitFor(() => expect(getOperationsExecutionMock).toHaveBeenCalledWith(4, 'exec-target'));
+        await screen.findByText('daily_policy');
+        await waitFor(() => expect(screen.queryByLabelText('无执行实例')).toBeNull());
+    });
+
+    it('updates path param to new execution on /operations/executions/:executionId after rerun (SIM-037)', async () => {
+        rerunOperationsExecutionMock.mockResolvedValue({
+            originalExecutionId: 'exec-1',
+            newExecutionId: 'exec-2',
+            namespace: 'g4-feature-policy-review',
+            flowId: 'daily_policy',
+            status: 'CREATED',
+            createdAt: '2026-06-07T02:00:00Z',
+        });
+        const base = await getOperationsExecutionMock(4, 'exec-1');
+        getOperationsExecutionMock.mockImplementation((_groupId: number, id: string) => Promise.resolve({
+            ...base,
+            id,
+            status: id === 'exec-2' ? 'CREATED' : 'FAILED',
+        }));
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+        });
+        function PathProbe() {
+            const location = useLocation();
+            return <div data-testid="path-probe">{location.pathname}</div>;
+        }
+        render(
+            <QueryClientProvider client={queryClient}>
+                <MemoryRouter initialEntries={['/operations/executions/exec-1?branch=feature%2Fpolicy-review&flowId=daily_policy&period=2026-06-07']}>
+                    <Routes>
+                        <Route path="/operations/executions/:executionId" element={<><PathProbe /><OperationsInstancePage /></>} />
+                    </Routes>
+                </MemoryRouter>
+            </QueryClientProvider>
+        );
+
+        fireEvent.click(await screen.findByRole('button', { name: '重跑任务' }));
+        fireEvent.click(await screen.findByRole('checkbox', { name: '沿用原执行的手动覆盖值' }));
+        fireEvent.click(screen.getByRole('button', { name: '确认重跑' }));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('path-probe').textContent).toBe('/operations/executions/exec-2');
+        });
+    });
+
     it('shows empty state with reason when the period has no execution', async () => {
         getOperationsInstanceDiagnosisMock.mockResolvedValue(buildDiagnosis({
             state: 'NOT_DUE',
@@ -542,11 +620,11 @@ describe('OperationsInstancePage', () => {
 
         fireEvent.click(within(drawer).getByRole('button', { name: /task_b/ }));
 
-        await waitFor(() => expect(getOperationsInstanceDiagnosisMock).toHaveBeenCalledWith(2, {
+        await waitFor(() => expect(getOperationsInstanceDiagnosisMock).toHaveBeenCalledWith(2, expect.objectContaining({
             branch: 'feature/policy-review',
             flowId: 'task_b',
             scheduleKey: '2026-06-07T05',
-        }));
+        })));
     });
 
     it('locates instance from execution id when address params are missing', async () => {

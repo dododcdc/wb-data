@@ -27,7 +27,8 @@ public class OperationsInstanceController {
             @RequestParam(required = false) String branch,
             @RequestParam(required = false) String flowId,
             @RequestParam(required = false) String scheduleKey,
-            @RequestParam(required = false) String executionId) {
+            @RequestParam(required = false) String executionId,
+            @RequestParam(required = false) String targetExecutionId) {
         if (executionId != null && !executionId.isBlank()) {
             return Result.success(diagnosisService.diagnoseByExecution(
                     context.groupId(),
@@ -40,7 +41,8 @@ public class OperationsInstanceController {
                 branch,
                 flowId,
                 scheduleKey,
-                authContextService.listAccessibleGroups(context.user())
+                authContextService.listAccessibleGroups(context.user()),
+                targetExecutionId
         ));
     }
 }

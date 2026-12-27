@@ -131,10 +131,13 @@ export default function OperationsInstancePage() {
     }, [groupId, locateQuery.data, locatorExecutionId, setSearchParams]);
 
     const diagnosisQuery = useQuery({
-        queryKey: ['operations-instance-diagnosis', groupId, branch, flowId, period],
+        queryKey: ['operations-instance-diagnosis', groupId, branch, flowId, period, executionParam],
         enabled: groupId != null && hasInstanceAddress,
         queryFn: () => getOperationsInstanceDiagnosis(groupId ?? 0, {
-            branch, flowId, scheduleKey: period,
+            branch,
+            flowId,
+            scheduleKey: period,
+            ...(executionParam ? { targetExecutionId: executionParam } : {}),
         }),
         refetchInterval: (query) => (autoRefresh && isActiveInstanceState(query.state.data?.state) ? 5_000 : false),
     });
@@ -148,10 +151,22 @@ export default function OperationsInstancePage() {
             : null);
     const isDiagnosisActive = isActiveInstanceState(diagnosis?.state);
 
-    const executions = useMemo(() => diagnosis?.executions ?? [], [diagnosis]);
+    const executions = useMemo(() => {
+        const base = diagnosis?.executions ?? [];
+        const located = locateQuery.data;
+        if (!located || located.branch !== branch || located.flowId !== flowId || located.scheduleKey !== period) {
+            return base;
+        }
+        const merged = [...base];
+        for (const item of located.executions) {
+            if (!merged.some((existing) => existing.id === item.id)) {
+                merged.push(item);
+            }
+        }
+        return merged;
+    }, [diagnosis?.executions, locateQuery.data, branch, flowId, period]);
     const selectedExecutionId = useMemo(() => {
-        if (executions.length === 0) return executionParam;
-        if (executionParam && executions.some((item) => item.id === executionParam)) return executionParam;
+        if (executionParam) return executionParam;
         return executions[0]?.id ?? null;
     }, [executions, executionParam]);
 
@@ -287,7 +302,14 @@ export default function OperationsInstancePage() {
             if (response.newExecutionId) {
                 const next = new URLSearchParams(searchParams);
                 next.set('execution', response.newExecutionId);
-                setSearchParams(next, { replace: true });
+                if (routeExecutionId) {
+                    navigate({
+                        pathname: `/operations/executions/${encodeURIComponent(response.newExecutionId)}`,
+                        search: `?${next.toString()}`,
+                    }, { replace: true });
+                } else {
+                    setSearchParams(next, { replace: true });
+                }
             }
         },
         onError: (error) => {
@@ -560,7 +582,7 @@ export default function OperationsInstancePage() {
                     </section>
                 )}
 
-                {executions.length === 0 ? (
+                {executions.length === 0 && !selectedExecutionId ? (
                     <section className="operations-instance-empty" aria-label="无执行实例">
                         <InstanceStatusPill state={diagnosis.state} />
                         <p>{diagnosis.reason ?? '本期尚未产生执行。'}</p>

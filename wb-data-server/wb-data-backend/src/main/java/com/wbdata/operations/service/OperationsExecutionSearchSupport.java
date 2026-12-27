@@ -529,7 +529,7 @@ final class OperationsExecutionSearchSupport {
                 null,
                 null,
                 null,
-                ctx.blankToNull(ctx.labels(execution).get("wbdataBackfillKey"))
+                BackfillService.businessDateLabel(ctx.labels(execution).get(BackfillService.LABEL_BACKFILL_KEY))
         );
     }
 

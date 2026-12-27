@@ -75,9 +75,9 @@ final class OperationsExecutionCommandSupport {
         if (originalPlannedTime != null) {
             executionLabels.put(OperationsExecutionContext.PLANNED_TIME_LABEL, originalPlannedTime.toString());
         }
-        String backfillKey = ctx.blankToNull(ctx.labels(original).get("wbdataBackfillKey"));
+        String backfillKey = ctx.blankToNull(ctx.labels(original).get(BackfillService.LABEL_BACKFILL_KEY));
         if (backfillKey != null) {
-            executionLabels.put("wbdataBackfillKey", backfillKey);
+            executionLabels.put(BackfillService.LABEL_BACKFILL_KEY, backfillKey);
         }
         if (selection.partial()) {
             rerunInputs.put(OfflineFlowInspector.RERUN_TASKS_INPUT,

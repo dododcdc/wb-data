@@ -114,13 +114,35 @@ public class OperationsInstanceDiagnosisService {
         return diagnoseInternal(groupId, branch, flowId, scheduleKey, accessibleGroups, new ConcurrentHashMap<>(), null);
     }
 
-    private OperationsInstanceDiagnosisResponse diagnoseInternal(Long groupId,
-                                                                 String branch,
-                                                                 String flowId,
-                                                                 String scheduleKey,
-                                                                 List<ProjectGroupContextItem> accessibleGroups,
-                                                                 Map<String, String> flowSourceCache) {
-        return diagnoseInternal(groupId, branch, flowId, scheduleKey, accessibleGroups, flowSourceCache, null);
+    public OperationsInstanceDiagnosisResponse diagnose(Long groupId,
+                                                        String branch,
+                                                        String flowId,
+                                                        String scheduleKey,
+                                                        List<ProjectGroupContextItem> accessibleGroups,
+                                                        @Nullable String targetExecutionId) {
+        if (targetExecutionId == null || targetExecutionId.isBlank() || branch == null || flowId == null) {
+            return diagnose(groupId, branch, flowId, scheduleKey, accessibleGroups);
+        }
+        String namespace = requireNamespace(groupId, branch.trim());
+        KestraExecutionSnapshot target = fetchPeriodTargetExecution(
+                targetExecutionId, namespace, flowId.trim());
+        return diagnoseInternal(groupId, branch, flowId, scheduleKey, accessibleGroups,
+                new ConcurrentHashMap<>(), target);
+    }
+
+    @Nullable
+    private KestraExecutionSnapshot fetchPeriodTargetExecution(String targetExecutionId,
+                                                               String namespace,
+                                                               String flowId) {
+        try {
+            KestraExecutionSnapshot found = kestraClient.getExecution(targetExecutionId.trim());
+            if (found == null || !namespace.equals(found.namespace()) || !flowId.equals(found.flowId())) {
+                return null;
+            }
+            return found;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private OperationsInstanceDiagnosisResponse diagnoseInternal(Long groupId,
@@ -139,12 +161,27 @@ public class OperationsInstanceDiagnosisService {
         OfflineFlowInspector.InspectedSchedule schedule = flow.schedule();
         String flowPath = resolveFlowPath(groupId, branch.trim(), flow.flowId());
         if (schedule == null) {
+            List<OperationsInstanceExecutionItem> items = extraExecution == null
+                    ? List.of()
+                    : List.of(toExecutionItem(extraExecution, findRerunIds(List.of(extraExecution))));
             return new OperationsInstanceDiagnosisResponse(flow.flowId(), branch.trim(), namespace,
                     null, null, null, null, false, null,
                     STATE_NO_SCHEDULE, "任务未配置调度，不会产生调度实例",
-                    List.of(), List.of(), null, null, flowPath);
+                    items, List.of(), null, null, flowPath);
         }
         if (schedule.period() == null || schedule.period() == OfflineSchedulePeriod.CUSTOM) {
+            if (extraExecution != null) {
+                String zoneId = schedule.timezone() == null || schedule.timezone().isBlank()
+                        ? "UTC" : schedule.timezone().trim();
+                List<OperationsInstanceExecutionItem> items =
+                        List.of(toExecutionItem(extraExecution, findRerunIds(List.of(extraExecution))));
+                return new OperationsInstanceDiagnosisResponse(flow.flowId(), branch.trim(), namespace,
+                        null, schedule.period() == null ? "CUSTOM" : schedule.period().name(), schedule.cron(),
+                        zoneId, schedule.enabled(), null,
+                        OperationsForceSuccess.effectiveStatus(extraExecution),
+                        "自定义 Cron 调度不支持期次统计，仅展示本次执行详情",
+                        items, List.of(), null, null, flowPath);
+            }
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "自定义 Cron 调度暂不支持实例诊断");
         }
         ZoneId zone = schedule.timezone() == null || schedule.timezone().isBlank()
@@ -164,21 +201,24 @@ public class OperationsInstanceDiagnosisService {
                 .map(fire -> OperationsScheduleWindows.key(schedule.period(), fire))
                 .orElse(null);
 
-        List<KestraExecutionSnapshot> periodExecutions = new ArrayList<>(findPeriodExecutions(
-                namespace, flow.flowId(), schedule.period(), zone, resolvedKey, periodStart, periodEnd, now));
-        for (KestraExecutionSnapshot backfill : findBackfillExecutions(namespace, flow.flowId(), resolvedKey)) {
-            if (periodExecutions.stream().noneMatch(item -> backfill.id().equals(item.id()))) {
-                periodExecutions.add(backfill);
-            }
-        }
+        List<KestraExecutionSnapshot> scheduleExecutions = findPeriodExecutions(
+                namespace, flow.flowId(), schedule.period(), zone, resolvedKey, periodStart, periodEnd, now);
+        List<KestraExecutionSnapshot> stateBasis = scheduleExecutions.isEmpty() && extraExecution != null
+                ? List.of(extraExecution)
+                : scheduleExecutions;
+
+        List<KestraExecutionSnapshot> displayExecutions = new ArrayList<>(scheduleExecutions);
         if (extraExecution != null
-                && periodExecutions.stream().noneMatch(item -> extraExecution.id().equals(item.id()))) {
-            periodExecutions.add(extraExecution);
+                && displayExecutions.stream().noneMatch(item -> extraExecution.id().equals(item.id()))) {
+            displayExecutions.add(extraExecution);
         }
-        periodExecutions.sort(Comparator.comparing(KestraExecutionSnapshot::createdAt,
+        displayExecutions.sort(Comparator.comparing(KestraExecutionSnapshot::createdAt,
                 Comparator.nullsLast(Comparator.reverseOrder())));
-        Set<String> rerunIds = findRerunIds(periodExecutions);
-        List<OperationsInstanceExecutionItem> executionItems = periodExecutions.stream()
+        Set<String> rerunIds = findRerunIds(displayExecutions);
+        List<OperationsInstanceExecutionItem> executionItems = displayExecutions.stream()
+                .map(execution -> toExecutionItem(execution, rerunIds))
+                .toList();
+        List<OperationsInstanceExecutionItem> stateItems = stateBasis.stream()
                 .map(execution -> toExecutionItem(execution, rerunIds))
                 .toList();
 
@@ -209,9 +249,9 @@ public class OperationsInstanceDiagnosisService {
 
         String state;
         String reason = null;
-        if (!executionItems.isEmpty()) {
-            OperationsInstanceExecutionItem representative = executionItems.getFirst();
-            KestraExecutionSnapshot representativeSnapshot = periodExecutions.getFirst();
+        if (!stateItems.isEmpty()) {
+            OperationsInstanceExecutionItem representative = stateItems.getFirst();
+            KestraExecutionSnapshot representativeSnapshot = stateBasis.getFirst();
             if (ACTIVE_STATES.contains(nullSafe(representative.status()))) {
                 List<OperationsInstanceUpstreamItem> waiting = upstreams.stream()
                         .filter(upstream -> !upstream.satisfied())
@@ -302,11 +342,12 @@ public class OperationsInstanceDiagnosisService {
         OfflineFlowInspector.InspectedFlow flow = flowInspector.inspect(flowSource);
         OfflineFlowInspector.InspectedSchedule schedule = flow.schedule();
         if (schedule == null || schedule.period() == null || schedule.period() == OfflineSchedulePeriod.CUSTOM) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "该任务没有标准调度，无法定位业务期");
+            return diagnoseInternal(groupId, namespaceToBranch.get(execution.namespace()), execution.flowId(),
+                    null, accessibleGroups, flowSourceCache, execution);
         }
         ZoneId zone = schedule.timezone() == null || schedule.timezone().isBlank()
                 ? ZoneId.of("UTC") : ZoneId.of(schedule.timezone().trim());
-        ZonedDateTime plannedTime = executionPlannedTime(execution, zone);
+        ZonedDateTime plannedTime = executionScheduleKeyTime(execution, zone);
         if (plannedTime == null) {
             plannedTime = execution.startDate() == null ? null : execution.startDate().atZone(zone);
         }
@@ -482,7 +523,7 @@ public class OperationsInstanceDiagnosisService {
         }
         return found.stream()
                 .filter(execution -> {
-                    ZonedDateTime plannedTime = executionPlannedTime(execution, zone);
+                    ZonedDateTime plannedTime = executionScheduleKeyTime(execution, zone);
                     return plannedTime != null
                             && scheduleKey.equals(OperationsScheduleWindows.key(period, plannedTime));
                 })
@@ -491,39 +532,32 @@ public class OperationsInstanceDiagnosisService {
                 .toList();
     }
 
-    private List<KestraExecutionSnapshot> findBackfillExecutions(String namespace, String flowId, String scheduleKey) {
-        Map<String, String> filters = new LinkedHashMap<>();
-        filters.put("filters[namespace][EQUALS]", namespace);
-        filters.put("filters[flowId][EQUALS]", flowId);
-        filters.put("filters[labels][EQUALS][wbdataBackfillKey]", scheduleKey);
-        List<KestraExecutionSnapshot> found = kestraClient.searchExecutions(filters);
-        return found == null ? List.of() : found;
-    }
-
-    /** 执行的计划时间：手动重跑以 wbdata_planned_time 输入为准，调度触发取 trigger.date（与闸门一致）。 */
+    /** 执行的真实计划时间（与列表 readPlannedTime 一致），不从业务期标签伪造时刻。 */
+    @Nullable
     private ZonedDateTime executionPlannedTime(KestraExecutionSnapshot execution, ZoneId zone) {
         String input = execution.inputs() == null ? null : execution.inputs().get(ExecutionTimeContext.PLANNED_TIME_INPUT);
         Instant planned = parseInstant(input);
         if (planned == null && execution.labels() != null) {
-            planned = parseInstant(execution.labels().get("wbdataPlannedTime"));
+            planned = parseInstant(execution.labels().get(OperationsExecutionContext.PLANNED_TIME_LABEL));
         }
         if (planned == null) {
             planned = execution.plannedAt();
         }
-        if (planned != null) {
-            return planned.atZone(zone);
+        return planned != null ? planned.atZone(zone) : null;
+    }
+
+    /** 归属期次所用时间：优先真实计划时间，缺失时解析 wbdataBackfillKey（支持日内/秒级与周月标签）。 */
+    @Nullable
+    private ZonedDateTime executionScheduleKeyTime(KestraExecutionSnapshot execution, ZoneId zone) {
+        ZonedDateTime plannedTime = executionPlannedTime(execution, zone);
+        if (plannedTime != null) {
+            return plannedTime;
         }
-        if (execution.labels() != null) {
-            String backfillKey = execution.labels().get("wbdataBackfillKey");
-            if (backfillKey != null && !backfillKey.isBlank()) {
-                try {
-                    return java.time.LocalDate.parse(backfillKey.trim()).atStartOfDay(zone);
-                } catch (java.time.format.DateTimeParseException ignored) {
-                    // 非日期格式标签忽略，由调用方回退处理
-                }
-            }
-        }
-        return null;
+        String backfillKey = execution.labels() == null
+                ? null
+                : execution.labels().get(BackfillService.LABEL_BACKFILL_KEY);
+        java.time.LocalDateTime backfillTime = BackfillService.parseBackfillPlannedTime(backfillKey);
+        return backfillTime != null ? backfillTime.atZone(zone) : null;
     }
 
     private Instant parseInstant(String raw) {
@@ -632,7 +666,13 @@ public class OperationsInstanceDiagnosisService {
 
     private OperationsInstanceExecutionItem toExecutionItem(KestraExecutionSnapshot execution, Set<String> rerunIds) {
         String input = execution.inputs() == null ? null : execution.inputs().get(ExecutionTimeContext.PLANNED_TIME_INPUT);
-        Instant plannedAt = Optional.ofNullable(parseInstant(input)).orElse(execution.plannedAt());
+        Instant plannedAt = parseInstant(input);
+        if (plannedAt == null && execution.labels() != null) {
+            plannedAt = parseInstant(execution.labels().get(OperationsExecutionContext.PLANNED_TIME_LABEL));
+        }
+        if (plannedAt == null) {
+            plannedAt = execution.plannedAt();
+        }
         OperationsRerunClassifier.Classification classification = OperationsRerunClassifier.classify(execution, rerunIds);
         return new OperationsInstanceExecutionItem(
                 execution.id(),

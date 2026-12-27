@@ -843,6 +843,33 @@ class OperationsExecutionServiceTest {
     }
 
     @Test
+    void backfillExecution_normalizesBusinessPeriodForIntradayAndUnknownLabels() {
+        GitSyncConfigService gitSyncConfigService = Mockito.mock(GitSyncConfigService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        WbOperationExecutionActionMapper actionMapper = Mockito.mock(WbOperationExecutionActionMapper.class);
+        OperationsExecutionService service = service(gitSyncConfigService, kestraClient, actionMapper);
+        when(gitSyncConfigService.listEnabledSyncConfigs(4L)).thenReturn(List.of(syncConfig("main", "g4-main")));
+        KestraExecutionSnapshot intraday = new KestraExecutionSnapshot(
+                "exec-bf-hour", "g4-main", "daily", "FAILED",
+                null, Instant.parse("2026-06-07T14:21:43Z"), Instant.parse("2026-06-07T14:21:43Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "2026-12-24_03-15"), Map.of(), null, null, null);
+        KestraExecutionSnapshot unknownLabel = new KestraExecutionSnapshot(
+                "exec-bf-unknown", "g4-main", "daily", "FAILED",
+                null, Instant.parse("2026-06-07T13:00:00Z"), Instant.parse("2026-06-07T13:00:00Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "unknown"), Map.of(), null, null, null);
+        KestraExecutionSnapshot invalidDate = new KestraExecutionSnapshot(
+                "exec-bf-invalid", "g4-main", "daily", "FAILED",
+                null, Instant.parse("2026-06-07T12:00:00Z"), Instant.parse("2026-06-07T12:00:00Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "2026-02-30"), Map.of(), null, null, null);
+        stubPagedSearch(kestraClient, List.of(intraday, unknownLabel, invalidDate));
+
+        OperationsExecutionListResponse list = service.listExecutions(4L, listQuery(null, null, null, FROM, TO));
+
+        assertThat(list.executions()).extracting(OperationsExecutionListItem::businessPeriod)
+                .containsExactly("2026-12-24", null, null);
+    }
+
+    @Test
     void rerunExecution_preservesPlannedTimeLabelForFlowWithoutPlannedTimeInput() {
         GitSyncConfigService gitSyncConfigService = Mockito.mock(GitSyncConfigService.class);
         KestraClient kestraClient = Mockito.mock(KestraClient.class);
