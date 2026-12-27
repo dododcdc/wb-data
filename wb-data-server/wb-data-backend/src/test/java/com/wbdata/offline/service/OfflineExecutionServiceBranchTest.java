@@ -969,6 +969,122 @@ class OfflineExecutionServiceBranchTest {
     }
 
     @Test
+    void getExecution_sanitizesLongQuotedValuesAndLongDottedKeysWithoutStackOverflow() {
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+        when(kestraClient.getExecution("exec-long")).thenReturn(execution(
+                "exec-long",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
+        ));
+
+        String longDoubleQuoted = "{\"password\": \"" + "a\\\"b\\\\".repeat(3000) + "\", \"other\": \"keep\"}";
+        assertThat(service.sanitizeErrorSummary(longDoubleQuoted))
+                .isEqualTo("{\"password\": \"***\", \"other\": \"keep\"}");
+        when(kestraClient.getLogs("exec-long", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "flow_dag", "ERROR", longDoubleQuoted)
+        ));
+        assertThat(service.getExecution(1L, "exec-long").errorSummary())
+                .isEqualTo("{\"password\": \"***\", \"other\": \"keep\"}");
+
+        String longEscapedQuoted = "{\"body\": \"{\\\"password\\\":\\\"" + "s\\\\\\\"t\\\\\\\\".repeat(2000) + "\\\", \\\"other\\\":\\\"keep\\\"}\"}";
+        assertThat(service.sanitizeErrorSummary(longEscapedQuoted))
+                .isEqualTo("{\"body\": \"{\\\"password\\\":\\\"***\\\", \\\"other\\\":\\\"keep\\\"}\"}");
+        when(kestraClient.getLogs("exec-long", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "flow_dag", "ERROR", longEscapedQuoted)
+        ));
+        assertThat(service.getExecution(1L, "exec-long").errorSummary())
+                .isEqualTo("{\"body\": \"{\\\"password\\\":\\\"***\\\", \\\"other\\\":\\\"keep\\\"}\"}");
+
+        String longSingleQuoted = "client_secret='" + "x\\'y\\\\".repeat(2500) + "', other='keep'";
+        assertThat(service.sanitizeErrorSummary(longSingleQuoted))
+                .isEqualTo("client_secret='***', other='keep'");
+
+        String longDottedKey = "seg.".repeat(3000) + "db_password";
+        String longDottedRaw = longDottedKey + "=superSecretValue123&mode=readonly";
+        assertThat(service.sanitizeErrorSummary(longDottedRaw))
+                .isEqualTo(longDottedKey + "=***&mode=readonly")
+                .doesNotContain("superSecretValue123");
+        when(kestraClient.getLogs("exec-long", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "flow_dag", "ERROR", longDottedRaw)
+        ));
+        String longDottedSummary = service.getExecution(1L, "exec-long").errorSummary();
+        assertThat(longDottedSummary.length()).isLessThanOrEqualTo(240);
+        assertThat(longDottedSummary).doesNotContain("superSecretValue123");
+
+        String longNonSensitive = "seg.".repeat(3000) + "username=alice";
+        assertThat(service.sanitizeErrorSummary(longNonSensitive)).isEqualTo(longNonSensitive);
+    }
+
+    @Test
+    void getExecution_sanitizesUnterminatedEscapedAndQuotedValuesWithoutFalsePositives() {
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+        when(kestraClient.getExecution("exec-edge")).thenReturn(execution(
+                "exec-edge",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
+        ));
+
+        when(kestraClient.getLogs("exec-edge", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "flow_dag", "ERROR",
+                        "{\"body\": \"{\\\"password\\\":\\\"unterminatedSecret")
+        ));
+        assertThat(service.getExecution(1L, "exec-edge").errorSummary())
+                .isEqualTo("{\"body\": \"{\\\"password\\\":\\\"***")
+                .doesNotContain("unterminatedSecret");
+
+        when(kestraClient.getLogs("exec-edge", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "flow_dag", "ERROR",
+                        "\\\"Authorization\\\":\\\"Bearer unclosedToken")
+        ));
+        assertThat(service.getExecution(1L, "exec-edge").errorSummary())
+                .isEqualTo("\\\"Authorization\\\":\\\"***")
+                .doesNotContain("unclosedToken");
+
+        assertThat(service.sanitizeErrorSummary("{\"body\": \"{\\\"password\\\":\\\"unterminatedSecret\", \"other\": \"keep\"}"))
+                .isEqualTo("{\"body\": \"{\\\"password\\\":\\\"***\", \"other\": \"keep\"}");
+        assertThat(service.sanitizeErrorSummary("{\"body\": \"{\\\"password\\\":\\\"secret\\\\\"}"))
+                .isEqualTo("{\"body\": \"{\\\"password\\\":\\\"***\"}");
+
+        when(kestraClient.getLogs("exec-edge", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "flow_dag", "ERROR",
+                        "password=\"unclosedDouble\nstatus=500")
+        ));
+        assertThat(service.getExecution(1L, "exec-edge").errorSummary())
+                .isEqualTo("password=\"*** status=500")
+                .doesNotContain("unclosedDouble");
+        assertThat(service.sanitizeErrorSummary("client_secret='unclosedSingle"))
+                .isEqualTo("client_secret='***")
+                .doesNotContain("unclosedSingle");
+
+        assertThat(service.sanitizeErrorSummary("{\"password\": \"\", \"other\": \"keep\"}"))
+                .isEqualTo("{\"password\": \"\", \"other\": \"keep\"}");
+        assertThat(service.sanitizeErrorSummary("{\"body\": \"{\\\"password\\\":\\\"\\\", \\\"other\\\":\\\"keep\\\"}\"}"))
+                .isEqualTo("{\"body\": \"{\\\"password\\\":\\\"\\\", \\\"other\\\":\\\"keep\\\"}\"}");
+        assertThat(service.sanitizeErrorSummary("{'password': '', 'other': 'keep'}"))
+                .isEqualTo("{'password': '', 'other': 'keep'}");
+        assertThat(service.sanitizeErrorSummary("password=&other=keep"))
+                .isEqualTo("password=&other=keep");
+        assertThat(service.sanitizeErrorSummary("InvalidTokenException"))
+                .isEqualTo("InvalidTokenException");
+        assertThat(service.sanitizeErrorSummary("https://token.example.com:8080/api"))
+                .isEqualTo("https://token.example.com:8080/api");
+        assertThat(service.sanitizeErrorSummary("WB_DATA_INTERNAL_BASE_URL: parameter not set"))
+                .isEqualTo("WB_DATA_INTERNAL_BASE_URL: parameter not set");
+        assertThat(service.sanitizeErrorSummary("Authorization=Bearer eqToken123"))
+                .isEqualTo("Authorization=***");
+        assertThat(service.sanitizeErrorSummary("X-WB-Data-Internal-Token=eqInternalTok456"))
+                .isEqualTo("X-WB-Data-Internal-Token=***");
+        assertThat(service.sanitizeErrorSummary("Proxy-Authorization: Basic dXNlcjpwYXNz"))
+                .isEqualTo("Proxy-Authorization: ***");
+    }
+
+    @Test
     void getExecution_resolveErrorSummaryThirdFallbackSkipsNormalTerminalNodes() {
         KestraClient onlyNormalClient = Mockito.mock(KestraClient.class);
         OfflineExecutionService onlyNormalService = service(onlyNormalClient, repoStatusService("main"));
