@@ -63,10 +63,15 @@ class GitSyncFlowSourceBuilderPropertyTest {
         Map<String, Object> parsed = new Yaml().load(source);
         assertThat(parsed.get("id")).isEqualTo(GitSyncFlowSourceBuilder.buildSyncFlowId(groupId, branch));
         List<Map<String, Object>> tasks = (List<Map<String, Object>>) parsed.get("tasks");
+        Map<String, Object> incrementalTask = tasks.stream()
+                .filter(task -> "sync_incremental".equals(task.get("id")))
+                .findFirst().orElseThrow();
         assertThat(tasks.get(1).get("branch")).isEqualTo(branch);
-        assertThat(tasks.get(3).get("branch")).isEqualTo(branch);
-        assertThat(tasks.get(3).get("targetNamespace"))
+        assertThat(incrementalTask.get("branch")).isEqualTo(branch);
+        assertThat(incrementalTask.get("targetNamespace"))
                 .isEqualTo(GitSyncFlowSourceBuilder.buildKestraNamespace(groupId, branch));
+        List<String> taskIds = tasks.stream().map(task -> String.valueOf(task.get("id"))).toList();
+        assertThat(taskIds.indexOf("sync_env_kv")).isGreaterThan(taskIds.indexOf("sync_incremental"));
     }
 
     @Provide

@@ -164,17 +164,12 @@ public class KestraHttpClient implements KestraClient {
     @Override
     public void putNamespaceKv(String namespace, String key, String value) {
         ensureCredentialsConfigured();
-        byte[] body;
-        try {
-            body = objectMapper.writeValueAsBytes(value == null ? "" : value);
-        } catch (IOException ex) {
-            throw new IllegalStateException("序列化命名空间 KV 值失败", ex);
-        }
+        byte[] body = (value == null ? "" : value).getBytes(StandardCharsets.UTF_8);
         HttpResponse<byte[]> response = send(
                 "PUT",
                 "/api/v1/" + properties.getTenant() + "/namespaces/" + encode(namespace) + "/kv/" + encode(key),
                 body,
-                "application/json",
+                "text/plain",
                 "application/json"
         );
         if (!isSuccessful(response.statusCode())) {

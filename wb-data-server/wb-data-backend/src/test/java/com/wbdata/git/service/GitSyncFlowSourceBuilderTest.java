@@ -68,15 +68,16 @@ class GitSyncFlowSourceBuilderTest {
                 .contains("value: \"dev\"")
                 .contains("type: io.wbdata.kestra.core.IncrementalGitSync")
                 .containsSubsequence(
-                        "resolve_git", "resolve_start", "sync_env_kv", "sync_incremental",
-                        "resolve_end", "start_sha", "end_sha", "sync_mode", "previous_sha")
+                        "- id: resolve_git", "- id: resolve_start", "- id: sync_incremental",
+                        "- id: sync_env_kv", "- id: resolve_end",
+                        "- id: start_sha", "- id: end_sha", "- id: sync_mode", "- id: previous_sha")
                 .contains("url: \"{{ outputs.resolve_git.repositoryUrl }}\"")
                 .contains("username: \"{{ outputs.resolve_git.username }}\"")
                 .contains("password: \"{{ outputs.resolve_git.token }}\"")
-                .contains("value: \"{{ outputs.resolve_start.sha }}\"")
-                .contains("value: \"{{ outputs.resolve_end.sha }}\"")
-                .contains("value: \"{{ outputs.sync_incremental.mode }}\"")
-                .contains("value: \"{{ outputs.sync_incremental.previousSha }}\"")
+                .contains("value: \"{{ outputs.resolve_start.sha | default('') }}\"")
+                .contains("value: \"{{ outputs.resolve_end.sha | default('') }}\"")
+                .contains("value: \"{{ outputs.sync_incremental.mode | default('') }}\"")
+                .contains("value: \"{{ outputs.sync_incremental.previousSha | default('') }}\"")
                 .contains("branch: \"feature/policy-review\"")
                 .contains("targetNamespace: " + expectedNamespace)
                 .contains("namespace: " + expectedNamespace)
@@ -101,6 +102,29 @@ class GitSyncFlowSourceBuilderTest {
                 .contains("internalToken: \"{{ secret('WB_DATA_INTERNAL_TOKEN') }}\"")
                 .contains("branch: \"release/1.0:\\\"hotfix\\\"\\n\"")
                 .doesNotContain("internalBaseUrl:");
+    }
+
+
+    @Test
+    void buildSyncFlowSource_writesEnvKvAfterIncrementalSyncAndToleratesSkippedOutputs() {
+        String source = GitSyncFlowSourceBuilder.buildSyncFlowSource(
+                syncConfig("feature/new-branch", true),
+                "*/5 * * * *",
+                null,
+                "WB_DATA_INTERNAL_TOKEN"
+        );
+
+        int incrementalIdx = source.indexOf("- id: sync_incremental");
+        int envKvIdx = source.indexOf("- id: sync_env_kv");
+        assertThat(incrementalIdx).isGreaterThan(0);
+        assertThat(envKvIdx).isGreaterThan(incrementalIdx);
+        assertThat(source)
+                .contains("value: \"{{ outputs.resolve_start.sha | default('') }}\"")
+                .contains("value: \"{{ outputs.resolve_end.sha | default('') }}\"")
+                .contains("value: \"{{ outputs.sync_incremental.mode | default('') }}\"")
+                .contains("value: \"{{ outputs.sync_incremental.previousSha | default('') }}\"")
+                .doesNotContain("value: \"{{ outputs.resolve_end.sha }}\"")
+                .doesNotContain("value: \"{{ outputs.sync_incremental.mode }}\"");
     }
 
     private WbGitSyncConfig syncConfig(String branch, boolean enabled) {

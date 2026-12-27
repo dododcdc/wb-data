@@ -74,13 +74,6 @@ public final class GitSyncFlowSourceBuilder {
                     branch: "%s"
                     username: "{{ outputs.resolve_git.username }}"
                     password: "{{ outputs.resolve_git.token }}"
-                  - id: sync_env_kv
-                    type: io.kestra.plugin.core.kv.Set
-                    namespace: %s
-                    key: wbdata_env
-                    value: "%s"
-                    kvType: STRING
-                    overwrite: true
                   - id: sync_incremental
                     type: io.wbdata.kestra.core.IncrementalGitSync
                     url: "{{ outputs.resolve_git.repositoryUrl }}"
@@ -90,6 +83,13 @@ public final class GitSyncFlowSourceBuilder {
                     targetNamespace: %s
                     flowsDirectory: .wb-data/kestra-flows
                     deleteOrphans: true
+                  - id: sync_env_kv
+                    type: io.kestra.plugin.core.kv.Set
+                    namespace: %s
+                    key: wbdata_env
+                    value: "%s"
+                    kvType: STRING
+                    overwrite: true
                   - id: resolve_end
                     type: io.wbdata.kestra.core.GitRemoteRevision
                     url: "{{ outputs.resolve_git.repositoryUrl }}"
@@ -99,16 +99,16 @@ public final class GitSyncFlowSourceBuilder {
                 outputs:
                   - id: start_sha
                     type: STRING
-                    value: "{{ outputs.resolve_start.sha }}"
+                    value: "{{ outputs.resolve_start.sha | default('') }}"
                   - id: end_sha
                     type: STRING
-                    value: "{{ outputs.resolve_end.sha }}"
+                    value: "{{ outputs.resolve_end.sha | default('') }}"
                   - id: sync_mode
                     type: STRING
-                    value: "{{ outputs.sync_incremental.mode }}"
+                    value: "{{ outputs.sync_incremental.mode | default('') }}"
                   - id: previous_sha
                     type: STRING
-                    value: "{{ outputs.sync_incremental.previousSha }}"
+                    value: "{{ outputs.sync_incremental.previousSha | default('') }}"
                 """.formatted(
                 syncFlowId,
                 groupId,
@@ -119,10 +119,10 @@ public final class GitSyncFlowSourceBuilder {
                 internalBaseUrlLine,
                 effectiveTokenEnv,
                 yamlDoubleQuoted(branch),
-                namespace,
-                yamlDoubleQuoted(envCode),
                 yamlDoubleQuoted(branch),
                 namespace,
+                namespace,
+                yamlDoubleQuoted(envCode),
                 yamlDoubleQuoted(branch)
         );
     }

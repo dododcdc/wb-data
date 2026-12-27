@@ -776,7 +776,7 @@ class KestraHttpClientTest {
     }
 
     @Test
-    void putNamespaceKvWritesJsonStringValue() throws Exception {
+    void putNamespaceKvWritesPlainTextValue() throws Exception {
         HttpClient httpClient = Mockito.mock(HttpClient.class);
         ArgumentCaptor<HttpRequest> requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
         when(httpClient.send(requestCaptor.capture(), any(HttpResponse.BodyHandler.class)))
@@ -784,11 +784,16 @@ class KestraHttpClientTest {
         KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
 
         client.putNamespaceKv("g4-dev", "wbdata_env", "dev");
+        client.putNamespaceKv("g4-dev", "wbdata_env", "dev:v2 测试");
 
-        HttpRequest request = requestCaptor.getValue();
+        HttpRequest request = requestCaptor.getAllValues().get(0);
         assertThat(request.method()).isEqualTo("PUT");
         assertThat(request.uri()).isEqualTo(URI.create("http://localhost:8090/api/v1/main/namespaces/g4-dev/kv/wbdata_env"));
-        assertThat(request.headers().firstValue("Content-Type")).contains("application/json");
-        assertThat(new String(readBody(request), java.nio.charset.StandardCharsets.UTF_8)).isEqualTo("\"dev\"");
+        assertThat(request.headers().firstValue("Content-Type")).hasValueSatisfying(ct -> {
+            org.assertj.core.api.Assertions.assertThat(ct).startsWith("text/plain");
+        });
+        assertThat(new String(readBody(request), java.nio.charset.StandardCharsets.UTF_8)).isEqualTo("dev");
+        assertThat(new String(readBody(requestCaptor.getAllValues().get(1)),
+                java.nio.charset.StandardCharsets.UTF_8)).isEqualTo("dev:v2 测试");
     }
 }
