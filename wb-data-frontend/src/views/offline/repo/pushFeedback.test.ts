@@ -33,28 +33,38 @@ describe('pushFeedback helpers', () => {
         expect(isPushResultSuccessful(undefined)).toBe(false);
     });
 
-    it('extracts deduplicated deletion paths from supported optional fields and porcelain entries', () => {
-        const status = baseStatus({
-            pendingDeletions: ['_flows/a/flow.yaml'],
-            deletedFiles: ['_flows/a/flow.yaml', 'scripts/a/run.sql'],
-            changedFlowDetails: [
-                { path: '_flows/b/flow.yaml', status: 'DELETED' },
-                { path: '_flows/c/flow.yaml', status: 'MODIFIED' },
-            ],
-            changedFiles: [' D scripts/d/run.sql', ' M scripts/e/run.sql'],
-        });
+    it('reads ONLY authoritative pendingDeletions and never guesses bare changedFiles or other fields', () => {
+        const barePathsOnly = {
+            ...baseStatus(),
+            changedFiles: [' Draft.sql', 'D report.sql'],
+            deletedFiles: ['_flows/guessed/flow.yaml'],
+            changedFlowDetails: [{ path: '_flows/detail-guessed/flow.yaml', status: 'DELETED' }],
+        };
+        expect(extractPendingDeletionPaths(barePathsOnly)).toEqual([]);
 
-        expect(extractPendingDeletionPaths(status)).toEqual([
+        const authoritative = baseStatus({
+            pendingDeletions: ['_flows/a/flow.yaml ', '_flows/a/flow.yaml', '  ', 'scripts/b.sql'],
+        });
+        expect(extractPendingDeletionPaths(authoritative)).toEqual([
             '_flows/a/flow.yaml',
-            'scripts/a/run.sql',
-            '_flows/b/flow.yaml',
-            'scripts/d/run.sql',
+            'scripts/b.sql',
         ]);
-        expect(extractPendingDeletionPaths(baseStatus({ dirty: true }))).toEqual([]);
+
+        const mixedTypes = baseStatus({
+            pendingDeletions: ['_flows/a/flow.yaml', null, 123, ' scripts/b.sql '] as unknown as string[],
+        });
+        expect(extractPendingDeletionPaths(mixedTypes)).toEqual([
+            '_flows/a/flow.yaml',
+            'scripts/b.sql',
+        ]);
+
+        expect(extractPendingDeletionPaths(baseStatus({ pendingDeletions: [] }))).toEqual([]);
+        expect(extractPendingDeletionPaths(baseStatus())).toEqual([]);
+        expect(extractPendingDeletionPaths(null)).toBeDefined();
         expect(extractPendingDeletionPaths(null)).toEqual([]);
     });
 
-    it('builds warning detail only from non-empty warning and remaining deletions', () => {
+    it('builds warning detail only from non-empty warning and remaining deletions, never raw JSON', () => {
         expect(buildPushWarningDetail({
             warning: '自动同步触发失败',
             syncTriggered: false,
@@ -67,5 +77,9 @@ describe('pushFeedback helpers', () => {
             syncTriggered: false,
             pendingDeletions: ['_flows/a/flow.yaml'],
         })).toBe('仍有 1 个已删除文件未提交，可在仓库提交中一并处理');
+        expect(buildPushWarningDetail({
+            warning: '{"code":502,"error":"upstream"}' as never,
+            pendingDeletions: [],
+        })).toBe('');
     });
 });

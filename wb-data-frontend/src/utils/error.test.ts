@@ -1,6 +1,6 @@
 import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
 import { describe, expect, it } from 'vitest';
-import { getErrorMessage, getPushErrorMessage, getUserFacingErrorMessage } from './error';
+import { getErrorMessage, getPushErrorMessage, getSafeDisplayText, getUserFacingErrorMessage } from './error';
 
 describe('getErrorMessage', () => {
     it('returns timeout hint when AxiosError has ECONNABORTED code', () => {
@@ -90,5 +90,67 @@ describe('getErrorMessage', () => {
         expect(getUserFacingErrorMessage(new Error('第一行原因\n    at Foo.bar (Foo.java:10)\n第二行细节'), '兜底')).toBe(
             '第一行原因\n第二行细节',
         );
+    });
+
+    it('never throws or returns non-string when error message is an object or getter throws', () => {
+        const objectMessageError = new AxiosError('Server Error', 'ERR_BAD_RESPONSE', undefined, undefined, {
+            data: { code: 500, message: { detail: 1 } },
+            status: 500,
+            statusText: 'Internal Server Error',
+            headers: new AxiosHeaders(),
+            config: { headers: new AxiosHeaders() },
+        } as never);
+
+        for (const fn of [getErrorMessage, getUserFacingErrorMessage, getPushErrorMessage]) {
+            expect(typeof fn(objectMessageError, '操作失败，请稍后重试')).toBe('string');
+        }
+        expect(getPushErrorMessage(objectMessageError)).not.toContain('object');
+        expect(getUserFacingErrorMessage(objectMessageError, '操作失败，请稍后重试')).toBe('操作失败，请稍后重试');
+
+        const nestedMessage = new AxiosError('Bad Gateway', 'ERR_BAD_RESPONSE', undefined, undefined, {
+            data: { message: { message: '上游网关明确拒绝了本次推送' } },
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: new AxiosHeaders(),
+            config: { headers: new AxiosHeaders() },
+        } as never);
+        expect(getPushErrorMessage(nestedMessage)).toBe('上游网关明确拒绝了本次推送');
+
+        const hostile = new Proxy({}, {
+            get() { throw new Error('getter boom'); },
+        });
+        for (const fn of [getErrorMessage, getUserFacingErrorMessage, getPushErrorMessage]) {
+            expect(fn(hostile, '安全兜底')).toBe('安全兜底');
+            expect(fn(null, '安全兜底')).toBe('安全兜底');
+            expect(fn(123, '安全兜底')).toBe('安全兜底');
+            expect(fn(Symbol('sym'), '安全兜底')).toBe('安全兜底');
+        }
+    });
+
+    it('handles string bodies, nested JSON strings, stack lines and bracketed Chinese text precisely', () => {
+        const stringBodyError = new AxiosError('Bad Gateway', 'ERR_BAD_RESPONSE', undefined, undefined, {
+            data: '上游推送服务暂时不可用，请稍后重试',
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: new AxiosHeaders(),
+            config: { headers: new AxiosHeaders() },
+        } as never);
+        expect(getPushErrorMessage(stringBodyError)).toBe('上游推送服务暂时不可用，请稍后重试');
+
+        const jsonStringBody = new AxiosError('Bad Gateway', 'ERR_BAD_RESPONSE', undefined, undefined, {
+            data: '{"message":"远端分支受保护，禁止直接推送"}',
+            status: 400,
+            statusText: 'Bad Request',
+            headers: new AxiosHeaders(),
+            config: { headers: new AxiosHeaders() },
+        } as never);
+        expect(getPushErrorMessage(jsonStringBody)).toBe('远端分支受保护，禁止直接推送');
+
+        expect(getUserFacingErrorMessage(new Error('[分支拒绝]'), '兜底')).toBe('[分支拒绝]');
+        expect(getUserFacingErrorMessage(new Error('请在 at noon 后再试\n    at Handler.run (Main.java:12)'), '兜底')).toBe('请在 at noon 后再试');
+        expect(getUserFacingErrorMessage('{"message":"内嵌 JSON 原因"}' as never, '兜底')).toBe('内嵌 JSON 原因');
+        expect(getSafeDisplayText({ message: '业务失败中文原因' }, '兜底')).toBe('业务失败中文原因');
+        expect(getSafeDisplayText({ detail: 1 }, '兜底')).toBe('兜底');
+        expect(getSafeDisplayText('{"code":502,"error":"bad"}', '兜底')).toBe('兜底');
     });
 });

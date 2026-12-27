@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import type { Node } from '@xyflow/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -346,6 +346,98 @@ describe('useFlowEditingSession', () => {
         expect(committed).toBe(false);
         expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: '远端拒绝提交' }));
         expect(showFeedback).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'error' }));
+    });
+
+    it('keeps last trusted flowAhead/flowCommitDirty when commit status GET fails', async () => {
+        vi.mocked(getOfflineFlowDocument).mockResolvedValue(makeFlowDocument());
+        vi.mocked(getOfflineFlowCommitStatus).mockResolvedValue({
+            groupId: 1,
+            flowPath: '_flows/jack/demo/flow.yaml',
+            dirty: true,
+            ahead: true,
+        });
+        const { result } = renderSessionHook();
+        await act(async () => {
+            await result.current.openFlowDocument('_flows/jack/demo/flow.yaml');
+        });
+        await waitFor(() => expect(result.current.flowAhead).toBe(true));
+        expect(result.current.flowCommitDirty).toBe(true);
+
+        vi.mocked(getOfflineFlowCommitStatus).mockRejectedValueOnce(new Error('临时网络失败'));
+        await act(async () => {
+            await result.current.refreshFlowCommitStatus();
+        });
+
+        expect(result.current.flowAhead).toBe(true);
+        expect(result.current.flowCommitDirty).toBe(true);
+    });
+
+    it('ignores out-of-order commit status responses by monotonic request epoch', async () => {
+        vi.mocked(getOfflineFlowDocument).mockResolvedValue(makeFlowDocument());
+        vi.mocked(getOfflineFlowCommitStatus).mockResolvedValueOnce({
+            groupId: 1,
+            flowPath: '_flows/jack/demo/flow.yaml',
+            dirty: true,
+            ahead: true,
+        });
+
+        let resolveOld!: (value: { groupId: number; flowPath: string; dirty: boolean; ahead: boolean }) => void;
+        let resolveNew!: (value: { groupId: number; flowPath: string; dirty: boolean; ahead: boolean }) => void;
+        const oldPromise = new Promise<{ groupId: number; flowPath: string; dirty: boolean; ahead: boolean }>((res) => { resolveOld = res; });
+        const newPromise = new Promise<{ groupId: number; flowPath: string; dirty: boolean; ahead: boolean }>((res) => { resolveNew = res; });
+        vi.mocked(getOfflineFlowCommitStatus)
+            .mockImplementationOnce(() => oldPromise)
+            .mockImplementationOnce(() => newPromise);
+
+        const { result } = renderSessionHook();
+        await act(async () => {
+            await result.current.openFlowDocument('_flows/jack/demo/flow.yaml');
+        });
+        await waitFor(() => expect(result.current.flowAhead).toBe(true));
+
+        let pOld!: Promise<void>;
+        let pNew!: Promise<void>;
+        act(() => {
+            pOld = result.current.refreshFlowCommitStatus();
+            pNew = result.current.refreshFlowCommitStatus();
+        });
+
+        await act(async () => {
+            resolveNew({ groupId: 1, flowPath: '_flows/jack/demo/flow.yaml', dirty: false, ahead: false });
+            await pNew;
+        });
+        expect(result.current.flowAhead).toBe(false);
+        expect(result.current.flowCommitDirty).toBe(false);
+
+        await act(async () => {
+            resolveOld({ groupId: 1, flowPath: '_flows/jack/demo/flow.yaml', dirty: true, ahead: true });
+            await pOld;
+        });
+        expect(result.current.flowAhead).toBe(false);
+        expect(result.current.flowCommitDirty).toBe(false);
+    });
+
+    it('passes frozen branch through commitCurrentFlow to commitOfflineCurrentFlow', async () => {
+        vi.mocked(commitOfflineCurrentFlow).mockResolvedValueOnce({ success: true, message: 'ok' });
+        const { result } = renderSessionHook();
+        await act(async () => {
+            await result.current.openFlowDocument('_flows/jack/demo/flow.yaml');
+        });
+
+        await act(async () => {
+            await result.current.commitCurrentFlow('frozen branch commit', 'saved-only', {
+                includePendingDeletions: false,
+                branch: 'feature/frozen-a',
+                suppressFeedback: true,
+            });
+        });
+
+        expect(commitOfflineCurrentFlow).toHaveBeenCalledWith(
+            1,
+            '_flows/jack/demo/flow.yaml',
+            'frozen branch commit',
+            { includePendingDeletions: false, branch: 'feature/frozen-a' },
+        );
     });
 
     it('persists drafts without datasource as valid intermediate state and keeps the pending draft in the recovery snapshot when leaving', async () => {

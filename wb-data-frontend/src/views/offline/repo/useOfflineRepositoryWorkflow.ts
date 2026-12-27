@@ -16,8 +16,8 @@ import {
     type OfflineRepoStatus,
     type RemoteStatus,
 } from '../../../api/offline';
-import { setSelectedOfflineBranch } from '../../../utils/offlineBranchStore';
-import { getErrorMessage, getPushErrorMessage } from '../../../utils/error';
+import { getActiveOfflineBranchForRequest, setSelectedOfflineBranch } from '../../../utils/offlineBranchStore';
+import { getErrorMessage, getPushErrorMessage, getSafeDisplayText } from '../../../utils/error';
 import type { FeedbackPayload } from '../../../hooks/useOperationFeedback';
 import { buildPushWarningDetail } from './pushFeedback';
 
@@ -108,6 +108,14 @@ export function useOfflineRepositoryWorkflow({
     const [pushDialogOpen, setPushDialogOpenState] = useState(false);
     const [pushError, setPushError] = useState<string | null>(null);
     const pushInFlightRef = useRef(false);
+    const pushOpSeqRef = useRef(0);
+    const lastRepoPushAttemptRef = useRef<{ groupId: number; branch: string; opSeq: number } | null>(null);
+    const repoStatusSeqRef = useRef(0);
+    const remoteStatusSeqRef = useRef(0);
+    const mountedRef = useRef(true);
+    const repoStatusRef = useRef<OfflineRepoStatus | null>(null);
+    repoStatusRef.current = repoStatus;
+    const lastBranchContextRef = useRef<{ groupId: number | null; branch: string } | null>(null);
     const [rebuildLoading, setRebuildLoading] = useState(false);
     const [rebuildDialogOpen, setRebuildDialogOpen] = useState(false);
     const [branchMenuOpen, setBranchMenuOpen] = useState(false);
@@ -127,9 +135,23 @@ export function useOfflineRepositoryWorkflow({
     const pendingBranchSwitchCallbacksRef = useRef<BranchSwitchCallbacks | null>(null);
 
     useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            pushOpSeqRef.current += 1;
+            repoStatusSeqRef.current += 1;
+            remoteStatusSeqRef.current += 1;
+        };
+    }, []);
+
+    useEffect(() => {
         if (groupIdRef.current !== groupId) {
             groupIdRef.current = groupId;
             actionVersionRef.current += 1;
+            pushOpSeqRef.current += 1;
+            lastRepoPushAttemptRef.current = null;
+            repoStatusSeqRef.current += 1;
+            remoteStatusSeqRef.current += 1;
             setRepoStatus(null);
             setRemoteStatus(null);
             pushInFlightRef.current = false;
@@ -156,40 +178,35 @@ export function useOfflineRepositoryWorkflow({
     const refreshRepoStatus = useCallback(async () => {
         if (!groupId) return;
         const isCurrentGroupAction = captureGroupActionGuard(groupId);
+        const reqSeq = ++repoStatusSeqRef.current;
         setRepoLoading(true);
         try {
             const nextStatus = await getOfflineRepoStatus(groupId);
-            if (!isCurrentGroupAction()) return;
+            if (reqSeq !== repoStatusSeqRef.current || !isCurrentGroupAction()) return;
             if (nextStatus.gitInitialized && nextStatus.branch) {
                 setSelectedOfflineBranch(groupId, nextStatus.branch);
             }
             setRepoStatus(nextStatus);
-        } catch (error) {
-            if (!isCurrentGroupAction()) return;
-            showFeedback({
-                tone: 'error',
-                title: '仓库状态读取失败',
-                detail: getErrorMessage(error, ''),
-            });
+        } catch {
+            // Keep last trusted repoStatus (ahead/dirty) on transient read failure; never toast over push results.
         } finally {
-            if (isCurrentGroupAction()) {
+            if (reqSeq === repoStatusSeqRef.current && isCurrentGroupAction()) {
                 setRepoLoading(false);
             }
         }
-    }, [captureGroupActionGuard, groupId, showFeedback]);
+    }, [captureGroupActionGuard, groupId]);
 
     const refreshRemoteStatus = useCallback(async () => {
         if (!groupId) return;
         const isCurrentGroupAction = captureGroupActionGuard(groupId);
+        const reqSeq = ++remoteStatusSeqRef.current;
         try {
             const nextRemoteStatus = await getOfflineRepoRemote(groupId);
-            if (isCurrentGroupAction()) {
+            if (reqSeq === remoteStatusSeqRef.current && isCurrentGroupAction()) {
                 setRemoteStatus(nextRemoteStatus);
             }
         } catch {
-            if (isCurrentGroupAction()) {
-                setRemoteStatus(null);
-            }
+            // Keep last known remote status on transient refresh failure.
         }
     }, [captureGroupActionGuard, groupId]);
 
@@ -439,61 +456,153 @@ export function useOfflineRepositoryWorkflow({
         }
     }, [repoStatus?.dirty]);
 
+    // Reset push attempt state on same-group branch switch so old branch retry/lock never leaks.
+    const resetRepoPushContext = useCallback(() => {
+        pushOpSeqRef.current += 1;
+        repoStatusSeqRef.current += 1;
+        remoteStatusSeqRef.current += 1;
+        pushInFlightRef.current = false;
+        lastRepoPushAttemptRef.current = null;
+        if (!mountedRef.current) return;
+        setPushLoading(false);
+        setPushDialogOpenState(false);
+        setPushError(null);
+    }, []);
+
+    useEffect(() => {
+        const nextBranch = groupId
+            ? (getActiveOfflineBranchForRequest(groupId) ?? repoStatus?.branch ?? '')
+            : '';
+        if (lastBranchContextRef.current === null) {
+            lastBranchContextRef.current = { groupId, branch: nextBranch };
+            return;
+        }
+        const prev = lastBranchContextRef.current;
+        lastBranchContextRef.current = { groupId, branch: nextBranch };
+        if (prev.groupId === groupId && prev.branch && nextBranch && prev.branch !== nextBranch) {
+            resetRepoPushContext();
+        }
+    }, [groupId, repoStatus?.branch, resetRepoPushContext]);
+
+    useEffect(() => {
+        const onBranchChanged = (event: Event) => {
+            const detail = (event as CustomEvent<{ groupId?: number; branch?: string }>).detail;
+            if (!groupId || !detail || detail.groupId !== groupId) return;
+            const nextBranch = detail.branch || getActiveOfflineBranchForRequest(groupId) || '';
+            const prev = lastBranchContextRef.current;
+            lastBranchContextRef.current = { groupId, branch: nextBranch };
+            if (prev && prev.branch !== nextBranch) {
+                resetRepoPushContext();
+            }
+        };
+        window.addEventListener('wbdata:offline-branch-changed', onBranchChanged);
+        return () => window.removeEventListener('wbdata:offline-branch-changed', onBranchChanged);
+    }, [groupId, resetRepoPushContext]);
+
     const setPushDialogOpen = useCallback((open: boolean) => {
         if (!open && pushInFlightRef.current) return;
         setPushDialogOpenState(open);
         setPushError(null);
+        if (!open) lastRepoPushAttemptRef.current = null;
     }, []);
 
     const push = useCallback(async () => {
-        if (!groupId || pushInFlightRef.current) return;
-        const isCurrentGroupAction = captureGroupActionGuard(groupId);
+        if (!groupId || pushInFlightRef.current || !mountedRef.current) return;
+        const currentBranchNow = getActiveOfflineBranchForRequest(groupId)
+            ?? repoStatusRef.current?.branch
+            ?? (branchLabel !== '未初始化' ? branchLabel : 'main');
+        let targetGroupId = groupId;
+        let targetBranch = currentBranchNow;
+
+        if (pushError !== null && lastRepoPushAttemptRef.current) {
+            const previous = lastRepoPushAttemptRef.current;
+            const mismatch = previous.groupId !== groupId || previous.branch !== currentBranchNow;
+            if (mismatch) {
+                setPushError('当前分支已切换，请回到原分支后重试推送');
+                return;
+            }
+            targetGroupId = previous.groupId;
+            targetBranch = previous.branch;
+        }
+
+        const opSeq = ++pushOpSeqRef.current;
+        const isOpActive = () => mountedRef.current
+            && pushOpSeqRef.current === opSeq
+            && groupIdRef.current === targetGroupId;
+
         pushInFlightRef.current = true;
+        lastRepoPushAttemptRef.current = { groupId: targetGroupId, branch: targetBranch, opSeq };
         setPushLoading(true);
         setPushError(null);
+
+        const triggerBackgroundRefresh = () => {
+            try {
+                const pRemote = refreshRemoteStatus();
+                const pRepo = refreshRepoStatus();
+                void Promise.allSettled([pRemote, pRepo]).catch(() => undefined);
+            } catch { /* background refresh must never disturb push dialog state */ }
+        };
+
         try {
-            const result = await pushOfflineRepo(groupId);
-            if (!isCurrentGroupAction()) return;
-            const pushed = typeof result.pushed === 'boolean' ? result.pushed : result.success;
+            const result = await pushOfflineRepo(targetGroupId, { branch: targetBranch });
+            if (!isOpActive()) return;
+            const pushed = typeof result.pushed === 'boolean' ? result.pushed : result.success === true;
             if (pushed) {
+                pushInFlightRef.current = false;
+                lastRepoPushAttemptRef.current = null;
+                setPushLoading(false);
                 setPushDialogOpenState(false);
                 setPushError(null);
-                const warningDetail = buildPushWarningDetail({
-                    warning: result.warning,
-                    syncTriggered: result.syncTriggered,
-                });
-                if (warningDetail) {
-                    showFeedback({
-                        tone: 'warning',
-                        title: '推送成功',
-                        detail: warningDetail,
-                        action: { label: '知道了', onClick: () => {} },
-                    }, null);
-                } else {
-                    showFeedback({ tone: 'success', title: '推送成功', detail: '' });
-                }
-                await refreshRemoteStatus();
-                await refreshRepoStatus();
+                try {
+                    const warningDetail = buildPushWarningDetail({
+                        warning: result.warning,
+                        syncTriggered: result.syncTriggered,
+                    });
+                    if (warningDetail) {
+                        showFeedback({
+                            tone: 'warning',
+                            title: '推送成功',
+                            detail: warningDetail,
+                            action: { label: '知道了', onClick: () => {} },
+                        }, null);
+                    } else {
+                        showFeedback({ tone: 'success', title: '推送成功', detail: '' });
+                    }
+                } catch { /* keep unlocked closed state even if toast sink fails */ }
+                triggerBackgroundRefresh();
             } else if (result.remoteDeleted) {
+                pushInFlightRef.current = false;
+                setPushLoading(false);
                 setPushDialogOpenState(false);
+                setPushError(null);
                 setRebuildDialogOpen(true);
             } else {
-                const detail = result.message?.trim() || '推送未完成，请重试推送';
+                const detail = getSafeDisplayText(result.message, '') || '推送未完成，请重试推送';
+                pushInFlightRef.current = false;
+                setPushLoading(false);
                 setPushError(detail);
-                showFeedback({ tone: 'error', title: '推送失败', detail });
+                try {
+                    showFeedback({ tone: 'error', title: '推送失败', detail });
+                } catch { /* inline error already persisted */ }
             }
         } catch (error) {
-            if (!isCurrentGroupAction()) return;
-            const detail = getPushErrorMessage(error);
-            setPushError(detail);
-            showFeedback({ tone: 'error', title: '推送失败', detail });
-        } finally {
+            if (!isOpActive()) return;
+            let detail = '推送失败，请检查网络或远端分支状态后重试推送';
+            try { detail = getPushErrorMessage(error) || detail; } catch { /* use safe fallback */ }
             pushInFlightRef.current = false;
-            if (isCurrentGroupAction()) {
-                setPushLoading(false);
+            setPushLoading(false);
+            setPushError(detail);
+            try {
+                showFeedback({ tone: 'error', title: '推送失败', detail });
+            } catch { /* inline error already persisted */ }
+        } finally {
+            // Only release lock when this attempt is still the active one.
+            if (pushOpSeqRef.current === opSeq) {
+                pushInFlightRef.current = false;
+                if (mountedRef.current) setPushLoading(false);
             }
         }
-    }, [captureGroupActionGuard, groupId, refreshRemoteStatus, refreshRepoStatus, showFeedback]);
+    }, [branchLabel, groupId, pushError, refreshRemoteStatus, refreshRepoStatus, showFeedback]);
 
     const commitRepo = useCallback(async (message: string, options: CommitRepoOptions = {}) => {
         if (!groupId) return false;
@@ -505,7 +614,7 @@ export function useOfflineRepositoryWorkflow({
             const result = await commitOfflineRepo(groupId, message);
             if (result.success) {
                 await Promise.all([refreshRepoStatus(), options.afterCommit?.()]);
-                showFeedback({ tone: 'success', title: result.message, detail: '' });
+                showFeedback({ tone: 'success', title: getSafeDisplayText(result.message, '仓库提交成功'), detail: '' });
                 return true;
             }
             return false;
@@ -526,7 +635,7 @@ export function useOfflineRepositoryWorkflow({
                 await refreshRemoteStatus();
                 await refreshRepoStatus();
             } else {
-                showFeedback({ tone: 'error', title: '推送失败', detail: result.message || '' });
+                showFeedback({ tone: 'error', title: '推送失败', detail: getSafeDisplayText(result.message, '') });
             }
         } catch (error) {
             showFeedback({ tone: 'error', title: '推送失败', detail: getErrorMessage(error, '') });

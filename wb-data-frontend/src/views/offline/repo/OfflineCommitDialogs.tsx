@@ -13,6 +13,7 @@ import {
 export type CommitMode = 'save-and-commit' | 'saved-only';
 export type FlowCommitPhase = 'idle' | 'committing' | 'pushing' | 'commit-error' | 'push-error';
 export type FlowCommitRetryTarget = 'commit' | 'commit-and-push';
+export type FlowDeletionProbeState = 'loading' | 'ready' | 'unknown';
 
 export interface OfflineCommitDialogsProps {
     flowCommitOpen: boolean;
@@ -37,6 +38,10 @@ export interface OfflineCommitDialogsProps {
     flowIncludePendingDeletions?: boolean;
     onFlowIncludePendingDeletionsChange?: (checked: boolean) => void;
     onRetryFlowPush?: () => void;
+    flowDeletionProbeState?: FlowDeletionProbeState;
+    onRetryDeletionProbe?: () => void;
+    flowRetryBlockedReason?: string | null;
+    onRetryFlowCommit?: () => void;
 }
 
 interface CommitDialogShellProps {
@@ -60,6 +65,10 @@ interface CommitDialogShellProps {
     includePendingDeletions?: boolean;
     onIncludePendingDeletionsChange?: (checked: boolean) => void;
     onRetryPush?: () => void;
+    deletionProbeState?: FlowDeletionProbeState;
+    onRetryDeletionProbe?: () => void;
+    retryBlockedReason?: string | null;
+    onRetryCommit?: () => void;
 }
 
 function CommitDialogShell(props: CommitDialogShellProps) {
@@ -84,13 +93,18 @@ function CommitDialogShell(props: CommitDialogShellProps) {
         includePendingDeletions = true,
         onIncludePendingDeletionsChange,
         onRetryPush,
+        deletionProbeState = 'unknown',
+        onRetryDeletionProbe,
+        retryBlockedReason = null,
+        onRetryCommit,
     } = props;
     const deletionCheckboxId = useId();
     const isFlow = kind === 'flow';
     const busy = isFlow
         ? phase === 'committing' || phase === 'pushing'
         : committing;
-    const canCommit = !!commitMessage.trim() && !committing && !busy;
+    const probeLoading = isFlow && deletionProbeState === 'loading';
+    const canCommit = !!commitMessage.trim() && !committing && !busy && !probeLoading;
     const showSavedOnlyAction = draftDirty && savedDirty && phase === 'idle';
     const primaryMode: CommitMode = draftDirty ? 'save-and-commit' : 'saved-only';
 
@@ -142,6 +156,31 @@ function CommitDialogShell(props: CommitDialogShellProps) {
                         </div>
                     ) : null}
 
+                    {isFlow && probeLoading ? (
+                        <div className="offline-push-stage" role="status" aria-live="polite">
+                            <LoaderCircle size={14} className="offline-spin" aria-hidden="true" />
+                            <span>正在检查未提交的删除文件…</span>
+                        </div>
+                    ) : null}
+
+                    {isFlow && deletionProbeState === 'unknown' && !busy ? (
+                        <div className="offline-deletion-probe-unknown">
+                            <p className="offline-deletion-probe-title">未能获取当前未提交的删除文件清单</p>
+                            <p className="offline-deletion-probe-note">
+                                未确认清单时，本次仅提交当前任务内容（不包含其他删除）。
+                            </p>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => onRetryDeletionProbe?.()}
+                            >
+                                重新检查
+                            </Button>
+                        </div>
+                    ) : null}
+
                     {isFlow && phase === 'commit-error' && commitError ? (
                         <div className="offline-push-inline-error" role="alert">
                             <AlertCircle size={16} className="offline-push-inline-error-icon" aria-hidden="true" />
@@ -162,11 +201,16 @@ function CommitDialogShell(props: CommitDialogShellProps) {
                         </div>
                     ) : null}
 
-                    {isFlow && pendingDeletions.length > 0 ? (
+                    {isFlow && phase === 'push-error' && retryBlockedReason ? (
+                        <p className="offline-retry-blocked-hint" role="status">{retryBlockedReason}</p>
+                    ) : null}
+
+                    {isFlow && deletionProbeState === 'ready' && pendingDeletions.length > 0 ? (
                         <div className="offline-pending-deletions">
                             <div className="offline-pending-deletions-title">
                                 检测到本地有 {pendingDeletions.length} 个已删除文件
                             </div>
+                            <div className="offline-pending-deletions-label">涉及文件路径详情</div>
                             <ul className="offline-pending-deletions-list" aria-label="本地已删除文件列表">
                                 {pendingDeletions.map((path) => (
                                     <li key={path} title={path}>{path}</li>
@@ -177,7 +221,7 @@ function CommitDialogShell(props: CommitDialogShellProps) {
                                     id={deletionCheckboxId}
                                     type="checkbox"
                                     checked={includePendingDeletions}
-                                    disabled={busy || phase === 'push-error'}
+                                    disabled={busy || phase !== 'idle'}
                                     onChange={(event) => onIncludePendingDeletionsChange?.(event.target.checked)}
                                 />
                                 <span>一并提交这些已删除的文件</span>
@@ -203,6 +247,7 @@ function CommitDialogShell(props: CommitDialogShellProps) {
                                 type="button"
                                 variant="default"
                                 size="sm"
+                                disabled={Boolean(retryBlockedReason)}
                                 onClick={() => onRetryPush?.()}
                             >
                                 重试推送
@@ -234,7 +279,15 @@ function CommitDialogShell(props: CommitDialogShellProps) {
                                     type="button"
                                     variant="default"
                                     size="sm"
-                                    onClick={() => retryTarget === 'commit' ? onCommit(primaryMode) : onCommitAndPush?.(primaryMode)}
+                                    onClick={() => {
+                                        if (onRetryCommit) {
+                                            onRetryCommit();
+                                        } else if (retryTarget === 'commit') {
+                                            onCommit(primaryMode);
+                                        } else {
+                                            onCommitAndPush?.(primaryMode);
+                                        }
+                                    }}
                                     disabled={!canCommit}
                                 >
                                     {retryTarget === 'commit' ? '重新提交' : '重新提交并推送'}
@@ -340,6 +393,10 @@ export function OfflineCommitDialogs(props: OfflineCommitDialogsProps) {
         flowIncludePendingDeletions = true,
         onFlowIncludePendingDeletionsChange,
         onRetryFlowPush,
+        flowDeletionProbeState = 'unknown',
+        onRetryDeletionProbe,
+        flowRetryBlockedReason = null,
+        onRetryFlowCommit,
     } = props;
 
     return (
@@ -348,7 +405,7 @@ export function OfflineCommitDialogs(props: OfflineCommitDialogsProps) {
                 kind="flow"
                 open={flowCommitOpen}
                 title="提交改动"
-                description="提交当前任务的已保存内容，或先保存当前草稿再提交。"
+                description="提交当前任务：仅提交已保存内容，或先保存画布改动再提交。"
                 commitMessage={commitMessage}
                 committing={committing}
                 draftDirty={flowDraftDirty}
@@ -365,12 +422,16 @@ export function OfflineCommitDialogs(props: OfflineCommitDialogsProps) {
                 includePendingDeletions={flowIncludePendingDeletions}
                 onIncludePendingDeletionsChange={onFlowIncludePendingDeletionsChange}
                 onRetryPush={onRetryFlowPush}
+                deletionProbeState={flowDeletionProbeState}
+                onRetryDeletionProbe={onRetryDeletionProbe}
+                retryBlockedReason={flowRetryBlockedReason}
+                onRetryCommit={onRetryFlowCommit}
             />
             <CommitDialogShell
                 kind="repo"
                 open={repoCommitOpen}
                 title="提交仓库"
-                description="提交当前项目组离线仓库中的已保存改动，或先保存当前草稿再提交。"
+                description="提交当前项目组离线仓库中的已保存改动，或先保存画布改动再提交。"
                 commitMessage={commitMessage}
                 committing={committing}
                 draftDirty={repoDraftDirty}

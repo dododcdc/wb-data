@@ -1216,10 +1216,11 @@ describe('OfflineWorkbench commit UI', () => {
 
         fireEvent.click(screen.getByRole('button', { name: '提交当前任务' }));
         fireEvent.change(await screen.findByPlaceholderText(/简要描述本次修改/), { target: { value: 'flow commit' } });
+        await waitFor(() => expect((screen.getByRole('button', { name: '提交' }) as HTMLButtonElement).disabled).toBe(false));
         fireEvent.click(screen.getByRole('button', { name: '提交' }));
 
         await waitFor(() => {
-            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'flow commit', { includePendingDeletions: true });
+            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'flow commit', expect.objectContaining({ includePendingDeletions: false }));
         });
     });
 
@@ -1470,10 +1471,11 @@ describe('OfflineWorkbench commit UI', () => {
 
         fireEvent.click(screen.getByRole('button', { name: '提交当前任务' }));
         fireEvent.change(await screen.findByPlaceholderText(/简要描述本次修改/), { target: { value: 'schedule flow commit' } });
+        await waitFor(() => expect((screen.getByRole('button', { name: '提交' }) as HTMLButtonElement).disabled).toBe(false));
         fireEvent.click(screen.getByRole('button', { name: '提交' }));
 
         await waitFor(() => {
-            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'schedule flow commit', { includePendingDeletions: true });
+            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'schedule flow commit', expect.objectContaining({ includePendingDeletions: false }));
         });
 
         fireEvent.click(screen.getByRole('button', { name: '推送' }));
@@ -1481,7 +1483,7 @@ describe('OfflineWorkbench commit UI', () => {
         fireEvent.click(within(pushDialog).getByRole('button', { name: '推送' }));
 
         await waitFor(() => {
-            expect(offlineApi.pushOfflineRepo).toHaveBeenCalledWith(1);
+            expect(offlineApi.pushOfflineRepo).toHaveBeenCalledWith(1, expect.objectContaining({ branch: expect.any(String) }));
         });
     });
 
@@ -2160,7 +2162,7 @@ describe('OfflineWorkbench online mode', () => {
         fireEvent.click(within(pushDialog).getByRole('button', { name: '确认推送' }));
 
         await waitFor(() => {
-            expect(offlineApi.pushOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml');
+            expect(offlineApi.pushOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', expect.objectContaining({ branch: expect.any(String) }));
         });
         expect(offlineApi.pushOfflineRepo).not.toHaveBeenCalled();
 
@@ -2169,10 +2171,13 @@ describe('OfflineWorkbench online mode', () => {
         fireEvent.click(screen.getByRole('button', { name: '提交当前任务' }));
         const commitDialog = await screen.findByRole('dialog', { name: '提交改动' });
         fireEvent.change(within(commitDialog).getByPlaceholderText(/简要描述本次修改/), { target: { value: 'one step flow push' } });
+        await waitFor(() => {
+            expect((within(commitDialog).getByRole('button', { name: '保存、提交并推送' }) as HTMLButtonElement).disabled).toBe(false);
+        });
         fireEvent.click(within(commitDialog).getByRole('button', { name: '保存、提交并推送' }));
 
         await waitFor(() => {
-            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'one step flow push', { includePendingDeletions: true });
+            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'one step flow push', expect.objectContaining({ includePendingDeletions: false }));
             expect(offlineApi.pushOfflineCurrentFlow).toHaveBeenCalledTimes(2);
         });
     });

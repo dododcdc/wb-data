@@ -95,7 +95,7 @@ export function OfflineFlowPushDialog({
                             <div className="offline-conflict-copy" role="alert">
                                 <AlertTriangle size={16} />
                                 <div>
-                                    <strong>当前任务仍有未提交的工作区修改</strong>
+                                    <strong>当前任务仍有未提交改动</strong>
                                     <p>本次推送仅发送已提交的历史版本，不会发送未提交改动；如需一起提交，请在“提交当前任务”中使用“提交并推送”。</p>
                                 </div>
                             </div>

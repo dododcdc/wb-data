@@ -204,6 +204,7 @@ export default function OfflineWorkbench() {
         activeFlowPath,
         flowDocument,
         branchLabel: repoWorkflow.branchLabel,
+        currentBranch: repoWorkflow.repoStatus?.branch ?? null,
         isGroupAdmin,
         isDirty,
         activeRollbackIssues: versionWorkflow.activeRollbackIssues,

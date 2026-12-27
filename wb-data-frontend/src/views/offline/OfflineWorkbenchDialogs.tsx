@@ -276,6 +276,10 @@ export function OfflineWorkbenchDialogs({
                 flowIncludePendingDeletions={publishWorkflow.flowIncludePendingDeletions}
                 onFlowIncludePendingDeletionsChange={publishWorkflow.setFlowIncludePendingDeletions}
                 onRetryFlowPush={() => void publishWorkflow.handleRetryFlowPush()}
+                flowDeletionProbeState={publishWorkflow.flowDeletionProbeState}
+                onRetryDeletionProbe={publishWorkflow.retryFlowDeletionProbe}
+                flowRetryBlockedReason={publishWorkflow.flowRetryBlockedReason}
+                onRetryFlowCommit={() => void publishWorkflow.handleRetryFlowCommit()}
             />
 
             <OfflineFlowPushDialog
