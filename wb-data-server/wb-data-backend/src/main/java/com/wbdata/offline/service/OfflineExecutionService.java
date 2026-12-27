@@ -117,6 +117,8 @@ public class OfflineExecutionService {
                                                          Map<String, String> namespaceFileOverrides,
                                                          Long requestedBy) {
         securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
+        OfflineFlowYamlSupport.FlowIdentity identity = yamlSupport.parseIdentity(request.content());
+        OfflineFlowNameRules.assertValidExecutionFlowId(identity.flowId());
         String snapshotId = yamlSupport.readLabel(
                 request.content(), ExecutionParameterSnapshotRegistry.LABEL_KEY);
         LocalDebugContext localContext = repoLockManager.withBranchReadLock(request.groupId(), () -> new LocalDebugContext(
@@ -136,7 +138,6 @@ public class OfflineExecutionService {
         String sourceRevision = yamlSupport.sha256Hex(request.content());
         String branch = localContext.branch();
         String debugNamespace = offlineKestraProperties.buildDebugNamespace(request.groupId(), requestedBy, branch);
-        OfflineFlowYamlSupport.FlowIdentity identity = yamlSupport.parseIdentity(request.content());
         String debugFlow = yamlSupport.buildDebugFlow(
                 request.content(),
                 debugNamespace,

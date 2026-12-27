@@ -138,15 +138,20 @@ final class OfflineFlowIndexProjector {
                 WbOfflineFlowIndex existing =
                         ctx.indexMapper.findByGroupAndBranchAndPath(groupId, branch, oldNormalized);
                 if (existing != null) {
-                    existing.setBranch(branch);
-                    existing.setFlowPath(newNormalized);
-                    existing.setParentDir(newParentDir);
-                    existing.setFileMtimeMs(stat.mtimeMs());
-                    existing.setFileSize(stat.size());
-                    existing.setUpdatedAt(LocalDateTime.now());
-                    ctx.indexMapper.updateById(existing);
-                    if (parameterRefMapper != null && existing.getId() != null) {
-                        parameterRefMapper.updateFlowPathAndBranch(existing.getId(), newNormalized, branch);
+                    if (diskContent != null) {
+                        // 同步刷新 flow_id 及依赖/参数/数据源关联行，避免重命名后索引残留旧内部 id
+                        persistParsedFlow(groupId, branch, newNormalized, diskContent, stat, existing);
+                    } else {
+                        existing.setBranch(branch);
+                        existing.setFlowPath(newNormalized);
+                        existing.setParentDir(newParentDir);
+                        existing.setFileMtimeMs(stat.mtimeMs());
+                        existing.setFileSize(stat.size());
+                        existing.setUpdatedAt(LocalDateTime.now());
+                        ctx.indexMapper.updateById(existing);
+                        if (parameterRefMapper != null && existing.getId() != null) {
+                            parameterRefMapper.updateFlowPathAndBranch(existing.getId(), newNormalized, branch);
+                        }
                     }
                     ensureAncestorFoldersIndexed(groupId, branch, newParentDir);
                     return;

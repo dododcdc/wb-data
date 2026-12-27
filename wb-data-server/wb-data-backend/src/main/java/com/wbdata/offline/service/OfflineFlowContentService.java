@@ -82,11 +82,12 @@ public class OfflineFlowContentService {
     }
 
     private OfflineFlowContentResponse saveFlowContentUnlocked(SaveOfflineFlowRequest request) {
-        securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
         Path repoPath = offlineProperties.resolveRepoPath(request.groupId());
         Path flowPath = resolveFlowPath(repoPath, request.path());
+        boolean isNewFile = !Files.exists(flowPath);
+        OfflineFlowNameRules.assertSavableFlowDocument(flowPath, request.content(), isNewFile);
+        securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
         try {
-            boolean isNewFile = !Files.exists(flowPath);
             if (!isNewFile) {
                 OfflineFlowContentResponse current = readFlowContent(request.groupId(), request.path(), flowPath);
                 if (!current.contentHash().equals(request.contentHash())
@@ -184,8 +185,10 @@ public class OfflineFlowContentService {
 
     private void moveFlowUnlocked(Long groupId, String path, String newPath) {
         Path repoPath = offlineProperties.resolveRepoPath(groupId);
+        OfflineFlowNameRules.assertMoveNewPathLeaf(newPath);
         Path flowDir = OfflineRepoPaths.resolveFlowDirectory(repoPath, path);
         Path newFlowDir = OfflineRepoPaths.resolveFlowDirectory(repoPath, newPath);
+        OfflineFlowNameRules.assertValidMoveTargetLeaf(newFlowDir);
         try {
             java.util.Set<Path> conflictingMirrors = (offlineFlowIndexService != null
                     && offlineFlowIndexService.isEnabled()

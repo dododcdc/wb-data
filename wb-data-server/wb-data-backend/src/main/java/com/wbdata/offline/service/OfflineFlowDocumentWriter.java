@@ -93,10 +93,16 @@ final class OfflineFlowDocumentWriter {
             Path repoPath = offlineProperties.resolveRepoPath(request.groupId());
             Path flowFile = store.resolveRepoFile(repoPath, request.path());
             boolean isNewFile = !Files.exists(flowFile);
+            if (isNewFile) {
+                OfflineFlowNameRules.assertValidNewTaskLeaf(flowFile);
+            }
             String runtimeTimezone = resolveRuntimeTimezoneForSave(request, isNewFile);
             String flowSource = isNewFile
-                    ? yamlSupport.buildEmptyFlowYaml(extractFlowId(request.path()), "pg-" + request.groupId())
+                    ? yamlSupport.buildEmptyFlowYaml(OfflineFlowNameRules.leafDirectoryName(flowFile), "pg-" + request.groupId())
                     : offlineFlowContentService.getFlowContent(request.groupId(), request.path()).content();
+            if (!isNewFile) {
+                OfflineFlowNameRules.assertSavableFlowDocument(flowFile, flowSource, false);
+            }
             Long existingOwnerUserId = isNewFile ? null : yamlSupport.readOwnerUserId(flowSource);
             Long effectiveOwnerUserId = resolveEffectiveOwnerUserId(
                     request, isNewFile, existingOwnerUserId, operatorUserId, canManageOthersOwnership, groupOwnerService);
@@ -120,7 +126,7 @@ final class OfflineFlowDocumentWriter {
                 saveWithGraph(request, flowSource, effectiveParameterSnapshot);
             } else {
                 if (isNewFile) {
-                    String flowId = extractFlowId(request.path());
+                    String flowId = OfflineFlowNameRules.leafDirectoryName(flowFile);
                     String namespace = "pg-" + request.groupId();
                     String stubYaml = yamlSupport.buildEmptyFlowYaml(flowId, namespace);
                     Files.createDirectories(flowFile.getParent());
@@ -444,14 +450,6 @@ final class OfflineFlowDocumentWriter {
         );
         Files.writeString(store.resolveRepoFile(
                 offlineProperties.resolveRepoPath(request.groupId()), request.path()), compiledYaml, StandardCharsets.UTF_8);
-    }
-
-    private String extractFlowId(String path) {
-        String[] parts = path.split("/");
-        if (parts.length >= 2) {
-            return parts[parts.length - 2];
-        }
-        return "flow";
     }
 
     private String requireRuntimeTimezone(String runtimeTimezone) {

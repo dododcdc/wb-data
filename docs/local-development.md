@@ -66,16 +66,14 @@ SQL 节点在 Kestra 容器进程内执行，传输节点默认再起一个 SeaT
 1. 推荐数据源 Host 填 `omarchy.local`（或 `192.168.1.5`）：宿主机后端通过 mDNS 直连测试，台式机容器 DNS 已将 `omarchy.local` 与 `host.docker.internal` 解析到容器网关 `172.17.0.1`。
 2. 若数据源 Host 填了 `localhost` / `127.0.0.1` / `::1`：`dev` profile 默认已开启 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE=host.docker.internal`；未开 `dev` 时必须显式传入该变量（生产环境禁止设置）。
 3. **重保存陷阱**：画布调试执行按当前后端配置即时编译草稿；写入 Git 并同步到 Kestra 正式 Flow 的 YAML 是在「保存」时生成的，修改 `containerHostRewrite` 或 `runner` 后必须**重新保存任务**才会更新已持久化的 YAML。
-4. 跑传输节点时，SeaTunnel 子容器需回连宿主机后端并挂载 Hive warehouse：
+4. 跑传输节点时，SeaTunnel 子容器需回连宿主机后端：
+   - **`dev` profile 默认自动推导回连地址**：未显式设置 `WB_DATA_TRANSFER_INTERNAL_BASE_URL`（`wbdata.offline.transfer.internal-base-url`）时，后端按 `wbdata.offline.kestra.base-url`（其次 `spring.datasource.url` 的 host，默认 `omarchy.local`）做 UDP `connect()` 路由探测取得本机源 IPv4（探测失败再兜底非 loopback 网卡的 site-local IPv4），拼成 `http://<本机局域网IP>:<server.port>` 注入传输节点 `env`，无需手工配置。注意台式机容器里的 `omarchy.local` / `host.docker.internal` 指向台式机网关而非 Mac，因此不能拿它们当 SeaTunnel 回连地址。
+   - **显式环境变量优先**：设置 `WB_DATA_TRANSFER_INTERNAL_BASE_URL=http://<mac-lan-ip>:<port>` 可覆盖自动推导；非 `dev` profile 不做自动推导，仍必须显式配置，否则前置校验返回 400 中文报错。
+   - `dev` profile 默认 `internal-token=wb-data-local-dev-internal-token`（与本地 Kestra `SECRET_WB_DATA_INTERNAL_TOKEN` 一致）、`docker-network=wb-data_default`、`docker-volumes=wb-data_hive-warehouse:/opt/hive/data/warehouse`、`container-host-rewrite=host.docker.internal`；该 warehouse 卷挂载路径与 Hive 容器一致，不影响 MySQL JDBC 传输。
 
 ```bash
 SPRING_PROFILES_ACTIVE=dev \
 DB_PASSWORD=<mysql-password> \
-WB_DATA_TRANSFER_INTERNAL_TOKEN=dev-transfer-token \
-WB_DATA_TRANSFER_INTERNAL_BASE_URL=http://<mac-lan-ip>:8080 \
-WB_DATA_TRANSFER_DOCKER_NETWORK=wb-data_default \
-WB_DATA_TRANSFER_DOCKER_VOLUMES=wb-data_hive-warehouse:/opt/hive/data/warehouse \
-WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE=host.docker.internal \
 java -jar target/wb-data-backend-0.0.1-SNAPSHOT.jar
 ```
 

@@ -1,6 +1,10 @@
 package com.wbdata.offline.config;
 
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.context.EnvironmentAware;
+import org.springframework.core.env.Environment;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -8,7 +12,7 @@ import java.util.List;
 
 @Component
 @ConfigurationProperties(prefix = "wbdata.offline.transfer")
-public class OfflineTransferProperties {
+public class OfflineTransferProperties implements EnvironmentAware, InitializingBean {
     public static final String DEFAULT_SEATUNNEL_IMAGE = "wb-data-seatunnel:2.3.13";
     public static final String DEFAULT_SEATUNNEL_HOME = "/opt/seatunnel";
     public static final String DEFAULT_HIVE_SQL_IMAGE = "apache/hive:4.0.0";
@@ -24,6 +28,25 @@ public class OfflineTransferProperties {
     private String internalToken;
     private String containerHostRewrite = "";
     private List<String> dockerVolumes = new ArrayList<>();
+    @Nullable
+    private transient Environment environment;
+    private transient OfflineTransferBaseUrlResolver baseUrlResolver = new OfflineTransferBaseUrlResolver();
+
+    @Override
+    public void setEnvironment(Environment environment) {
+        this.environment = environment;
+    }
+
+    void setBaseUrlResolver(OfflineTransferBaseUrlResolver baseUrlResolver) {
+        this.baseUrlResolver = baseUrlResolver;
+    }
+
+    @Override
+    public void afterPropertiesSet() {
+        if (environment != null) {
+            this.internalBaseUrl = baseUrlResolver.resolve(this, environment);
+        }
+    }
 
     public String getContainerHostRewrite() {
         return containerHostRewrite;

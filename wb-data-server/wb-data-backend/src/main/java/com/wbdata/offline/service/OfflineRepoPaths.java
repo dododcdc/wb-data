@@ -303,6 +303,10 @@ final class OfflineRepoPaths {
                 String content = new String(original.bytes(), StandardCharsets.UTF_8);
                 String updated = content.replace("scripts/" + oldSubPath + "/", "scripts/" + newSubPath + "/")
                         .replace(relative(repoPath, transfer.source()) + "/", relative(repoPath, transfer.target()) + "/");
+                if (flow) {
+                    updated = OfflineFlowNameRules.rewriteTopLevelFlowId(
+                            updated, movedFile.getParent().getFileName().toString());
+                }
                 if (!content.equals(updated)) {
                     undo.add(() -> original.restore(movedFile));
                     Files.writeString(movedFile, updated, StandardCharsets.UTF_8);
