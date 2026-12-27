@@ -254,10 +254,14 @@ export const getOfflineFlowSnapshot = (groupId: number, path: string, rev: strin
     );
 };
 
-export const saveOfflineFlowDocument = (payload: SaveOfflineFlowDocumentRequest) => {
+export const saveOfflineFlowDocument = (
+    payload: SaveOfflineFlowDocumentRequest,
+    options?: { branch?: string },
+) => {
     return request.put<unknown, OfflineFlowDocument>(offlinePath(payload.groupId, '/flows/document'), omitGroupId(payload), {
         headers: {
             'Content-Type': 'application/json',
+            ...(options?.branch ? { 'X-Offline-Branch': options.branch } : {}),
         },
     });
 };

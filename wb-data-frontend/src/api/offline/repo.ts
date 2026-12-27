@@ -24,6 +24,7 @@ export interface PushResult {
 export interface CommitResult {
     success: boolean;
     message: string;
+    commitSha?: string | null;
     pendingDeletions?: string[];
     committedFiles?: string[];
 }
@@ -236,11 +237,19 @@ export const pushOfflineRepo = (groupId: number, options?: OfflineBranchRequestO
 export const pushOfflineCurrentFlow = (
     groupId: number,
     flowPath: string,
-    options?: OfflineBranchRequestOptions,
+    options?: { branch?: string; commitSha?: string | null; includePendingDeletions?: boolean },
 ) => {
     return request.post<unknown, PushResult>(
         offlinePath(groupId, '/repo/push/flow'),
-        { flowPath },
+        {
+            flowPath,
+            ...(typeof options?.commitSha === 'string' && options.commitSha.trim()
+                ? { commitSha: options.commitSha }
+                : {}),
+            ...(typeof options?.includePendingDeletions === 'boolean'
+                ? { includePendingDeletions: options.includePendingDeletions }
+                : {}),
+        },
         {
             timeout: REMOTE_GIT_REQUEST_TIMEOUT_MS,
             headers: {

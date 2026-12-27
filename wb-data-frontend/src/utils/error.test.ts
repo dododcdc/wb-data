@@ -153,4 +153,54 @@ describe('getErrorMessage', () => {
         expect(getSafeDisplayText({ detail: 1 }, '兜底')).toBe('兜底');
         expect(getSafeDisplayText('{"code":502,"error":"bad"}', '兜底')).toBe('兜底');
     });
+
+    it('strips no-indent Java stack frames while preserving at noon prose', () => {
+        const msg = getUserFacingErrorMessage(new Error('提交失败\nat Foo.bar(File.java:1)\n   at Service.run(Service.java:2)\n请在 at noon 重试'), '兜底');
+        expect(msg).toBe('提交失败\n请在 at noon 重试');
+        expect(msg).toContain('at noon');
+        expect(msg).not.toContain('File.java');
+    });
+
+    it('never leaks HTML error pages or mixed JSON fragments and never returns empty 5xx fallback', () => {
+        const htmlErr = new AxiosError('Bad Gateway', 'ERR_BAD_RESPONSE', undefined, undefined, {
+            data: '<!DOCTYPE html><html><body><h1>502 Bad Gateway</h1></body></html>',
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: new AxiosHeaders(),
+            config: { headers: new AxiosHeaders() },
+        } as never);
+        const pushMsg = getPushErrorMessage(htmlErr);
+        expect(pushMsg).not.toMatch(/<html|<!doctype html/i);
+        expect(pushMsg).not.toContain('502 Bad Gateway</');
+
+        const mixedJson = new AxiosError('Bad Gateway', 'ERR_BAD_RESPONSE', undefined, undefined, {
+            data: '上游响应异常前缀：{"code":500}',
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: new AxiosHeaders(),
+            config: { headers: new AxiosHeaders() },
+        } as never);
+        const mixedMsg = getPushErrorMessage(mixedJson);
+        expect(mixedMsg).not.toContain('{"code"');
+
+        const mixedWithMessage = new AxiosError('Bad Gateway', 'ERR_BAD_RESPONSE', undefined, undefined, {
+            data: '前缀：{"code":502,"message":"远端仓库返回可读原因"}',
+            status: 502,
+            statusText: 'Bad Gateway',
+            headers: new AxiosHeaders(),
+            config: { headers: new AxiosHeaders() },
+        } as never);
+        expect(getPushErrorMessage(mixedWithMessage)).toBe('远端仓库返回可读原因');
+
+        const noBody500 = new AxiosError('Server Error', 'ERR_BAD_RESPONSE', undefined, undefined, {
+            data: undefined,
+            status: 500,
+            statusText: 'Internal Server Error',
+            headers: new AxiosHeaders(),
+            config: { headers: new AxiosHeaders() },
+        } as never);
+        const defaultMsg = getErrorMessage(noBody500, '');
+        expect(typeof defaultMsg).toBe('string');
+        expect(defaultMsg.length).toBeGreaterThan(0);
+    });
 });

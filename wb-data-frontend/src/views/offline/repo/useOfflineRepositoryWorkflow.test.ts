@@ -430,12 +430,13 @@ describe('useOfflineRepositoryWorkflow', () => {
         expect(showFeedback).toHaveBeenCalledWith({ tone: 'success', title: 'repo committed', detail: '' });
     });
 
-    it('opens the rebuild dialog when push reports a deleted remote', async () => {
+    it('opens the rebuild dialog when push reports a deleted remote (HTTP 200 pushed=false remoteDeleted=true)', async () => {
         const offlineApi = await import('../../../api/offline');
         const showFeedback = vi.fn();
         vi.mocked(offlineApi.pushOfflineRepo).mockResolvedValue({
             success: false,
-            message: 'remote deleted',
+            pushed: false,
+            message: '远程仓库已不存在',
             remoteUrl: null,
             remoteCreated: false,
             remoteDeleted: true,
@@ -452,7 +453,35 @@ describe('useOfflineRepositoryWorkflow', () => {
 
         expect(result.current.pushDialogOpen).toBe(false);
         expect(result.current.rebuildDialogOpen).toBe(true);
+        expect(result.current.pushLoading).toBe(false);
+        expect(result.current.pushError).toBeNull();
         expect(showFeedback).not.toHaveBeenCalled();
+    });
+
+    it('also normalizes non-2xx error payload carrying structured remoteDeleted=true to rebuild dialog instead of error retry loop', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const showFeedback = vi.fn();
+        vi.mocked(offlineApi.pushOfflineRepo).mockRejectedValueOnce(new AxiosError('Bad Request', 'ERR_BAD_REQUEST', undefined, undefined, {
+            status: 400,
+            statusText: 'Bad Request',
+            headers: {},
+            config: {} as never,
+            data: { code: 400, message: '远程仓库已不存在', data: { remoteDeleted: true, pushed: false } },
+        }));
+
+        const { result } = renderRepositoryWorkflow(showFeedback);
+        await act(async () => {
+            result.current.setPushDialogOpen(true);
+        });
+        await act(async () => {
+            await result.current.push();
+        });
+
+        expect(result.current.rebuildDialogOpen).toBe(true);
+        expect(result.current.pushDialogOpen).toBe(false);
+        expect(result.current.pushLoading).toBe(false);
+        expect(result.current.pushError).toBeNull();
+        expect(showFeedback.mock.calls.some(([p]) => p?.tone === 'error')).toBe(false);
     });
 
     it('rebuilds the remote and refreshes statuses on success', async () => {

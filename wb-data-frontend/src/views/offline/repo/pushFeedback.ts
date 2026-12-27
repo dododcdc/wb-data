@@ -49,7 +49,8 @@ export function buildPushWarningDetail(options: {
     if (warningText) parts.push(warningText);
 
     const pendingCount = options.pendingDeletions?.length ?? 0;
-    if (pendingCount > 0) {
+    // Avoid duplicating the uncommitted-deletion note when backend warning already states it.
+    if (pendingCount > 0 && !warningText.includes('删除文件')) {
         parts.push(`${formatPendingDeletionsNote(pendingCount)}，可在仓库提交中一并处理`);
     }
 

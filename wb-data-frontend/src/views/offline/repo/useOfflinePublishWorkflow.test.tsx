@@ -118,6 +118,7 @@ interface HarnessProps {
     commitCurrentFlow?: CommitFlowMock;
     flowDraftDirty?: boolean;
     standaloneHasUncommitted?: boolean;
+    isGroupAdmin?: boolean;
 }
 
 function renderPublishHarness(options: HarnessProps = {}) {
@@ -134,6 +135,7 @@ function renderPublishHarness(options: HarnessProps = {}) {
     const refreshRepoStatus = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     const refreshFlowCommitStatus = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     const refreshDeployment = vi.fn();
+    const setRebuildDialogOpen = vi.fn();
     const wfRef: { current: PublishWorkflow | null } = { current: null };
 
     function Harness(props: HarnessProps) {
@@ -147,7 +149,7 @@ function renderPublishHarness(options: HarnessProps = {}) {
             flowDocument: flowPath ? makeFlowDocument(flowPath) : null,
             branchLabel: branch,
             currentBranch: branch,
-            isGroupAdmin: true,
+            isGroupAdmin: props.isGroupAdmin ?? true,
             isDirty: Boolean(props.flowDraftDirty),
             activeRollbackIssues: {},
             validateDocumentForAction: () => true,
@@ -158,7 +160,7 @@ function renderPublishHarness(options: HarnessProps = {}) {
             refreshRepoStatus,
             refreshFlowCommitStatus,
             refreshDeployment,
-            setRebuildDialogOpen: vi.fn(),
+            setRebuildDialogOpen,
             showFeedback,
         });
         wfRef.current = wf;
@@ -194,6 +196,7 @@ function renderPublishHarness(options: HarnessProps = {}) {
                     onRetryDeletionProbe={wf.retryFlowDeletionProbe}
                     flowRetryBlockedReason={wf.flowRetryBlockedReason}
                     onRetryFlowCommit={() => wf.handleRetryFlowCommit()}
+                    flowFrozenIncludeDeletions={wf.flowFrozenIncludeDeletions}
                 />
                 <OfflineFlowPushDialog
                     open={wf.flowPushDialogOpen}
@@ -219,6 +222,7 @@ function renderPublishHarness(options: HarnessProps = {}) {
         refreshRepoStatus,
         refreshFlowCommitStatus,
         refreshDeployment,
+        setRebuildDialogOpen,
         wfRef,
         updateHarness: (next: Partial<HarnessProps>) => {
             view.rerender(<Harness {...initialProps} {...next} />);
@@ -774,7 +778,7 @@ describe('P0-2 frozen context, branch lock and cross-context protection', () => 
         expect(within(dialogB).queryByRole('button', { name: '重试推送' })).toBeNull();
     });
 
-    it('P0-2c: retry push uses frozen flowPath and frozen branch option even if localStorage branch silently changed', async () => {
+    it('P0-2c (round2): retry push after branch drift is blocked inline and sends no push request', async () => {
         setSelectedOfflineBranch(1, 'branch-A');
         vi.mocked(pushOfflineCurrentFlow)
             .mockRejectedValueOnce(new AxiosError('Bad Gateway', 'ERR_BAD_RESPONSE', undefined, undefined, {
@@ -791,10 +795,20 @@ describe('P0-2 frozen context, branch lock and cross-context protection', () => 
         fireEvent.click(within(dialog).getByRole('button', { name: '提交并推送' }));
         await within(dialog).findByRole('alert');
 
-        // Mutate localStorage branch silently (no event, no React rerender) before retry
+        // Another tab changes shared storage branch to B before user clicks retry
         setSelectedOfflineBranch(1, 'branch-B');
         fireEvent.click(within(dialog).getByRole('button', { name: '重试推送' }));
+        await new Promise((r) => setTimeout(r, 40));
 
+        // Must NOT push to wrong branch: push stays 1 call, dialog open with drift hint, not busy
+        expect(pushOfflineCurrentFlow).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('dialog', { name: '提交改动' })).toBeTruthy();
+        expect(within(dialog).getByRole('alert').textContent).toContain('当前分支或任务已切换');
+        expect(within(dialog).getByRole('button', { name: '重试推送' })).toBeTruthy();
+
+        // Switch store branch back to A -> retry now allowed and uses frozen branch A header/option
+        setSelectedOfflineBranch(1, 'branch-A');
+        fireEvent.click(within(dialog).getByRole('button', { name: '重试推送' }));
         await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
         expect(pushOfflineCurrentFlow).toHaveBeenCalledTimes(2);
         expect(pushOfflineCurrentFlow).toHaveBeenNthCalledWith(
@@ -1182,6 +1196,227 @@ describe('P1-3 / P1-4 / P1-5 / P2-9 / P2-10 workflow resilience', () => {
 
         await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
         expect(spies.commitCurrentFlow.mock.calls[0]?.[2]).toMatchObject({ includePendingDeletions: false });
+    });
+
+    it('remoteDeleted=true (admin) opens rebuild remote repo flow, closes push dialog and unlocks (no error retry loop)', async () => {
+        vi.mocked(pushOfflineCurrentFlow).mockResolvedValueOnce(makeFlowPushResult({
+            success: false,
+            pushed: false,
+            remoteDeleted: true,
+            message: '远程仓库已不存在',
+        }));
+        const spies = renderPublishHarness({ isGroupAdmin: true });
+
+        const dialog = await openFlowCommitDialogAndFill('远端仓库已删除');
+        fireEvent.click(within(dialog).getByRole('button', { name: '提交并推送' }));
+
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
+        expect(spies.setRebuildDialogOpen).toHaveBeenCalledWith(true);
+        expect(spies.wfRef.current!.pushingFlow).toBe(false);
+        expect(spies.wfRef.current!.committing).toBe(false);
+        expect(screen.queryByRole('button', { name: '重试推送' })).toBeNull();
+        expect(pushOfflineCurrentFlow).toHaveBeenCalledTimes(1);
+    });
+
+    it('remoteDeleted=true (non-admin) shows clear rebuild guidance without meaningless push retry loop and unlocks', async () => {
+        vi.mocked(pushOfflineCurrentFlow).mockResolvedValueOnce(makeFlowPushResult({
+            success: false,
+            pushed: false,
+            remoteDeleted: true,
+            message: '远程仓库已不存在',
+        }));
+        const spies = renderPublishHarness({ isGroupAdmin: false });
+
+        const dialog = await openFlowCommitDialogAndFill('非管理员远端已删除');
+        fireEvent.click(within(dialog).getByRole('button', { name: '提交并推送' }));
+
+        await within(dialog).findByText(/远程仓库已不存在，请先在仓库管理中重建远程仓库/);
+        expect(spies.setRebuildDialogOpen).not.toHaveBeenCalled();
+        expect(within(dialog).queryByRole('button', { name: '重试推送' })).toBeNull();
+        expect(spies.wfRef.current!.pushingFlow).toBe(false);
+        expect(spies.wfRef.current!.committing).toBe(false);
+        expect(pushOfflineCurrentFlow).toHaveBeenCalledTimes(1);
+
+        const footer = dialog.querySelector('.dialog-footer') as HTMLElement;
+        fireEvent.click(within(footer).getByRole('button', { name: '关闭' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
+    });
+
+    it('normal 403 push failure keeps dialog open with inline Chinese reason and retry really pushes on frozen branch', async () => {
+        vi.mocked(pushOfflineCurrentFlow)
+            .mockRejectedValueOnce(new AxiosError('Forbidden', 'ERR_BAD_REQUEST', undefined, undefined, {
+                status: 403,
+                statusText: 'Forbidden',
+                headers: {},
+                config: {} as never,
+                data: { code: 403, message: '推送失败：远端仓库认证失败或权限不足' },
+            }))
+            .mockResolvedValueOnce(makeFlowPushResult({ pushed: true }));
+        const commitMock = vi.fn().mockImplementation(async (
+            _m: string,
+            _mode: CommitMode,
+            opts?: CommitCurrentFlowOptions,
+        ) => {
+            opts?.onSuccessResult?.({ success: true, message: 'ok', commitSha: 'sha-403-1' });
+            return true;
+        });
+        renderPublishHarness({ commitCurrentFlow: commitMock });
+
+        const dialog = await openFlowCommitDialogAndFill('普通 403 失败重试');
+        fireEvent.click(within(dialog).getByRole('button', { name: '提交并推送' }));
+
+        const alertBlock = await within(dialog).findByRole('alert');
+        expect(alertBlock.textContent).toContain('推送失败：远端仓库认证失败或权限不足');
+        const retryBtn = within(dialog).getByRole('button', { name: '重试推送' }) as HTMLButtonElement;
+        expect(retryBtn.disabled).toBe(false);
+
+        fireEvent.click(retryBtn);
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
+        expect(commitMock).toHaveBeenCalledTimes(1);
+        expect(pushOfflineCurrentFlow).toHaveBeenCalledTimes(2);
+        const opts1 = vi.mocked(pushOfflineCurrentFlow).mock.calls[0]?.[2];
+        const opts2 = vi.mocked(pushOfflineCurrentFlow).mock.calls[1]?.[2];
+        expect(opts1?.branch).toBe('feature/demo');
+        expect(opts2?.branch).toBe('feature/demo');
+        expect(opts1?.commitSha).toBe('sha-403-1');
+        expect(opts2?.commitSha).toBe(opts1?.commitSha);
+        expect('includePendingDeletions' in (opts1 ?? {})).toBe(true);
+        expect(opts2?.includePendingDeletions).toBe(opts1?.includePendingDeletions);
+    });
+
+    it('commitSha and includePendingDeletions thread through commit-and-push and frozen retry (both true and false); standalone push omits them', async () => {
+        // Case 1: includePendingDeletions=true with commitSha
+        const deleted = ['_flows/old/flow.yaml'];
+        vi.mocked(getOfflineRepoStatus).mockResolvedValueOnce(makeRepoStatus({ dirty: true, pendingDeletions: deleted }));
+        const commitMock: CommitFlowMock = vi.fn<CommitFlowFn>().mockImplementation(async (
+            _m: string,
+            _mode: CommitMode,
+            opts?: CommitCurrentFlowOptions,
+        ) => {
+            opts?.onSuccessResult?.({ success: true, message: 'ok', commitSha: 'sha-thread-1', committedFiles: ['_flows/old/flow.yaml'] });
+            return true;
+        });
+        vi.mocked(pushOfflineCurrentFlow)
+            .mockRejectedValueOnce(new AxiosError('Bad Gateway', 'ERR_BAD_RESPONSE'))
+            .mockResolvedValueOnce(makeFlowPushResult({ pushed: true }));
+        renderPublishHarness({ commitCurrentFlow: commitMock });
+
+        const dialog = await openFlowCommitDialogAndFill('贯穿 commitSha true');
+        await within(dialog).findByText('检测到本地有 1 个已删除文件');
+        fireEvent.click(within(dialog).getByRole('button', { name: '提交并推送' }));
+        await within(dialog).findByRole('alert');
+
+        expect(pushOfflineCurrentFlow).toHaveBeenNthCalledWith(
+            1,
+            1,
+            '_flows/demo/flow.yaml',
+            expect.objectContaining({ commitSha: 'sha-thread-1', includePendingDeletions: true }),
+        );
+
+        fireEvent.click(within(dialog).getByRole('button', { name: '重试推送' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
+        expect(commitMock).toHaveBeenCalledTimes(1);
+        expect(pushOfflineCurrentFlow).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(pushOfflineCurrentFlow).mock.calls[1]?.[2]).toEqual(vi.mocked(pushOfflineCurrentFlow).mock.calls[0]?.[2]);
+
+        // Case 2: commitSha null + includePendingDeletions=false -> commitSha omitted, includePendingDeletions false kept
+        cleanup();
+        useFeedbackStore.setState({ current: null, timerId: null });
+        vi.mocked(pushOfflineCurrentFlow).mockReset().mockResolvedValueOnce(makeFlowPushResult({ pushed: true }));
+        const commitNullSha: CommitFlowMock = vi.fn<CommitFlowFn>().mockImplementation(async (
+            _m: string,
+            _mode: CommitMode,
+            opts?: CommitCurrentFlowOptions,
+        ) => {
+            opts?.onSuccessResult?.({ success: true, message: 'ok', commitSha: null });
+            return true;
+        });
+        renderPublishHarness({ commitCurrentFlow: commitNullSha });
+        const dialog2 = await openFlowCommitDialogAndFill('无新提交 false');
+        fireEvent.click(within(dialog2).getByRole('button', { name: '提交并推送' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
+        const optsFalse = vi.mocked(pushOfflineCurrentFlow).mock.calls[0]?.[2] as Record<string, unknown>;
+        expect(optsFalse.includePendingDeletions).toBe(false);
+        expect('includePendingDeletions' in optsFalse).toBe(true);
+        expect('commitSha' in optsFalse).toBe(false);
+
+        // Case 3: standalone push dialog -> omits both commitSha and includePendingDeletions
+        cleanup();
+        vi.mocked(pushOfflineCurrentFlow).mockReset().mockResolvedValueOnce(makeFlowPushResult({ pushed: true }));
+        renderPublishHarness();
+        fireEvent.click(screen.getByRole('button', { name: '打开独立推送' }));
+        const pushDialog = await screen.findByRole('dialog', { name: '推送当前任务' });
+        fireEvent.click(within(pushDialog).getByRole('button', { name: '确认推送' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '推送当前任务' })).toBeNull());
+        const optsStandalone = vi.mocked(pushOfflineCurrentFlow).mock.calls[0]?.[2] as Record<string, unknown>;
+        expect('commitSha' in optsStandalone).toBe(false);
+        expect('includePendingDeletions' in optsStandalone).toBe(false);
+    });
+
+    it('P1⑤: 重新检查 only in idle; commit-error hides it and retry uses exact same includePendingDeletions as shown', async () => {
+        vi.mocked(getOfflineRepoStatus)
+            .mockRejectedValueOnce(new AxiosError('Server Error', 'ERR_BAD_RESPONSE'))
+            .mockResolvedValueOnce(makeRepoStatus({ pendingDeletions: ['_flows/should-not-show/flow.yaml'] }));
+        const commitMock: CommitFlowMock = vi.fn<CommitFlowFn>()
+            .mockImplementationOnce(async (_m: string, _mode: CommitMode, opts?: CommitCurrentFlowOptions) => {
+                opts?.onError?.(new Error('提交冲突失败'));
+                return false;
+            })
+            .mockImplementation(async (_m: string, _mode: CommitMode, opts?: CommitCurrentFlowOptions) => {
+                opts?.onSuccessResult?.({ success: true, message: 'ok', pendingDeletions: [] });
+                return true;
+            });
+        renderPublishHarness({ commitCurrentFlow: commitMock });
+
+        const dialog = await openFlowCommitDialogAndFill('首次 unknown 传 false');
+        // idle + unknown -> 重新检查 is available in idle
+        expect(within(dialog).getByRole('button', { name: '重新检查' })).toBeTruthy();
+
+        // Click plain 提交 (passes includePendingDeletions=false in unknown) -> fails -> commit-error
+        fireEvent.click(within(dialog).getByRole('button', { name: '提交' }));
+        await within(dialog).findByRole('alert');
+
+        // Error state: 重新检查 must NOT be offered
+        expect(within(dialog).queryByRole('button', { name: '重新检查' })).toBeNull();
+        expect(dialog.textContent).toContain('本次重试将沿用提交时的范围选择');
+        expect(dialog.textContent).not.toContain('_flows/should-not-show/flow.yaml');
+        const checkedBoxes = within(dialog).queryAllByRole('checkbox').filter((el) => (el as HTMLInputElement).checked);
+        expect(checkedBoxes).toHaveLength(0);
+
+        fireEvent.click(within(dialog).getByRole('button', { name: '重新提交' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
+        expect(commitMock).toHaveBeenCalledTimes(2);
+        expect(commitMock.mock.calls[0]?.[2]).toMatchObject({ includePendingDeletions: false });
+        expect(commitMock.mock.calls[1]?.[2]).toMatchObject({ includePendingDeletions: false });
+    });
+
+    it('P1⑤b: checkbox display in commit-error matches frozen includePendingDeletions used by retry', async () => {
+        vi.mocked(getOfflineRepoStatus).mockResolvedValueOnce(makeRepoStatus({ dirty: true, pendingDeletions: ['_flows/a/flow.yaml'] }));
+        const commitMock: CommitFlowMock = vi.fn<CommitFlowFn>()
+            .mockImplementationOnce(async (_m: string, _mode: CommitMode, opts?: CommitCurrentFlowOptions) => {
+                opts?.onError?.(new Error('第一次提交失败'));
+                return false;
+            })
+            .mockImplementationOnce(async (_m: string, _mode: CommitMode, opts?: CommitCurrentFlowOptions) => {
+                opts?.onSuccessResult?.({ success: true, message: 'ok' });
+                return true;
+            });
+        renderPublishHarness({ commitCurrentFlow: commitMock });
+
+        const dialog = await openFlowCommitDialogAndFill();
+        const checkbox = await within(dialog).findByRole('checkbox', { name: '一并提交这些已删除的文件' }) as HTMLInputElement;
+        fireEvent.click(checkbox); // uncheck -> false
+        expect(checkbox.checked).toBe(false);
+
+        fireEvent.click(within(dialog).getByRole('button', { name: '提交' }));
+        await within(dialog).findByRole('alert');
+
+        const errCheckboxes = within(dialog).queryAllByRole('checkbox');
+        for (const cb of errCheckboxes) expect((cb as HTMLInputElement).checked).toBe(false);
+
+        fireEvent.click(within(dialog).getByRole('button', { name: '重新提交' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull());
+        expect(commitMock.mock.calls[1]?.[2]).toMatchObject({ includePendingDeletions: false });
     });
 
     it('P2-10: standalone push dialog uses 未提交改动 instead of 工作区修改', async () => {

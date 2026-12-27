@@ -1741,7 +1741,15 @@ button.offline-branch-row:hover:not(:disabled) .offline-branch-row-icon {
     margin: 8px 0 0;
     font-size: 0.78rem;
     line-height: 1.45;
-    color: var(--color-warning-text);
+    color: var(--color-warning);
+}
+
+.offline-pending-deletions-risk-note {
+    margin: 0;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.45;
+    color: var(--color-warning);
 }
 
 .offline-conflict-banner {

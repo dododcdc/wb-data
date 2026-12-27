@@ -8,6 +8,7 @@ import {
     pushOfflineCurrentFlow,
     pushOfflineRepo,
 } from './offline/repo';
+import { saveOfflineFlowDocument } from './offline/flows';
 import { clearSelectedOfflineBranch, setSelectedOfflineBranch } from '../utils/offlineBranchStore';
 
 describe('offline repo branch header pinning', () => {
@@ -63,6 +64,37 @@ describe('offline repo branch header pinning', () => {
         });
     });
 
+    it('pins X-Offline-Branch on saveOfflineFlowDocument PUT when branch option is given', async () => {
+        setSelectedOfflineBranch(1, 'branch-B');
+        await saveOfflineFlowDocument(
+            {
+                groupId: 1,
+                path: '_flows/a/flow.yaml',
+                documentHash: 'h',
+                documentUpdatedAt: 1,
+                stages: [],
+                edges: [],
+                layout: {},
+                runtimeTimezone: 'Asia/Shanghai',
+            },
+            { branch: 'branch-A' },
+        );
+        await saveOfflineFlowDocument({
+            groupId: 1,
+            path: '_flows/a/flow.yaml',
+            documentHash: 'h',
+            documentUpdatedAt: 1,
+            stages: [],
+            edges: [],
+            layout: {},
+            runtimeTimezone: 'Asia/Shanghai',
+        });
+
+        expect(seenConfigs).toHaveLength(2);
+        expect(seenConfigs[0].headers.get('X-Offline-Branch')).toBe('branch-A');
+        expect(seenConfigs[1].headers.get('X-Offline-Branch')).toBe('branch-B');
+    });
+
     it('keeps interceptor branch injection unchanged when frozen branch is omitted', async () => {
         setSelectedOfflineBranch(1, 'branch-B');
 
@@ -79,5 +111,35 @@ describe('offline repo branch header pinning', () => {
             flowPath: '_flows/a/flow.yaml',
             message: 'commit B',
         });
+    });
+
+    it('writes commitSha and includePendingDeletions (including false) into push/flow body when given and keeps bare {flowPath} otherwise', async () => {
+        setSelectedOfflineBranch(1, 'branch-B');
+        await pushOfflineCurrentFlow(1, '_flows/a/flow.yaml', {
+            branch: 'branch-A',
+            commitSha: 'sha-abc123',
+            includePendingDeletions: false,
+        });
+        await pushOfflineCurrentFlow(1, '_flows/a/flow.yaml', {
+            branch: 'branch-A',
+            commitSha: null,
+            includePendingDeletions: true,
+        });
+        await pushOfflineCurrentFlow(1, '_flows/a/flow.yaml', { branch: 'branch-A' });
+        await pushOfflineCurrentFlow(1, '_flows/a/flow.yaml');
+
+        expect(seenConfigs).toHaveLength(4);
+        expect(JSON.parse(String(seenConfigs[0].data))).toEqual({
+            flowPath: '_flows/a/flow.yaml',
+            commitSha: 'sha-abc123',
+            includePendingDeletions: false,
+        });
+        expect(seenConfigs[0].headers.get('X-Offline-Branch')).toBe('branch-A');
+        expect(JSON.parse(String(seenConfigs[1].data))).toEqual({
+            flowPath: '_flows/a/flow.yaml',
+            includePendingDeletions: true,
+        });
+        expect(JSON.parse(String(seenConfigs[2].data))).toEqual({ flowPath: '_flows/a/flow.yaml' });
+        expect(JSON.parse(String(seenConfigs[3].data))).toEqual({ flowPath: '_flows/a/flow.yaml' });
     });
 });

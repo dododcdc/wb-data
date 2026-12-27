@@ -106,6 +106,12 @@ export function useOfflineRepositoryWorkflow({
     const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
     const [pushLoading, setPushLoading] = useState(false);
     const [pushDialogOpen, setPushDialogOpenState] = useState(false);
+    const pushDialogOpenRef = useRef(false);
+    const frozenRepoPushContextRef = useRef<{ groupId: number; branch: string } | null>(null);
+    const setPushDialogOpenStateSync = useCallback((open: boolean) => {
+        pushDialogOpenRef.current = open;
+        setPushDialogOpenState(open);
+    }, []);
     const [pushError, setPushError] = useState<string | null>(null);
     const pushInFlightRef = useRef(false);
     const pushOpSeqRef = useRef(0);
@@ -156,7 +162,7 @@ export function useOfflineRepositoryWorkflow({
             setRemoteStatus(null);
             pushInFlightRef.current = false;
             setPushLoading(false);
-            setPushDialogOpenState(false);
+            setPushDialogOpenStateSync(false);
             setPushError(null);
             setRebuildDialogOpen(false);
             setBranchMenuOpen(false);
@@ -168,21 +174,29 @@ export function useOfflineRepositoryWorkflow({
             setDiscardBranchSwitchOpen(false);
             pendingBranchSwitchCallbacksRef.current = null;
         }
-    }, [groupId]);
+    }, [groupId, setPushDialogOpenStateSync]);
 
     const captureGroupActionGuard = useCallback((expectedGroupId: number | null) => {
         const version = actionVersionRef.current;
         return () => groupIdRef.current === expectedGroupId && actionVersionRef.current === version;
     }, []);
 
-    const refreshRepoStatus = useCallback(async () => {
+    const refreshRepoStatus = useCallback(async (options?: { branch?: string }) => {
         if (!groupId) return;
         const isCurrentGroupAction = captureGroupActionGuard(groupId);
         const reqSeq = ++repoStatusSeqRef.current;
+        const requestedBranch = options?.branch ?? getActiveOfflineBranchForRequest(groupId);
         setRepoLoading(true);
         try {
-            const nextStatus = await getOfflineRepoStatus(groupId);
+            const nextStatus = options?.branch
+                ? await getOfflineRepoStatus(groupId, { branch: options.branch })
+                : await getOfflineRepoStatus(groupId);
             if (reqSeq !== repoStatusSeqRef.current || !isCurrentGroupAction()) return;
+            // Cross-tab branch drift while GET in flight (closure branch vs current store branch) -> skip writeback.
+            const storeBranchNow = getActiveOfflineBranchForRequest(groupId);
+            if (requestedBranch !== null && storeBranchNow !== null && storeBranchNow !== requestedBranch) {
+                return;
+            }
             if (nextStatus.gitInitialized && nextStatus.branch) {
                 setSelectedOfflineBranch(groupId, nextStatus.branch);
             }
@@ -463,11 +477,12 @@ export function useOfflineRepositoryWorkflow({
         remoteStatusSeqRef.current += 1;
         pushInFlightRef.current = false;
         lastRepoPushAttemptRef.current = null;
+        frozenRepoPushContextRef.current = null;
         if (!mountedRef.current) return;
         setPushLoading(false);
-        setPushDialogOpenState(false);
+        setPushDialogOpenStateSync(false);
         setPushError(null);
-    }, []);
+    }, [setPushDialogOpenStateSync]);
 
     useEffect(() => {
         const nextBranch = groupId
@@ -500,31 +515,49 @@ export function useOfflineRepositoryWorkflow({
     }, [groupId, resetRepoPushContext]);
 
     const setPushDialogOpen = useCallback((open: boolean) => {
-        if (!open && pushInFlightRef.current) return;
-        setPushDialogOpenState(open);
+        if (!open) {
+            if (pushInFlightRef.current) return;
+            setPushDialogOpenStateSync(false);
+            setPushError(null);
+            lastRepoPushAttemptRef.current = null;
+            frozenRepoPushContextRef.current = null;
+            return;
+        }
+        if (pushDialogOpenRef.current) return;
+        const openBranch = groupId
+            ? (getActiveOfflineBranchForRequest(groupId)
+                ?? repoStatusRef.current?.branch
+                ?? (branchLabel !== '未初始化' ? branchLabel : 'main'))
+            : '';
+        frozenRepoPushContextRef.current = groupId ? { groupId, branch: openBranch } : null;
+        setPushDialogOpenStateSync(true);
         setPushError(null);
-        if (!open) lastRepoPushAttemptRef.current = null;
-    }, []);
+    }, [branchLabel, groupId, setPushDialogOpenStateSync]);
 
     const push = useCallback(async () => {
         if (!groupId || pushInFlightRef.current || !mountedRef.current) return;
         const currentBranchNow = getActiveOfflineBranchForRequest(groupId)
             ?? repoStatusRef.current?.branch
             ?? (branchLabel !== '未初始化' ? branchLabel : 'main');
-        let targetGroupId = groupId;
-        let targetBranch = currentBranchNow;
+        const frozenAtOpen = frozenRepoPushContextRef.current;
+        const frozenTarget = pushDialogOpenRef.current && frozenAtOpen
+            ? frozenAtOpen
+            : { groupId, branch: currentBranchNow };
 
-        if (pushError !== null && lastRepoPushAttemptRef.current) {
-            const previous = lastRepoPushAttemptRef.current;
-            const mismatch = previous.groupId !== groupId || previous.branch !== currentBranchNow;
-            if (mismatch) {
-                setPushError('当前分支已切换，请回到原分支后重试推送');
-                return;
-            }
-            targetGroupId = previous.groupId;
-            targetBranch = previous.branch;
+        // Confirm/retry drift check against shared store branch at click time.
+        const storeBranchNow = getActiveOfflineBranchForRequest(groupId);
+        if (frozenTarget.groupId !== groupId
+            || (storeBranchNow !== null && storeBranchNow !== frozenTarget.branch)) {
+            pushOpSeqRef.current += 1;
+            pushInFlightRef.current = false;
+            lastRepoPushAttemptRef.current = null;
+            setPushLoading(false);
+            setPushError(`当前仓库分支已从 ${frozenTarget.branch} 切换为 ${storeBranchNow ?? currentBranchNow}，为避免提交或推送到错误分支，请关闭弹窗后按当前分支重新确认`);
+            return;
         }
 
+        const targetGroupId = frozenTarget.groupId;
+        const targetBranch = frozenTarget.branch;
         const opSeq = ++pushOpSeqRef.current;
         const isOpActive = () => mountedRef.current
             && pushOpSeqRef.current === opSeq
@@ -551,7 +584,7 @@ export function useOfflineRepositoryWorkflow({
                 pushInFlightRef.current = false;
                 lastRepoPushAttemptRef.current = null;
                 setPushLoading(false);
-                setPushDialogOpenState(false);
+                setPushDialogOpenStateSync(false);
                 setPushError(null);
                 try {
                     const warningDetail = buildPushWarningDetail({
@@ -573,7 +606,7 @@ export function useOfflineRepositoryWorkflow({
             } else if (result.remoteDeleted) {
                 pushInFlightRef.current = false;
                 setPushLoading(false);
-                setPushDialogOpenState(false);
+                setPushDialogOpenStateSync(false);
                 setPushError(null);
                 setRebuildDialogOpen(true);
             } else {
@@ -587,6 +620,28 @@ export function useOfflineRepositoryWorkflow({
             }
         } catch (error) {
             if (!isOpActive()) return;
+            // Compatibility: structured remoteDeleted=true on non-2xx envelope still routes to rebuild dialog.
+            let structuredRemoteDeleted = false;
+            if (typeof error === 'object' && error !== null && 'response' in error) {
+                const resp = error.response;
+                if (typeof resp === 'object' && resp !== null && 'data' in resp) {
+                    const payload: unknown = resp.data;
+                    if (typeof payload === 'object' && payload !== null) {
+                        const nested = 'data' in payload ? payload.data : undefined;
+                        structuredRemoteDeleted = ('remoteDeleted' in payload && payload.remoteDeleted === true)
+                            || (typeof nested === 'object' && nested !== null && 'remoteDeleted' in nested && nested.remoteDeleted === true);
+                    }
+                }
+            }
+            if (structuredRemoteDeleted) {
+                pushInFlightRef.current = false;
+                lastRepoPushAttemptRef.current = null;
+                setPushLoading(false);
+                setPushDialogOpenStateSync(false);
+                setPushError(null);
+                setRebuildDialogOpen(true);
+                return;
+            }
             let detail = '推送失败，请检查网络或远端分支状态后重试推送';
             try { detail = getPushErrorMessage(error) || detail; } catch { /* use safe fallback */ }
             pushInFlightRef.current = false;
@@ -602,7 +657,7 @@ export function useOfflineRepositoryWorkflow({
                 if (mountedRef.current) setPushLoading(false);
             }
         }
-    }, [branchLabel, groupId, pushError, refreshRemoteStatus, refreshRepoStatus, showFeedback]);
+    }, [branchLabel, groupId, refreshRemoteStatus, refreshRepoStatus, setPushDialogOpenStateSync, showFeedback]);
 
     const commitRepo = useCallback(async (message: string, options: CommitRepoOptions = {}) => {
         if (!groupId) return false;

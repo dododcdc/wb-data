@@ -81,5 +81,9 @@ describe('pushFeedback helpers', () => {
             warning: '{"code":502,"error":"upstream"}' as never,
             pendingDeletions: [],
         })).toBe('');
+        expect(buildPushWarningDetail({
+            warning: '推送已完成，但本地仍有 2 个已删除文件未提交，请及时处理',
+            pendingDeletions: ['_flows/a/flow.yaml', '_flows/b/flow.yaml'],
+        })).toBe('推送已完成，但本地仍有 2 个已删除文件未提交，请及时处理');
     });
 });

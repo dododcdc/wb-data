@@ -1,6 +1,7 @@
 import {
     useCallback,
     useEffect,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -72,8 +73,14 @@ export interface CommitCurrentFlowOptions {
     includePendingDeletions?: boolean;
     branch?: string;
     suppressFeedback?: boolean;
+    shouldContinue?: () => boolean;
     onSuccessResult?: (result: CommitResult) => void;
     onError?: (error: unknown) => void;
+}
+
+export interface FlowCommitStatusQueryOptions {
+    branch?: string;
+    expected?: { groupId: number; flowPath: string };
 }
 
 export interface UseFlowEditingSessionParams {
@@ -133,7 +140,9 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const [flowCommitDirty, setFlowCommitDirty] = useState(false);
     const [flowAhead, setFlowAhead] = useState(false);
     const [flowCommitStatusStale, setFlowCommitStatusStale] = useState(false);
-    const flowCommitStatusSeqRef = useRef(0);
+    const flowStatusSeqByKeyRef = useRef<Map<string, number>>(new Map());
+    const flowStatusCacheRef = useRef<Map<string, { dirty: boolean; ahead: boolean }>>(new Map());
+    const flowStatusCacheGenRef = useRef(0);
     const [saveConflictState, setSaveConflictState] = useState<SaveConflictState | null>(null);
     const [saveConflictPending, setSaveConflictPending] = useState(false);
     const [draftSaveState, setDraftSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -158,8 +167,50 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     if (currentGroupIdRef.current !== groupId) {
         currentGroupIdRef.current = groupId;
         groupActionVersionRef.current += 1;
-        flowCommitStatusSeqRef.current += 1;
+        flowStatusCacheGenRef.current += 1;
+        flowStatusCacheRef.current.clear();
     }
+
+    const [sessionBranch, setSessionBranch] = useState<string>(() => (
+        groupId ? (getActiveOfflineBranchForRequest(groupId) ?? '') : ''
+    ));
+    const sessionKeyString = groupId && activeFlowPath ? `${groupId}::${sessionBranch}::${activeFlowPath}` : 'empty';
+    const currentSessionInfoRef = useRef<{ groupId: number | null; flowPath: string | null; branch: string; key: string }>({
+        groupId,
+        flowPath: activeFlowPath,
+        branch: sessionBranch,
+        key: sessionKeyString,
+    });
+    currentSessionInfoRef.current = { groupId, flowPath: activeFlowPath, branch: sessionBranch, key: sessionKeyString };
+
+    const prevGroupForSessionBranchRef = useRef(groupId);
+    useLayoutEffect(() => {
+        const storeBranch = groupId ? (getActiveOfflineBranchForRequest(groupId) ?? '') : '';
+        if (prevGroupForSessionBranchRef.current !== groupId) {
+            prevGroupForSessionBranchRef.current = groupId;
+            setSessionBranch(storeBranch);
+        } else if (!sessionBranch && storeBranch) {
+            setSessionBranch(storeBranch);
+        }
+    }, [groupId, sessionBranch]);
+
+    useEffect(() => {
+        const onBranchChanged = (event: Event) => {
+            const detail = (event as CustomEvent<{ groupId?: number; branch?: string }>).detail;
+            if (groupId && detail?.groupId === groupId) {
+                setSessionBranch(detail.branch || getActiveOfflineBranchForRequest(groupId) || '');
+            }
+        };
+        window.addEventListener('wbdata:offline-branch-changed', onBranchChanged);
+        return () => window.removeEventListener('wbdata:offline-branch-changed', onBranchChanged);
+    }, [groupId]);
+
+    useLayoutEffect(() => {
+        const cached = flowStatusCacheRef.current.get(sessionKeyString);
+        setFlowCommitDirty(cached ? cached.dirty : false);
+        setFlowAhead(cached ? cached.ahead : false);
+        setFlowCommitStatusStale(true);
+    }, [sessionKeyString]);
 
     const flowDocument = draftSession?.workingDraft ?? null;
     const activeNodeId = draftSession?.selectedNodeId ?? null;
@@ -366,7 +417,8 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         setDraftSessionSync(null);
         resetNodeEditorState();
         setSavingFlow(false);
-        flowCommitStatusSeqRef.current += 1;
+        flowStatusCacheGenRef.current += 1;
+        flowStatusCacheRef.current.clear();
         setFlowCommitDirty(false);
         setFlowAhead(false);
         setFlowCommitStatusStale(false);
@@ -382,50 +434,56 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         setDraftSessionSync,
     ]);
 
-    const refreshCurrentFlowCommitStatus = useCallback(async () => {
-        if (!groupId || !activeFlowPath) {
-            flowCommitStatusSeqRef.current += 1;
+    const refreshCurrentFlowCommitStatus = useCallback(async (options?: FlowCommitStatusQueryOptions) => {
+        const info = currentSessionInfoRef.current;
+        // Stale caller (e.g. late commit from another flow) must not fire GET or touch per-key seq.
+        if (options?.expected && (info.groupId !== options.expected.groupId || info.flowPath !== options.expected.flowPath)) {
+            return;
+        }
+        const targetGroupId = info.groupId;
+        const targetFlowPath = info.flowPath;
+        if (!targetGroupId || !targetFlowPath) {
             setFlowCommitDirty(false);
             setFlowAhead(false);
             setFlowCommitStatusStale(false);
             return;
         }
-        const requestedGroupId = groupId;
-        const requestedFlowPath = activeFlowPath;
-        const requestedBranch = getActiveOfflineBranchForRequest(requestedGroupId);
-        const seq = ++flowCommitStatusSeqRef.current;
+        const targetBranch = options?.branch ?? info.branch;
+        const keyString = `${targetGroupId}::${targetBranch}::${targetFlowPath}`;
+        const nextSeq = (flowStatusSeqByKeyRef.current.get(keyString) ?? 0) + 1;
+        flowStatusSeqByKeyRef.current.set(keyString, nextSeq);
+        const gen = flowStatusCacheGenRef.current;
+
         try {
-            const result = requestedBranch
-                ? await getOfflineFlowCommitStatus(requestedGroupId, requestedFlowPath, { branch: requestedBranch })
-                : await getOfflineFlowCommitStatus(requestedGroupId, requestedFlowPath);
-            if (
-                seq === flowCommitStatusSeqRef.current
-                && result.groupId === requestedGroupId
-                && requestedGroupId === currentGroupIdRef.current
-                && result.flowPath === activeFlowPathRef.current
-                && requestedFlowPath === activeFlowPathRef.current
-                && getActiveOfflineBranchForRequest(requestedGroupId) === requestedBranch
-            ) {
-                setFlowCommitDirty(Boolean(result.dirty));
-                setFlowAhead(Boolean(result.ahead));
+            const result = targetBranch
+                ? await getOfflineFlowCommitStatus(targetGroupId, targetFlowPath, { branch: targetBranch })
+                : await getOfflineFlowCommitStatus(targetGroupId, targetFlowPath);
+            if (gen !== flowStatusCacheGenRef.current) return;
+            if (flowStatusSeqByKeyRef.current.get(keyString) !== nextSeq) return;
+            if (result.groupId !== targetGroupId || result.flowPath !== targetFlowPath) return;
+
+            const value = { dirty: Boolean(result.dirty), ahead: Boolean(result.ahead) };
+            flowStatusCacheRef.current.set(keyString, value);
+            if (currentSessionInfoRef.current.key === keyString) {
+                setFlowCommitDirty(value.dirty);
+                setFlowAhead(value.ahead);
                 setFlowCommitStatusStale(false);
             }
         } catch {
-            // Keep last trusted ahead/dirty so push entries stay usable; manual refresh can recover.
+            // Keep last values for THIS key only; never carry another key's values or clear to false here.
             if (
-                seq === flowCommitStatusSeqRef.current
-                && requestedGroupId === currentGroupIdRef.current
-                && requestedFlowPath === activeFlowPathRef.current
-                && getActiveOfflineBranchForRequest(requestedGroupId) === requestedBranch
+                gen === flowStatusCacheGenRef.current
+                && flowStatusSeqByKeyRef.current.get(keyString) === nextSeq
+                && currentSessionInfoRef.current.key === keyString
             ) {
                 setFlowCommitStatusStale(true);
             }
         }
-    }, [activeFlowPath, groupId]);
+    }, []);
 
     useEffect(() => {
         void refreshCurrentFlowCommitStatus();
-    }, [refreshCurrentFlowCommitStatus]);
+    }, [refreshCurrentFlowCommitStatus, sessionKeyString]);
 
     const renameNode = useCallback((oldId: string, newId: string) => {
         let failureReason: RenameFlowNodeFailureReason | null = null;
@@ -636,16 +694,19 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         return true;
     }, [showFeedback]);
 
-    const persistFlowSession = useCallback(async (sessionForSave: FlowDraftSession) => {
+    const persistFlowSession = useCallback(async (sessionForSave: FlowDraftSession, options?: { branch?: string }) => {
         if (!groupId) {
             throw new Error('Missing groupId');
         }
-        return saveOfflineFlowDocument(buildSaveFlowDocumentRequest(groupId, sessionForSave));
+        const requestBody = buildSaveFlowDocumentRequest(groupId, sessionForSave);
+        return options?.branch
+            ? saveOfflineFlowDocument(requestBody, { branch: options.branch })
+            : saveOfflineFlowDocument(requestBody);
     }, [groupId]);
 
     // 草稿持久化（自动保存与强制 flush 共用）：不做图校验与动作校验，草稿允许中间态；
     // 校验只发生在提交（commitCurrentFlow）与执行前。
-    const persistDraft = useCallback(async (options?: { refreshRepo?: boolean; nodeOverride?: PendingNodeOverrideForSave }): Promise<boolean> => {
+    const persistDraft = useCallback(async (options?: { refreshRepo?: boolean; nodeOverride?: PendingNodeOverrideForSave; branch?: string }): Promise<boolean> => {
         if (!groupId || !activeFlowPath) return false;
         const prepared = prepareCurrentSessionForSave(options?.nodeOverride);
         if (!prepared) return false;
@@ -658,7 +719,10 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         try {
             setDraftSessionSync(sessionForSave);
 
-            const response = await persistFlowSession(sessionForSave);
+            const response = await persistFlowSession(
+                sessionForSave,
+                options?.branch ? { branch: options.branch } : undefined,
+            );
             const nextSession = rebaseFlowDraftSession(sessionForSave, response);
             removeRecoverySnapshot(groupId, sessionForSave.path);
 
@@ -666,8 +730,8 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
 
             if (activeFlowPathRef.current === savingFlowPath) {
                 setDraftSessionSync(nextSession);
-                await Promise.all([
-                    refreshCurrentFlowCommitStatus(),
+                await Promise.allSettled([
+                    refreshCurrentFlowCommitStatus(options?.branch ? { branch: options.branch } : undefined),
                     options?.refreshRepo ? refreshRepoStatus() : Promise.resolve(),
                 ]);
                 setDraftSaveState('saved');
@@ -743,6 +807,12 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         options?: CommitCurrentFlowOptions,
     ) => {
         if (!groupId || !activeFlowPath) return false;
+        const startGroupId = groupId;
+        const startFlowPath = activeFlowPath;
+        const startBranch = options?.branch ?? getActiveOfflineBranchForRequest(groupId) ?? '';
+        const isSessionContextSame = () => currentGroupIdRef.current === startGroupId
+            && activeFlowPathRef.current === startFlowPath
+            && (!options?.shouldContinue || options.shouldContinue());
         try {
             const currentSession = draftSessionRef.current;
             const pendingDraft = pendingNodeEditorDraftRef.current;
@@ -757,11 +827,16 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
                 && currentSession
                 && (hasFlowDraftChanges(currentSession) || pendingDraftChanged)
             ) {
-                const saved = await persistDraft({ refreshRepo: false });
+                const saved = await persistDraft({ refreshRepo: false, branch: options?.branch });
                 if (!saved) {
-                    options?.onError?.(new Error('当前任务草稿保存失败，请检查节点配置后重试'));
+                    options?.onError?.(new Error('当前任务未保存改动保存失败，请检查节点配置后重试'));
                     return false;
                 }
+            }
+            // Recheck frozen session context after save and before POST commit.
+            if (!isSessionContextSame()) {
+                options?.onError?.(new Error('当前分支或任务已切换，已中止提交'));
+                return false;
             }
             const commitOptions: { includePendingDeletions?: boolean; branch?: string } = {};
             if (options?.includePendingDeletions !== undefined) {
@@ -774,9 +849,19 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
                 ? await commitOfflineCurrentFlow(groupId, activeFlowPath, message, commitOptions)
                 : await commitOfflineCurrentFlow(groupId, activeFlowPath, message);
             if (result.success) {
-                try {
-                    void Promise.allSettled([refreshRepoStatus(), refreshCurrentFlowCommitStatus()]);
-                } catch { /* background status refresh is best-effort */ }
+                // Single refresh scheduling source: session refreshes itself only for direct callers
+                // without suppressFeedback; workflow refreshes once when suppressFeedback=true.
+                if (!options?.suppressFeedback && isSessionContextSame()) {
+                    try {
+                        void Promise.allSettled([
+                            refreshRepoStatus(),
+                            refreshCurrentFlowCommitStatus({
+                                branch: startBranch || undefined,
+                                expected: { groupId: startGroupId, flowPath: startFlowPath },
+                            }),
+                        ]);
+                    } catch { /* background status refresh is best-effort */ }
+                }
                 if (options?.suppressFeedback) {
                     try { options.onSuccessResult?.(result); } catch { /* consumer callback errors must not break commit */ }
                 } else {

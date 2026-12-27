@@ -280,6 +280,7 @@ export function OfflineWorkbenchDialogs({
                 onRetryDeletionProbe={publishWorkflow.retryFlowDeletionProbe}
                 flowRetryBlockedReason={publishWorkflow.flowRetryBlockedReason}
                 onRetryFlowCommit={() => void publishWorkflow.handleRetryFlowCommit()}
+                flowFrozenIncludeDeletions={publishWorkflow.flowFrozenIncludeDeletions}
             />
 
             <OfflineFlowPushDialog

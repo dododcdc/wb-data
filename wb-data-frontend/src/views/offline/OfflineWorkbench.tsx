@@ -218,7 +218,6 @@ export default function OfflineWorkbench() {
         refreshDeployment,
         setRebuildDialogOpen: repoWorkflow.setRebuildDialogOpen,
         showFeedback,
-        showError,
     });
 
     const nodeIssues = useMemo(
@@ -592,7 +591,7 @@ export default function OfflineWorkbench() {
                         nodeStatuses={nodeStatuses}
                         dirty={isDirty}
                         commitDirty={flowEditing.flowCommitDirty}
-                        flowAhead={flowEditing.flowAhead}
+                        flowAhead={flowEditing.flowAhead || flowEditing.flowCommitStatusStale}
                         committing={publishWorkflow.committing}
                         pushingFlow={publishWorkflow.pushingFlow}
                         staleDraft={!!flowEditing.staleDraft}

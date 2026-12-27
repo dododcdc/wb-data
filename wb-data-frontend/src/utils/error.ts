@@ -1,6 +1,11 @@
 import { AxiosError } from 'axios';
 
 const DEFAULT_ERROR_FALLBACK = '操作失败，请稍后重试';
+const SERVER_ERROR_DEFAULT = '请求失败，请稍后重试';
+const STACK_FRAME_RE = /^\s*at\s+[\w$.]+\s*\(.*\)\s*$/;
+const JSON_FRAGMENT_RE = /\{\s*"(?:[^"\\]|\\.)+"\s*:/;
+const JSON_MESSAGE_FIELD_RE = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/;
+const HTML_BODY_RE = /<html\b|<!doctype\s+html/i;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -58,9 +63,20 @@ function extractPayloadMessage(data: unknown): string | null {
 function stripStackLines(text: string): string {
     return text
         .split('\n')
-        .filter((line) => !/^\s+at\s+/.test(line))
+        .filter((line) => !STACK_FRAME_RE.test(line))
         .join('\n')
         .trim();
+}
+
+function decodeJsonMessageFragment(fragment: string): string | null {
+    const match = JSON_MESSAGE_FIELD_RE.exec(fragment);
+    if (!match || typeof match[1] !== 'string') return null;
+    try {
+        const decoded = JSON.parse(`"${match[1]}"`);
+        return typeof decoded === 'string' && decoded.trim() ? decoded.trim() : null;
+    } catch {
+        return match[1].trim() || null;
+    }
 }
 
 function safeFallbackText(fallback: unknown, defaultFallback: string): string {
@@ -71,6 +87,9 @@ function cleanDisplayString(raw: string, fallback: string, depth = 0): string {
     if (depth > 4 || typeof raw !== 'string') return fallback;
     const cleaned = stripStackLines(raw);
     if (!cleaned || cleaned === 'Error occurred' || cleaned.startsWith('Request failed with status code')) {
+        return fallback;
+    }
+    if (HTML_BODY_RE.test(cleaned)) {
         return fallback;
     }
 
@@ -93,6 +112,15 @@ function cleanDisplayString(raw: string, fallback: string, depth = 0): string {
         return fallback;
     }
 
+    // Mixed JSON fragments (e.g. "前缀：{"code":500}") must never leak raw JSON to users.
+    if (JSON_FRAGMENT_RE.test(cleaned) || cleaned.includes('":') || /\[\s*\{/.test(cleaned)) {
+        const extractedMessage = decodeJsonMessageFragment(cleaned);
+        if (extractedMessage) {
+            return cleanDisplayString(extractedMessage, fallback, depth + 1);
+        }
+        return fallback;
+    }
+
     return cleaned;
 }
 
@@ -108,7 +136,7 @@ export function getErrorMessage(error: unknown, fallback: string): string {
             const status = error.response?.status;
             const payloadMessage = extractPayloadMessage(data);
             if (status && status >= 500) {
-                return safeFallback || payloadMessage || '';
+                return safeFallback || payloadMessage || SERVER_ERROR_DEFAULT;
             }
             if (payloadMessage) return payloadMessage;
             if (status === 401) return '登录已过期，请重新登录';
@@ -143,7 +171,10 @@ export function getUserFacingErrorMessage(
 ): string {
     const safeFallback = safeFallbackText(fallback, DEFAULT_ERROR_FALLBACK);
     try {
-        const raw = getErrorMessage(error, '');
+        let raw = getErrorMessage(error, '');
+        if (raw === SERVER_ERROR_DEFAULT || raw === '服务端异常，请稍后重试') {
+            raw = '';
+        }
         return cleanDisplayString(raw, safeFallback);
     } catch {
         return safeFallback;
