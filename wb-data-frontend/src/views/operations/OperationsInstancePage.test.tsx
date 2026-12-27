@@ -357,6 +357,87 @@ describe('OperationsInstancePage', () => {
         expect(showSuccess).toHaveBeenCalledWith('已触发重跑');
     });
 
+    it('switches the url execution param to the new rerun execution (SIM-037)', async () => {
+        rerunOperationsExecutionMock.mockResolvedValue({
+            originalExecutionId: 'exec-1',
+            newExecutionId: 'exec-2',
+            namespace: 'g4-feature-policy-review',
+            flowId: 'daily_policy',
+            status: 'CREATED',
+            createdAt: '2026-06-07T02:00:00Z',
+        });
+        getOperationsInstanceDiagnosisMock.mockResolvedValue(buildDiagnosis({
+            executions: [
+                { id: 'exec-1', status: 'FAILED', plannedAt: '2026-06-07T00:00:00Z', startDate: '2026-06-07T01:00:00Z', endDate: null, durationMs: null, rerun: false, retryAttempt: 0, partialRerun: false, createdAt: '2026-06-07T01:00:00Z' },
+                { id: 'exec-2', status: 'CREATED', plannedAt: '2026-06-07T00:00:00Z', startDate: null, endDate: null, durationMs: null, rerun: true, rerunType: 'MANUAL', retryAttempt: 1, partialRerun: false, createdAt: '2026-06-07T02:00:00Z' },
+            ],
+        }));
+        const baseDetail = await getOperationsExecutionMock(4, 'exec-1');
+        getOperationsExecutionMock.mockImplementation((_groupId: number, id: string) => Promise.resolve({
+            ...baseDetail,
+            id,
+            status: id === 'exec-2' ? 'CREATED' : 'FAILED',
+            rerun: id === 'exec-2',
+        }));
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+        });
+        function SearchProbe() {
+            const location = useLocation();
+            return <div data-testid="url-search">{location.search}</div>;
+        }
+        render(
+            <QueryClientProvider client={queryClient}>
+                <MemoryRouter initialEntries={['/operations/instances?branch=feature%2Fpolicy-review&flowId=daily_policy&period=2026-06-07&execution=exec-1']}>
+                    <Routes>
+                        <Route path="/operations/instances" element={<><SearchProbe /><OperationsInstancePage /></>} />
+                        <Route path="*" element={<LocationEcho />} />
+                    </Routes>
+                </MemoryRouter>
+            </QueryClientProvider>
+        );
+
+        fireEvent.click(await screen.findByRole('button', { name: '重跑任务' }));
+        expect(await screen.findByRole('heading', { name: '确认重跑任务' })).toBeTruthy();
+        fireEvent.click(await screen.findByRole('checkbox', { name: '沿用原执行的手动覆盖值' }));
+        fireEvent.click(screen.getByRole('button', { name: '确认重跑' }));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('url-search').textContent).toContain('execution=exec-2');
+        });
+        await waitFor(() => {
+            expect(getOperationsExecutionMock).toHaveBeenCalledWith(4, 'exec-2');
+        });
+    });
+
+    it('shows backend reason and back-to-list button when locate fails with non-404 (SIM-031)', async () => {
+        getOperationsInstanceDiagnosisMock.mockRejectedValue({
+            isAxiosError: true,
+            response: { status: 400, data: { message: '该执行属于自定义 Cron 期次，无法定位业务期' } },
+        });
+        renderPage('/operations/instances?execution=exec-missing');
+
+        expect(await screen.findByText('该执行属于自定义 Cron 期次，无法定位业务期')).toBeTruthy();
+        expect(screen.queryByText('执行记录不存在或不属于当前项目组。')).toBeNull();
+
+        fireEvent.click(screen.getByRole('button', { name: '返回执行列表' }));
+        await waitFor(() => {
+            expect(screen.getByTestId('location-echo').textContent).toBe('/operations');
+        });
+    });
+
+    it('shows not-found wording with back button when locate fails with 404 (SIM-031)', async () => {
+        getOperationsInstanceDiagnosisMock.mockRejectedValue({
+            isAxiosError: true,
+            response: { status: 404, data: { message: '执行不存在' } },
+        });
+        renderPage('/operations/instances?execution=exec-missing');
+
+        expect(await screen.findByText('执行记录不存在或不属于当前项目组。')).toBeTruthy();
+        expect(screen.getByRole('button', { name: '返回执行列表' })).toBeTruthy();
+    });
+
     it('shows empty state with reason when the period has no execution', async () => {
         getOperationsInstanceDiagnosisMock.mockResolvedValue(buildDiagnosis({
             state: 'NOT_DUE',

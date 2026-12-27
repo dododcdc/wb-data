@@ -214,7 +214,8 @@ final class OperationsExecutionSearchSupport {
                             ownerUserId,
                             ownerInfo != null ? ownerInfo.effectiveName() : null,
                             ownerInfo != null ? ownerInfo.username() : null,
-                            ownerInfo != null ? ownerInfo.status() : null);
+                            ownerInfo != null ? ownerInfo.status() : null,
+                            item.businessPeriod());
                 })
                 .toList();
 
@@ -527,7 +528,8 @@ final class OperationsExecutionSearchSupport {
                 null,
                 null,
                 null,
-                null
+                null,
+                ctx.blankToNull(ctx.labels(execution).get("wbdataBackfillKey"))
         );
     }
 

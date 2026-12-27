@@ -27,7 +27,7 @@ import './OperationsCenter.css';
 import './OperationsAlerts.css';
 import { AlertDeliveriesPanel } from './AlertDeliveriesPanel';
 import { AlertRulesPanel } from './AlertRulesPanel';
-import { DEFAULT_FLOW_TIMEZONE, formatDateInTimeZone, toDayBackfillRange } from '../../components/backfill/backfillMeta';
+import { DEFAULT_FLOW_TIMEZONE, resolveRowBackfillDate, toDayBackfillRange } from '../../components/backfill/backfillMeta';
 import type { BackfillCreatePreset } from '../../components/backfill/CreateBackfillDialog';
 import { OperationsBackfillPanel } from './OperationsBackfillPanel';
 import { OperationsQualityLogsPanel } from './OperationsQualityLogsPanel';
@@ -165,8 +165,7 @@ export default function OperationsCenter() {
     }, [searchParams, setSearchParams]);
 
     const handleQuickBackfillFromRow = useCallback((row: OperationsExecutionListItem) => {
-        const ts = row.plannedAt || row.startDate;
-        const dateStr = formatDateInTimeZone(ts, DEFAULT_FLOW_TIMEZONE);
+        const dateStr = resolveRowBackfillDate(row, DEFAULT_FLOW_TIMEZONE);
         handleQuickBackfill({
             branch: row.branch || undefined,
             rootFlowIds: [row.flowId],

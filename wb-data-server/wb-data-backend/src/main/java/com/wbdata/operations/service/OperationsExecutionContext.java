@@ -54,6 +54,7 @@ final class OperationsExecutionContext {
             "QUEUED", "RETRYING", "RETRIED", "SKIPPED", "BREAKPOINT"
     );
     static final String PARAMETER_OVERRIDE_KEYS_LABEL = "wbdataParameterOverrideKeys";
+    static final String PLANNED_TIME_LABEL = "wbdataPlannedTime";
     static final String NO_PARAMETER_OVERRIDES_LABEL_VALUE = "__none__";
     static final Set<String> SYSTEM_INPUT_KEYS = Set.of(
             ExecutionTimeContext.PLANNED_TIME_INPUT,
@@ -299,14 +300,27 @@ final class OperationsExecutionContext {
         String input = execution.inputs() == null
                 ? null
                 : execution.inputs().get(ExecutionTimeContext.PLANNED_TIME_INPUT);
-        if (input == null || input.isBlank()) {
-            return execution.plannedAt();
+        Instant parsed = parseInstant(input);
+        if (parsed != null) {
+            return parsed;
+        }
+        parsed = parseInstant(labels(execution).get(PLANNED_TIME_LABEL));
+        if (parsed != null) {
+            return parsed;
+        }
+        return execution.plannedAt();
+    }
+
+    @Nullable
+    private Instant parseInstant(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
         }
         try {
-            return Instant.parse(input.trim());
+            return Instant.parse(raw.trim());
         } catch (DateTimeParseException ex) {
             try {
-                return OffsetDateTime.parse(input.trim()).toInstant();
+                return OffsetDateTime.parse(raw.trim()).toInstant();
             } catch (DateTimeParseException ignored) {
                 return null;
             }

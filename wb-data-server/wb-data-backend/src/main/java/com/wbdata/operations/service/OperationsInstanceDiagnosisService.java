@@ -111,7 +111,7 @@ public class OperationsInstanceDiagnosisService {
                                                         String flowId,
                                                         String scheduleKey,
                                                         List<ProjectGroupContextItem> accessibleGroups) {
-        return diagnoseInternal(groupId, branch, flowId, scheduleKey, accessibleGroups, new ConcurrentHashMap<>());
+        return diagnoseInternal(groupId, branch, flowId, scheduleKey, accessibleGroups, new ConcurrentHashMap<>(), null);
     }
 
     private OperationsInstanceDiagnosisResponse diagnoseInternal(Long groupId,
@@ -120,6 +120,16 @@ public class OperationsInstanceDiagnosisService {
                                                                  String scheduleKey,
                                                                  List<ProjectGroupContextItem> accessibleGroups,
                                                                  Map<String, String> flowSourceCache) {
+        return diagnoseInternal(groupId, branch, flowId, scheduleKey, accessibleGroups, flowSourceCache, null);
+    }
+
+    private OperationsInstanceDiagnosisResponse diagnoseInternal(Long groupId,
+                                                                 String branch,
+                                                                 String flowId,
+                                                                 String scheduleKey,
+                                                                 List<ProjectGroupContextItem> accessibleGroups,
+                                                                 Map<String, String> flowSourceCache,
+                                                                 @Nullable KestraExecutionSnapshot extraExecution) {
         if (branch == null || branch.isBlank() || flowId == null || flowId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "分支与任务不能为空");
         }
@@ -154,8 +164,19 @@ public class OperationsInstanceDiagnosisService {
                 .map(fire -> OperationsScheduleWindows.key(schedule.period(), fire))
                 .orElse(null);
 
-        List<KestraExecutionSnapshot> periodExecutions = findPeriodExecutions(
-                namespace, flow.flowId(), schedule.period(), zone, resolvedKey, periodStart, periodEnd, now);
+        List<KestraExecutionSnapshot> periodExecutions = new ArrayList<>(findPeriodExecutions(
+                namespace, flow.flowId(), schedule.period(), zone, resolvedKey, periodStart, periodEnd, now));
+        for (KestraExecutionSnapshot backfill : findBackfillExecutions(namespace, flow.flowId(), resolvedKey)) {
+            if (periodExecutions.stream().noneMatch(item -> backfill.id().equals(item.id()))) {
+                periodExecutions.add(backfill);
+            }
+        }
+        if (extraExecution != null
+                && periodExecutions.stream().noneMatch(item -> extraExecution.id().equals(item.id()))) {
+            periodExecutions.add(extraExecution);
+        }
+        periodExecutions.sort(Comparator.comparing(KestraExecutionSnapshot::createdAt,
+                Comparator.nullsLast(Comparator.reverseOrder())));
         Set<String> rerunIds = findRerunIds(periodExecutions);
         List<OperationsInstanceExecutionItem> executionItems = periodExecutions.stream()
                 .map(execution -> toExecutionItem(execution, rerunIds))
@@ -287,11 +308,14 @@ public class OperationsInstanceDiagnosisService {
                 ? ZoneId.of("UTC") : ZoneId.of(schedule.timezone().trim());
         ZonedDateTime plannedTime = executionPlannedTime(execution, zone);
         if (plannedTime == null) {
+            plannedTime = execution.startDate() == null ? null : execution.startDate().atZone(zone);
+        }
+        if (plannedTime == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "执行缺少计划时间，无法定位业务期");
         }
         String scheduleKey = OperationsScheduleWindows.key(schedule.period(), plannedTime);
         return diagnoseInternal(groupId, namespaceToBranch.get(execution.namespace()), execution.flowId(),
-                scheduleKey, accessibleGroups, flowSourceCache);
+                scheduleKey, accessibleGroups, flowSourceCache, execution);
     }
 
     private OperationsInstanceUpstreamItem diagnoseUpstream(OfflineFlowDependencyRef dependency,
@@ -467,14 +491,39 @@ public class OperationsInstanceDiagnosisService {
                 .toList();
     }
 
+    private List<KestraExecutionSnapshot> findBackfillExecutions(String namespace, String flowId, String scheduleKey) {
+        Map<String, String> filters = new LinkedHashMap<>();
+        filters.put("filters[namespace][EQUALS]", namespace);
+        filters.put("filters[flowId][EQUALS]", flowId);
+        filters.put("filters[labels][EQUALS][wbdataBackfillKey]", scheduleKey);
+        List<KestraExecutionSnapshot> found = kestraClient.searchExecutions(filters);
+        return found == null ? List.of() : found;
+    }
+
     /** 执行的计划时间：手动重跑以 wbdata_planned_time 输入为准，调度触发取 trigger.date（与闸门一致）。 */
     private ZonedDateTime executionPlannedTime(KestraExecutionSnapshot execution, ZoneId zone) {
         String input = execution.inputs() == null ? null : execution.inputs().get(ExecutionTimeContext.PLANNED_TIME_INPUT);
         Instant planned = parseInstant(input);
+        if (planned == null && execution.labels() != null) {
+            planned = parseInstant(execution.labels().get("wbdataPlannedTime"));
+        }
         if (planned == null) {
             planned = execution.plannedAt();
         }
-        return planned == null ? null : planned.atZone(zone);
+        if (planned != null) {
+            return planned.atZone(zone);
+        }
+        if (execution.labels() != null) {
+            String backfillKey = execution.labels().get("wbdataBackfillKey");
+            if (backfillKey != null && !backfillKey.isBlank()) {
+                try {
+                    return java.time.LocalDate.parse(backfillKey.trim()).atStartOfDay(zone);
+                } catch (java.time.format.DateTimeParseException ignored) {
+                    // 非日期格式标签忽略，由调用方回退处理
+                }
+            }
+        }
+        return null;
     }
 
     private Instant parseInstant(String raw) {

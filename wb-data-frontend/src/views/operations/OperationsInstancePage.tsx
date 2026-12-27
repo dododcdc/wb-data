@@ -11,6 +11,7 @@ import {
     TriangleAlert,
 } from 'lucide-react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { isAxiosError } from 'axios';
 
 import {
     getOperationsExecution,
@@ -38,6 +39,7 @@ import {
     isUserTaskId,
 } from '../../components/execution/executionPresentation';
 import type { LogViewerItem } from '../../components/execution/LogViewer';
+import { Button } from '../../components/ui/button';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
 import { useDelayedBusy } from '../../hooks/useDelayedBusy';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
@@ -277,11 +279,16 @@ export default function OperationsInstancePage() {
             selectedExecutionId ?? '',
             payload,
         ),
-        onSuccess: () => {
+        onSuccess: (response) => {
             setRerunDialogOpen(false);
             showSuccess('已触发重跑');
             void queryClient.invalidateQueries({ queryKey: ['operations-instance-diagnosis'] });
             void queryClient.invalidateQueries({ queryKey: ['operations-execution', groupId, selectedExecutionId] });
+            if (response.newExecutionId) {
+                const next = new URLSearchParams(searchParams);
+                next.set('execution', response.newExecutionId);
+                setSearchParams(next, { replace: true });
+            }
         },
         onError: (error) => {
             showError(error, '重跑触发失败');
@@ -399,9 +406,23 @@ export default function OperationsInstancePage() {
     }
 
     if (locatorExecutionId != null && locateQuery.isError) {
+        const status = isAxiosError(locateQuery.error) ? locateQuery.error.response?.status : undefined;
+        const serverMessage = isAxiosError(locateQuery.error)
+            ? (locateQuery.error.response?.data as { message?: string } | undefined)?.message
+            : undefined;
         return (
             <div className="operations-execution-detail-page">
-                <div className="operations-execution-empty">执行记录不存在或不属于当前项目组。</div>
+                <div className="operations-execution-empty" role="alert">
+                    <p>{status === 404
+                        ? '执行记录不存在或不属于当前项目组。'
+                        : (serverMessage || '实例定位失败，请稍后重试。')}</p>
+                    <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+                        {status !== 404 && (
+                            <Button variant="outline" onClick={() => void locateQuery.refetch()}>重试</Button>
+                        )}
+                        <Button variant="outline" onClick={() => navigate('/operations')}>返回执行列表</Button>
+                    </div>
+                </div>
             </div>
         );
     }

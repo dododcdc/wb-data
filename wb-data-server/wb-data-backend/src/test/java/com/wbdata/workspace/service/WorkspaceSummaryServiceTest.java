@@ -412,6 +412,7 @@ class WorkspaceSummaryServiceTest {
                 null,
                 null,
                 null,
+                null,
                 null
         );
         when(operationsExecutionService.listExecutions(eq(1L), any())).thenReturn(new OperationsExecutionListResponse(
@@ -639,6 +640,7 @@ class WorkspaceSummaryServiceTest {
                 null,
                 null,
                 false,
+                null,
                 null,
                 null,
                 null,

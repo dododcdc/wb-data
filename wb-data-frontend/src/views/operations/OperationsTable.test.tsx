@@ -66,6 +66,13 @@ describe('OperationsTable', () => {
         expect(props.onOpenDetail).toHaveBeenCalledTimes(4);
     });
 
+    it('falls back to businessPeriod when plannedAt is absent (SIM-032)', () => {
+        renderTable({
+            rows: [{ ...execution, plannedAt: null, businessPeriod: '2026-12-24' }],
+        });
+        expect(screen.getByText('2026-12-24')).toBeTruthy();
+    });
+
     it('preserves rerun permission and pending behavior', () => {
         const { props, rerender } = renderTable();
         fireEvent.click(screen.getByRole('button', { name: '重跑 daily_policy' }));

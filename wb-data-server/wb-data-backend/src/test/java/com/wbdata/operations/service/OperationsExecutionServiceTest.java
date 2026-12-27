@@ -64,7 +64,8 @@ class OperationsExecutionServiceTest {
                         "plannedAt", "createdAt", "startDate", "endDate", "durationMs",
                         "rerunnable", "stoppable", "rerun", "rerunType", "retryAttempt",
                         "partialRerun", "rerunSelectedTaskCount", "rerunTotalTaskCount",
-                        "markableSuccess", "ownerUserId", "ownerName", "ownerUsername", "ownerStatus"
+                        "markableSuccess", "ownerUserId", "ownerName", "ownerUsername", "ownerStatus",
+                        "businessPeriod"
                 );
         assertThat(Arrays.stream(OperationsExecutionDetailResponse.class.getRecordComponents())
                 .map(component -> component.getName()))
@@ -803,8 +804,88 @@ class OperationsExecutionServiceTest {
         assertThat(inputs.getValue()).containsExactly(
                 Map.entry(ExecutionTimeContext.PLANNED_TIME_INPUT, "2026-06-07T00:00:00Z")
         );
-        assertThat(labels.getValue()).containsExactly(
-                Map.entry("wbdataParameterOverrideKeys", "__none__"));
+        assertThat(labels.getValue()).containsExactlyInAnyOrderEntriesOf(
+                Map.of("wbdataParameterOverrideKeys", "__none__",
+                        "wbdataPlannedTime", "2026-06-07T00:00:00Z"));
+    }
+
+    @Test
+    void backfillExecution_exposesBusinessPeriodAndRerunCarriesIt() {
+        GitSyncConfigService gitSyncConfigService = Mockito.mock(GitSyncConfigService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        WbOperationExecutionActionMapper actionMapper = Mockito.mock(WbOperationExecutionActionMapper.class);
+        OperationsExecutionService service = service(gitSyncConfigService, kestraClient, actionMapper);
+        when(gitSyncConfigService.listEnabledSyncConfigs(4L)).thenReturn(List.of(syncConfig("main", "g4-main")));
+        KestraExecutionSnapshot backfill = new KestraExecutionSnapshot(
+                "exec-bf", "g4-main", "daily", "FAILED",
+                null, Instant.parse("2026-06-07T14:21:43Z"), Instant.parse("2026-06-07T14:21:43Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "2026-12-24"), Map.of(), null, null, null);
+        when(kestraClient.getExecution("exec-bf")).thenReturn(backfill);
+        when(kestraClient.getFlowSource("g4-main", "daily")).thenReturn("""
+                id: daily
+                namespace: g4-main
+                tasks: []
+                """);
+        when(kestraClient.createExecution(
+                Mockito.eq("g4-main"), Mockito.eq("daily"), Mockito.anyMap(), Mockito.anyMap()))
+                .thenReturn(execution("rerun-bf", "g4-main", "daily", "CREATED", "2026-06-07T15:00:00Z"));
+        when(actionMapper.insert(Mockito.any())).thenReturn(1);
+        stubPagedSearch(kestraClient, List.of(backfill));
+
+        OperationsExecutionListResponse list = service.listExecutions(4L, listQuery(null, null, null, FROM, TO));
+        assertThat(list.executions().getFirst().businessPeriod()).isEqualTo("2026-12-24");
+
+        service.rerunExecution(4L, 9L, "exec-bf", false);
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.forClass(Map.class);
+        verify(kestraClient).createExecution(
+                Mockito.eq("g4-main"), Mockito.eq("daily"), Mockito.anyMap(), labels.capture());
+        assertThat(labels.getValue()).containsEntry("wbdataBackfillKey", "2026-12-24");
+    }
+
+    @Test
+    void rerunExecution_preservesPlannedTimeLabelForFlowWithoutPlannedTimeInput() {
+        GitSyncConfigService gitSyncConfigService = Mockito.mock(GitSyncConfigService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        WbOperationExecutionActionMapper actionMapper = Mockito.mock(WbOperationExecutionActionMapper.class);
+        OperationsExecutionService service = service(gitSyncConfigService, kestraClient, actionMapper);
+        when(gitSyncConfigService.listEnabledSyncConfigs(4L)).thenReturn(List.of(syncConfig("main", "g4-main")));
+        KestraExecutionSnapshot original = new KestraExecutionSnapshot(
+                "exec-main", "g4-main", "daily", "FAILED",
+                Instant.parse("2026-06-07T00:45:00Z"),
+                Instant.parse("2026-06-07T00:45:01Z"),
+                Instant.parse("2026-06-07T00:45:01Z"),
+                Instant.parse("2026-06-07T00:46:00Z"),
+                List.of(), Map.of(), Map.of(), Map.of(), null, null, null);
+        when(kestraClient.getExecution("exec-main")).thenReturn(original);
+        when(kestraClient.getFlowSource("g4-main", "daily")).thenReturn("""
+                id: daily
+                namespace: g4-main
+                tasks: []
+                """);
+        when(kestraClient.createExecution(
+                Mockito.eq("g4-main"), Mockito.eq("daily"), Mockito.anyMap(), Mockito.anyMap()))
+                .thenAnswer(invocation -> {
+                    Map<String, String> labels = invocation.getArgument(3);
+                    return new KestraExecutionSnapshot(
+                            "rerun-1", "g4-main", "daily", "CREATED",
+                            null, Instant.parse("2026-06-07T01:05:00Z"), Instant.parse("2026-06-07T01:05:00Z"), null,
+                            List.of(), Map.of(), labels, Map.of(), null, null, null);
+                });
+        when(actionMapper.insert(Mockito.any())).thenReturn(1);
+        stubPagedSearch(kestraClient, List.of(new KestraExecutionSnapshot(
+                "rerun-1", "g4-main", "daily", "CREATED",
+                null, Instant.parse("2026-06-07T01:05:00Z"), Instant.parse("2026-06-07T01:05:00Z"), null,
+                List.of(), Map.of(), Map.of("wbdataPlannedTime", "2026-06-07T00:45:00Z"), Map.of(), null, null, null)));
+
+        service.rerunExecution(4L, 9L, "exec-main", false);
+
+        ArgumentCaptor<Map<String, String>> labels = ArgumentCaptor.forClass(Map.class);
+        verify(kestraClient).createExecution(
+                Mockito.eq("g4-main"), Mockito.eq("daily"), Mockito.anyMap(), labels.capture());
+        assertThat(labels.getValue()).containsEntry("wbdataPlannedTime", "2026-06-07T00:45:00Z");
+
+        OperationsExecutionListResponse list = service.listExecutions(4L, listQuery(null, null, null, FROM, TO));
+        assertThat(list.executions().getFirst().plannedAt()).isEqualTo(Instant.parse("2026-06-07T00:45:00Z"));
     }
 
     @Test
@@ -964,8 +1045,9 @@ class OperationsExecutionServiceTest {
         assertThat(inputs.getValue()).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "name", "李雷",
                 ExecutionTimeContext.PLANNED_TIME_INPUT, "2026-06-07T00:00:00Z"));
-        assertThat(labels.getValue()).containsExactly(
-                Map.entry("wbdataParameterOverrideKeys", "name"));
+        assertThat(labels.getValue()).containsExactlyInAnyOrderEntriesOf(
+                Map.of("wbdataParameterOverrideKeys", "name",
+                        "wbdataPlannedTime", "2026-06-07T00:00:00Z"));
     }
 
     @Test

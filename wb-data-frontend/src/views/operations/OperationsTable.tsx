@@ -184,7 +184,7 @@ export function OperationsTable(props: OperationsTableProps) {
             header: '计划执行时间',
             mono: true,
             width: 152,
-            cell: (row) => formatBrowserDateTime(row.plannedAt),
+            cell: (row) => row.plannedAt ? formatBrowserDateTime(row.plannedAt) : (row.businessPeriod || '—'),
         },
         {
             key: 'startDate',

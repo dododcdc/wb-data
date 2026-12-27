@@ -71,6 +71,14 @@ final class OperationsExecutionCommandSupport {
                 : OperationsExecutionContext.NO_PARAMETER_OVERRIDES_LABEL_VALUE;
         Map<String, String> executionLabels = new LinkedHashMap<>();
         executionLabels.put(OperationsExecutionContext.PARAMETER_OVERRIDE_KEYS_LABEL, rerunOverrideKeys);
+        Instant originalPlannedTime = ctx.readPlannedTime(original);
+        if (originalPlannedTime != null) {
+            executionLabels.put(OperationsExecutionContext.PLANNED_TIME_LABEL, originalPlannedTime.toString());
+        }
+        String backfillKey = ctx.blankToNull(ctx.labels(original).get("wbdataBackfillKey"));
+        if (backfillKey != null) {
+            executionLabels.put("wbdataBackfillKey", backfillKey);
+        }
         if (selection.partial()) {
             rerunInputs.put(OfflineFlowInspector.RERUN_TASKS_INPUT,
                     String.join(",", selection.orderedSelectedTaskIds()));

@@ -41,6 +41,7 @@ export interface OperationsExecutionListItem {
     ownerName?: string | null;
     ownerUsername?: string | null;
     ownerStatus?: OwnerStatus | null;
+    businessPeriod?: string | null;
 }
 
 export interface OperationsExecutionStatusCounts {

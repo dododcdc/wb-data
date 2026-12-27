@@ -368,6 +368,46 @@ class OperationsInstanceDiagnosisServiceTest {
     }
 
     @Test
+    void diagnoseByExecution_resolvesBackfillBusinessPeriodWithoutPlannedTime() {
+        Fixture fixture = new Fixture();
+        fixture.stubOwnFlow(dailyFlowYaml(null, null, false));
+        KestraExecutionSnapshot backfill = new KestraExecutionSnapshot(
+                "exec-bf", "g4-main", "task_a", "FAILED",
+                null, Instant.parse("2026-12-27T14:21:43Z"), Instant.parse("2026-12-27T14:21:43Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "2026-12-24"), Map.of(), null, null, null);
+        when(fixture.kestraClient.getExecution("exec-bf")).thenReturn(backfill);
+        fixture.stubExecutions("g4-main", "task_a", List.of());
+
+        OperationsInstanceDiagnosisResponse response = fixture.service.diagnoseByExecution(
+                4L, "exec-bf", fixture.accessibleGroups());
+
+        assertThat(response.scheduleKey()).isEqualTo("2026-12-24");
+        assertThat(response.executions()).extracting("id").contains("exec-bf");
+    }
+
+    @Test
+    void diagnoseByPeriod_includesLateStartedBackfillExecutionsForScheduleKey() {
+        Fixture fixture = new Fixture();
+        fixture.stubOwnFlow(dailyFlowYaml(null, null, false));
+        KestraExecutionSnapshot backfill = new KestraExecutionSnapshot(
+                "exec-bf", "g4-main", "task_a", "FAILED",
+                null, Instant.parse("2026-10-08T14:21:43Z"), Instant.parse("2026-10-08T14:21:43Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "2026-10-06"), Map.of(), null, null, null);
+        when(fixture.kestraClient.searchExecutions(Mockito.any())).thenAnswer(invocation -> {
+            Map<String, String> filters = invocation.getArgument(0);
+            if ("2026-10-06".equals(filters.get("filters[labels][EQUALS][wbdataBackfillKey]"))) {
+                return List.of(backfill);
+            }
+            return List.of();
+        });
+
+        OperationsInstanceDiagnosisResponse response = fixture.service.diagnose(
+                4L, "main", "task_a", "2026-10-06", fixture.accessibleGroups());
+
+        assertThat(response.executions()).extracting("id").contains("exec-bf");
+    }
+
+    @Test
     void diagnoseByExecution_rejectsExecutionOutsideGroupScope() {
         Fixture fixture = new Fixture();
         when(fixture.kestraClient.getExecution("exec-x")).thenReturn(

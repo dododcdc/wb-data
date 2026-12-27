@@ -77,6 +77,21 @@ export function formatDateInTimeZone(
     return parsed.toISOString().slice(0, 10);
 }
 
+export function resolveRowBackfillDate(
+    row: { businessPeriod?: string | null; plannedAt?: string | null; startDate?: string | null },
+    timeZone: string = DEFAULT_FLOW_TIMEZONE,
+): string | null {
+    const period = row.businessPeriod?.trim();
+    if (period && /^\d{4}-\d{2}-\d{2}$/.test(period)) {
+        const [year, month, day] = period.split('-').map(Number);
+        const probe = new Date(Date.UTC(year, month - 1, day));
+        if (probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day) {
+            return period;
+        }
+    }
+    return formatDateInTimeZone(row.plannedAt || row.startDate, timeZone);
+}
+
 export function toDayBackfillRange(dateStr: string | null | undefined): { startTime: string; endTime: string } | Record<string, never> {
     const trimmed = dateStr?.trim();
     if (!trimmed) return {};
