@@ -452,6 +452,123 @@ describe('TransferNodeDialog', () => {
         });
     });
 
+    describe('null SQL statements', () => {
+        function makeNullSqlTransfer(): TransferConfig {
+            return makeSqlTransfer({
+                preSql: null as unknown as string[],
+                postSql: null as unknown as string[],
+            });
+        }
+
+        it('renders a null SQL list without crashing and never rewrites the null values', () => {
+            const value = makeNullSqlTransfer();
+            const onChange = vi.fn();
+            const onDraftChange = vi.fn();
+            render(<TransferNodeDialog groupId={1} value={value} onChange={onChange} onDraftChange={onDraftChange} />);
+
+            expect(screen.getByRole('button', { name: '前置 SQL 0/5' })).toBeTruthy();
+            expect(screen.getByRole('button', { name: '后置 SQL 0/5' })).toBeTruthy();
+            expect(screen.getByLabelText('写入方式')).toBeTruthy();
+
+            // 只允许挂载时那一次原样上报，且不得把 null 改写成 []
+            expect(onChange).toHaveBeenCalledTimes(1);
+            expect(onDraftChange).toHaveBeenCalledTimes(1);
+            expect(onChange.mock.calls[0][0].target.preSql).toBeNull();
+            expect(onChange.mock.calls[0][0].target.postSql).toBeNull();
+            expect(onDraftChange.mock.calls[0][0].target.preSql).toBeNull();
+            expect(onDraftChange.mock.calls[0][0].target.postSql).toBeNull();
+        });
+
+        it('emits clean arrays once the user edits a null SQL list', () => {
+            const value = makeNullSqlTransfer();
+            const onChange = vi.fn();
+            const onDraftChange = vi.fn();
+            render(<TransferNodeDialog groupId={1} value={value} onChange={onChange} onDraftChange={onDraftChange} />);
+
+            fireEvent.click(screen.getByRole('button', { name: '前置 SQL 0/5' }));
+            fireEvent.click(screen.getByRole('button', { name: '添加前置 SQL' }));
+
+            const draft = onDraftChange.mock.lastCall?.[0];
+            expect(Array.isArray(draft.target.preSql)).toBe(true);
+            expect(draft.target.preSql).toEqual(['']);
+
+            fireEvent.change(screen.getByRole('textbox', { name: '前置 SQL 第 1 条' }), { target: { value: 'SELECT 1' } });
+            const emitted = onChange.mock.lastCall?.[0];
+            expect(Array.isArray(emitted.target.preSql)).toBe(true);
+            expect(emitted.target.preSql).toEqual(['SELECT 1']);
+        });
+
+        it('keeps the null SQL lists after the metadata arrives', async () => {
+            const value = makeNullSqlTransfer();
+            const onChange = vi.fn();
+            const onDraftChange = vi.fn();
+            const loadingMetadata: MockTransferMetadata = {
+                ...metadata,
+                source: { ...metadata.source, metadata: resource(null, { loading: true }) },
+                target: { ...metadata.target, metadata: resource(null, { loading: true }) },
+            };
+            resolveMetadata = () => loadingMetadata;
+
+            const { rerender } = render(<TransferNodeDialog groupId={1} value={value} onChange={onChange} onDraftChange={onDraftChange} />);
+            resolveMetadata = null;
+            rerender(
+                <TransferNodeDialog
+                    groupId={1}
+                    value={{ ...value, target: { ...value.target } }}
+                    onChange={onChange}
+                    onDraftChange={onDraftChange}
+                />,
+            );
+
+            await waitFor(() => {
+                expect(screen.getByRole('button', { name: '前置 SQL 0/5' })).toBeTruthy();
+            });
+            expect(onDraftChange.mock.calls.length).toBeGreaterThan(0);
+            expect(onChange.mock.calls.length).toBeGreaterThan(0);
+            for (const [draft] of onDraftChange.mock.calls) {
+                expect(draft.target.preSql).toBeNull();
+                expect(draft.target.postSql).toBeNull();
+            }
+            for (const [emitted] of onChange.mock.calls) {
+                expect(emitted.target.preSql).toBeNull();
+                expect(emitted.target.postSql).toBeNull();
+            }
+        });
+
+        it('does not report again when the parent echoes the same config with a new reference', () => {
+            const value = makeNullSqlTransfer();
+            const onChange = vi.fn();
+            const onDraftChange = vi.fn();
+            const { rerender } = render(<TransferNodeDialog groupId={1} value={value} onChange={onChange} onDraftChange={onDraftChange} />);
+            const changeCalls = onChange.mock.calls.length;
+            const draftCalls = onDraftChange.mock.calls.length;
+
+            rerender(
+                <TransferNodeDialog
+                    groupId={1}
+                    value={{ ...value, target: { ...value.target } }}
+                    onChange={onChange}
+                    onDraftChange={onDraftChange}
+                />,
+            );
+
+            expect(onChange).toHaveBeenCalledTimes(changeCalls);
+            expect(onDraftChange).toHaveBeenCalledTimes(draftCalls);
+        });
+
+        it('keeps the concise SQL help and states the field mapping parameter rules', () => {
+            render(<TransferNodeDialog groupId={1} value={makeNullSqlTransfer()} onChange={vi.fn()} />);
+
+            fireEvent.click(screen.getByRole('button', { name: '前置 SQL 0/5' }));
+            const targetSqlHelp = screen.getByText(/每项仅填写一条 SQL，可换行；按编号顺序执行/);
+            expect(targetSqlHelp.textContent).toBe('每项仅填写一条 SQL，可换行；按编号顺序执行。更换目标数据源、数据库或表会清空前后 SQL。支持 ^[参数名] 值占位符，请勿外加引号。');
+
+            const mappingPanel = screen.getByRole('heading', { name: '字段映射' }).closest('section')!;
+            const mappingHelp = within(mappingPanel).getByText(/在画布参数中绑定参数组后/);
+            expect(mappingHelp.textContent).toBe('在画布参数中绑定参数组后，固定值（含分区）支持文本插值；SQL 表达式仅支持未加引号的值占位符（例如 ^[biz_date]），请勿外加引号；数据库、表名和字段名不支持参数占位符。');
+        });
+    });
+
     it('filters datasource, database, and table options from searchable selectors', async () => {
         render(<TransferNodeDialog groupId={1} value={validTransfer} onChange={vi.fn()} />);
 
@@ -538,7 +655,7 @@ describe('TransferNodeDialog', () => {
 
         const mappingPanel = screen.getByRole('heading', { name: '字段映射' }).closest('section')!;
         const mappingHelp = within(mappingPanel).getByText(/在画布参数中绑定参数组后/);
-        expect(mappingHelp.textContent).toBe('在画布参数中绑定参数组后，固定值（含分区）与 SQL 表达式均支持 ^[参数名] 插值，无需外加引号；数据库、表名和字段名不支持参数占位符。');
+        expect(mappingHelp.textContent).toBe('在画布参数中绑定参数组后，固定值（含分区）支持文本插值；SQL 表达式仅支持未加引号的值占位符（例如 ^[biz_date]），请勿外加引号；数据库、表名和字段名不支持参数占位符。');
         expect(mappingHelp.textContent).not.toContain('不支持动态数据库、表或字段名');
         expect(screen.getAllByText(/在画布参数中绑定参数组/)).toHaveLength(1);
     });

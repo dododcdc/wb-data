@@ -425,7 +425,7 @@ export function TransferNodeDialog({ groupId, value, readOnly = false, onChange,
                 </div>
                 {metadataReady && targetHasFields && (
                     <p className="transfer-node-field-help">
-                        {'在画布参数中绑定参数组后，固定值（含分区）与 SQL 表达式均支持 ^[参数名] 插值，无需外加引号；数据库、表名和字段名不支持参数占位符。'}
+                        {'在画布参数中绑定参数组后，固定值（含分区）支持文本插值；SQL 表达式仅支持未加引号的值占位符（例如 ^[biz_date]），请勿外加引号；数据库、表名和字段名不支持参数占位符。'}
                     </p>
                 )}
                 {refreshMessage && <div className="transfer-node-refresh-message" role="status">{refreshMessage}</div>}
