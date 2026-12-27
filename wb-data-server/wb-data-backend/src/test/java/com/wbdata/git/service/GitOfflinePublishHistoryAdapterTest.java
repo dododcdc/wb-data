@@ -149,4 +149,28 @@ class GitOfflinePublishHistoryAdapterTest {
         assertThat(withLegacy.unindexedRecords()).containsExactly(
                 new OfflinePublishHistoryPort.PublishEntry(77L, "sha0", "sha1", pushedAt.minusHours(1), "SUCCESS"));
     }
+
+    @Test
+    void resolvePostPushSyncWhenRecordInsertFailedAndEventDeliveredUsesBranchSyncEvidence() {
+        WbGitSyncConfig enabled = new WbGitSyncConfig();
+        enabled.setEnabled(true);
+        enabled.setLastSyncStatus("RUNNING");
+        enabled.setLastSyncMessage("exec-from-event-without-record");
+        enabled.setLastSyncAt(LocalDateTime.now());
+        when(syncConfigMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(enabled);
+
+        // insert 失败导致 publishRecordId=null，但事件已投递且 Kestra 执行已启动 → syncTriggered 应为 true
+        assertThat(adapter.resolvePostPushSync(4L, "feature/x", null, true, null))
+                .isEqualTo(new OfflinePublishHistoryPort.PushSyncStatus(true, true, null));
+
+        enabled.setLastSyncStatus("SUCCESS");
+        assertThat(adapter.resolvePostPushSync(4L, "feature/x", null, true, null).syncTriggered()).isTrue();
+
+        enabled.setLastSyncStatus("FAILED_TO_TRIGGER");
+        enabled.setLastSyncMessage("Kestra 503 Service Unavailable");
+        OfflinePublishHistoryPort.PushSyncStatus failed =
+                adapter.resolvePostPushSync(4L, "feature/x", null, false, null);
+        assertThat(failed.syncTriggered()).isFalse();
+        assertThat(failed.failureReason()).isEqualTo("Kestra 503 Service Unavailable");
+    }
 }

@@ -12,10 +12,14 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.wbdata.offline.repo.service.OfflineGitTestSupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,7 +47,9 @@ class GitCommandServiceFinalizeAndRemoteDeletedTest {
     private record Env(OfflineProperties properties, OfflineGitRemotePort remotePort,
                        OfflineFlowDocumentService flowDoc, OfflinePublishHistoryPort historyPort,
                        GitCommandService service, MockMvc mvc, Path repo, Path remote,
-                       List<Object> events, AtomicBoolean afterPush) {}
+                       List<Object> events, AtomicBoolean afterPush,
+                       AtomicInteger insertAttempts, AtomicInteger eventAttempts, AtomicInteger eventDeliveries,
+                       AtomicInteger insertSuccessCount, Set<String> triggeredSyncKeys) {}
 
     private Env newEnv(String branch, String answerMode) throws Exception {
         OfflineProperties properties = new OfflineProperties();
@@ -78,8 +84,20 @@ class GitCommandServiceFinalizeAndRemoteDeletedTest {
         Mockito.when(flowDoc.resolveManagedFiles(eq(1L), anyString()))
                 .thenAnswer(inv -> List.of(inv.getArgument(1)));
 
-        AtomicBoolean failFirstInsert = new AtomicBoolean("failFirstInsert".equals(answerMode));
+        boolean insertOnlyFailOnceMode = "insertOnlyFailOnce".equals(answerMode);
+        boolean dualFailOnceMode = "dualFailOnce".equals(answerMode);
+        boolean syncCapableMode = insertOnlyFailOnceMode || dualFailOnceMode || "syncEnabled".equals(answerMode)
+                || "failFirstInsert".equals(answerMode);
+        AtomicBoolean failFirstInsert = new AtomicBoolean(
+                insertOnlyFailOnceMode || dualFailOnceMode || "failFirstInsert".equals(answerMode));
+        AtomicBoolean failFirstEvent = new AtomicBoolean(dualFailOnceMode);
         AtomicBoolean afterPush = new AtomicBoolean(false);
+        AtomicInteger insertAttempts = new AtomicInteger();
+        AtomicInteger insertSuccessCount = new AtomicInteger();
+        AtomicInteger eventAttempts = new AtomicInteger();
+        AtomicInteger eventDeliveries = new AtomicInteger();
+        Set<String> triggeredSyncKeys = ConcurrentHashMap.newKeySet();
+        Map<String, String> deliveredKeyByBranch = new ConcurrentHashMap<>();
         Map<String, Map<String, Object>> rows = new ConcurrentHashMap<>();
 
         OfflinePublishHistoryPort historyPort = Mockito.mock(OfflinePublishHistoryPort.class, invocation -> {
@@ -91,33 +109,34 @@ class GitCommandServiceFinalizeAndRemoteDeletedTest {
                     if (row == null) {
                         return null;
                     }
-                    return newExistingPublishRecordInstance(
-                            ((Number) row.get("id")).longValue(), Boolean.TRUE.equals(row.get("syncTriggered")));
+                    boolean syncTriggered = triggeredSyncKeys.contains(key) || Boolean.TRUE.equals(row.get("syncTriggered"));
+                    return newExistingPublishRecordInstance(((Number) row.get("id")).longValue(), syncTriggered);
                 }
                 case "recordPushWithFlows", "recordPush": {
                     Long groupId = invocation.getArgument(0);
                     String br = invocation.getArgument(2);
                     String afterSha = invocation.getArgument(4);
                     String key = groupId + "|" + br + "|" + afterSha;
-                    if ("failFirstInsert".equals(answerMode) && failFirstInsert.getAndSet(false)) {
+                    insertAttempts.incrementAndGet();
+                    if (failFirstInsert.getAndSet(false)
+                            && (insertOnlyFailOnceMode || dualFailOnceMode || "failFirstInsert".equals(answerMode))) {
                         throw new IllegalStateException("fault-injected publish record insert failure");
                     }
                     if ("alwaysFailInsert".equals(answerMode)) {
                         throw new IllegalStateException("fault-injected persistent insert failure");
                     }
                     Map<String, Object> existing = rows.get(key);
-                    if (existing != null && !"noDedup".equals(answerMode)) {
-                        // 真实 DB 无唯一约束时老代码会重复 insert；若被调用方仍重复 insert，由成功插入次数统计捕获
-                    }
                     long newId = rows.size() + 100L;
                     Map<String, Object> row = new ConcurrentHashMap<>();
-                    row.put("id", newId);
-                    row.put("syncTriggered", Boolean.FALSE);
-                    row.put("syncEnabled", "syncEnabled".equals(answerMode) || "failFirstInsert".equals(answerMode));
-                    // 每次实际 insert 调用都记录到 insertEvents，模拟真实表会新增一行
-                    insertCallKeys.computeIfAbsent(key, k -> new ArrayList<>()).add(newId);
+                    row.put("id", existing != null ? existing.get("id") : newId);
+                    row.put("syncTriggered", triggeredSyncKeys.contains(key));
+                    row.put("syncEnabled", syncCapableMode);
+                    row.put("key", key);
+                    insertCallKeys.computeIfAbsent(key, k -> Collections.synchronizedList(new ArrayList<>()))
+                            .add(((Number) row.get("id")).longValue());
+                    insertSuccessCount.incrementAndGet();
                     rows.putIfAbsent(key, row);
-                    return existing != null ? ((Number) existing.get("id")).longValue() : newId;
+                    return ((Number) row.get("id")).longValue();
                 }
                 case "resolvePostPushSync": {
                     if ("syncQueryThrows".equals(answerMode)) {
@@ -126,14 +145,21 @@ class GitCommandServiceFinalizeAndRemoteDeletedTest {
                     String br = invocation.getArgument(1);
                     Object pidObj = invocation.getArgument(2);
                     Long pid = pidObj instanceof Number n ? n.longValue() : null;
-                    boolean enabled = "syncEnabled".equals(answerMode) || "failFirstInsert".equals(answerMode);
+                    boolean enabled = syncCapableMode;
                     boolean triggered = false;
                     for (Map<String, Object> row : rows.values()) {
-                        if (pid != null && row.get("id").equals(pid) && Boolean.TRUE.equals(row.get("syncTriggered"))) {
-                            triggered = true;
+                        if (pid != null && row.get("id").equals(pid)) {
+                            triggered = triggered || triggeredSyncKeys.contains(row.get("key"))
+                                    || Boolean.TRUE.equals(row.get("syncTriggered"));
                         }
                     }
-                    return new OfflinePublishHistoryPort.PushSyncStatus(enabled, triggered, null);
+                    String deliveredKey = deliveredKeyByBranch.get(br);
+                    if (pid == null && deliveredKey != null && triggeredSyncKeys.contains(deliveredKey)) {
+                        triggered = true;
+                    }
+                    String failureReason = (!triggered && enabled && deliveredKey == null && answerMode.equals("syncQueryThrows"))
+                            ? "注入失败" : null;
+                    return new OfflinePublishHistoryPort.PushSyncStatus(enabled, triggered, failureReason);
                 }
                 default:
                     return Mockito.RETURNS_DEFAULTS.answer(invocation);
@@ -167,24 +193,36 @@ class GitCommandServiceFinalizeAndRemoteDeletedTest {
                 return super.runGitWithEnvAndInput(repoPath, env, stdinInput, timeoutSeconds, args);
             }
         };
-        List<Object> events = new ArrayList<>();
+        List<Object> events = new CopyOnWriteArrayList<>();
         service.setApplicationEventPublisher(event -> {
-            if ("failFirstInsert".equals(answerMode) && afterPush.get()) {
-                // 真实业务 listener 成功处理时记录已触发同步
-            }
-            events.add(event);
-            if (event instanceof GitRepoPushedEvent pushed && pushed.publishRecordId() != null) {
-                for (Map<String, Object> row : rows.values()) {
-                    if (row.get("id").equals(pushed.publishRecordId())) {
-                        row.put("syncTriggered", Boolean.TRUE);
+            eventAttempts.incrementAndGet();
+            if (event instanceof GitRepoPushedEvent pushed) {
+                String key = pushed.groupId() + "|" + pushed.branch() + "|" + pushed.afterSha();
+                if (failFirstEvent.getAndSet(false)) {
+                    // 事件投递失败（监听器入口即抛异常，未完成投递、未触发同步）
+                    throw new IllegalStateException("fault-injected event delivery failure");
+                }
+                events.add(event);
+                eventDeliveries.incrementAndGet();
+                if (syncCapableMode) {
+                    triggeredSyncKeys.add(key);
+                }
+                deliveredKeyByBranch.put(pushed.branch(), key);
+                if (pushed.publishRecordId() != null) {
+                    for (Map<String, Object> row : rows.values()) {
+                        if (row.get("id").equals(pushed.publishRecordId())) {
+                            row.put("syncTriggered", Boolean.TRUE);
+                        }
                     }
                 }
-            } else if (event instanceof GitRepoPushedEvent pushed && pushed.publishRecordId() == null) {
-                // publishRecordId 为空的事件（旧实现 insert 失败后仍发）单独计数在测试中检查
+            } else {
+                events.add(event);
             }
         });
         MockMvc mvc = newMockMvc(service, new OfflineRepoStatusService(properties));
-        return new Env(properties, remotePort, flowDoc, historyPort, service, mvc, repo, remote, events, afterPush);
+        Env env = new Env(properties, remotePort, flowDoc, historyPort, service, mvc, repo, remote, events, afterPush,
+                insertAttempts, eventAttempts, eventDeliveries, insertSuccessCount, triggeredSyncKeys);
+        return env;
     }
 
     private final Map<String, List<Long>> insertCallKeys = new ConcurrentHashMap<>();
@@ -226,37 +264,120 @@ class GitCommandServiceFinalizeAndRemoteDeletedTest {
     }
 
     @Test
-    void p1_6_recordInsertFailureReturns200WithWarningAndSelfHealsOnRetryPushWithoutDuplicateInsert() throws Exception {
-        Env e = newEnv("feature/retry-heal", "failFirstInsert");
+    void p1_6_dualInsertAndEventDeliveryFailureStillAttemptsEventReturns200AndSelfHealsOnRetryWithoutDuplicate() throws Exception {
+        Env e = newEnv("feature/retry-heal", "dualFailOnce");
         commitAlphaChange(e.repo(), "heal-v1");
         String headBefore = git(e.repo(), "rev-parse", "HEAD");
         String commitCountBefore = git(e.repo(), "rev-list", "--count", "HEAD");
 
+        // 同时注入 insert 失败 + 事件投递失败：insert 失败后仍须独立尝试发事件（尝试=1、实际送达=0）
         HttpResp first = flowPushHttp(e.mvc(), X_FLOW, null, false);
         require2xx(first);
         assertThat(first.data().path("pushed").asBoolean()).isTrue();
         assertThat(first.data().path("warning").asText("")).contains("发布记录");
-        assertThat(totalInsertCalls()).as("第一次 insert 抛异常，成功落库行数必须为 0").isZero();
-        assertThat(e.events())
-                .as("记录 insert 失败时不得发出缺 publishRecordId 的事件（否则无法幂等补触发且重试失忆），由重试补写记录后发事件")
-                .isEmpty();
+        assertThat(first.data().path("warning").asText("")).contains("同步");
+        assertThat(e.eventAttempts().get()).as("insert 失败不能跳过事件发布尝试，必须独立尝试发布").isEqualTo(1);
+        assertThat(e.eventDeliveries().get()).as("事件投递也失败时实际送达为 0（区分尝试与实际送达）").isZero();
+        assertThat(totalInsertCalls()).isZero();
+        assertThat(remoteBranchSha(e.remote(), "feature/retry-heal")).isEqualTo(first.data().path("afterSha").asText());
 
         // 第二次只调 push/flow（远端已是最新），应补写记录并补发事件
         HttpResp second = flowPushHttp(e.mvc(), X_FLOW, null, false);
         require2xx(second);
         assertThat(second.data().path("pushed").asBoolean()).isTrue();
         assertThat(second.data().path("afterSha").asText()).isEqualTo(first.data().path("afterSha").asText());
-        assertThat(totalInsertCalls()).as("重试应补写恰好 1 条发布记录").isEqualTo(1);
-        assertThat(e.events()).hasSize(1);
+        assertThat(totalInsertCalls()).as("第二次只调 push/flow 应补写恰好 1 条发布记录").isEqualTo(1);
+        assertThat(e.eventAttempts().get()).as("第二次应补发事件（累计尝试 2 次）").isEqualTo(2);
+        assertThat(e.eventDeliveries().get()).as("第二次补发事件应送达（累计送达 1 次）").isEqualTo(1);
+        assertThat(second.data().path("syncTriggered").asBoolean()).isTrue();
         assertThat(git(e.repo(), "rev-parse", "HEAD")).isEqualTo(headBefore);
         assertThat(git(e.repo(), "rev-list", "--count", "HEAD")).isEqualTo(commitCountBefore);
 
-        // 第三次仍只调 push/flow：记录已存在且已触发同步 → 不重复 insert、不重复发事件
+        // 第三次仍只调 push/flow：记录已存在且已触发同步 → 不重复 insert、不重复发事件/触发同步
         HttpResp third = flowPushHttp(e.mvc(), X_FLOW, null, false);
         require2xx(third);
         assertThat(third.data().path("pushed").asBoolean()).isTrue();
-        assertThat(totalInsertCalls()).as("已有 (groupId, branch, afterSha) 发布记录时绝不重复 insert").isEqualTo(1);
-        assertThat(e.events()).hasSize(1);
+        assertThat(totalInsertCalls()).as("已有记录时绝不重复 insert").isEqualTo(1);
+        assertThat(e.eventAttempts().get()).as("第三次不得重复发事件").isEqualTo(2);
+        assertThat(e.eventDeliveries().get()).isEqualTo(1);
+        assertThat(git(e.repo(), "rev-parse", "HEAD")).isEqualTo(headBefore);
+    }
+
+    @Test
+    void p1_6_insertFailureOnlyStillPublishesEventAndRetryBackfillsRecordWithoutSecondSyncTrigger() throws Exception {
+        Env e = newEnv("feature/insert-only-heal", "insertOnlyFailOnce");
+        commitAlphaChange(e.repo(), "insert-only-v1");
+        String headBefore = git(e.repo(), "rev-parse", "HEAD");
+
+        // 仅 insert 失败：事件仍必须被尝试且本次可成功送达，warning 说明发布记录写入失败
+        HttpResp first = flowPushHttp(e.mvc(), X_FLOW, null, false);
+        require2xx(first);
+        assertThat(first.data().path("pushed").asBoolean()).isTrue();
+        assertThat(first.data().path("warning").asText("")).contains("发布记录");
+        assertThat(e.eventAttempts().get()).as("仅 insert 失败时事件仍须被尝试发布").isEqualTo(1);
+        assertThat(e.eventDeliveries().get()).as("事件发布成功时实际送达为 1").isEqualTo(1);
+
+        // 第二次只调 push/flow：补写记录，但因上次事件已投递并触发同步，不得二次发布事件重复触发同一同步
+        HttpResp second = flowPushHttp(e.mvc(), X_FLOW, null, false);
+        require2xx(second);
+        assertThat(second.data().path("pushed").asBoolean()).isTrue();
+        assertThat(second.data().path("afterSha").asText()).isEqualTo(first.data().path("afterSha").asText());
+        assertThat(totalInsertCalls()).as("第二次补写恰好 1 条发布记录").isEqualTo(1);
+        assertThat(e.eventAttempts().get()).as("上次事件已投递并触发同步时重试不得二次发事件触发相同同步").isEqualTo(1);
+        assertThat(e.eventDeliveries().get()).isEqualTo(1);
+        assertThat(git(e.repo(), "rev-parse", "HEAD")).isEqualTo(headBefore);
+
+        // 第三次：已有记录/已同步 → 不重复 insert、不重复发事件
+        HttpResp third = flowPushHttp(e.mvc(), X_FLOW, null, false);
+        require2xx(third);
+        assertThat(third.data().path("pushed").asBoolean()).isTrue();
+        assertThat(totalInsertCalls()).isEqualTo(1);
+        assertThat(e.eventAttempts().get()).isEqualTo(1);
+        assertThat(e.eventDeliveries().get()).isEqualTo(1);
+    }
+
+    @Test
+    void p1_6_repoPushCommitThenPushAndRebuildPushCoverInsertFailureEventAttemptAndRetryDedup() throws Exception {
+        // 三种仓库级入口：普通 push、commit/Repo 后 push、push/rebuild 后 push
+        String[] endpoints = {"/repo/push", "/repo/commit-push", "/repo/push/rebuild"};
+        for (String mode : endpoints) {
+            for (String fault : new String[]{"insertOnlyFailOnce", "dualFailOnce"}) {
+                String tag = mode.replace('/', '_') + "_" + fault;
+                Env e = newEnv("feature/" + tag.replace('_', '-'), fault);
+                commitAlphaChange(e.repo(), "v-" + tag);
+                if (mode.equals("/repo/commit-push")) {
+                    write(e.repo(), "docs/uncommitted.txt", "commit via repo commit endpoint\n");
+                    HttpResp c = postJson(e.mvc(), "/api/v1/groups/1/offline/repo/commit",
+                            Map.of("message", "chore: repo commit before push"));
+                    require2xx(c);
+                }
+                String url = mode.equals("/repo/commit-push") ? "/api/v1/groups/1/offline/repo/push"
+                        : "/api/v1/groups/1/offline" + mode;
+
+                HttpResp first = postJson(e.mvc(), url, Map.of("groupId", 1));
+                require2xx(first);
+                assertThat(first.data().path("pushed").asBoolean()).as(tag).isTrue();
+                assertThat(first.data().path("warning").asText("")).as(tag).contains("发布记录");
+                assertThat(e.eventAttempts().get()).as(tag + " insert 失败仍须尝试发事件").isEqualTo(1);
+                assertThat(e.eventDeliveries().get()).as(tag + " 区分尝试与送达").isEqualTo("dualFailOnce".equals(fault) ? 0 : 1);
+                assertThat(e.insertSuccessCount().get()).isZero();
+
+                HttpResp second = postJson(e.mvc(), url, Map.of("groupId", 1));
+                require2xx(second);
+                assertThat(second.data().path("pushed").asBoolean()).as(tag).isTrue();
+                assertThat(second.data().path("afterSha").asText()).as(tag).isEqualTo(first.data().path("afterSha").asText());
+                assertThat(e.insertSuccessCount().get()).as(tag + " 第二次补写恰好 1 条记录").isEqualTo(1);
+                int expectedAttemptsAfterSecond = "dualFailOnce".equals(fault) ? 2 : 1;
+                assertThat(e.eventAttempts().get()).as(tag + " 第二次按是否已送达决定补发或不重复触发").isEqualTo(expectedAttemptsAfterSecond);
+                assertThat(e.eventDeliveries().get()).isEqualTo(1);
+
+                HttpResp third = postJson(e.mvc(), url, Map.of("groupId", 1));
+                require2xx(third);
+                assertThat(e.insertSuccessCount().get()).as(tag + " 第三次不重复 insert").isEqualTo(1);
+                assertThat(e.eventAttempts().get()).as(tag + " 第三次不重复发事件").isEqualTo(expectedAttemptsAfterSecond);
+                assertThat(e.eventDeliveries().get()).isEqualTo(1);
+            }
+        }
     }
 
     @Test

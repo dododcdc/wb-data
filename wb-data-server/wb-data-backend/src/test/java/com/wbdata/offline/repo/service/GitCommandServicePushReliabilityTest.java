@@ -176,6 +176,7 @@ class GitCommandServicePushReliabilityTest {
         git(b.repo(), "commit", "-m", "feat: update other");
         commitAlphaFlow(h, b.repo(), "v1");
         write(b.repo(), "scripts/other/o1.sh", "echo other-dirty\n");
+        String localHeadBefore = git(b.repo(), "rev-parse", "HEAD");
 
         GitCommandService.PushResult result = h.service().pushCurrentFlow(1L, "_flows/alpha/flow.yaml", 9L);
 
@@ -189,9 +190,9 @@ class GitCommandServicePushReliabilityTest {
         assertThat(git(b.repo(), "log", "-1", "--pretty=%s", remoteSha)).isEqualTo("feat: add alpha");
 
         String localHead = git(b.repo(), "rev-parse", "HEAD");
-        assertThat(isAncestor(b.repo(), remoteSha, localHead))
-                .as("远端推送提交必须是本地 HEAD 的祖先（本地只领先未推送的其他任务提交，不分叉）")
-                .isTrue();
+        assertThat(localHead)
+                .as("选择性派生推送不通过合成合并提交改写本地 HEAD，本地分支保持推送前提交且不产生假差异")
+                .isEqualTo(localHeadBefore);
         assertThat(git(b.repo(), "show", "HEAD:scripts/other/o1.sh")).isEqualTo("echo other-v2");
         assertThat(Files.readString(b.repo().resolve("scripts/other/o1.sh"))).isEqualTo("echo other-dirty\n");
         assertThat(git(b.repo(), "diff", "--cached", "--name-only")).isBlank();
@@ -696,9 +697,9 @@ class GitCommandServicePushReliabilityTest {
         assertThat(git(repo, "show", selRetry.afterSha() + ":_flows/alpha/flow.yaml")).contains("selective-v2");
         assertThat(git(repo, "show", selRetry.afterSha() + ":scripts/other/o1.sh")).isEqualTo("echo other-v1");
         String selLocalAfter = git(repo, "rev-parse", "HEAD");
-        assertThat(isAncestor(repo, selRetry.afterSha(), selLocalAfter))
-                .as("本地 HEAD 应以远端推送提交为祖先并保留其他任务未推送提交")
-                .isTrue();
+        assertThat(selLocalAfter)
+                .as("选择性派生重试不通过合成合并提交改写本地 HEAD，本地分支保持推送前提交")
+                .isEqualTo(selLocalHead);
         assertThat(git(repo, "show", "HEAD:scripts/other/o1.sh")).isEqualTo("echo other-v2");
 
         // 第三次幂等重复调用：远端已包含当前任务变更，不再产生重复提交或重复事件
@@ -765,8 +766,13 @@ class GitCommandServicePushReliabilityTest {
         assertThat(git(b.repo(), "show", remoteAfter + ":scripts/other/o1.sh")).isEqualTo("echo other-remote-new");
         assertThat(git(b.repo(), "show", remoteAfter + ":scripts/alpha/n1.sql")).isEqualTo("select 'local-alpha';");
         String localHeadAfter = git(b.repo(), "rev-parse", "HEAD");
-        assertThat(localHeadAfter.equals(remoteAfter) || isAncestor(b.repo(), remoteAfter, localHeadAfter)).isTrue();
-        assertThat(Files.readString(b.repo().resolve("scripts/other/o1.sh"))).isEqualTo("echo other-remote-new\n");
+        assertThat(localHeadAfter)
+                .as("远端 Z 与本地 X 分叉时不自动移动本地 HEAD（跳过非安全对齐，避免索引/工作区假差异）")
+                .isEqualTo(localBeforePush);
+        assertThat(Files.readString(b.repo().resolve("scripts/other/o1.sh")))
+                .as("推送收尾绝不改写本地工作区字节")
+                .isEqualTo("echo other-v1\n");
+        assertThat(git(b.repo(), "status", "--porcelain")).isEmpty();
     }
 
     @Test
