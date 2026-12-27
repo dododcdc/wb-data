@@ -369,7 +369,7 @@ export function OfflineWorkbenchMainPanel({
                                     onSelectNode={onSelectNode}
                                     onToggleTaskSelection={onToggleTaskSelection}
                                     onReplaceTaskSelection={onReplaceTaskSelection}
-                                    onDoubleClickNode={onDoubleClickNode}
+                                    onDoubleClickNode={canvasReadOnly ? NOOP : onDoubleClickNode}
                                     onAddNode={onAddNode}
                                     onRenameNode={onRenameNode}
                                 />

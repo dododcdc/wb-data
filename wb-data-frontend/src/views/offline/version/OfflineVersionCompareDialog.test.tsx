@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -6,6 +6,13 @@ import {
     getOfflineFlowVersions,
 } from '../../../api/offline';
 import { OfflineVersionCompareDialog } from './OfflineVersionCompareDialog';
+
+function makeDeferred<T>() {
+    const ctor = Promise as unknown as {
+        withResolvers<U>(): { promise: Promise<U>; resolve: (value: U) => void; reject: (reason?: unknown) => void };
+    };
+    return ctor.withResolvers<T>();
+}
 
 vi.mock('../../../api/offline', async () => {
     const actual = await vi.importActual<typeof import('../../../api/offline')>('../../../api/offline');
@@ -641,5 +648,110 @@ describe('OfflineVersionCompareDialog', () => {
         fireEvent.click(screen.getByRole('button', { name: '清空筛选' }));
         expect(await screen.findByRole('option', { name: /当前工作区/ })).toBeTruthy();
         expect(vi.mocked(getOfflineFlowVersions).mock.calls.length).toBe(callCountAfterSearch);
+    });
+
+    it('skips the worktree flush and reports the rename hint while draft persistence is paused', async () => {
+        vi.mocked(getOfflineFlowSnapshot).mockClear();
+        vi.mocked(getOfflineFlowSnapshot).mockImplementation((_groupId, _path, rev) => Promise.resolve({
+            revision: rev,
+            document: { stages: [], edges: [], layout: {} } as never,
+            files: [],
+            nodeMetadata: {},
+        }));
+        const onBeforeLoadWorktree = vi.fn().mockResolvedValue(true);
+
+        render(
+            <OfflineVersionCompareDialog
+                groupId={4}
+                path="_flows/s5_version_probe/flow.yaml"
+                base={{ revision: 'rev1111', kind: 'COMMIT', label: 'rev1111' }}
+                target={{ revision: 'WORKTREE', kind: 'DEVELOPMENT', label: '当前工作区' }}
+                open
+                draftPersistencePaused
+                onOpenChange={vi.fn()}
+                onBeforeLoadWorktree={onBeforeLoadWorktree}
+            />,
+        );
+
+        expect(await screen.findByText('任务正在重命名，请稍后重试')).toBeTruthy();
+        expect(onBeforeLoadWorktree).not.toHaveBeenCalled();
+        expect(screen.queryByText(/工作区草稿保存失败/)).toBeNull();
+        expect(screen.queryByText(/正在加载两个版本的完整快照与结构差异/)).toBeNull();
+    });
+
+    it('reports the rename hint when persistence is paused while the worktree flush is in flight', async () => {
+        vi.mocked(getOfflineFlowSnapshot).mockClear();
+        vi.mocked(getOfflineFlowSnapshot).mockImplementation((_groupId, _path, rev) => Promise.resolve({
+            revision: rev,
+            document: { stages: [], edges: [], layout: {} } as never,
+            files: [],
+            nodeMetadata: {},
+        }));
+        const flush = makeDeferred<boolean>();
+        const onBeforeLoadWorktree = vi.fn(() => flush.promise);
+
+        const { rerender } = render(
+            <OfflineVersionCompareDialog
+                groupId={4}
+                path="_flows/s5_version_probe/flow.yaml"
+                base={{ revision: 'rev1111', kind: 'COMMIT', label: 'rev1111' }}
+                target={{ revision: 'WORKTREE', kind: 'DEVELOPMENT', label: '当前工作区' }}
+                open
+                onOpenChange={vi.fn()}
+                onBeforeLoadWorktree={onBeforeLoadWorktree}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(onBeforeLoadWorktree).toHaveBeenCalledTimes(1);
+        });
+
+        rerender(
+            <OfflineVersionCompareDialog
+                groupId={4}
+                path="_flows/s5_version_probe/flow.yaml"
+                base={{ revision: 'rev1111', kind: 'COMMIT', label: 'rev1111' }}
+                target={{ revision: 'WORKTREE', kind: 'DEVELOPMENT', label: '当前工作区' }}
+                open
+                draftPersistencePaused
+                onOpenChange={vi.fn()}
+                onBeforeLoadWorktree={onBeforeLoadWorktree}
+            />,
+        );
+
+        await act(async () => {
+            flush.resolve(false);
+        });
+
+        expect(await screen.findByText('任务正在重命名，请稍后重试')).toBeTruthy();
+        expect(screen.queryByText(/工作区草稿保存失败/)).toBeNull();
+    });
+
+    it('keeps the draft save failure message when draft persistence is not paused', async () => {
+        vi.mocked(getOfflineFlowSnapshot).mockClear();
+        vi.mocked(getOfflineFlowSnapshot).mockImplementation((_groupId, _path, rev) => Promise.resolve({
+            revision: rev,
+            document: { stages: [], edges: [], layout: {} } as never,
+            files: [],
+            nodeMetadata: {},
+        }));
+        const onBeforeLoadWorktree = vi.fn().mockResolvedValue(false);
+
+        render(
+            <OfflineVersionCompareDialog
+                groupId={4}
+                path="_flows/s5_version_probe/flow.yaml"
+                base={{ revision: 'rev1111', kind: 'COMMIT', label: 'rev1111' }}
+                target={{ revision: 'WORKTREE', kind: 'DEVELOPMENT', label: '当前工作区' }}
+                open
+                draftPersistencePaused={false}
+                onOpenChange={vi.fn()}
+                onBeforeLoadWorktree={onBeforeLoadWorktree}
+            />,
+        );
+
+        expect(await screen.findByText(/工作区草稿保存失败/)).toBeTruthy();
+        expect(onBeforeLoadWorktree).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText('任务正在重命名，请稍后重试')).toBeNull();
     });
 });

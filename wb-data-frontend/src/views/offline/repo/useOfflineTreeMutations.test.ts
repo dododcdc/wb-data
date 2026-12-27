@@ -308,6 +308,9 @@ describe('useOfflineTreeMutations', () => {
                 hasSaveConflict: false,
                 hasIncompleteTransferDraft: false,
                 hasPendingDraftChanges: false,
+                nodeEditorOpen: false,
+                inFlightSavePromise: null,
+                savingCount: 0,
             }),
         });
 
@@ -451,13 +454,15 @@ describe('useOfflineTreeMutations', () => {
         expect(result.current.renameFlowError).toBe(backendMessage);
     });
 
-    it('flushes the pending draft before moving the active flow and reopens it at the new path', async () => {
+    it('writes local workingDraft snapshot before move and reopens without flushing old path', async () => {
         const offlineApi = await import('../../../api/offline');
         const oldPath = '_flows/jack/test11/flow.yaml';
         const newPath = '_flows/jack/test11_new/flow.yaml';
         const calls: string[] = [];
+        let snapshotExistedInsideMoveMock = false;
         vi.mocked(offlineApi.moveOfflineFlow).mockImplementation(async () => {
             calls.push('move');
+            snapshotExistedInsideMoveMock = readRecoverySnapshot(1, oldPath) !== null;
             return undefined as never;
         });
         const flushPendingDraftIfDirty = vi.fn(async () => {
@@ -489,6 +494,9 @@ describe('useOfflineTreeMutations', () => {
                 hasSaveConflict: false,
                 hasIncompleteTransferDraft: false,
                 hasPendingDraftChanges: false,
+                nodeEditorOpen: false,
+                inFlightSavePromise: null,
+                savingCount: 0,
             }),
         });
 
@@ -512,7 +520,9 @@ describe('useOfflineTreeMutations', () => {
             await result.current.handleRenameFlow();
         });
 
-        expect(calls).toEqual(['flush', 'move', 'open']);
+        expect(flushPendingDraftIfDirty).not.toHaveBeenCalled();
+        expect(snapshotExistedInsideMoveMock).toBe(true);
+        expect(calls).toEqual(['move', 'open']);
         expect(liveSession?.path).toBe(newPath);
         expect(liveActive).toBe(newPath);
         expect(openFlowDocument).toHaveBeenCalledWith(newPath, expect.objectContaining({
@@ -704,8 +714,8 @@ describe('useOfflineTreeMutations', () => {
 
     describe('rename/create 审查返工 P0/P1 与跨包命名契约', () => {
         const CONSECUTIVE_DOTS_MSG = '任务名称不能包含连续的点（..）';
-        const CONFLICT_BLOCK_MSG = '当前任务有未处理的草稿冲突或尚未完成配置的传输节点，请先处理后再重命名';
-        const SAVE_FAIL_MSG = '本地未保存改动尚未保存成功，请先保存或处理后再重命名';
+        const SAVE_CONFLICT_BLOCK_MSG = '当前任务存在未处理的保存冲突，请先处理后再重命名';
+        const NODE_EDITOR_OPEN_MSG = '请先关闭正在编辑的节点窗口后再重命名';
         const reopenFailMsg = (name: string) => `任务已重命名为 ${name}，但画布重新打开失败，请点击左侧新任务重试打开`;
 
         function openRename(
@@ -736,6 +746,9 @@ describe('useOfflineTreeMutations', () => {
                 hasSaveConflict: false,
                 hasIncompleteTransferDraft: false,
                 hasPendingDraftChanges: false,
+                nodeEditorOpen: false,
+                inFlightSavePromise: null,
+                savingCount: 0,
                 ...extra,
             };
         }
@@ -826,36 +839,7 @@ describe('useOfflineTreeMutations', () => {
             expect(offlineApi.saveOfflineFlowDocument).toHaveBeenCalledWith(expect.objectContaining({ path: '_flows/a.b/flow.yaml' }));
         });
 
-        it('未裁决 stale-recovery 冲突守卫：内联报错、0 move 0 flush、草稿会话与恢复快照原样保留', async () => {
-            const oldPath = '_flows/jack/test11/flow.yaml';
-            const dirtySession = makeSession(oldPath);
-            dirtySession.conflict = {
-                kind: 'stale-recovery',
-                snapshot: makeRecoverySnapshot(oldPath),
-            };
-            writeRecoverySnapshot(1, oldPath, makeRecoverySnapshot(oldPath));
-            const flushPendingDraftIfDirty = vi.fn().mockResolvedValue(true);
-            const { result, params } = renderTreeMutations({
-                draftSession: dirtySession,
-                flushPendingDraftIfDirty,
-            });
-            openRename(result, oldPath, 'valid_new_name');
-
-            await act(async () => {
-                await result.current.handleRenameFlow();
-            });
-
-            expect(flushPendingDraftIfDirty).not.toHaveBeenCalled();
-            expect(offlineApi.moveOfflineFlow).not.toHaveBeenCalled();
-            expect(result.current.renameFlowDialogOpen).toBe(true);
-            expect(result.current.renameFlowName).toBe('valid_new_name');
-            expect(result.current.renameFlowError).toBe(CONFLICT_BLOCK_MSG);
-            expect(params.setDraftSession).not.toHaveBeenCalled();
-            expect(readRecoverySnapshot(1, oldPath)).not.toBeNull();
-            removeRecoverySnapshot(1, oldPath);
-        });
-
-        it('未裁决保存冲突守卫（hasUnresolvedSaveConflict）拒绝重命名且 0 move', async () => {
+        it('未裁决服务端保存冲突（hasUnresolvedSaveConflict / hasSaveConflict）拦截改名且 0 move 0 flush', async () => {
             const oldPath = '_flows/jack/test11/flow.yaml';
             const flushPendingDraftIfDirty = vi.fn().mockResolvedValue(true);
             const { result } = renderTreeMutations({
@@ -872,16 +856,16 @@ describe('useOfflineTreeMutations', () => {
             expect(flushPendingDraftIfDirty).not.toHaveBeenCalled();
             expect(offlineApi.moveOfflineFlow).not.toHaveBeenCalled();
             expect(result.current.renameFlowDialogOpen).toBe(true);
-            expect(result.current.renameFlowError).toBe(CONFLICT_BLOCK_MSG);
+            expect(result.current.renameFlowError).toBe(SAVE_CONFLICT_BLOCK_MSG);
         });
 
-        it('未完成传输节点草稿守卫（hasIncompleteTransferDraft）拒绝重命名且 0 move 0 flush', async () => {
+        it('节点编辑器窗口正打开（nodeEditorOpen=true）时拦截改名并提示先关闭窗口', async () => {
             const oldPath = '_flows/jack/test11/flow.yaml';
             const flushPendingDraftIfDirty = vi.fn().mockResolvedValue(true);
-            const { result, params } = renderTreeMutations({
+            const { result } = renderTreeMutations({
                 draftSession: makeSession(oldPath),
                 flushPendingDraftIfDirty,
-                hasIncompleteTransferDraft: true,
+                getDraftRenameSnapshot: () => makeSnap(makeSession(oldPath), oldPath, { nodeEditorOpen: true }),
             });
             openRename(result, oldPath, 'valid_new_name');
 
@@ -891,120 +875,92 @@ describe('useOfflineTreeMutations', () => {
 
             expect(flushPendingDraftIfDirty).not.toHaveBeenCalled();
             expect(offlineApi.moveOfflineFlow).not.toHaveBeenCalled();
-            expect(params.setDraftSession).not.toHaveBeenCalled();
             expect(result.current.renameFlowDialogOpen).toBe(true);
-            expect(result.current.renameFlowError).toBe(CONFLICT_BLOCK_MSG);
+            expect(result.current.renameFlowError).toBe(NODE_EDITOR_OPEN_MSG);
         });
 
-        it('flush resolve false 时中止 move：弹窗与输入保留、恢复快照与草稿保留、内联提示保存未成功', async () => {
+        it('pendingDraft ref 有残留但节点窗口已关闭（nodeEditorOpen=false）时不误判为窗口打开', async () => {
             const oldPath = '_flows/jack/test11/flow.yaml';
-            writeRecoverySnapshot(1, oldPath, makeRecoverySnapshot(oldPath));
+            const newPath = '_flows/jack/valid_new_name/flow.yaml';
+            let liveSession: FlowDraftSession | null = makeSession(oldPath);
+            const openFlowDocument = vi.fn(async (p: string) => {
+                liveSession = makeSession(p);
+                return true;
+            });
             const flushPendingDraftIfDirty = vi.fn().mockResolvedValue(false);
-            const { result, params } = renderTreeMutations({
-                draftSession: makeSession(oldPath),
-                flushPendingDraftIfDirty,
-            });
-            openRename(result, oldPath, 'valid_new_name');
-
-            await act(async () => {
-                await result.current.handleRenameFlow();
-            });
-
-            expect(offlineApi.moveOfflineFlow).not.toHaveBeenCalled();
-            expect(result.current.renameFlowDialogOpen).toBe(true);
-            expect(result.current.renameFlowName).toBe('valid_new_name');
-            expect(result.current.renameFlowError).toBe(SAVE_FAIL_MSG);
-            expect(params.setDraftSession).not.toHaveBeenCalled();
-            expect(readRecoverySnapshot(1, oldPath)).not.toBeNull();
-            removeRecoverySnapshot(1, oldPath);
-        });
-
-        it('flush reject 普通错误时中止 move：0 move、弹窗保留、快照保留', async () => {
-            const oldPath = '_flows/jack/test11/flow.yaml';
-            writeRecoverySnapshot(1, oldPath, makeRecoverySnapshot(oldPath));
-            const flushPendingDraftIfDirty = vi.fn().mockRejectedValue(new Error('网络断开'));
             const { result } = renderTreeMutations({
-                draftSession: makeSession(oldPath),
+                activeFlowPath: oldPath,
+                draftSession: liveSession,
                 flushPendingDraftIfDirty,
+                openFlowDocument,
+                getDraftRenameSnapshot: () => makeSnap(liveSession, oldPath, {
+                    nodeEditorOpen: false,
+                    hasPendingDraftChanges: true,
+                    inFlightSavePromise: Promise.resolve(false),
+                }),
             });
             openRename(result, oldPath, 'valid_new_name');
-
             await act(async () => {
                 await result.current.handleRenameFlow();
             });
 
-            expect(offlineApi.moveOfflineFlow).not.toHaveBeenCalled();
-            expect(result.current.renameFlowDialogOpen).toBe(true);
-            expect(result.current.renameFlowError).toContain(SAVE_FAIL_MSG);
-            expect(readRecoverySnapshot(1, oldPath)).not.toBeNull();
-            removeRecoverySnapshot(1, oldPath);
+            expect(flushPendingDraftIfDirty).not.toHaveBeenCalled();
+            expect(offlineApi.moveOfflineFlow).toHaveBeenCalledTimes(1);
+            expect(liveSession?.path).toBe(newPath);
         });
 
-        it('flush 遇 409 冲突 reject 时中止 move：0 move 且恢复快照仍在', async () => {
+        it('普通脏草稿（hasFlowDraftChanges）不拦截改名、不往旧路径 flush 而直接 move', async () => {
             const oldPath = '_flows/jack/test11/flow.yaml';
-            const err = new AxiosError('Conflict');
-            err.response = { status: 409, data: { message: '版本冲突' } } as never;
-            const flushPendingDraftIfDirty = vi.fn().mockRejectedValue(err);
-            const { result } = renderTreeMutations({
-                draftSession: makeSession(oldPath),
-                flushPendingDraftIfDirty,
-            });
-            openRename(result, oldPath, 'valid_new_name');
-
-            await act(async () => {
-                await result.current.handleRenameFlow();
-            });
-
-            expect(offlineApi.moveOfflineFlow).not.toHaveBeenCalled();
-            expect(result.current.renameFlowDialogOpen).toBe(true);
-            expect(result.current.renameFlowError).toContain(SAVE_FAIL_MSG);
-        });
-
-        it('flush 返回 true 后草稿出现新的未保存修改时中止 move（实时快照仍 dirty）', async () => {
-            const oldPath = '_flows/jack/test11/flow.yaml';
-            const clean = makeSession(oldPath);
-            let live: FlowDraftSession = clean;
-            const flushPendingDraftIfDirty = vi.fn(async () => {
-                const dirtyAfterFlush = makeSession(oldPath);
-                dirtyAfterFlush.workingDraft = {
-                    ...dirtyAfterFlush.workingDraft,
-                    layout: { changed: { x: 1, y: 2 } },
-                };
-                live = dirtyAfterFlush;
+            const dirtySession = makeSession(oldPath);
+            dirtySession.workingDraft = { ...dirtySession.workingDraft, layout: { n1: { x: 10, y: 20 } } };
+            let liveSession: FlowDraftSession | null = dirtySession;
+            const flushPendingDraftIfDirty = vi.fn().mockResolvedValue(false);
+            const openFlowDocument = vi.fn(async (p: string) => {
+                liveSession = makeSession(p);
                 return true;
             });
             const { result } = renderTreeMutations({
-                draftSession: clean,
+                activeFlowPath: oldPath,
+                draftSession: dirtySession,
                 flushPendingDraftIfDirty,
-                getDraftRenameSnapshot: () => makeSnap(live, oldPath),
+                openFlowDocument,
+                getDraftRenameSnapshot: () => makeSnap(liveSession, oldPath),
             });
             openRename(result, oldPath, 'valid_new_name');
             await act(async () => {
                 await result.current.handleRenameFlow();
             });
 
-            expect(offlineApi.moveOfflineFlow).not.toHaveBeenCalled();
-            expect(result.current.renameFlowDialogOpen).toBe(true);
-            expect(result.current.renameFlowError).toBe(SAVE_FAIL_MSG);
+            expect(flushPendingDraftIfDirty).not.toHaveBeenCalled();
+            expect(offlineApi.moveOfflineFlow).toHaveBeenCalledTimes(1);
+            expect(liveSession?.path).toBe('_flows/jack/valid_new_name/flow.yaml');
         });
 
-        it('flush 返回 true 但在途保存 promise 未 settle（isSaving=true）时中止 move', async () => {
+        it('stale-recovery 冲突与未完成传输草稿不阻塞改名而随本地快照带走', async () => {
             const oldPath = '_flows/jack/test11/flow.yaml';
-            const flushPendingDraftIfDirty = vi.fn().mockResolvedValue(true);
+            const conflictSession = makeSession(oldPath);
+            conflictSession.conflict = { kind: 'stale-recovery', snapshot: makeRecoverySnapshot(oldPath) };
+            let liveSession: FlowDraftSession | null = conflictSession;
+            const flushPendingDraftIfDirty = vi.fn().mockRejectedValue(new Error('旧中文名禁止保存'));
+            const openFlowDocument = vi.fn(async (p: string) => {
+                liveSession = makeSession(p);
+                return true;
+            });
             const { result } = renderTreeMutations({
-                draftSession: makeSession(oldPath),
+                activeFlowPath: oldPath,
+                draftSession: conflictSession,
                 flushPendingDraftIfDirty,
-                getDraftRenameSnapshot: () => makeSnap(makeSession(oldPath), oldPath, { isSaving: true }),
+                openFlowDocument,
+                getDraftRenameSnapshot: () => makeSnap(liveSession, oldPath, { hasIncompleteTransferDraft: true }),
             });
             openRename(result, oldPath, 'valid_new_name');
-
             await act(async () => {
                 await result.current.handleRenameFlow();
             });
 
-            expect(offlineApi.moveOfflineFlow).not.toHaveBeenCalled();
-            expect(result.current.renameFlowDialogOpen).toBe(true);
-            expect(result.current.renameFlowError).toBe(SAVE_FAIL_MSG);
+            expect(flushPendingDraftIfDirty).not.toHaveBeenCalled();
+            expect(offlineApi.moveOfflineFlow).toHaveBeenCalledTimes(1);
+            expect(liveSession?.path).toBe('_flows/jack/valid_new_name/flow.yaml');
         });
 
         it('重命名 pending 期间弹窗禁止关闭、重复调用提交也只发 1 次 move，完成后恢复可关闭', async () => {
@@ -1301,6 +1257,117 @@ describe('useOfflineTreeMutations', () => {
             expect(offlineApi.saveOfflineFlowDocument).toHaveBeenLastCalledWith(expect.objectContaining({
                 path: '_flows/模拟验收/daily_stats_cn/flow.yaml',
             }));
+        });
+
+        it('真实子文件夹路径 _flows/_flows/T 入站剥一次后状态存相对 _flows/T，提交拼成 _flows/_flows/T（不二次剥根）', async () => {
+            vi.mocked(offlineApi.saveOfflineFlowDocument).mockResolvedValue(makeDocument());
+            const { result } = renderTreeMutations();
+
+            act(() => {
+                result.current.openNewFlowDialogFromContext({
+                    id: 'dir-underscore-flows',
+                    name: 'T',
+                    path: '_flows/_flows/T',
+                    kind: 'DIRECTORY',
+                    children: [],
+                    scheduleState: 'NONE',
+                    schedulePeriod: null,
+                    dependencyCount: 0,
+                });
+            });
+            expect(result.current.newFlowParentPath).toBe('_flows/T');
+
+            act(() => { result.current.setNewFlowName('job1'); });
+            await act(async () => { await result.current.handleCreateFlow(); });
+            expect(offlineApi.saveOfflineFlowDocument).toHaveBeenLastCalledWith(expect.objectContaining({
+                path: '_flows/_flows/T/job1/flow.yaml',
+            }));
+        });
+
+        it('内部相对父目录已是 _flows/T 时手动 setNewFlowParentPath 后提交也绝不二次剥根', async () => {
+            vi.mocked(offlineApi.saveOfflineFlowDocument).mockResolvedValue(makeDocument());
+            const { result } = renderTreeMutations();
+
+            act(() => {
+                result.current.openRootNewFlowDialog();
+                result.current.setNewFlowParentPath('_flows/T');
+                result.current.setNewFlowName('job2');
+            });
+            await act(async () => { await result.current.handleCreateFlow(); });
+            expect(offlineApi.saveOfflineFlowDocument).toHaveBeenLastCalledWith(expect.objectContaining({
+                path: '_flows/_flows/T/job2/flow.yaml',
+            }));
+        });
+
+        it('切组（groupId 1→2）在途 openFlowDocument 挂起时立即释放暂停并作废旧序号，迟到 resolve 不清组 2 会话、不改 URL', async () => {
+            const oldPath = '_flows/shared/flow.yaml';
+            const openDocDeferred = makeDeferred<boolean>();
+            const openFlowDocument = vi.fn(() => openDocDeferred.promise);
+            const setActiveFlowPath = vi.fn();
+            const setDraftSession = vi.fn();
+            const onFlowPathRenamed = vi.fn();
+            const setDraftPersistencePaused = vi.fn();
+            const docG1 = { ...makeDocument(oldPath), groupId: 1 };
+            const docG2 = { ...makeDocument(oldPath), groupId: 2 };
+            const sessionG1: FlowDraftSession = { ...makeSession(oldPath), baseDocument: docG1, workingDraft: docG1 };
+            const sessionG2: FlowDraftSession = { ...makeSession(oldPath), baseDocument: docG2, workingDraft: docG2 };
+            let liveSession: FlowDraftSession = sessionG1;
+
+            const { result, rerender } = renderHook(
+                (props: { gid: number; activePath: string; session: FlowDraftSession }) => useOfflineTreeMutations({
+                    groupId: props.gid,
+                    activeFlowPath: props.activePath,
+                    draftSession: props.session,
+                    refreshRepoTree: vi.fn().mockResolvedValue(undefined),
+                    openFlowDocument,
+                    leaveCurrentFlow: vi.fn(),
+                    setActiveFlowPath,
+                    setDraftSession,
+                    showFeedback: vi.fn(),
+                    resolveTreeNode: () => null,
+                    getDraftRenameSnapshot: () => makeSnap(liveSession, props.activePath, {
+                        activeFlowPath: liveSession.path,
+                    }),
+                    setDraftPersistencePaused,
+                    onFlowPathRenamed,
+                }),
+                { initialProps: { gid: 1, activePath: oldPath, session: sessionG1 } },
+            );
+
+            openRename(result, oldPath, 'shared_renamed');
+            let runPromise!: Promise<void>;
+            act(() => {
+                runPromise = result.current.handleRenameFlow();
+            });
+            await act(async () => {
+                for (let i = 0; i < 10; i++) await Promise.resolve();
+            });
+            expect(offlineApi.moveOfflineFlow).toHaveBeenCalledTimes(1);
+            expect(openFlowDocument).toHaveBeenCalledTimes(1);
+            expect(setDraftPersistencePaused).toHaveBeenLastCalledWith(true);
+
+            // 切到组 2，并在组 2 打开同路径会话
+            liveSession = sessionG2;
+            act(() => {
+                rerender({ gid: 2, activePath: oldPath, session: sessionG2 });
+            });
+
+            // 关键：切组后必须立刻释放暂停锁，不能等旧 openFlowDocument 返回
+            expect(setDraftPersistencePaused).toHaveBeenLastCalledWith(false);
+
+            setActiveFlowPath.mockClear();
+            setDraftSession.mockClear();
+            onFlowPathRenamed.mockClear();
+
+            await act(async () => {
+                openDocDeferred.resolve(true);
+                await runPromise;
+            });
+
+            expect(setDraftSession).not.toHaveBeenCalled();
+            expect(setActiveFlowPath).not.toHaveBeenCalled();
+            expect(onFlowPathRenamed).not.toHaveBeenCalled();
+            expect(result.current.renameFlowInProgress).toBe(false);
         });
     });
 

@@ -246,6 +246,7 @@ export function OfflineWorkbenchDialogs({
                         onOpenChange={(open) => versionWorkflow.setVersionCompare((current) => (current ? { ...current, open } : null))}
                         onBeforeLoadWorktree={versionWorkflow.ensureWorktreeFlushed}
                         onRollback={(selection) => versionWorkflow.setRollbackTarget(selection)}
+                        draftPersistencePaused={flowEditing.draftPersistencePaused}
                     />
                 ) : null}
             </Suspense>

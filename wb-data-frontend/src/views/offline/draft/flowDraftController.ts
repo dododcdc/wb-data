@@ -228,14 +228,95 @@ export function forceOverwriteRebase(
 export function rebaseFlowDraftSession(
     session: FlowDraftSession,
     serverDocument: OfflineFlowDocument,
+    options?: { latestSession?: FlowDraftSession | null },
 ): FlowDraftSession {
     const nextDocument = cloneDocument(serverDocument);
+    const nextWorking = cloneDocument(serverDocument);
+    const latest = options?.latestSession;
+    if (latest && latest.path === session.path) {
+        const local = latest.workingDraft;
+        const sent = session.workingDraft;
+        // PUT 发出后用户又改动的顶层可编辑字段保留到工作稿（基线保持服务端文档不变）
+        const topFields = ['layout', 'edges', 'schedule', 'dependencyConfig', 'parameterBinding', 'runtimeTimezone'] as const;
+        for (const field of topFields) {
+            if (JSON.stringify(local[field]) !== JSON.stringify(sent[field])) {
+                Object.assign(nextWorking, { [field]: structuredClone(local[field]) });
+            }
+        }
+        for (const stage of nextWorking.stages) {
+            for (const nextNode of stage.nodes) {
+                const localNode = local.stages.flatMap((s) => s.nodes).find((n) => n.taskId === nextNode.taskId);
+                const sentNode = sent.stages.flatMap((s) => s.nodes).find((n) => n.taskId === nextNode.taskId);
+                if (!localNode) continue;
+                // 本地未落盘的 transferDraft（未完成或与已发送 transfer 不一致）不被服务端旧 transfer 抹掉
+                if (
+                    localNode.transferDraft !== undefined
+                    && (localNode.transferDraftValid === false
+                        || JSON.stringify(localNode.transferDraft) !== JSON.stringify(sentNode?.transfer ?? null))
+                ) {
+                    nextNode.transferDraft = structuredClone(localNode.transferDraft);
+                    nextNode.transferDraftValid = localNode.transferDraftValid;
+                }
+                if ((localNode.scriptContent ?? '') !== (sentNode?.scriptContent ?? '')) {
+                    nextNode.scriptContent = localNode.scriptContent;
+                }
+                if (JSON.stringify(localNode.transfer ?? null) !== JSON.stringify(sentNode?.transfer ?? null)) {
+                    nextNode.transfer = localNode.transfer ? structuredClone(localNode.transfer) : undefined;
+                }
+                if (localNode.dataSourceId !== sentNode?.dataSourceId) nextNode.dataSourceId = localNode.dataSourceId;
+                if (localNode.dataSourceType !== sentNode?.dataSourceType) nextNode.dataSourceType = localNode.dataSourceType;
+                if (JSON.stringify(localNode.hiveConf ?? null) !== JSON.stringify(sentNode?.hiveConf ?? null)) {
+                    nextNode.hiveConf = localNode.hiveConf ? structuredClone(localNode.hiveConf) : undefined;
+                }
+            }
+        }
+    }
     return {
         ...session,
         baseDocument: nextDocument,
-        workingDraft: cloneDocument(serverDocument),
+        workingDraft: nextWorking,
         selectedNodeId: session.selectedNodeId,
         selectedTaskIds: [...session.selectedTaskIds],
+        conflict: null,
+    };
+}
+
+/**
+ * 改名自救：把本地未保存快照里的可编辑内容叠加到刚拉取的新服务端会话工作稿上。
+ * 身份、命名空间、基线与脚本路径以服务端新文档为准，避免旧目录 scriptPath 被写回新任务。
+ */
+export function mergeLocalDraftOntoServerSession(
+    session: FlowDraftSession,
+    localDraftDocument: OfflineFlowDocument,
+): FlowDraftSession {
+    const base = cloneDocument(session.baseDocument);
+    const local = cloneDocument(localDraftDocument);
+    const serverScriptPathByTaskId = new Map<string, string | undefined>();
+    for (const stage of base.stages) {
+        for (const node of stage.nodes) {
+            serverScriptPathByTaskId.set(node.taskId, node.scriptPath);
+        }
+    }
+    const workingDraft: OfflineFlowDocument = {
+        ...local,
+        groupId: base.groupId,
+        path: base.path,
+        flowId: base.flowId,
+        namespace: base.namespace,
+        documentHash: base.documentHash,
+        documentUpdatedAt: base.documentUpdatedAt,
+        stages: local.stages.map((stage) => ({
+            ...stage,
+            nodes: stage.nodes.map((node) => {
+                const serverScriptPath = serverScriptPathByTaskId.get(node.taskId);
+                return serverScriptPath !== undefined ? { ...node, scriptPath: serverScriptPath } : { ...node };
+            }),
+        })),
+    };
+    return {
+        ...session,
+        baseDocument: base,
+        workingDraft,
         conflict: null,
     };
 }

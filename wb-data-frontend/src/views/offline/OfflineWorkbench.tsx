@@ -190,6 +190,7 @@ export default function OfflineWorkbench() {
         isDirty,
         flowCommitDirty: flowEditing.flowCommitDirty,
         flushPendingDraftIfDirty: flowEditing.flushPendingDraftIfDirty,
+        draftPersistencePaused: flowEditing.draftPersistencePaused,
         applyFlowDocumentPayload: flowEditing.applyFlowDocumentPayload,
         loadScheduleSnapshot,
         refreshRepoStatus,
@@ -234,7 +235,7 @@ export default function OfflineWorkbench() {
 
     const refreshTreeAfterMutation = useCallback(async (
         dirApiPaths: readonly string[],
-        options?: { removePrefixes?: readonly string[]; includeRecent?: boolean; revealPath?: string },
+        options?: { removePrefixes?: readonly string[]; includeRecent?: boolean; revealPath?: string; silent?: boolean },
     ) => {
         await Promise.all([
             refreshRepoStatus(),
@@ -655,7 +656,7 @@ export default function OfflineWorkbench() {
                 groupId={groupId}
                 repoTree={repoTree}
                 currentUserId={currentUser?.id ?? null}
-                canWrite={canWriteOnBranch}
+                canWrite={canWriteOnBranch && !treeMutations.renameFlowInProgress}
                 canManageOthersOwnership={canManageOthersOwnership}
                 onOpenTransferFlowOwner={handleOpenSingleFlowTransfer}
                 defaultTimezone={defaultTimezone}
