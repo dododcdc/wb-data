@@ -5,11 +5,12 @@ import type { ColumnMetadata } from '../../../api/query';
 import type { PartitionColumnMetadata } from '../../../api/transfer';
 import { resolveTransferDatabaseSelection } from './transferDatabaseSelection';
 import { reconcileTargetMappings } from './transferMapping';
-import type {
-    TransferConfig,
-    TransferDataSourceType,
-    TransferFieldMapping,
-    TransferPartitionMapping,
+import {
+    getTransferWriteModeLabel,
+    type TransferConfig,
+    type TransferDataSourceType,
+    type TransferFieldMapping,
+    type TransferPartitionMapping,
 } from './transferTypes';
 import { validateTransferConfig } from './transferValidation';
 import { useTransferMetadata } from './useTransferMetadata';
@@ -160,9 +161,9 @@ export function TransferNodeDialog({ groupId, value, readOnly = false, onChange,
         [partitionFields],
     );
     const writeModes = useMemo(
-        () => targetMetadata?.writeModes.filter(
-            (mode) => !(targetMetadata.partitioned && mode.value === 'overwrite_table'),
-        ) ?? [],
+        () => (targetMetadata?.writeModes ?? [])
+            .filter((mode) => !(targetMetadata?.partitioned && mode.value === 'overwrite_table'))
+            .map((mode) => ({ ...mode, label: getTransferWriteModeLabel(mode.value) })),
         [targetMetadata],
     );
 
@@ -424,7 +425,7 @@ export function TransferNodeDialog({ groupId, value, readOnly = false, onChange,
                 </div>
                 {metadataReady && targetHasFields && (
                     <p className="transfer-node-field-help">
-                        {'在画布参数中绑定参数组。固定值（含分区）按文本填写，支持 ^[参数名] 插值，不加 SQL 引号；SQL 表达式中的参数仅作值占位符，不要加引号。不支持动态数据库、表或字段名。'}
+                        {'在画布参数中绑定参数组后，固定值（含分区）与 SQL 表达式均支持 ^[参数名] 插值，无需外加引号；数据库、表名和字段名不支持参数占位符。'}
                     </p>
                 )}
                 {refreshMessage && <div className="transfer-node-refresh-message" role="status">{refreshMessage}</div>}

@@ -354,9 +354,11 @@ describe('TransferNodeDialog', () => {
             }), expect.objectContaining({ valid: true }));
             fireEvent.click(screen.getByRole('button', { name: '前置 SQL 1/5' }));
             fireEvent.click(screen.getByRole('button', { name: '后置 SQL 1/5' }));
-            expect(screen.getByText(/每项仅填写一条 SQL，可换行；按编号顺序执行/)).toBeTruthy();
-            expect(screen.getByText(/更换目标数据源、数据库或表会清空前后 SQL/)).toBeTruthy();
-            expect(screen.getByText('支持参数组 ^[参数名] 值占位符，不要加引号；不支持动态数据库、表或字段名。', { exact: false })).toBeTruthy();
+            const targetSqlHelp = screen.getByText(/每项仅填写一条 SQL，可换行；按编号顺序执行/);
+            expect(targetSqlHelp.textContent).toContain('更换目标数据源、数据库或表会清空前后 SQL');
+            expect(targetSqlHelp.textContent).toContain('支持 ^[参数名] 值占位符，请勿外加引号。');
+            expect(targetSqlHelp.textContent).not.toContain('不支持动态数据库');
+            expect(targetSqlHelp.textContent?.match(/引号/g)).toHaveLength(1);
             expect(screen.getByText('传输前执行，前置 SQL 失败则不进行传输。')).toBeTruthy();
             expect(screen.getByText('仅传输成功后执行。后置 SQL 失败会使节点失败，但不回滚已写入数据，请自行处理。')).toBeTruthy();
             const editor = screen.getByRole('textbox', { name: '前置 SQL 第 1 条' });
@@ -516,7 +518,8 @@ describe('TransferNodeDialog', () => {
         expect(screen.getAllByLabelText('表')).toHaveLength(2);
         expect(screen.getByDisplayValue("status = 'ACTIVE'")).toBeTruthy();
         expect(screen.getByText('分区映射')).toBeTruthy();
-        expect(screen.queryByRole('option', { name: 'Overwrite table' })).toBeNull();
+        expect(screen.queryByText('Overwrite table')).toBeNull();
+        expect(screen.queryByText('Overwrite partition')).toBeNull();
     });
 
     it('renders source and target field details in a target-driven mapping matrix', () => {
@@ -534,7 +537,9 @@ describe('TransferNodeDialog', () => {
         render(<TransferNodeDialog groupId={1} value={validTransfer} onChange={vi.fn()} />);
 
         const mappingPanel = screen.getByRole('heading', { name: '字段映射' }).closest('section')!;
-        expect(within(mappingPanel).getByText('在画布参数中绑定参数组。固定值（含分区）按文本填写，支持 ^[参数名] 插值，不加 SQL 引号；SQL 表达式中的参数仅作值占位符，不要加引号。不支持动态数据库、表或字段名。')).toBeTruthy();
+        const mappingHelp = within(mappingPanel).getByText(/在画布参数中绑定参数组后/);
+        expect(mappingHelp.textContent).toBe('在画布参数中绑定参数组后，固定值（含分区）与 SQL 表达式均支持 ^[参数名] 插值，无需外加引号；数据库、表名和字段名不支持参数占位符。');
+        expect(mappingHelp.textContent).not.toContain('不支持动态数据库、表或字段名');
         expect(screen.getAllByText(/在画布参数中绑定参数组/)).toHaveLength(1);
     });
 
@@ -667,12 +672,117 @@ describe('TransferNodeDialog', () => {
 
         const writeMode = screen.getByLabelText('写入方式');
         expect(writeMode.tagName).toBe('BUTTON');
-        expect(writeMode.textContent).toContain('Append');
+        expect(writeMode.textContent).toContain('追加写入');
+        expect(writeMode.textContent).not.toContain('append');
+        expect(writeMode.textContent).not.toContain('Append');
 
         fireEvent.click(writeMode);
 
-        const overwritePartition = await screen.findByRole('option', { name: 'Overwrite partition' });
+        const overwritePartition = await screen.findByRole('option', { name: '覆盖分区' });
         expect(overwritePartition.closest('[data-slot="select-content"]')).toBeTruthy();
+        expect(screen.getByRole('option', { name: '追加写入' })).toBeTruthy();
+        expect(screen.queryByRole('option', { name: '覆盖整表' })).toBeNull();
+    });
+
+    describe('write mode labels', () => {
+        it('shows the Chinese label before any interaction instead of the raw enum value', () => {
+            metadata = {
+                ...metadata,
+                target: {
+                    ...metadata.target,
+                    metadata: resource({
+                        ...targetMetadata,
+                        partitioned: false,
+                        partitionColumns: [],
+                        writeModes: [{ value: 'append', label: 'Append' }],
+                    }),
+                },
+            };
+
+            render(<TransferNodeDialog groupId={1} value={validTransfer} onChange={vi.fn()} />);
+
+            const writeMode = screen.getByLabelText('写入方式');
+            expect(writeMode.textContent).toContain('追加写入');
+            expect(writeMode.textContent).not.toContain('append');
+            expect(writeMode.textContent).not.toContain('Append');
+        });
+
+        it('offers Chinese options and keeps the raw enum value for non-partitioned targets', async () => {
+            metadata = {
+                ...metadata,
+                target: {
+                    ...metadata.target,
+                    metadata: resource({
+                        ...targetMetadata,
+                        partitioned: false,
+                        partitionColumns: [],
+                        writeModes: [
+                            { value: 'append', label: 'Append' },
+                            { value: 'overwrite_table', label: 'Overwrite table' },
+                        ],
+                    }),
+                },
+            };
+            const onChange = vi.fn();
+            render(
+                <TransferNodeDialog
+                    groupId={1}
+                    value={{ ...validTransfer, partitions: [] }}
+                    onChange={onChange}
+                />,
+            );
+
+            const writeMode = screen.getByLabelText('写入方式');
+            fireEvent.click(writeMode);
+
+            const overwriteTable = await screen.findByRole('option', { name: '覆盖整表' });
+            expect(screen.getByRole('option', { name: '追加写入' })).toBeTruthy();
+            expect(screen.queryByRole('option', { name: '覆盖分区' })).toBeNull();
+            fireEvent.mouseMove(overwriteTable);
+            fireEvent.click(overwriteTable);
+
+            await waitFor(() => {
+                expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+                    target: expect.objectContaining({ writeMode: 'overwrite_table' }),
+                }));
+            });
+            expect(writeMode.textContent).toContain('覆盖整表');
+            expect(writeMode.textContent).not.toContain('overwrite_table');
+
+            fireEvent.click(writeMode);
+            const appendOption = await screen.findByRole('option', { name: '追加写入' });
+            fireEvent.mouseMove(appendOption);
+            fireEvent.click(appendOption);
+
+            await waitFor(() => {
+                expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+                    target: expect.objectContaining({ writeMode: 'append' }),
+                }));
+            });
+            expect(writeMode.textContent).toContain('追加写入');
+        });
+
+        it('offers Chinese options and keeps the raw enum value for partitioned targets', async () => {
+            const onChange = vi.fn();
+            render(<TransferNodeDialog groupId={1} value={validTransfer} onChange={onChange} />);
+
+            const writeMode = screen.getByLabelText('写入方式');
+            fireEvent.click(writeMode);
+
+            const overwritePartition = await screen.findByRole('option', { name: '覆盖分区' });
+            expect(screen.getByRole('option', { name: '追加写入' })).toBeTruthy();
+            expect(screen.queryByRole('option', { name: '覆盖整表' })).toBeNull();
+            fireEvent.mouseMove(overwritePartition);
+            fireEvent.click(overwritePartition);
+
+            await waitFor(() => {
+                expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+                    target: expect.objectContaining({ writeMode: 'overwrite_partition' }),
+                }));
+            });
+            expect(writeMode.textContent).toContain('覆盖分区');
+            expect(writeMode.textContent).not.toContain('overwrite_partition');
+        });
     });
 
     it('presents a compact WHERE editor and saves value placeholders verbatim', () => {

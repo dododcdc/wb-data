@@ -7,7 +7,12 @@ import type {
     TransferWriteMode,
 } from './transferTypes';
 import type { OfflineFlowNode, SaveOfflineFlowNodeRequest } from '@/api/offline';
-import { getTransferWriteModes, transferMappingKinds } from './transferTypes';
+import {
+    getTransferWriteModeLabel,
+    getTransferWriteModes,
+    transferMappingKinds,
+    TRANSFER_WRITE_MODE_LABELS,
+} from './transferTypes';
 
 describe('transfer types', () => {
     it('uses the backend JSON contract for a transfer configuration', () => {
@@ -54,5 +59,28 @@ describe('transfer types', () => {
         expect(transferMappingKinds).toContain('source_expression');
         expect(getTransferWriteModes(false)).toEqual(['append', 'overwrite_table']);
         expect(getTransferWriteModes(true)).toEqual(['append', 'overwrite_partition']);
+    });
+
+    it('labels every backend write mode in Chinese', () => {
+        expect(Object.keys(TRANSFER_WRITE_MODE_LABELS)).toEqual([
+            'append',
+            'overwrite_table',
+            'overwrite_partition',
+        ]);
+        expect(TRANSFER_WRITE_MODE_LABELS).toEqual({
+            append: '追加写入',
+            overwrite_table: '覆盖整表',
+            overwrite_partition: '覆盖分区',
+        });
+        expect(getTransferWriteModeLabel('append')).toBe('追加写入');
+        expect(getTransferWriteModeLabel('overwrite_table')).toBe('覆盖整表');
+        expect(getTransferWriteModeLabel('overwrite_partition')).toBe('覆盖分区');
+    });
+
+    it('keeps an unknown write mode readable and ignores empty values', () => {
+        expect(getTransferWriteModeLabel('legacy_mode')).toBe('legacy_mode');
+        expect(getTransferWriteModeLabel(undefined)).toBe('');
+        expect(getTransferWriteModeLabel(null)).toBe('');
+        expect(getTransferWriteModeLabel('')).toBe('');
     });
 });

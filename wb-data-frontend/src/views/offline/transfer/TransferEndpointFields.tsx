@@ -10,7 +10,7 @@ import {
 } from '../../../components/ui/select';
 import type { TransferEndpointMetadataState, TransferPagedResource } from './useTransferMetadata';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../../components/ui/tooltip';
-import { supportsTransferSql, type TransferConfig, type TransferWriteMode } from './transferTypes';
+import { getTransferWriteModeLabel, supportsTransferSql, type TransferConfig, type TransferWriteMode } from './transferTypes';
 import { SqlStatements } from './TransferSqlStatements';
 import { TransferSearchSelect } from './TransferSearchSelect';
 
@@ -266,8 +266,7 @@ export function EndpointFields({
                                 className="transfer-node-write-mode-trigger"
                             >
                                 <span data-slot="select-value" className="flex flex-1 text-left">
-                                    {writeModes.find((mode) => mode.value === config.target.writeMode)?.label
-                                        ?? (config.target.writeMode || '加载目标表后可选择')}
+                                    {getTransferWriteModeLabel(config.target.writeMode ?? 'append')}
                                 </span>
                             </SelectTrigger>
                             <SelectContent
@@ -277,7 +276,7 @@ export function EndpointFields({
                                 container={menuContainer}
                             >
                                 {writeModes.map((mode) => (
-                                    <SelectItem key={mode.value} value={mode.value}>{mode.label}</SelectItem>
+                                    <SelectItem key={mode.value} value={mode.value}>{getTransferWriteModeLabel(mode.value)}</SelectItem>
                                 ))}
                             </SelectContent>
                         </Select>
@@ -288,7 +287,7 @@ export function EndpointFields({
                 <div className="transfer-node-target-sql">
                     {!readOnly && (
                         <p className="transfer-node-field-help">
-                            {'每项仅填写一条 SQL，可换行；按编号顺序执行。更换目标数据源、数据库或表会清空前后 SQL。支持参数组 ^[参数名] 值占位符，不要加引号；不支持动态数据库、表或字段名。'}
+                            {'每项仅填写一条 SQL，可换行；按编号顺序执行。更换目标数据源、数据库或表会清空前后 SQL。支持 ^[参数名] 值占位符，请勿外加引号。'}
                         </p>
                     )}
                     <SqlStatements

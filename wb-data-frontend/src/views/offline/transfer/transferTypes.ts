@@ -36,6 +36,17 @@ export function getTransferWriteModes(hasPartitionMappings: boolean): readonly T
     return hasPartitionMappings ? partitionedTransferWriteModes : nonPartitionedTransferWriteModes;
 }
 
+export const TRANSFER_WRITE_MODE_LABELS: Record<TransferWriteMode, string> = {
+    append: '追加写入',
+    overwrite_table: '覆盖整表',
+    overwrite_partition: '覆盖分区',
+};
+
+export function getTransferWriteModeLabel(value?: string | null): string {
+    if (!value) return '';
+    return TRANSFER_WRITE_MODE_LABELS[value as TransferWriteMode] ?? value;
+}
+
 export const MAX_TRANSFER_SQL_STATEMENTS = 5;
 
 export function supportsTransferSql(type: TransferDataSourceType): boolean {
