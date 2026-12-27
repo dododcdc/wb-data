@@ -27,6 +27,7 @@ import com.wbdata.offline.kestra.KestraExecutionSnapshot;
 import com.wbdata.offline.kestra.KestraLogEntry;
 import com.wbdata.offline.kestra.KestraTaskRunSnapshot;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -44,14 +45,21 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class OfflineExecutionService {
 
     private static final String TRANSFER_DOCKER_TASK_RUNNER_TYPE = "io.kestra.plugin.scripts.runner.docker.Docker";
+    private static final String FLOW_DAG_TASK_ID = "flow_dag";
+    private static final String PARALLEL_TASK_PREFIX = "parallel_";
+    private static final Set<String> ABNORMAL_TERMINAL_STATES = Set.of("FAILED", "WARNING", "KILLED", "CANCELLED");
+    private static final int MAX_ERROR_SUMMARY_LENGTH = 240;
     private static final int DEBUG_EXECUTION_LIST_LIMIT = 100;
     private static final String SORT_START_DATE_DESC = "state.startDate:desc";
     private static final String ACTIVE_DEBUG_STATES = "CREATED,QUEUED,RUNNING,PAUSED";
@@ -247,6 +255,7 @@ public class OfflineExecutionService {
             }
             if ("TRANSFER".equalsIgnoreCase(node.kind())) {
                 validateDockerTaskRunner(node.taskId(), "传输节点");
+                validateTransferInternalBaseUrl(node.taskId());
                 continue;
             }
             if ("HIVE_SQL".equalsIgnoreCase(node.kind())) {
@@ -296,6 +305,20 @@ public class OfflineExecutionService {
         }
     }
 
+    private void validateTransferInternalBaseUrl(String taskId) {
+        if (transferProperties.getRunner() != TransferRunner.DOCKER) {
+            return;
+        }
+        String internalBaseUrl = transferProperties.getInternalBaseUrl();
+        if (internalBaseUrl == null || internalBaseUrl.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "当前服务未配置传输节点回调地址（wbdata.offline.transfer.internal-base-url / 环境变量 WB_DATA_TRANSFER_INTERNAL_BASE_URL），"
+                            + "数据传输节点 " + taskId + " 无法启动，请配置 WB_DATA_TRANSFER_INTERNAL_BASE_URL 后重启服务再重试"
+            );
+        }
+    }
+
     public List<OfflineExecutionListItem> listExecutions(Long groupId, String flowPath) {
         return listExecutions(groupId, flowPath, null);
     }
@@ -321,18 +344,30 @@ public class OfflineExecutionService {
     public OfflineExecutionDetailResponse getExecution(Long groupId, String executionId) {
         KestraExecutionSnapshot execution = kestraClient.getExecution(executionId);
         ensureExecutionAccessible(execution, groupId);
-        
+
+        boolean abnormalTerminal = isAbnormalTerminalStatus(execution.status());
+        List<KestraLogEntry> executionLogs = abnormalTerminal ? loadLogsQuietly(executionId) : List.of();
+        Map<String, String> taskErrorMessages = abnormalTerminal ? extractTaskErrorMessages(executionLogs) : Map.of();
+
         java.util.List<ExecutionTaskRun> taskRuns = new java.util.ArrayList<>();
         Set<String> seenTaskIds = new LinkedHashSet<>();
 
         if (execution.taskRuns() != null) {
             for (KestraTaskRunSnapshot taskRun : execution.taskRuns()) {
+                if (taskRun == null || !isUserTaskId(taskRun.taskId())) {
+                    continue;
+                }
                 seenTaskIds.add(taskRun.taskId());
+                String errorMessage = abnormalTerminal && isAbnormalTerminalStatus(taskRun.status())
+                        ? taskErrorMessages.get(taskRun.taskId())
+                        : null;
                 taskRuns.add(ExecutionTaskRun.of(
                         taskRun.taskId(),
                         taskRun.status(),
                         taskRun.startDate(),
-                        taskRun.endDate()
+                        taskRun.endDate(),
+                        taskRun.exitCode(),
+                        errorMessage
                 ));
             }
         }
@@ -342,7 +377,7 @@ public class OfflineExecutionService {
         if (targetNodesStr != null && !targetNodesStr.isBlank()) {
             for (String targetNode : targetNodesStr.split("---")) {
                 String taskId = targetNode.trim();
-                if (!taskId.isEmpty() && !seenTaskIds.contains(taskId)) {
+                if (!taskId.isEmpty() && !seenTaskIds.contains(taskId) && isUserTaskId(taskId)) {
                     seenTaskIds.add(taskId);
                     taskRuns.add(ExecutionTaskRun.of(
                             taskId,
@@ -354,6 +389,7 @@ public class OfflineExecutionService {
             }
         }
 
+        String errorSummary = abnormalTerminal ? resolveExecutionErrorSummary(taskRuns, executionLogs) : null;
         ExecutionParameterResolver.Resolution parameterResolution = resolveExecutionParameters(
                 groupId, execution, labels);
         return new OfflineExecutionDetailResponse(
@@ -369,7 +405,8 @@ public class OfflineExecutionService {
                 execution.endDate(),
                 taskRuns,
                 parameterResolution == null ? parameterResolutionStatus(execution) : parameterResolution.status(),
-                parameterResolution == null ? List.of() : parameterResolution.parameters()
+                parameterResolution == null ? List.of() : parameterResolution.parameters(),
+                errorSummary
         );
     }
 
@@ -437,10 +474,128 @@ public class OfflineExecutionService {
     }
 
     public List<ExecutionLogEntry> getExecutionLogs(Long groupId, String executionId, String taskId) {
-        ensureExecutionAccessible(kestraClient.getExecution(executionId), groupId);
-        return kestraClient.getLogs(executionId, taskId).stream()
+        KestraExecutionSnapshot execution = kestraClient.getExecution(executionId);
+        ensureExecutionAccessible(execution, groupId);
+        String normalizedTaskId = blankToNull(taskId);
+        List<ExecutionLogEntry> matched = toExecutionLogEntries(kestraClient.getLogs(executionId, normalizedTaskId));
+        if (normalizedTaskId != null && matched.isEmpty() && isAbnormalTerminalStatus(execution.status())) {
+            List<KestraLogEntry> allLogs = kestraClient.getLogs(executionId, null);
+            if (allLogs == null || allLogs.isEmpty()) {
+                return List.of();
+            }
+            return allLogs.stream()
+                    .filter(this::isFallbackOrchestrationErrorLog)
+                    .map(entry -> new ExecutionLogEntry(entry.timestamp(), entry.taskId(), entry.level(), entry.message()))
+                    .toList();
+        }
+        return matched;
+    }
+
+    private List<KestraLogEntry> loadLogsQuietly(String executionId) {
+        try {
+            List<KestraLogEntry> logs = kestraClient.getLogs(executionId, null);
+            return logs == null ? List.of() : logs;
+        } catch (Exception ex) {
+            log.warn("拉取执行日志提取错误摘要失败: executionId={}", executionId, ex);
+            return List.of();
+        }
+    }
+
+    private Map<String, String> extractTaskErrorMessages(List<KestraLogEntry> logs) {
+        Map<String, String> messages = new LinkedHashMap<>();
+        for (KestraLogEntry entry : logs) {
+            if (entry == null || !isErrorLevel(entry.level()) || entry.taskId() == null || entry.taskId().isBlank()) {
+                continue;
+            }
+            String summary = normalizeErrorSummary(entry.message());
+            if (summary != null) {
+                messages.putIfAbsent(entry.taskId(), summary);
+            }
+        }
+        return messages;
+    }
+
+    private String resolveExecutionErrorSummary(List<ExecutionTaskRun> taskRuns, List<KestraLogEntry> executionLogs) {
+        for (ExecutionTaskRun run : taskRuns) {
+            if (run.errorMessage() != null && !run.errorMessage().isBlank()) {
+                return run.errorMessage();
+            }
+        }
+        for (KestraLogEntry entry : executionLogs) {
+            if (entry != null
+                    && isErrorLevel(entry.level())
+                    && (entry.taskId() == null || entry.taskId().isBlank() || !isUserTaskId(entry.taskId()))) {
+                String summary = normalizeErrorSummary(entry.message());
+                if (summary != null) {
+                    return summary;
+                }
+            }
+        }
+        for (KestraLogEntry entry : executionLogs) {
+            if (entry != null && isErrorLevel(entry.level())) {
+                String summary = normalizeErrorSummary(entry.message());
+                if (summary != null) {
+                    return summary;
+                }
+            }
+        }
+        return null;
+    }
+
+    private List<ExecutionLogEntry> toExecutionLogEntries(List<KestraLogEntry> logs) {
+        if (logs == null || logs.isEmpty()) {
+            return List.of();
+        }
+        return logs.stream()
+                .filter(Objects::nonNull)
                 .map(entry -> new ExecutionLogEntry(entry.timestamp(), entry.taskId(), entry.level(), entry.message()))
                 .toList();
+    }
+
+    private boolean isUserTaskId(String taskId) {
+        return taskId != null
+                && !FLOW_DAG_TASK_ID.equals(taskId)
+                && !taskId.startsWith(PARALLEL_TASK_PREFIX);
+    }
+
+    private boolean isAbnormalTerminalStatus(String status) {
+        return status != null && ABNORMAL_TERMINAL_STATES.contains(status.trim().toUpperCase(Locale.ROOT));
+    }
+
+    private boolean isErrorLevel(String level) {
+        return level != null && "ERROR".equalsIgnoreCase(level.trim());
+    }
+
+    private boolean isFallbackOrchestrationErrorLog(KestraLogEntry entry) {
+        if (entry == null || !isErrorLevel(entry.level())) {
+            return false;
+        }
+        String entryTaskId = entry.taskId();
+        return entryTaskId == null || entryTaskId.isBlank() || FLOW_DAG_TASK_ID.equals(entryTaskId);
+    }
+
+    private String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private String normalizeErrorSummary(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String singleLine = raw.replaceAll("[\\r\\n\\t]+", " ")
+                .replaceAll(" {2,}", " ")
+                .trim();
+        if (singleLine.isEmpty()) {
+            return null;
+        }
+        if (singleLine.length() <= MAX_ERROR_SUMMARY_LENGTH) {
+            return singleLine;
+        }
+        int cut = MAX_ERROR_SUMMARY_LENGTH - 3;
+        if (cut > 0 && Character.isHighSurrogate(singleLine.charAt(cut - 1))) {
+            cut--;
+        }
+        return singleLine.substring(0, cut).stripTrailing() + "...";
     }
 
     public void stopExecution(Long groupId, String executionId) {

@@ -51,7 +51,8 @@ final class KestraPayloadParser {
                         readText(taskRun.path("taskId")),
                         readText(taskState.path("current")),
                         readInstant(taskState.path("startDate"), taskRun.path("startDate")),
-                        readInstant(taskState.path("endDate"), taskRun.path("endDate"))
+                        readInstant(taskState.path("endDate"), taskRun.path("endDate")),
+                        readInteger(taskRun.path("outputs").path("exitCode"))
                 ));
             }
         }
@@ -253,7 +254,7 @@ final class KestraPayloadParser {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return null;
         }
-        if (node.isNumber()) {
+        if (node.isIntegralNumber() && node.canConvertToInt()) {
             return node.intValue();
         }
         if (node.isTextual()) {

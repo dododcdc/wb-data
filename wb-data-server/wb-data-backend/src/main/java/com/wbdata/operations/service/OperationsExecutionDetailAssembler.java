@@ -195,7 +195,9 @@ final class OperationsExecutionDetailAssembler {
                 taskRun.taskId(),
                 taskRun.status(),
                 taskRun.startDate(),
-                taskRun.endDate()
+                taskRun.endDate(),
+                taskRun.exitCode(),
+                null
         );
     }
 

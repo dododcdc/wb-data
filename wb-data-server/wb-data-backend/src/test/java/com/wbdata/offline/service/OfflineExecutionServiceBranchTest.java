@@ -362,7 +362,9 @@ class OfflineExecutionServiceBranchTest {
     @Test
     void createDebugExecution_uploadsTransferSidecarAndAllowsSelectedTransfer() {
         KestraClient kestraClient = Mockito.mock(KestraClient.class);
-        OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+        OfflineTransferProperties transferProperties = new OfflineTransferProperties();
+        transferProperties.setInternalBaseUrl("http://host.docker.internal:8080");
+        OfflineExecutionService service = service(kestraClient, repoStatusService("main"), transferProperties);
         when(kestraClient.supportsTaskType("io.kestra.plugin.scripts.runner.docker.Docker")).thenReturn(true);
         when(kestraClient.createExecution(any(), any())).thenReturn(execution(
                 "exec-transfer",
@@ -387,6 +389,408 @@ class OfflineExecutionServiceBranchTest {
         ArgumentCaptor<String> flowSource = ArgumentCaptor.forClass(String.class);
         verify(kestraClient).upsertFlow(flowSource.capture());
         assertThat(flowSource.getValue()).doesNotContain("disabled: true");
+    }
+
+    @Test
+    void createDebugExecution_rejectsDockerTransferWhenInternalBaseUrlMissingOrBlank() {
+        for (String badUrl : java.util.Arrays.asList(null, "", "   ")) {
+            KestraClient kestraClient = Mockito.mock(KestraClient.class);
+            OfflineTransferProperties transferProperties = new OfflineTransferProperties();
+            transferProperties.setRunner(TransferRunner.DOCKER);
+            transferProperties.setInternalBaseUrl(badUrl);
+            OfflineExecutionService service = service(kestraClient, repoStatusService("main"), transferProperties);
+            when(kestraClient.supportsTaskType("io.kestra.plugin.scripts.runner.docker.Docker")).thenReturn(true);
+
+            assertThatThrownBy(() -> service.createDebugExecution(transferRequest(), 7L))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(error -> {
+                        ResponseStatusException ex = (ResponseStatusException) error;
+                        assertThat(ex.getStatusCode().value()).isEqualTo(400);
+                        assertThat(ex.getReason()).contains("WB_DATA_TRANSFER_INTERNAL_BASE_URL");
+                    });
+
+            verify(kestraClient, never()).upsertFlow(any());
+            verify(kestraClient, never()).createExecution(any(), any());
+        }
+    }
+
+    @Test
+    void createDebugExecution_allowsNonDockerTransferAndNonTransferNodesWithoutInternalBaseUrl() {
+        KestraClient processClient = Mockito.mock(KestraClient.class);
+        OfflineTransferProperties processProps = new OfflineTransferProperties();
+        processProps.setRunner(TransferRunner.PROCESS);
+        processProps.setInternalBaseUrl("   ");
+        OfflineExecutionService processService = service(processClient, repoStatusService("main"), processProps);
+        when(processClient.createExecution(any(), any())).thenReturn(execution(
+                "exec-process",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "RUNNING",
+                Map.of()
+        ));
+
+        processService.createDebugExecution(
+                transferRequest(),
+                Map.of("transfers/example/transfer_orders.transfer.json", "{\"schemaVersion\":1}"),
+                7L
+        );
+        verify(processClient).upsertFlow(any());
+
+        KestraClient dockerClient = Mockito.mock(KestraClient.class);
+        OfflineTransferProperties dockerProps = new OfflineTransferProperties();
+        dockerProps.setRunner(TransferRunner.DOCKER);
+        dockerProps.setInternalBaseUrl("   ");
+        OfflineExecutionService dockerService = service(dockerClient, repoStatusService("main"), dockerProps);
+        when(dockerClient.supportsTaskType("io.wbdata.kestra.hive.Query")).thenReturn(true);
+        when(dockerClient.supportsTaskType("io.kestra.plugin.scripts.runner.docker.Docker")).thenReturn(true);
+        when(dockerClient.createExecution(any(), any())).thenReturn(execution(
+                "exec-non-transfer",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "RUNNING",
+                Map.of()
+        ));
+        DebugExecutionRequest nonTransferRequest = new DebugExecutionRequest(
+                1L,
+                "_flows/example/flow.yaml",
+                """
+                        id: example
+                        namespace: pg-1
+                        tasks:
+                          - id: sh_1
+                            type: io.kestra.plugin.scripts.shell.Commands
+                            namespaceFiles:
+                              enabled: true
+                              include:
+                                - scripts/example/sh_1.sh
+                            commands:
+                              - "echo hi"
+                          - id: hive_1
+                            type: io.wbdata.kestra.hive.Query
+                            description: "[wbdata-meta] dataSourceId=2;dataSourceType=HIVE;nodeKind=HIVE_SQL"
+                            namespaceFiles:
+                              enabled: true
+                              include:
+                                - scripts/example/hive_1.sql
+                            scriptPath: scripts/example/hive_1.sql
+                        """,
+                List.of("sh_1", "hive_1"),
+                "SELECTED",
+                Map.of(),
+                null,
+                null
+        );
+
+        dockerService.createDebugExecution(
+                nonTransferRequest,
+                Map.of(
+                        "scripts/example/sh_1.sh", "echo hi",
+                        "scripts/example/hive_1.sql", "SELECT 1"
+                ),
+                7L
+        );
+        verify(dockerClient).upsertFlow(any());
+    }
+
+    @Test
+    void getExecutionLogs_normalizesBlankTaskIdToNullAndReturnsAllLogs() {
+        List<KestraLogEntry> allLogs = List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:01Z"), null, "ERROR", "root error"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "flow_dag", "INFO", "dag started"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:03Z"), "transfer_orders", "INFO", "running")
+        );
+        for (String blankTaskId : java.util.Arrays.asList(null, "", "   ")) {
+            KestraClient kestraClient = Mockito.mock(KestraClient.class);
+            OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+            when(kestraClient.getExecution("exec-1")).thenReturn(execution(
+                    "exec-1",
+                    "wb-debug-g1-bmain-0d6e4079-u7",
+                    "example",
+                    "FAILED",
+                    Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
+            ));
+            when(kestraClient.getLogs("exec-1", null)).thenReturn(allLogs);
+
+            var logs = service.getExecutionLogs(1L, "exec-1", blankTaskId);
+
+            assertThat(logs).hasSize(3);
+            assertThat(logs).extracting(entry -> entry.taskId()).containsExactly(null, "flow_dag", "transfer_orders");
+            verify(kestraClient).getLogs("exec-1", null);
+        }
+    }
+
+    @Test
+    void getExecutionLogs_returnsExactTaskLogsWhenPresent() {
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+        when(kestraClient.getExecution("exec-1")).thenReturn(execution(
+                "exec-1",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
+        ));
+        when(kestraClient.getLogs("exec-1", "transfer_orders")).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "transfer_orders", "INFO", "starting"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:03Z"), "transfer_orders", "ERROR", "exit 2")
+        ));
+
+        var logs = service.getExecutionLogs(1L, "exec-1", "  transfer_orders  ");
+
+        assertThat(logs).hasSize(2);
+        assertThat(logs).extracting(entry -> entry.message()).containsExactly("starting", "exit 2");
+        verify(kestraClient).getLogs("exec-1", "transfer_orders");
+        verify(kestraClient, never()).getLogs("exec-1", null);
+    }
+
+    @Test
+    void getExecutionLogs_fallsBackToOrchestrationErrorLogsOnAbnormalTerminalStates() {
+        List<KestraLogEntry> allLogs = List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:01Z"), null, "INFO", "ignored info"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), null, "ERROR", "root error"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:03Z"), "flow_dag", "WARN", "ignored warn"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:04Z"), "flow_dag", "ERROR", "dag error"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:05Z"), "other_task", "ERROR", "other task error")
+        );
+        for (String status : List.of("FAILED", "WARNING", "KILLED", "CANCELLED")) {
+            KestraClient kestraClient = Mockito.mock(KestraClient.class);
+            OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+            when(kestraClient.getExecution("exec-1")).thenReturn(execution(
+                    "exec-1",
+                    "wb-debug-g1-bmain-0d6e4079-u7",
+                    "example",
+                    status,
+                    Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
+            ));
+            when(kestraClient.getLogs("exec-1", "transfer_orders")).thenReturn(List.of());
+            when(kestraClient.getLogs("exec-1", null)).thenReturn(allLogs);
+
+            var logs = service.getExecutionLogs(1L, "exec-1", "transfer_orders");
+
+            assertThat(logs).extracting(entry -> entry.taskId() + ":" + entry.message())
+                    .containsExactly("null:root error", "flow_dag:dag error");
+        }
+
+        KestraClient emptyFallbackClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService emptyFallbackService = service(emptyFallbackClient, repoStatusService("main"));
+        when(emptyFallbackClient.getExecution("exec-empty")).thenReturn(execution(
+                "exec-empty",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
+        ));
+        when(emptyFallbackClient.getLogs("exec-empty", "transfer_orders")).thenReturn(List.of());
+        when(emptyFallbackClient.getLogs("exec-empty", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:01Z"), "flow_dag", "INFO", "only info"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "other_task", "ERROR", "other error")
+        ));
+
+        assertThat(emptyFallbackService.getExecutionLogs(1L, "exec-empty", "transfer_orders")).isEmpty();
+    }
+
+    @Test
+    void getExecutionLogs_doesNotFallbackWhenExecutionIsNotAbnormalTerminal() {
+        for (String status : List.of("SUCCESS", "RUNNING")) {
+            KestraClient kestraClient = Mockito.mock(KestraClient.class);
+            OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+            when(kestraClient.getExecution("exec-1")).thenReturn(execution(
+                    "exec-1",
+                    "wb-debug-g1-bmain-0d6e4079-u7",
+                    "example",
+                    status,
+                    Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
+            ));
+            when(kestraClient.getLogs("exec-1", "transfer_orders")).thenReturn(List.of());
+
+            assertThat(service.getExecutionLogs(1L, "exec-1", "transfer_orders")).isEmpty();
+            verify(kestraClient).getLogs("exec-1", "transfer_orders");
+            verify(kestraClient, never()).getLogs("exec-1", null);
+        }
+    }
+
+    @Test
+    void getExecution_filtersContainerTasksAndPreservesExitCode() {
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+        when(kestraClient.getExecution("exec-filter")).thenReturn(new KestraExecutionSnapshot(
+                "exec-filter",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "SUCCESS",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:05Z"),
+                List.of(
+                        new KestraTaskRunSnapshot("flow_dag", "SUCCESS",
+                                Instant.parse("2026-05-19T00:00:01Z"), Instant.parse("2026-05-19T00:00:05Z"), null),
+                        new KestraTaskRunSnapshot("parallel_stage_1", "SUCCESS",
+                                Instant.parse("2026-05-19T00:00:01Z"), Instant.parse("2026-05-19T00:00:05Z"), null),
+                        new KestraTaskRunSnapshot("transfer_orders", "SUCCESS",
+                                Instant.parse("2026-05-19T00:00:02Z"), Instant.parse("2026-05-19T00:00:04Z"), 0)
+                ),
+                Map.of(),
+                Map.of(
+                        "wbdataGroupId", "1",
+                        "wbdataBranch", "main",
+                        "wbdataSelectedTaskIds", "flow_dag---parallel_stage_1---queued_task"
+                ),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+
+        var detail = service.getExecution(1L, "exec-filter");
+
+        assertThat(detail.taskRuns())
+                .extracting(run -> run.taskId(), run -> run.status(), run -> run.exitCode())
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("transfer_orders", "SUCCESS", 0),
+                        org.assertj.core.groups.Tuple.tuple("queued_task", "QUEUED", null)
+                );
+    }
+
+    @Test
+    void getExecution_extractsErrorSummaryAndNodeErrorMessageOnFailure() {
+        String longMessage = "line1\n\t" + "x".repeat(300) + "\nline3";
+        for (String status : List.of("FAILED", "WARNING", "KILLED")) {
+            KestraClient kestraClient = Mockito.mock(KestraClient.class);
+            OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+            when(kestraClient.getExecution("exec-fail")).thenReturn(new KestraExecutionSnapshot(
+                    "exec-fail",
+                    "wb-debug-g1-bmain-0d6e4079-u7",
+                    "example",
+                    status,
+                    null,
+                    Instant.parse("2026-05-19T00:00:00Z"),
+                    Instant.parse("2026-05-19T00:00:01Z"),
+                    Instant.parse("2026-05-19T00:00:04Z"),
+                    List.of(
+                            new KestraTaskRunSnapshot("flow_dag", status, null, null, null),
+                            new KestraTaskRunSnapshot("ok_node", "SUCCESS", null, null, 0),
+                            new KestraTaskRunSnapshot("fail_node", status, null, null, 2)
+                    ),
+                    Map.of(),
+                    Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                    Map.of(),
+                    null,
+                    null,
+                    null
+            ));
+            when(kestraClient.getLogs("exec-fail", null)).thenReturn(List.of(
+                    new KestraLogEntry(Instant.parse("2026-05-19T00:00:01Z"), "ok_node", "ERROR", "ignored success node error"),
+                    new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "fail_node", "ERROR", "   "),
+                    new KestraLogEntry(Instant.parse("2026-05-19T00:00:03Z"), "fail_node", "ERROR", longMessage),
+                    new KestraLogEntry(Instant.parse("2026-05-19T00:00:04Z"), "fail_node", "ERROR", "later error")
+            ));
+
+            var detail = service.getExecution(1L, "exec-fail");
+
+            verify(kestraClient, Mockito.times(1)).getLogs("exec-fail", null);
+            assertThat(detail.taskRuns()).hasSize(2);
+            assertThat(detail.taskRuns().get(0).errorMessage()).isNull();
+            String nodeError = detail.taskRuns().get(1).errorMessage();
+            assertThat(nodeError).startsWith("line1 x").endsWith("...").doesNotContain("\n", "\t");
+            assertThat(nodeError.length()).isLessThanOrEqualTo(240);
+            assertThat(detail.errorSummary()).isEqualTo(nodeError);
+            assertThat(detail.taskRuns().get(1).exitCode()).isEqualTo(2);
+        }
+
+        // Early failure fallback to orchestration layer ERROR log
+        KestraClient earlyClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService earlyService = service(earlyClient, repoStatusService("main"));
+        when(earlyClient.getExecution("exec-early")).thenReturn(new KestraExecutionSnapshot(
+                "exec-early",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:02Z"),
+                List.of(new KestraTaskRunSnapshot("transfer_orders", "FAILED", null, null, 2)),
+                Map.of(),
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        when(earlyClient.getLogs("exec-early", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "flow_dag", "ERROR", "WB_DATA_INTERNAL_BASE_URL: parameter not set")
+        ));
+
+        var earlyDetail = earlyService.getExecution(1L, "exec-early");
+
+        assertThat(earlyDetail.taskRuns().getFirst().errorMessage()).isNull();
+        assertThat(earlyDetail.taskRuns().getFirst().exitCode()).isEqualTo(2);
+        assertThat(earlyDetail.errorSummary()).isEqualTo("WB_DATA_INTERNAL_BASE_URL: parameter not set");
+    }
+
+    @Test
+    void getExecution_doesNotFetchLogsOnSuccessOrRunning() {
+        for (String status : List.of("SUCCESS", "RUNNING")) {
+            KestraClient kestraClient = Mockito.mock(KestraClient.class);
+            OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+            when(kestraClient.getExecution("exec-ok")).thenReturn(new KestraExecutionSnapshot(
+                    "exec-ok",
+                    "wb-debug-g1-bmain-0d6e4079-u7",
+                    "example",
+                    status,
+                    null,
+                    Instant.parse("2026-05-19T00:00:00Z"),
+                    Instant.parse("2026-05-19T00:00:01Z"),
+                    "SUCCESS".equals(status) ? Instant.parse("2026-05-19T00:00:02Z") : null,
+                    List.of(new KestraTaskRunSnapshot("node_1", status, null, null, "SUCCESS".equals(status) ? 0 : null)),
+                    Map.of(),
+                    Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                    Map.of(),
+                    null,
+                    null,
+                    null
+            ));
+
+            var detail = service.getExecution(1L, "exec-ok");
+
+            verify(kestraClient, never()).getLogs(any(), any());
+            assertThat(detail.errorSummary()).isNull();
+            assertThat(detail.taskRuns().getFirst().errorMessage()).isNull();
+            assertThat(detail.taskRuns().getFirst().exitCode()).isEqualTo("SUCCESS".equals(status) ? 0 : null);
+        }
+    }
+
+    @Test
+    void getExecution_degradesGracefullyWhenFetchingLogsFails() {
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+        when(kestraClient.getExecution("exec-fail")).thenReturn(new KestraExecutionSnapshot(
+                "exec-fail",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:02Z"),
+                List.of(new KestraTaskRunSnapshot("fail_node", "FAILED", null, null, 2)),
+                Map.of(),
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        when(kestraClient.getLogs("exec-fail", null)).thenThrow(new IllegalStateException("kestra unavailable"));
+
+        var detail = service.getExecution(1L, "exec-fail");
+
+        assertThat(detail.status()).isEqualTo("FAILED");
+        assertThat(detail.errorSummary()).isNull();
+        assertThat(detail.taskRuns()).hasSize(1);
+        assertThat(detail.taskRuns().getFirst().exitCode()).isEqualTo(2);
+        assertThat(detail.taskRuns().getFirst().errorMessage()).isNull();
     }
 
     @Test
