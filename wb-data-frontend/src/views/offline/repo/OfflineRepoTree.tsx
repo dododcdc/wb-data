@@ -43,7 +43,7 @@ interface OfflineRepoTreeCallbacks {
 
 interface OfflineRepoTreeProps extends OfflineRepoTreeCallbacks {
     root: OfflineRepoTreeNode;
-    recentFlowPaths?: readonly string[];
+    recentFlowNodes?: readonly OfflineRepoTreeNode[];
     dataKey: string | number | null;
     selectedTreePath: string | null;
     canWrite: boolean;
@@ -112,7 +112,7 @@ function resetTreePaths(model: FileTreeModel, paths: string[], resetScope = fals
 export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTreeProps>(
     function OfflineRepoTree(props, ref) {
         const {
-            root, recentFlowPaths, dataKey, selectedTreePath, canWrite, className, iconSpriteSheet,
+            root, recentFlowNodes, dataKey, selectedTreePath, canWrite, className, iconSpriteSheet,
             directoriesOnly = false, readonly = false, noSearchMatchesText = '没有匹配的目录',
             loadingDirs, serverSearchActive = false,
         } = props;
@@ -125,8 +125,8 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
         const [noSearchMatches, setNoSearchMatches] = useState(false);
 
         const { paths, nodeIndex } = useMemo(
-            () => buildRepoTreeEntries(root, { directoriesOnly, recentFlowPaths }),
-            [root, directoriesOnly, recentFlowPaths],
+            () => buildRepoTreeEntries(root, { directoriesOnly, recentFlowNodes }),
+            [root, directoriesOnly, recentFlowNodes],
         );
         const pathsKey = useMemo(() => paths.join('\n'), [paths]);
         const pathsRef = useRef(paths);
@@ -277,13 +277,13 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
         }, [model, loadingDirs]);
 
         useEffect(() => {
-            const targetNode = selectedTreePath ? nodeIndex.get(selectedTreePath) : undefined;
             const preferredRecent = preferredRecentTreePathRef.current;
+            const preferredRecentNode = preferredRecent ? nodeIndex.get(preferredRecent) : undefined;
             const effectiveSelectedPath = (
                 selectedTreePath
                 && preferredRecent
-                && targetNode
-                && nodeIndex.get(preferredRecent)?.path === targetNode.path
+                && preferredRecentNode
+                && flowApiPathToTreePath(preferredRecentNode.path) === selectedTreePath
             )
                 ? preferredRecent
                 : selectedTreePath;

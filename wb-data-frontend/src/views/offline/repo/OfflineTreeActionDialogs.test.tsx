@@ -83,7 +83,7 @@ const repoTree: OfflineRepoTreeResponse = {
             },
         ],
     },
-    recentFlowPaths: [],
+    recentFlowNodes: [],
 };
 
 const noop = () => undefined;

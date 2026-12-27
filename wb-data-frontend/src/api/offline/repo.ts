@@ -64,7 +64,7 @@ export interface OfflineRepoTreeNode {
 export interface OfflineRepoTreeResponse {
     groupId: number;
     root: OfflineRepoTreeNode;
-    recentFlowPaths?: string[];
+    recentFlowNodes?: OfflineRepoTreeNode[];
 }
 
 export interface OfflineRepoTreeChildrenResponse {
@@ -73,7 +73,7 @@ export interface OfflineRepoTreeChildrenResponse {
     parentPath: string;
     children: OfflineRepoTreeNode[];
     childrenByParent: Record<string, OfflineRepoTreeNode[]>;
-    recentFlowPaths?: string[];
+    recentFlowNodes?: OfflineRepoTreeNode[];
 }
 
 export interface OfflineRepoTreeSearchResponse {

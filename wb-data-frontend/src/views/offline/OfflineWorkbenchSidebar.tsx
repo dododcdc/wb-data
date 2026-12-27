@@ -210,19 +210,6 @@ function collectFlowOwners(
     return { owners, hasUnassigned, totalFlows };
 }
 
-function collectFlowPaths(node: OfflineRepoTreeNode | null | undefined): Set<string> {
-    const paths = new Set<string>();
-    const walk = (curr: OfflineRepoTreeNode) => {
-        if (curr.kind === 'FLOW') {
-            paths.add(curr.path);
-            return;
-        }
-        curr.children?.forEach(walk);
-    };
-    if (node) walk(node);
-    return paths;
-}
-
 interface OfflineWorkbenchSidebarProps {
     isGroupAdmin?: boolean;
     branch: BranchControls;
@@ -304,12 +291,11 @@ export function OfflineWorkbenchSidebar({
         };
     }, [ownerFilter, tree.currentUserId, tree.data]);
 
-    const filteredRecentFlowPaths = useMemo(() => {
-        const recent = tree.data?.recentFlowPaths ?? [];
+    const filteredRecentFlowNodes = useMemo(() => {
+        const recent = tree.data?.recentFlowNodes ?? [];
         if (ownerFilter === OWNER_FILTER_ALL) return recent;
-        const allowed = collectFlowPaths(filteredRoot);
-        return recent.filter((p) => allowed.has(p));
-    }, [filteredRoot, ownerFilter, tree.data]);
+        return recent.filter((node) => matchesOwnerFilter(node, ownerFilter, tree.currentUserId));
+    }, [ownerFilter, tree.currentUserId, tree.data]);
 
     const trimmedSearch = treeSearch.trim();
     const serverQueryActive = serverSearchCapable && (debouncedSearch.length > 0 || ownerFilter !== OWNER_FILTER_ALL);
@@ -319,8 +305,8 @@ export function OfflineWorkbenchSidebar({
         if (activeServerTree) {
             return indexNodesByTreePath(activeServerTree.root, []);
         }
-        return tree.data ? indexNodesByTreePath(tree.data.root, tree.data.recentFlowPaths) : null;
-    }, [activeServerTree, tree.data]);
+        return tree.data ? indexNodesByTreePath(tree.data.root, filteredRecentFlowNodes) : null;
+    }, [activeServerTree, filteredRecentFlowNodes, tree.data]);
 
     useEffect(() => {
         setTreeVisible(true);
@@ -844,7 +830,7 @@ export function OfflineWorkbenchSidebar({
                                         ref={treeHandleRef}
                                         className="offline-repo-tree"
                                         root={activeServerTree.root}
-                                        recentFlowPaths={[]}
+                                        recentFlowNodes={[]}
                                         dataKey={`${tree.data.groupId}:${branch.label}:search`}
                                         serverSearchActive
                                         selectedTreePath={tree.activeFlowPath ? flowApiPathToTreePath(tree.activeFlowPath) : null}
@@ -872,7 +858,7 @@ export function OfflineWorkbenchSidebar({
                                     ref={treeHandleRef}
                                     className="offline-repo-tree"
                                     root={filteredRoot ?? tree.data.root}
-                                    recentFlowPaths={filteredRecentFlowPaths}
+                                    recentFlowNodes={filteredRecentFlowNodes}
                                     dataKey={`${tree.data.groupId}:${branch.label}:${ownerFilter}`}
                                     loadingDirs={tree.loadingDirs}
                                     selectedTreePath={tree.activeFlowPath ? flowApiPathToTreePath(tree.activeFlowPath) : null}

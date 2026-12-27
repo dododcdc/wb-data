@@ -10,7 +10,7 @@ import {
     indexNodesByTreePath,
     isRecentFlowsTreePath,
     moveTreePath,
-    prependRecentFlowPath,
+    prependRecentFlowNode,
     toTreePath,
     treePathToFlowApiPath,
     treePathToFolderApiPath,
@@ -131,16 +131,10 @@ describe('flattenRepoTreePaths', () => {
                 flow('_flows/x/task-6/flow.yaml', 'task-6'),
             ]),
         ]);
+        const recentNodes = [3, 1, 2, 4, 5, 6].map((id) =>
+            flow(`_flows/x/task-${id}/flow.yaml`, `task-${id}`));
         const entries = buildRepoTreeEntries(tree, {
-            recentFlowPaths: [
-                '_flows/x/task-3/flow.yaml',
-                '_flows/x/missing/flow.yaml',
-                '_flows/x/task-1/flow.yaml',
-                '_flows/x/task-2/flow.yaml',
-                '_flows/x/task-4/flow.yaml',
-                '_flows/x/task-5/flow.yaml',
-                '_flows/x/task-6/flow.yaml',
-            ],
+            recentFlowNodes: recentNodes,
         });
         expect(entries.paths.slice(0, 5)).toEqual([
             RECENT_FLOWS_DIR_PATH,
@@ -156,26 +150,73 @@ describe('flattenRepoTreePaths', () => {
         expect(isRecentFlowsTreePath('x/task-3')).toBe(false);
     });
 
-    it('omits 最近操作 directory when there are no matching recent flows', () => {
-        const emptyEntries = buildRepoTreeEntries(root([]), { recentFlowPaths: [] });
+    it('renders recent flow nodes independent of lazy-loaded business tree nodes', () => {
+        const emptyEntries = buildRepoTreeEntries(root([]), { recentFlowNodes: [] });
         expect(emptyEntries.paths).toEqual([]);
 
-        const missingEntries = buildRepoTreeEntries(root([
-            flow('_flows/task-1/flow.yaml', 'task-1'),
-        ]), { recentFlowPaths: ['_flows/missing/flow.yaml'] });
-        expect(missingEntries.paths).toEqual(['task-1']);
+        const collapsedOnly = buildRepoTreeEntries(root([
+            directory('_flows/xiong_dev', 'xiong_dev', []),
+        ]), {
+            recentFlowNodes: [flow('_flows/xiong_dev/xxxx/flow.yaml', 'xxxx')],
+        });
+        expect(collapsedOnly.paths).toEqual([
+            RECENT_FLOWS_DIR_PATH,
+            '最近操作/xxxx',
+            'xiong_dev/',
+        ]);
+        expect(collapsedOnly.nodeIndex.get('最近操作/xxxx')?.path)
+            .toBe('_flows/xiong_dev/xxxx/flow.yaml');
+
+        const expandedTree = root([
+            directory('_flows/xiong_dev', 'xiong_dev', [
+                flow('_flows/xiong_dev/xxxx/flow.yaml', 'xxxx'),
+                flow('_flows/xiong_dev/other/flow.yaml', 'other'),
+            ]),
+        ]);
+        const afterExpand = buildRepoTreeEntries(expandedTree, {
+            recentFlowNodes: [flow('_flows/xiong_dev/xxxx/flow.yaml', 'xxxx')],
+        });
+        expect(afterExpand.paths.filter(isRecentFlowsTreePath)).toEqual([
+            RECENT_FLOWS_DIR_PATH,
+            '最近操作/xxxx',
+        ]);
     });
 
-    it('computes ancestor directory paths and prepends recent flows in LRU order', () => {
+    it('computes ancestor directory paths and prepends recent flow nodes in LRU order', () => {
         expect(getAncestorDirectoryTreePaths('x/sub/leaf')).toEqual(['x/', 'x/sub/']);
         expect(getAncestorDirectoryTreePaths('root-task')).toEqual([]);
 
-        const initial = ['_flows/a/flow.yaml', '_flows/b/flow.yaml'];
-        expect(prependRecentFlowPath(initial, '_flows/a/flow.yaml')).toBe(initial);
-        expect(prependRecentFlowPath(initial, '_flows/b/flow.yaml')).toEqual([
+        const rootTree = root([
+            flow('_flows/a/flow.yaml', 'a'),
+            flow('_flows/b/flow.yaml', 'b'),
+            flow('_flows/c/flow.yaml', 'c'),
+        ]);
+        const docA = {
+            groupId: 1,
+            path: '_flows/a/flow.yaml',
+            flowId: 'a',
+            namespace: 'ns',
+            documentHash: 'h1',
+            documentUpdatedAt: 1,
+            stages: [],
+            edges: [],
+            layout: {},
+        } satisfies OfflineFlowDocument;
+        const docB = { ...docA, path: '_flows/b/flow.yaml', flowId: 'b' };
+        const docC = { ...docA, path: '_flows/c/flow.yaml', flowId: 'c' };
+
+        const initial = prependRecentFlowNode(undefined, docA, rootTree);
+        expect(initial.map((n) => n.path)).toEqual(['_flows/a/flow.yaml']);
+        const moved = prependRecentFlowNode(initial, docB, rootTree);
+        expect(moved.map((n) => n.path)).toEqual(['_flows/b/flow.yaml', '_flows/a/flow.yaml']);
+        expect(prependRecentFlowNode(moved, docB, rootTree)).toBe(moved);
+        const withC = prependRecentFlowNode(moved, docC, root([]));
+        expect(withC.map((n) => n.path)).toEqual([
+            '_flows/c/flow.yaml',
             '_flows/b/flow.yaml',
             '_flows/a/flow.yaml',
         ]);
+        expect(withC[0].name).toBe('c');
     });
 });
 

@@ -5,9 +5,9 @@ import java.util.List;
 public record OfflineRepoTreeResponse(
         Long groupId,
         OfflineRepoTreeNodeResponse root,
-        List<String> recentFlowPaths
+        List<OfflineRepoTreeNodeResponse> recentFlowNodes
 ) {
     public OfflineRepoTreeResponse {
-        recentFlowPaths = recentFlowPaths == null ? List.of() : List.copyOf(recentFlowPaths);
+        recentFlowNodes = recentFlowNodes == null ? List.of() : List.copyOf(recentFlowNodes);
     }
 }

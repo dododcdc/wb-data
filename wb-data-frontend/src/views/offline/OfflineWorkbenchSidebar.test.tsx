@@ -149,7 +149,7 @@ describe('OfflineWorkbenchSidebar', () => {
     it('locates the active flow in the tree and disables the locate button when no flow is active', () => {
         const data = {
             ...createTree(['existing']),
-            recentFlowPaths: ['_flows/existing/flow.yaml'],
+            recentFlowNodes: [createTree(['existing']).root.children[0]],
         };
         const view = renderSidebar(data);
         const locateBtn = screen.getByRole('button', { name: '定位当前任务' }) as HTMLButtonElement;
