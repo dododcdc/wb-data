@@ -160,4 +160,16 @@ describe('OfflineExecutionDialog source and style contracts', () => {
             /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*?max-height:\s*calc\(100dvh - 16px\)/s,
         );
     });
+
+    it('keeps dialog toolbar title truncation and history pill shrink guards in CSS', () => {
+        expect(dialogStyles).toMatch(
+            /\.offline-execution-toolbar-left\s*\{[^}]*flex:\s*1 1 auto;[^}]*min-width:\s*0/s,
+        );
+        expect(dialogStyles).toMatch(
+            /\.offline-execution-dialog-title\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap/s,
+        );
+        expect(dialogStyles).toMatch(
+            /\.offline-history-pill-btn\s*\{[^}]*flex-shrink:\s*0/s,
+        );
+    });
 });

@@ -595,4 +595,47 @@ describe('OfflineExecutionDialog', () => {
         fireEvent(window, new Event('resize'));
         expect(screen.getByText('共 1 条')).toBeTruthy();
     });
+
+    it('shows taskName in the dialog title with single-line truncation and full title tooltip', () => {
+        const { unmount } = renderDialog({ taskName: 'xiong_dev/xxxx' });
+
+        const heading = screen.getByRole('heading', { name: '执行记录 · xiong_dev/xxxx' });
+        expect(screen.getByText('执行记录 · xiong_dev/xxxx')).toBeTruthy();
+        expect(heading.getAttribute('title')).toBe('执行记录 · xiong_dev/xxxx');
+        expect(heading.classList.contains('offline-execution-dialog-title')).toBe(true);
+        expect(heading.classList.contains('min-w-0')).toBe(true);
+        expect(heading.classList.contains('truncate')).toBe(true);
+        unmount();
+
+        renderDialog({ taskName: '  xiong_dev/xxxx  ' });
+        const trimmedHeading = screen.getByRole('heading', { name: '执行记录 · xiong_dev/xxxx' });
+        expect(trimmedHeading.getAttribute('title')).toBe('执行记录 · xiong_dev/xxxx');
+    });
+
+    it('falls back to plain dialog title when taskName is omitted, null, empty, or whitespace', () => {
+        for (const taskName of [undefined, null, '', '   ']) {
+            const { unmount } = renderDialog({ taskName });
+            const heading = screen.getByRole('heading', { name: '执行记录' });
+            expect(heading.textContent).toBe('执行记录');
+            expect(heading.getAttribute('title')).toBeNull();
+            unmount();
+        }
+    });
+
+    it('preserves history pill and right-side toolbar actions alongside a long taskName', () => {
+        const longTaskName = 'analytics/warehouse/dwd/very_long_business_domain/daily_order_aggregation_flow';
+        renderDialog({ taskName: longTaskName });
+
+        fireEvent.click(screen.getByRole('button', { name: '收起执行历史' }));
+
+        const expectedTitle = `执行记录 · ${longTaskName}`;
+        const heading = screen.getByRole('heading', { name: expectedTitle });
+        expect(heading.textContent).toBe(expectedTitle);
+        expect(heading.getAttribute('title')).toBe(expectedTitle);
+        expect(heading.classList.contains('min-w-0')).toBe(true);
+        expect(heading.classList.contains('truncate')).toBe(true);
+        expect(screen.getByRole('button', { name: '展开执行历史' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: '刷新' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: '关闭' })).toBeTruthy();
+    });
 });
