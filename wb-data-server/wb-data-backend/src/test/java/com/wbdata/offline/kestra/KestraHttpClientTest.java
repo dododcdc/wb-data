@@ -137,6 +137,116 @@ class KestraHttpClientTest {
     }
 
     @Test
+    void createExecutionFallsBackToEmbeddedErrorsWhenTopMessageGeneric() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        String body = "{\"message\":\"Invalid entity\",\"path\":null,"
+                + "\"_links\":{\"self\":{\"href\":\"/api/v1/main/flows\"}},"
+                + "\"_embedded\":{\"errors\":[{\"message\":\"must match \\\"^[a-zA-Z0-9][a-zA-Z0-9._-]*\\\"\","
+                + "\"path\":\"id\",\"_links\":{}}]}}";
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(422, body));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThatThrownBy(() -> client.createExecution("demo", "daily", Map.of()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    String reason = ((ResponseStatusException) error).getReason();
+                    assertThat(reason).isEqualTo("任务标识（id）不合法：仅支持字母、数字、下划线、点、短横线，且需以字母或数字开头");
+                });
+    }
+
+    @Test
+    void createExecutionHumanizesPluginTypeInEmbeddedErrorsWithoutInternalChain() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        String detail = "No plugin registered for the defined type: 'io.wbdata.kestra.core.IncrementalGitSync'\n"
+                + "io.kestra.core.models.flows.FlowWithSource[\"tasks\"]->java.util.ArrayList[3]";
+        String body = new ObjectMapper().writeValueAsString(Map.of(
+                "message", "Invalid entity",
+                "_links", Map.of("self", Map.of("href", "/api/v1/main/flows")),
+                "_embedded", Map.of("errors", List.of(Map.of("path", "tasks[0].type", "message", detail)))));
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(422, body));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThatThrownBy(() -> client.createExecution("demo", "daily", Map.of()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    String reason = ((ResponseStatusException) error).getReason();
+                    assertThat(reason).contains("Kestra 插件类型不可用").contains("IncrementalGitSync");
+                    assertThat(reason).doesNotContain("_links", "{", "FlowWithSource", "Invalid entity");
+                });
+    }
+
+    @Test
+    void createExecutionDoesNotBlameFlowIdForNonIdFieldPatternError() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        String body = "{\"message\":\"Invalid entity: namespace: must match \\\"^[a-zA-Z0-9][a-zA-Z0-9._-]*\\\"\","
+                + "\"_embedded\":{\"errors\":[{\"path\":\"namespace\",\"message\":\"must match \\\"^[a-zA-Z0-9][a-zA-Z0-9._-]*\\\"\"}]}}";
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(422, body));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThatThrownBy(() -> client.createExecution("demo", "daily", Map.of()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    String reason = ((ResponseStatusException) error).getReason();
+                    assertThat(reason).contains("namespace").doesNotContain("任务标识（id）", "{", "_links");
+                });
+    }
+
+    @Test
+    void createExecutionDropsRawJsonWhenNestedMessageHasNoDetail() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        String inner = "{\"_links\":{\"self\":{\"href\":\"/api/v1/main/flows\"}}}";
+        String body = new ObjectMapper().writeValueAsString(Map.of("message", inner));
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(422, body));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThatThrownBy(() -> client.createExecution("demo", "daily", Map.of()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    String reason = ((ResponseStatusException) error).getReason();
+                    assertThat(reason).doesNotContain("{", "_links", "\"message\"");
+                });
+    }
+
+    @Test
+    void createExecutionDoesNotLeakHtmlErrorPageIntoMessage() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(502, "<html><body><h1>502 Bad Gateway</h1></body></html>"));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThatThrownBy(() -> client.createExecution("demo", "daily", Map.of()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    String reason = ((ResponseStatusException) error).getReason();
+                    assertThat(reason).isEqualTo("创建执行失败").doesNotContain("<", "html");
+                });
+    }
+
+    @Test
+    void createExecutionUnwrapsDoubleEncodedMessageInsideEmbeddedErrors() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        String encodedDetail = "{\"message\":\"Invalid type: io.wbdata.kestra.core.MissingPlugin: No plugin registered\"}";
+        String body = new ObjectMapper().writeValueAsString(Map.of(
+                "message", "",
+                "_embedded", Map.of("errors", List.of(Map.of("path", "tasks[0].type", "message", encodedDetail)))));
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(422, body));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThatThrownBy(() -> client.createExecution("demo", "daily", Map.of()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    String reason = ((ResponseStatusException) error).getReason();
+                    assertThat(reason).contains("Kestra 插件类型不可用").contains("MissingPlugin");
+                    assertThat(reason).doesNotContain("{", "_links", "\"message\"");
+                });
+    }
+
+    @Test
     void validateFlow_postsYamlToKestraValidateEndpoint() throws Exception {
         HttpClient httpClient = Mockito.mock(HttpClient.class);
         ArgumentCaptor<HttpRequest> requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
