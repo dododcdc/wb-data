@@ -8,7 +8,6 @@ import type {
 import { Button } from '../../../components/ui/button';
 import { ListShell } from '../../../components/ui/list/ListShell';
 import { DataList, type DataListColumn } from '../../../components/ui/list/DataList';
-import { RowActions, type RowActionItem } from '../../../components/ui/list/RowActions';
 import { StatusPill } from '../../../components/ui/list/StatusPill';
 import {
     Dialog,
@@ -53,8 +52,30 @@ function formatDuration(durationMs: number | null) {
     return `${minutes}m ${remainingSeconds}s`;
 }
 
+function formatTimeOnly(value: string | null) {
+    if (!value) return '—';
+    const formatted = formatDateTime(value);
+    return formatted === '—' ? '—' : formatted.slice(11);
+}
+
+function getDurationMs(startDate: string | null, endDate: string | null, durationMs?: number | null, running = false) {
+    if (!endDate && startDate && running) return Date.now() - new Date(startDate).getTime();
+    if (durationMs != null) return durationMs;
+    if (startDate && endDate) return new Date(endDate).getTime() - new Date(startDate).getTime();
+    return null;
+}
+
+function getStatusPillTone(status: string | null | undefined) {
+    const tone = getExecutionPresentation(status).dotTone;
+    if (tone === 'success') return 'success' as const;
+    if (tone === 'failed') return 'danger' as const;
+    if (tone === 'running') return 'info' as const;
+    return 'neutral' as const;
+}
+
 interface OfflineExecutionDialogProps {
     open: boolean;
+    taskName?: string | null;
     executions: OfflineExecutionListItem[];
     loading: boolean;
     detail: OfflineExecutionDetail | null;
@@ -101,10 +122,17 @@ export function OfflineExecutionList({
                 </div>
             ) : executions.map((item) => {
                 const presentation = getExecutionPresentation(item.status);
+                const duration = formatDuration(getDurationMs(
+                    item.startDate,
+                    item.endDate,
+                    item.durationMs,
+                    isRunningStatus(item.status),
+                ));
                 return (
                     <button
                         key={item.executionId}
                         type="button"
+                        title={item.executionId}
                         className={`offline-execution-row is-${presentation.dotTone}${item.executionId === activeExecutionId ? ' is-active' : ''}`}
                         aria-pressed={item.executionId === activeExecutionId}
                         onClick={() => onSelectExecution(item.executionId)}
@@ -112,15 +140,13 @@ export function OfflineExecutionList({
                         <div className="offline-execution-row-main">
                             <div className="offline-execution-row-title">
                                 <span className={`offline-execution-dot is-${presentation.dotTone}`} aria-hidden="true" />
-                                <strong>{item.displayName || `ID: ${item.executionId.slice(-8)}`}</strong>
+                                <strong>{item.startDate ? formatDateTime(item.startDate) : '未开始'}</strong>
                             </div>
                             <div className="offline-execution-row-meta">
                                 <span className={`offline-execution-row-status is-${presentation.dotTone}`}>
                                     {getExecutionStatusLabel(item.status)}
                                 </span>
-                                <span className="offline-execution-row-meta-item">
-                                    {formatDateTime(item.startDate)}
-                                </span>
+                                <span className="offline-execution-row-meta-duration">{duration}</span>
                             </div>
                         </div>
                     </button>
@@ -192,84 +218,77 @@ export function OfflineExecutionTaskTable({ tasks, onOpenLogs }: OfflineExecutio
             key: 'node',
             header: '节点',
             primary: true,
-            width: '22%',
             cell: (task) => (
                 <Tooltip>
                     <TooltipTrigger asChild>
-                        <strong>{task.taskId}</strong>
+                        <strong className="offline-task-node-name">{task.taskId}</strong>
                     </TooltipTrigger>
                     <TooltipContent>{task.taskId}</TooltipContent>
                 </Tooltip>
             ),
         },
         {
-            key: 'start',
-            header: '开始时间',
+            key: 'time',
+            header: '起止时间',
             mono: true,
-            width: 110,
-            cell: (task) => task.startDate ? formatDateTime(task.startDate).split(' ')[1] : '—',
-        },
-        {
-            key: 'end',
-            header: '结束时间',
-            mono: true,
-            width: 110,
-            cell: (task) => task.endDate ? formatDateTime(task.endDate).split(' ')[1] : '—',
+            width: 168,
+            cell: (task) => (
+                <Tooltip>
+                    <TooltipTrigger asChild>
+                        <span className="offline-task-time-range">
+                            {formatTimeOnly(task.startDate)} → {task.endDate ? formatTimeOnly(task.endDate) : '…'}
+                        </span>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                        <div>开始：{formatDateTime(task.startDate)}</div>
+                        <div>结束：{task.endDate ? formatDateTime(task.endDate) : '未结束'}</div>
+                    </TooltipContent>
+                </Tooltip>
+            ),
         },
         {
             key: 'duration',
             header: '耗时',
             mono: true,
             align: 'right',
-            width: 90,
-            cell: (task) => {
-                const running = isRunningStatus(task.status);
-                const duration = task.startDate && task.endDate
-                    ? new Date(task.endDate).getTime() - new Date(task.startDate).getTime()
-                    : task.startDate && running
-                        ? Date.now() - new Date(task.startDate).getTime()
-                        : null;
-                return formatDuration(duration);
-            },
-        },
-        {
-            key: 'progress',
-            header: '进度',
-            width: 100,
-            cell: (task) => (
-                <div className="task-progress-mini">
-                    {task.status === 'SUCCESS'
-                        ? <span className="progress-value is-done">100%</span>
-                        : isRunningStatus(task.status)
-                            ? <div className="progress-bar-tiny"><div className="progress-bar-inner is-running" /></div>
-                            : <span className="progress-value">0%</span>}
-                </div>
-            ),
+            width: 76,
+            cell: (task) => formatDuration(getDurationMs(
+                task.startDate,
+                task.endDate,
+                task.durationMs,
+                isRunningStatus(task.status),
+            )),
         },
         {
             key: 'status',
             header: '状态',
-            width: 110,
-            cell: (task) => {
-                const tone = getExecutionPresentation(task.status).dotTone;
-                return (
-                    <StatusPill tone={tone === 'success' ? 'success' : tone === 'failed' ? 'danger' : tone === 'running' ? 'info' : 'neutral'}>
-                        {getExecutionStatusLabel(task.status)}
-                    </StatusPill>
-                );
-            },
+            width: 104,
+            cell: (task) => (
+                <StatusPill tone={getStatusPillTone(task.status)}>
+                    {getExecutionStatusLabel(task.status)}
+                </StatusPill>
+            ),
         },
         {
             key: 'actions',
             header: '操作',
             align: 'right',
-            width: 70,
-            cell: (task) => {
-                const actions: RowActionItem[] = [
-                    { key: 'logs', label: '日志', icon: ScrollText, onClick: () => onOpenLogs(task.taskId) },
-                ];
-                return <RowActions items={actions} maxVisible={1} />;
-            },
+            width: 104,
+            cell: (task) => (
+                <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="offline-task-log-btn h-7 px-2 text-xs"
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenLogs(task.taskId);
+                    }}
+                >
+                    <ScrollText size={13} />
+                    查看日志
+                </Button>
+            ),
         },
     ];
 
@@ -279,7 +298,8 @@ export function OfflineExecutionTaskTable({ tasks, onOpenLogs }: OfflineExecutio
             columns={columns}
             rowKey={(task) => task.taskId}
             ariaLabel="节点执行表"
-            minWidth="920px"
+            onRowClick={(task) => onOpenLogs(task.taskId)}
+            rowAriaLabel={(task) => `查看 ${task.taskId} 日志`}
             className="wb-offline-task-grid wb-list-compact"
         />
     );
@@ -287,6 +307,7 @@ export function OfflineExecutionTaskTable({ tasks, onOpenLogs }: OfflineExecutio
 
 export function OfflineExecutionDialog({
     open,
+    taskName,
     executions,
     loading,
     detail,
@@ -327,9 +348,12 @@ export function OfflineExecutionDialog({
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent ref={(el) => { setDialogEl(el); }} className="offline-execution-dialog" hideClose aria-describedby={undefined}>
-                <DialogTitle className="sr-only">执行结果</DialogTitle>
                 <div className="dialog-toolbar offline-dialog-toolbar">
                     <div className="offline-execution-toolbar-left">
+                        <DialogTitle className="offline-execution-title">执行结果</DialogTitle>
+                        {taskName ? (
+                            <span className="offline-execution-task-name" title={taskName}>{taskName}</span>
+                        ) : null}
                         <label className="offline-execution-filter">
                             <span>用户</span>
                             <div className="offline-execution-filter-control">
@@ -403,6 +427,9 @@ export function OfflineExecutionDialog({
                                 executionId={detail.executionId}
                                 taskId={logTaskId}
                                 running={isRunningStatus(detail.status)}
+                                tasks={visibleTaskRuns}
+                                menuContainer={dialogEl}
+                                onSelectTask={setLogTaskId}
                                 onBack={() => setLogTaskId(null)}
                             />
                         ) : detailBusy ? (
@@ -420,6 +447,9 @@ export function OfflineExecutionDialog({
                         ) : (
                             <div className="offline-detail-body">
                                 <div className="offline-detail-meta-minimal">
+                                    <StatusPill tone={getStatusPillTone(detail.status)}>
+                                        {getExecutionStatusLabel(detail.status)}
+                                    </StatusPill>
                                     <Tooltip>
                                         <TooltipTrigger asChild>
                                             <span>{formatDateTime(detail.startDate ?? detail.createdAt)}</span>
@@ -440,6 +470,8 @@ export function OfflineExecutionDialog({
                                     <Button
                                         variant="ghost"
                                         size="sm"
+                                        aria-label="复制执行 ID"
+                                        title="复制执行 ID"
                                         className="h-4 w-4 p-0 ml-1 opacity-50 hover:opacity-100"
                                         onClick={() => navigator.clipboard.writeText(detail.executionId)}
                                     >

@@ -4,30 +4,67 @@
     gap: 12px;
 }
 
+.offline-dialog-toolbar {
+    align-items: center;
+    gap: 16px;
+    flex-shrink: 0;
+}
+
 .offline-execution-toolbar-left {
     display: flex;
     align-items: center;
     gap: 10px;
+    min-width: 0;
+}
+
+.offline-execution-title {
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.offline-execution-task-name {
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.8rem;
+    color: var(--color-text-secondary);
+    background: var(--color-bg-secondary, rgba(148, 163, 184, 0.12));
+    padding: 3px 8px;
+    border-radius: 6px;
 }
 
 .offline-execution-filter {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    margin-left: 8px;
     font-size: 0.82rem;
     color: var(--color-text-secondary);
+    flex-shrink: 0;
 }
 
 .offline-execution-filter-control {
-    width: 136px;
+    width: 112px;
 }
 
 .offline-execution-layout {
     display: grid;
-    grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+    grid-template-columns: 260px minmax(0, 1fr);
     gap: 16px;
     min-height: 0;
     height: calc(86vh - 200px);
+}
+
+@media (max-width: 1100px) {
+    .offline-execution-layout {
+        grid-template-columns: 220px minmax(0, 1fr);
+        gap: 12px;
+    }
 }
 
 .offline-execution-list,
@@ -121,6 +158,7 @@
 .offline-execution-row-main {
     display: grid;
     gap: 6px;
+    flex: 1;
     min-width: 0;
 }
 
@@ -146,25 +184,10 @@
     margin-top: 2px;
 }
 
-.offline-execution-row-meta-item {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 8px;
-    min-width: 0;
-}
-
-.offline-execution-row-meta-item small {
-    flex-shrink: 0;
-    color: var(--color-text-muted);
-    font-size: 0.72rem;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-}
-
-.offline-execution-row-meta-item span {
-    min-width: 0;
+.offline-execution-row-meta-duration {
     color: var(--color-text-secondary);
     font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
 }
 
 .offline-execution-row-status {
@@ -201,7 +224,9 @@
     display: flex;
     flex-direction: column;
     gap: 24px;
+    min-width: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding-right: 4px;
     /* Custom scrollbar for better aesthetics */
     scrollbar-width: thin;
@@ -219,6 +244,7 @@
 
 .offline-detail-meta-minimal {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     padding: 6px 0 12px;
@@ -333,6 +359,7 @@
 
 .wb-offline-params-grid,
 .wb-offline-task-grid {
+    min-width: 0;
     overflow: visible;
     border: none;
     border-radius: 0;
@@ -345,6 +372,10 @@
     overflow: visible;
 }
 
+.wb-offline-task-grid .wb-list-table {
+    table-layout: fixed;
+}
+
 .wb-offline-params-grid .wb-list-table th,
 .wb-offline-params-grid .wb-list-table td,
 .wb-offline-task-grid .wb-list-table th,
@@ -353,46 +384,21 @@
     font-size: 0.78rem;
 }
 
-.task-progress-mini {
-    width: 100%;
-    padding-right: 12px;
-}
-
-.progress-value {
-    font-size: 0.72rem;
-    font-weight: 600;
-    color: var(--color-text-muted);
-}
-
-.progress-value.is-done {
-    color: #16a34a;
-}
-
-.progress-bar-tiny {
-    width: 40px;
-    height: 4px;
-    background: rgba(148, 163, 184, 0.1);
-    border-radius: 999px;
+.offline-task-node-name {
+    display: block;
     overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
-.progress-bar-inner {
-    height: 100%;
-    width: 60%;
-    background: #2563eb;
-    border-radius: inherit;
+.offline-task-time-range {
+    white-space: nowrap;
 }
 
-.progress-bar-inner.is-running {
-    width: 100%;
-    animation: progress-shimmer-mini 1.5s infinite linear;
-    background: linear-gradient(90deg, #2563eb, #60a5fa, #2563eb);
-    background-size: 200% 100%;
-}
-
-@keyframes progress-shimmer-mini {
-    0% { background-position: 100% 0; }
-    100% { background-position: -100% 0; }
+.offline-task-log-btn {
+    color: var(--color-brand, #2563eb);
+    font-weight: 500;
+    white-space: nowrap;
 }
 
 .hover\:bg-red-50:hover {
@@ -407,8 +413,9 @@
     border-color: #fecaca;
 }
 
-.offline-execution-dialog {
-    max-width: 1200px !important;
+.dialog-content.offline-execution-dialog {
+    width: min(1280px, calc(100vw - 48px));
+    max-width: 1280px !important;
     height: 85vh;
     display: flex;
     flex-direction: column;
@@ -541,14 +548,10 @@
     background: rgba(0, 0, 0, 0.04);
 }
 
-.offline-execution-log-task {
+.offline-execution-log-task-select {
+    width: 300px;
+    max-width: 55%;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--color-text-primary);
 }
 
 .offline-execution-log-pending {

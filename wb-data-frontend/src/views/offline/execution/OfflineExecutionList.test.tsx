@@ -32,12 +32,15 @@ function renderList(overrides: Partial<ComponentProps<typeof OfflineExecutionLis
 }
 
 describe('OfflineExecutionList', () => {
-    it('shows status text and selects a record', () => {
+    it('uses start time as the primary label with status and duration meta', () => {
         const { props } = renderList();
 
-        expect(screen.getByText('debug-1')).toBeTruthy();
+        const title = screen.getByText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+        expect(screen.queryByText('debug-1')).toBeNull();
         expect(screen.getByText('成功')).toBeTruthy();
-        const row = screen.getByText('debug-1').closest('button');
+        expect(screen.getByText('109ms')).toBeTruthy();
+        const row = title.closest('button');
+        expect(row?.getAttribute('title')).toBe('exec-1');
         expect(row?.getAttribute('aria-pressed')).toBe('true');
         if (row) fireEvent.click(row);
         expect(props.onSelectExecution).toHaveBeenCalledWith('exec-1');
@@ -53,7 +56,7 @@ describe('OfflineExecutionList', () => {
     it('keeps old records visible during refresh', () => {
         const { container } = renderList({ listBusy: true });
 
-        expect(screen.getByText('debug-1')).toBeTruthy();
+        expect(screen.getByText('109ms')).toBeTruthy();
         expect(container.querySelector('.offline-execution-list-shell.is-refreshing')).toBeTruthy();
         expect(container.querySelector('.offline-execution-skeleton')).toBeNull();
     });

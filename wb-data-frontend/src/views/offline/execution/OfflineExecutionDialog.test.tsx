@@ -116,10 +116,17 @@ describe('OfflineExecutionDialog logs', () => {
         vi.clearAllMocks();
     });
 
-    it('opens task logs inside the dialog without a full-page loading screen', async () => {
+    it('shows dialog title and task name', () => {
+        renderDialog({ taskName: 'xiong_dev/xxxx' });
+
+        expect(screen.getByRole('heading', { name: '执行结果' })).toBeTruthy();
+        expect(screen.getByText('xiong_dev/xxxx')).toBeTruthy();
+    });
+
+    it('opens task logs inside the dialog without a full-page loading screen and hides redundant task column', async () => {
         renderDialog();
 
-        fireEvent.click(screen.getByRole('button', { name: '日志' }));
+        fireEvent.click(screen.getByRole('button', { name: '查看日志' }));
 
         expect(screen.queryByText('页面加载中')).toBeNull();
         expect(screen.getByRole('button', { name: '返回执行详情' })).toBeTruthy();
@@ -127,12 +134,45 @@ describe('OfflineExecutionDialog logs', () => {
 
         await waitFor(() => expect(screen.getByText('select 1 done')).toBeTruthy());
         expect(getOfflineExecutionLogsMock).toHaveBeenCalledWith(4, 'exec-1', 'sql_node_1');
+        expect(document.querySelector('.log-viewer--no-task')).toBeTruthy();
+        expect(document.querySelector('.log-line-task')).toBeNull();
+    });
+
+    it('switches task logs directly from the log header selector', async () => {
+        getOfflineExecutionLogsMock.mockImplementation((_groupId, _executionId, taskId) => Promise.resolve([
+            {
+                timestamp: '2026-09-13T04:48:06Z',
+                taskId: taskId ?? null,
+                level: 'ERROR',
+                message: `logs of ${taskId ?? ''}`,
+            },
+        ]));
+        renderDialog({
+            detail: {
+                ...detail,
+                status: 'FAILED',
+                taskRuns: [
+                    detail.taskRuns[0],
+                    { ...detail.taskRuns[0], taskId: 'transfer_node_2', status: 'FAILED' },
+                ],
+            },
+        });
+
+        fireEvent.click(screen.getAllByRole('button', { name: '查看日志' })[0]);
+        await waitFor(() => expect(screen.getByText('logs of sql_node_1')).toBeTruthy());
+
+        fireEvent.click(screen.getByRole('combobox', { name: '切换日志节点' }));
+        fireEvent.click(await screen.findByRole('option', { name: /transfer_node_2/ }));
+
+        await waitFor(() => expect(screen.getByText('logs of transfer_node_2')).toBeTruthy());
+        expect(getOfflineExecutionLogsMock).toHaveBeenLastCalledWith(4, 'exec-1', 'transfer_node_2');
+        expect(screen.queryByText('logs of sql_node_1')).toBeNull();
     });
 
     it('returns to the execution detail when going back from logs', async () => {
         renderDialog();
 
-        fireEvent.click(screen.getByRole('button', { name: '日志' }));
+        fireEvent.click(screen.getByRole('button', { name: '查看日志' }));
         await waitFor(() => expect(screen.getByText('select 1 done')).toBeTruthy());
 
         fireEvent.click(screen.getByRole('button', { name: '返回执行详情' }));

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 
-import { getOfflineExecutionLogs, type OfflineExecutionLogEntry } from '../../../api/offline';
+import { getOfflineExecutionLogs, type OfflineExecutionLogEntry, type OfflineExecutionTaskRun } from '../../../api/offline';
 import LogViewer, { type LogViewerHandle } from '../../../components/execution/LogViewer';
+import { getExecutionStatusLabel } from '../../../components/execution/executionPresentation';
 import { useExecutionLogControls } from '../../../components/execution/useExecutionLogControls';
 import { useDelayedBusy } from '../../../hooks/useDelayedBusy';
+import { SimpleSelect } from '../../../components/SimpleSelect';
 import { useAuthStore } from '../../../utils/auth';
 import { getErrorMessage } from '../../../utils/error';
 import LogToolbar from './LogToolbar';
@@ -13,6 +15,9 @@ interface ExecutionTaskLogPanelProps {
     executionId: string;
     taskId: string;
     running: boolean;
+    tasks: OfflineExecutionTaskRun[];
+    menuContainer?: HTMLElement | null;
+    onSelectTask: (taskId: string) => void;
     onBack: () => void;
 }
 
@@ -20,6 +25,9 @@ export function ExecutionTaskLogPanel({
     executionId,
     taskId,
     running,
+    tasks,
+    menuContainer,
+    onSelectTask,
     onBack,
 }: ExecutionTaskLogPanelProps) {
     const groupId = useAuthStore((state) => state.currentGroup?.id ?? null);
@@ -83,7 +91,21 @@ export function ExecutionTaskLogPanel({
                     <ArrowLeft size={14} />
                     返回执行详情
                 </button>
-                <strong className="offline-execution-log-task">{taskId}</strong>
+                <SimpleSelect
+                    size="sm"
+                    ariaLabel="切换日志节点"
+                    className="offline-execution-log-task-select"
+                    options={tasks.length > 0
+                        ? tasks.map((task) => ({
+                            label: `${task.taskId} · ${getExecutionStatusLabel(task.status)}`,
+                            value: task.taskId,
+                        }))
+                        : [{ label: taskId, value: taskId }]}
+                    value={taskId}
+                    menuPlacement="down"
+                    menuContainer={menuContainer}
+                    onChange={onSelectTask}
+                />
             </div>
             <LogToolbar
                 levelCounts={levelCounts}
@@ -123,6 +145,7 @@ export function ExecutionTaskLogPanel({
                     searchQuery={searchQuery}
                     currentMatchPosition={currentMatchPosition}
                     onAtBottomChange={setIsAtBottom}
+                    hideTaskColumn
                 />
             )}
         </section>

@@ -35,22 +35,33 @@ describe('OfflineExecutionParameters', () => {
 });
 
 describe('OfflineExecutionTaskTable', () => {
-    it('shows node metrics and opens logs', () => {
+    it('shows compact node columns and opens logs once from the text button', () => {
         const onOpenLogs = vi.fn();
-        render(<TooltipProvider><OfflineExecutionTaskTable tasks={[successTask]} onOpenLogs={onOpenLogs} /></TooltipProvider>);
+        const { container } = render(<TooltipProvider><OfflineExecutionTaskTable tasks={[successTask]} onOpenLogs={onOpenLogs} /></TooltipProvider>);
 
         expect(screen.getByRole('table', { name: '节点执行表' })).toBeTruthy();
-        expect(screen.getAllByRole('columnheader')).toHaveLength(7);
+        expect(screen.getAllByRole('columnheader').map((th) => th.textContent)).toEqual(['节点', '起止时间', '耗时', '状态', '操作']);
+        expect(container.querySelector('table')?.style.minWidth).toBe('');
         expect(screen.getByText('sql_node_1')).toBeTruthy();
         expect(screen.getByText('109ms')).toBeTruthy();
-        expect(screen.getByText('100%')).toBeTruthy();
+        expect(screen.queryByText('100%')).toBeNull();
         expect(screen.getByText('成功')).toBeTruthy();
-        fireEvent.click(screen.getByRole('button', { name: '日志' }));
+        fireEvent.click(screen.getByRole('button', { name: '查看日志' }));
+        expect(onOpenLogs).toHaveBeenCalledTimes(1);
         expect(onOpenLogs).toHaveBeenCalledWith('sql_node_1');
     });
 
-    it('keeps running progress visible', () => {
-        const { container } = render(
+    it('opens logs when clicking a node row', () => {
+        const onOpenLogs = vi.fn();
+        render(<TooltipProvider><OfflineExecutionTaskTable tasks={[successTask]} onOpenLogs={onOpenLogs} /></TooltipProvider>);
+
+        fireEvent.click(screen.getByRole('row', { name: '查看 sql_node_1 日志' }));
+        expect(onOpenLogs).toHaveBeenCalledTimes(1);
+        expect(onOpenLogs).toHaveBeenCalledWith('sql_node_1');
+    });
+
+    it('shows running status and elapsed duration without a fake 0% progress label', () => {
+        render(
             <TooltipProvider>
                 <OfflineExecutionTaskTable
                     tasks={[{ ...successTask, status: 'RUNNING', endDate: null }]}
@@ -60,6 +71,6 @@ describe('OfflineExecutionTaskTable', () => {
         );
 
         expect(screen.getByText('执行中')).toBeTruthy();
-        expect(container.querySelector('.progress-bar-inner.is-running')).toBeTruthy();
+        expect(screen.queryByText('0%')).toBeNull();
     });
 });

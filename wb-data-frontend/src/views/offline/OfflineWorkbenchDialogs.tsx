@@ -5,6 +5,7 @@ import { OfflineCommitDialogs } from './repo/OfflineCommitDialogs';
 import { OfflineFlowPushDialog } from './repo/OfflineFlowPushDialog';
 import { OfflineRepositoryDialogs } from './repo/OfflineRepositoryDialogs';
 import { OfflineTreeActionDialogs } from './repo/OfflineTreeActionDialogs';
+import { flowApiPathToTreePath } from './repo/repoTreePaths';
 import type { useOfflinePublishWorkflow } from './repo/useOfflinePublishWorkflow';
 import type { useOfflineRepositoryWorkflow } from './repo/useOfflineRepositoryWorkflow';
 import type { useOfflineTreeMutations } from './repo/useOfflineTreeMutations';
@@ -122,6 +123,7 @@ export function OfflineWorkbenchDialogs({
                 {flowExecutionAndSchedule.executionDialogOpen ? (
                     <OfflineExecutionDialog
                         open={flowExecutionAndSchedule.executionDialogOpen}
+                        taskName={activeFlowPath ? flowApiPathToTreePath(activeFlowPath) : null}
                         executions={flowExecutionAndSchedule.executions}
                         loading={flowExecutionAndSchedule.executionsLoading}
                         detail={flowExecutionAndSchedule.executionDetail}
