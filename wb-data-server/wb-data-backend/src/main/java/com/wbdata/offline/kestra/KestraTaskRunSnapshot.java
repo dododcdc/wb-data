@@ -6,6 +6,10 @@ public record KestraTaskRunSnapshot(
         String taskId,
         String status,
         Instant startDate,
-        Instant endDate
+        Instant endDate,
+        Integer exitCode
 ) {
+    public KestraTaskRunSnapshot(String taskId, String status, Instant startDate, Instant endDate) {
+        this(taskId, status, startDate, endDate, null);
+    }
 }

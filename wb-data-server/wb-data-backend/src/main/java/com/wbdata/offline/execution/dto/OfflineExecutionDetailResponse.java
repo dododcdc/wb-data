@@ -18,6 +18,7 @@ public record OfflineExecutionDetailResponse(
         Instant endDate,
         List<ExecutionTaskRun> taskRuns,
         String parameterResolutionStatus,
-        List<ExecutionParameterValueResponse> parameters
+        List<ExecutionParameterValueResponse> parameters,
+        String errorSummary
 ) {
 }

@@ -527,6 +527,44 @@ class OperationsExecutionServiceTest {
     }
 
     @Test
+    void getExecution_filtersBlankAndContainerTaskIds() {
+        GitSyncConfigService gitSyncConfigService = Mockito.mock(GitSyncConfigService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OperationsExecutionService service = service(gitSyncConfigService, kestraClient);
+        when(gitSyncConfigService.listEnabledSyncConfigs(4L)).thenReturn(List.of(syncConfig("main", "g4-main")));
+        KestraExecutionSnapshot execution = new KestraExecutionSnapshot(
+                "exec-blank",
+                "g4-main",
+                "daily",
+                "FAILED",
+                Instant.parse("2026-06-07T00:00:00Z"),
+                Instant.parse("2026-06-07T01:00:00Z"),
+                Instant.parse("2026-06-07T01:00:01Z"),
+                Instant.parse("2026-06-07T01:00:06Z"),
+                List.of(
+                        taskRun("", "SUCCESS", "2026-06-07T01:00:01Z", "2026-06-07T01:00:02Z"),
+                        taskRun("   ", "FAILED", "2026-06-07T01:00:01Z", "2026-06-07T01:00:02Z"),
+                        taskRun("flow_dag", "SUCCESS", "2026-06-07T01:00:01Z", "2026-06-07T01:00:02Z"),
+                        taskRun(" flow_dag ", "SUCCESS", "2026-06-07T01:00:01Z", "2026-06-07T01:00:02Z"),
+                        taskRun("parallel_root", "SUCCESS", "2026-06-07T01:00:01Z", "2026-06-07T01:00:02Z"),
+                        taskRun(" parallel_branch ", "SUCCESS", "2026-06-07T01:00:01Z", "2026-06-07T01:00:02Z"),
+                        taskRun("load", "FAILED", "2026-06-07T01:00:02Z", "2026-06-07T01:00:05Z")
+                ),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                null,
+                null,
+                null
+        );
+        when(kestraClient.getExecution("exec-blank")).thenReturn(execution);
+
+        OperationsExecutionDetailResponse response = service.getExecution(4L, "exec-blank");
+
+        assertThat(response.taskRuns()).extracting(run -> run.taskId()).containsExactly("load");
+    }
+
+    @Test
     void getExecutionResolvesScheduledParametersFromImmutableSnapshotAndPlannedTime() {
         GitSyncConfigService gitSyncConfigService = Mockito.mock(GitSyncConfigService.class);
         KestraClient kestraClient = Mockito.mock(KestraClient.class);
