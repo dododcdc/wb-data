@@ -13,13 +13,13 @@ export function autoLayout(
     nodes: Node[],
     edges: Edge[],
     direction: 'TB' | 'LR' = 'TB',
-    options?: { nodeWidth?: number; nodeHeight?: number },
+    options?: { nodeWidth?: number; nodeHeight?: number; nodesep?: number; ranksep?: number },
 ): Node[] {
     const g = new dagre.graphlib.Graph();
     g.setGraph({
         rankdir: direction,
-        nodesep: 60,
-        ranksep: 80,
+        nodesep: options?.nodesep ?? 60,
+        ranksep: options?.ranksep ?? 80,
         marginx: 40,
         marginy: 40,
     });

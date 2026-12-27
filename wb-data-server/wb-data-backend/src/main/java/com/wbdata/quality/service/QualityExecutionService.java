@@ -139,6 +139,21 @@ public class QualityExecutionService {
                 .toList();
     }
 
+    public List<QualityCheckRunResponse> listRecentByTable(Long groupId,
+                                                           Long dataSourceId,
+                                                           @Nullable String database,
+                                                           String table,
+                                                           int limit) {
+        if (groupId == null || dataSourceId == null || isBlank(table)) {
+            return List.of();
+        }
+        int safeLimit = Math.max(1, Math.min(limit, 50));
+        return checkLogMapper.findRecentByTable(groupId, dataSourceId, database == null ? "" : database.trim(), table.trim(), safeLimit)
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
     public QualityCheckLogListResponse listLogs(Long groupId,
                                                 @Nullable String status,
                                                 @Nullable String keyword,

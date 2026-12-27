@@ -6,6 +6,7 @@ export const loadOfflineWorkbenchModule = () => import('../views/offline/Offline
 export const loadExecutionDetailPageModule = () => import('../views/offline/execution/ExecutionDetailPage');
 export const loadOperationsCenterModule = () => import('../views/operations/OperationsCenter');
 export const loadOperationsInstancePageModule = () => import('../views/operations/OperationsInstancePage');
+export const loadDataCatalogPageModule = () => import('../views/catalog/DataCatalogPage');
 export const loadParameterGroupPageModule = () => import('../views/parameters/ParameterGroupPage');
 export const loadUserListModule = () => import('../views/users/UserList');
 export const loadGroupListModule = () => import('../views/groups/GroupList');

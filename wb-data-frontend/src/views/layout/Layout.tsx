@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import type { LucideIcon } from 'lucide-react';
-import { Activity, Braces, ChevronDown, Database, FolderOpen, Globe, Home, Layers, LogOut, Search, Settings, Shield, Users } from 'lucide-react';
+import { Activity, Braces, ChevronDown, Database, FolderOpen, Globe, Home, Layers, LogOut, Search, Settings, Shield, Table2, Users } from 'lucide-react';
 import { useAuthStore } from '../../utils/auth';
 import { logout } from '../../api/auth';
 import { selectAuthGroup } from '../../hooks/useAuthContext';
@@ -24,6 +24,7 @@ import {
     loadGroupSettingsModule,
     loadOfflineWorkbenchModule,
     loadOperationsCenterModule,
+    loadDataCatalogPageModule,
     loadParameterGroupPageModule,
     loadQueryModule,
     loadUserListModule,
@@ -88,6 +89,7 @@ export default function Layout() {
         if (hasPermission('offline.read')) {
             items.push({ kind: 'link', path: '/offline', label: '离线开发', icon: Layers });
             items.push({ kind: 'link', path: '/operations', label: '运维中心', icon: Activity });
+            items.push({ kind: 'link', path: '/catalog', label: '数据资产', icon: Table2 });
         }
 
         if (hasPermission('parameter.read')) {
@@ -158,6 +160,7 @@ export default function Layout() {
     const isListViewportPage =
         location.pathname === '/datasources'
         || location.pathname === '/operations'
+        || location.pathname === '/catalog'
         || location.pathname === '/parameters'
         || location.pathname === '/users'
         || location.pathname === '/groups'
@@ -255,6 +258,11 @@ export default function Layout() {
 
             if (path === '/operations') {
                 prefetchModule(loadOperationsCenterModule);
+                return;
+            }
+
+            if (path === '/catalog') {
+                prefetchModule(loadDataCatalogPageModule);
                 return;
             }
 

@@ -18,6 +18,7 @@ import {
     loadOfflineWorkbenchModule,
     loadOperationsCenterModule,
     loadOperationsInstancePageModule,
+    loadDataCatalogPageModule,
     loadParameterGroupPageModule,
     loadQueryModule,
     loadUnauthorizedModule,
@@ -35,6 +36,7 @@ const OfflineWorkbench = lazy(loadOfflineWorkbenchModule);
 const ExecutionDetailPage = lazy(loadExecutionDetailPageModule);
 const OperationsCenter = lazy(loadOperationsCenterModule);
 const OperationsInstancePage = lazy(loadOperationsInstancePageModule);
+const DataCatalogPage = lazy(loadDataCatalogPageModule);
 const ParameterGroupPage = lazy(loadParameterGroupPageModule);
 const Query = lazy(loadQueryModule);
 const UserList = lazy(loadUserListModule);
@@ -150,6 +152,16 @@ const router = createBrowserRouter([
                                     {
                                         index: true,
                                         element: withRouteSuspense(<OperationsCenter />),
+                                    },
+                                ],
+                            },
+                            {
+                                path: 'catalog',
+                                element: <RequirePermission required="offline.read" />,
+                                children: [
+                                    {
+                                        index: true,
+                                        element: withRouteSuspense(<DataCatalogPage />),
                                     },
                                 ],
                             },
