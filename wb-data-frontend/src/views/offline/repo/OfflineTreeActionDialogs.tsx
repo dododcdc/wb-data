@@ -24,7 +24,6 @@ import { mergeRepoTreeChildren, normalizeFolderApiPath } from './repoTreePaths';
 import {
     FLOW_NAME_HELPER_TEXT,
     FLOW_RENAME_NOTICE_TEXT,
-    normalizeFlowParentRelativePath,
     validateFlowName,
 } from './flowNameValidation';
 import { OwnerSelect } from '../../../components/owner/OwnerSelect';
@@ -173,9 +172,8 @@ function PathPicker({
         loadedDirsRef.current.clear();
         const initialPath = initialSelectedRef.current;
         if (initialPath && groupId && typeof getOfflineRepoTreeChildren === 'function') {
-            const revealApiPath = initialPath.startsWith('_flows')
-                ? initialPath
-                : `_flows/${initialPath.replace(/^\/+|\/+$/g, '')}`;
+            const initialRelPath = initialPath.replace(/^\/+|\/+$/g, '');
+            const revealApiPath = initialRelPath ? `_flows/${initialRelPath}` : '_flows';
             void getOfflineRepoTreeChildren(groupId, {
                 parentPath: '_flows',
                 revealPath: revealApiPath,
@@ -315,7 +313,7 @@ function PathPicker({
                         canWrite={false}
                         loadingDirs={loadingDirs}
                         serverSearchActive={serverSearchActive}
-                        selectedTreePath={selectedPath ? `${selectedPath}/` : null}
+                        selectedTreePath={selectedPath ? `${selectedPath.replace(/^\/+|\/+$/g, '')}/` : null}
                         onExpandDirectory={handleExpandDirectory}
                         onSelectDirectory={(treePath) => onSelect(treePath.replace(/\/+$/, ''))}
                     />
@@ -374,7 +372,7 @@ function CreateDialog({
     const inlineFieldError = isFlow
         ? (showNameValidationError ? nameValidationError : null) ?? (action.error || null)
         : null;
-    const cleanParentPath = normalizeFlowParentRelativePath(action.parentPath);
+    const cleanParentPath = action.parentPath.replace(/^\/+/, '').replace(/\/+$/, '');
     const rootName = repoTree?.root.name ?? '根目录';
     const selectedPathLabel = cleanParentPath ? `已选：${cleanParentPath}` : `默认：${rootName}`;
     const previewName = isFlow ? action.name : action.name.trim();

@@ -1,7 +1,8 @@
 import { useState, type ComponentProps } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { OfflineCrossGroupDependency, OfflineRepoTreeResponse } from '../../../api/offline';
+import { getOfflineRepoTreeChildren } from '../../../api/offline';
+import type { OfflineCrossGroupDependency, OfflineRepoTreeNode, OfflineRepoTreeResponse } from '../../../api/offline';
 import { OfflineTreeActionDialogs } from './OfflineTreeActionDialogs';
 import {
     FLOW_NAME_CONSECUTIVE_DOT_MESSAGE,
@@ -629,12 +630,71 @@ describe('OfflineTreeActionDialogs', () => {
         expect(code.textContent).not.toContain('policy / _backup');
     });
 
-    it('新建任务预览路径剥掉根目录段后展示相对目录', () => {
-        render(<OfflineTreeActionDialogs {...buildDialogProps({ parentPath: '_flows/模拟验收', name: 't1' })} />);
+    it('新建任务预览按相对父目录直接展示目录段', () => {
+        render(<OfflineTreeActionDialogs {...buildDialogProps({ parentPath: '模拟验收', name: 't1' })} />);
         const dialog = screen.getByRole('dialog', { name: '新建任务' });
         const code = dialog.querySelector('.offline-create-path-preview code') as HTMLElement;
 
-        expect(code.textContent).toContain('模拟验收');
-        expect(code.textContent).not.toContain('_flows/模拟验收');
+        expect(code.textContent).toBe('policy / 模拟验收 / t1');
+    });
+
+    it('P2⑦ 预览内部已是相对 _flows/T（真实子文件夹 _flows）时绝不二次剥成 T', () => {
+        render(<OfflineTreeActionDialogs {...buildDialogProps({ parentPath: '_flows/T', name: 'job' })} />);
+        const dialog = screen.getByRole('dialog', { name: '新建任务' });
+        const code = dialog.querySelector('.offline-create-path-preview code') as HTMLElement;
+        expect(code.textContent).toBe('policy / _flows/T / job');
+    });
+
+    it('P2⑦ 预览根目录空串直接生成 policy / 名称', () => {
+        render(<OfflineTreeActionDialogs {...buildDialogProps({ parentPath: '', name: 'root_job' })} />);
+        const dialog = screen.getByRole('dialog', { name: '新建任务' });
+        const code = dialog.querySelector('.offline-create-path-preview code') as HTMLElement;
+        expect(code.textContent).toBe('policy / root_job');
+    });
+
+    it('P2⑦ PathPicker 回显 revealPath 用完整 API 路径且点击目录回传相对路径（含子文件夹 _flows）', async () => {
+        const makeDir = (path: string, name: string, children: OfflineRepoTreeNode[] = []): OfflineRepoTreeNode => ({
+            id: path,
+            name,
+            path,
+            kind: 'DIRECTORY',
+            scheduleState: 'NONE',
+            schedulePeriod: null,
+            dependencyCount: 0,
+            hasChildren: children.length > 0,
+            children,
+        });
+        const treeWithInnerFlows: OfflineRepoTreeResponse = {
+            ...repoTree,
+            root: {
+                ...repoTree.root,
+                children: [
+                    makeDir('_flows/_flows', '_flows', [makeDir('_flows/_flows/T', 'T')]),
+                    makeDir('_flows/_flows_backup', '_flows_backup', [makeDir('_flows/_flows_backup/T', 'T')]),
+                ],
+            },
+        };
+        const onParentPathChange = vi.fn();
+        const props = buildDialogProps({ parentPath: '_flows_backup/T', name: 'job', onParentPathChange });
+        render(<OfflineTreeActionDialogs {...props} repoTree={treeWithInnerFlows} />);
+
+        await waitFor(() => expect(vi.mocked(getOfflineRepoTreeChildren)).toHaveBeenCalled());
+        const rawArg: unknown = vi.mocked(getOfflineRepoTreeChildren).mock.calls[0]?.[1];
+        const revealValue = rawArg && typeof rawArg === 'object' && 'revealPath' in rawArg ? rawArg.revealPath : undefined;
+        expect(revealValue).toBe('_flows/_flows_backup/T');
+
+        // 点击真实树里名为 T 的第一个目录按钮（属于 _flows/_flows/T 分支）：回传相对 _flows/T
+        const buttons = screen.getAllByRole('button', { name: 'T' });
+        fireEvent.click(buttons[0]);
+        expect(onParentPathChange).toHaveBeenCalledWith('_flows/T');
+    });
+
+    it('P2⑦ PathPicker 相对 _flows/T 入站时 revealPath 拼成 _flows/_flows/T 而不是剥成 _flows/T', async () => {
+        vi.mocked(getOfflineRepoTreeChildren).mockClear();
+        render(<OfflineTreeActionDialogs {...buildDialogProps({ parentPath: '_flows/T', name: 'job' })} />);
+        await waitFor(() => expect(vi.mocked(getOfflineRepoTreeChildren)).toHaveBeenCalled());
+        const rawArg: unknown = vi.mocked(getOfflineRepoTreeChildren).mock.calls[0]?.[1];
+        const revealValue = rawArg && typeof rawArg === 'object' && 'revealPath' in rawArg ? rawArg.revealPath : undefined;
+        expect(revealValue).toBe('_flows/_flows/T');
     });
 });

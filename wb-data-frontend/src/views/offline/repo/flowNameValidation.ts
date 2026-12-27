@@ -43,9 +43,20 @@ export function validateFlowName(rawName: string): string | null {
  * 只剥离完整的根目录段 `_flows`（其后必须是斜杠边界或路径结束），
  * 因此 `_flows_backup/T` 这样的同名前缀目录不会被误截断。
  */
-export function normalizeFlowParentRelativePath(parentPath: string): string {
-    const hasRootSegment = parentPath === FLOW_ROOT_SEGMENT
-        || parentPath.startsWith(`${FLOW_ROOT_SEGMENT}/`);
-    const relativePath = hasRootSegment ? parentPath.slice(FLOW_ROOT_SEGMENT.length) : parentPath;
+/**
+ * 入站边界只剥一次开头的完整 `_flows` 根段；内部 `newFlowParentPath` 始终保存相对 `_flows/` 的路径。
+ */
+export function toFlowRelativeParent(repoOrRelPath: string): string {
+    const hasRootSegment = repoOrRelPath === FLOW_ROOT_SEGMENT
+        || repoOrRelPath.startsWith(`${FLOW_ROOT_SEGMENT}/`);
+    const relativePath = hasRootSegment ? repoOrRelPath.slice(FLOW_ROOT_SEGMENT.length) : repoOrRelPath;
     return relativePath.replace(/^\/+/, '').replace(/\/+$/, '');
+}
+
+/**
+ * 用内部相对父目录拼接任务文档路径（仅整理斜杠，绝不二次剥 `_flows` 段）。
+ */
+export function buildNewFlowDocumentPath(relParentPath: string, name: string): string {
+    const rel = relParentPath.replace(/^\/+/, '').replace(/\/+$/, '');
+    return rel ? `${FLOW_ROOT_SEGMENT}/${rel}/${name}/flow.yaml` : `${FLOW_ROOT_SEGMENT}/${name}/flow.yaml`;
 }

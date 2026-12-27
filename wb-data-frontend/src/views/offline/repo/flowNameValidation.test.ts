@@ -6,9 +6,9 @@ import {
     FLOW_NAME_MAX_LENGTH,
     FLOW_NAME_TOO_LONG_MESSAGE,
     FLOW_RENAME_NOTICE_TEXT,
-    normalizeFlowParentRelativePath,
     validateFlowName,
 } from './flowNameValidation';
+import * as flowNameRules from './flowNameValidation';
 
 describe('validateFlowName', () => {
     it('接受合法任务名称并返回 null', () => {
@@ -56,26 +56,39 @@ describe('validateFlowName', () => {
     });
 });
 
-describe('normalizeFlowParentRelativePath', () => {
+interface FlowParentPathRules {
+    toFlowRelativeParent?: (p: string) => string;
+    buildNewFlowDocumentPath?: (rel: string, name: string) => string;
+}
+
+const parentRules: FlowParentPathRules = flowNameRules;
+
+describe('P2⑦ toFlowRelativeParent 与 buildNewFlowDocumentPath（入站剥一次、内部纯相对、拼路径不二次剥）', () => {
     it('只剥掉完整的根目录段，保留同名前缀的相对路径', () => {
-        expect(normalizeFlowParentRelativePath('_flows_backup/T')).toBe('_flows_backup/T');
+        expect(parentRules.toFlowRelativeParent?.('_flows_backup/T')).toBe('_flows_backup/T');
     });
 
-    it('剥掉一次根目录段后保留后续同名目录', () => {
-        expect(normalizeFlowParentRelativePath('_flows/_flows_backup/T')).toBe('_flows_backup/T');
+    it('剥掉一次根目录段后保留后续同名目录（含真实子文件夹 _flows）', () => {
+        expect(parentRules.toFlowRelativeParent?.('_flows/_flows_backup/T')).toBe('_flows_backup/T');
+        expect(parentRules.toFlowRelativeParent?.('_flows/_flows/T')).toBe('_flows/T');
     });
 
-    it('剥掉根目录段后返回相对路径', () => {
-        expect(normalizeFlowParentRelativePath('_flows/模拟验收')).toBe('模拟验收');
-    });
-
-    it('只有根目录段时返回空串', () => {
-        expect(normalizeFlowParentRelativePath('_flows')).toBe('');
-        expect(normalizeFlowParentRelativePath('_flows/')).toBe('');
+    it('剥掉根目录段后返回相对路径，只有根目录段时返回空串', () => {
+        expect(parentRules.toFlowRelativeParent?.('_flows/模拟验收')).toBe('模拟验收');
+        expect(parentRules.toFlowRelativeParent?.('_flows')).toBe('');
+        expect(parentRules.toFlowRelativeParent?.('_flows/')).toBe('');
     });
 
     it('没有根目录段时原样保留相对路径', () => {
-        expect(normalizeFlowParentRelativePath('模拟验收')).toBe('模拟验收');
-        expect(normalizeFlowParentRelativePath('模拟验收/子目录')).toBe('模拟验收/子目录');
+        expect(parentRules.toFlowRelativeParent?.('模拟验收')).toBe('模拟验收');
+        expect(parentRules.toFlowRelativeParent?.('模拟验收/子目录')).toBe('模拟验收/子目录');
+        expect(parentRules.toFlowRelativeParent?.('_flows_backup/T')).toBe('_flows_backup/T');
+    });
+
+    it('buildNewFlowDocumentPath 直接把相对父目录拼入 _flows 下，不对相对 _flows/T 二次剥根', () => {
+        expect(parentRules.buildNewFlowDocumentPath?.('', 'job')).toBe('_flows/job/flow.yaml');
+        expect(parentRules.buildNewFlowDocumentPath?.('模拟验收', 'job')).toBe('_flows/模拟验收/job/flow.yaml');
+        expect(parentRules.buildNewFlowDocumentPath?.('_flows_backup/T', 'job')).toBe('_flows/_flows_backup/T/job/flow.yaml');
+        expect(parentRules.buildNewFlowDocumentPath?.('_flows/T', 'job')).toBe('_flows/_flows/T/job/flow.yaml');
     });
 });
