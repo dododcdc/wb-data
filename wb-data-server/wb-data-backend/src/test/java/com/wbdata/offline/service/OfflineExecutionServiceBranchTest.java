@@ -530,17 +530,20 @@ class OfflineExecutionServiceBranchTest {
                 "FAILED",
                 Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
         ));
-        when(kestraClient.getLogs("exec-1", "transfer_orders")).thenReturn(List.of(
+        when(kestraClient.getLogs("exec-1", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:01Z"), "flow_dag", "ERROR", "dag error"),
                 new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "transfer_orders", "INFO", "starting"),
-                new KestraLogEntry(Instant.parse("2026-05-19T00:00:03Z"), "transfer_orders", "ERROR", "exit 2")
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:03Z"), "transfer_orders", "ERROR", "exit 2"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:04Z"), "other_task", "INFO", "other")
         ));
 
         var logs = service.getExecutionLogs(1L, "exec-1", "  transfer_orders  ");
 
         assertThat(logs).hasSize(2);
         assertThat(logs).extracting(entry -> entry.message()).containsExactly("starting", "exit 2");
-        verify(kestraClient).getLogs("exec-1", "transfer_orders");
-        verify(kestraClient, never()).getLogs("exec-1", null);
+        verify(kestraClient, Mockito.times(1)).getLogs("exec-1", null);
+        verify(kestraClient, never()).getLogs("exec-1", "transfer_orders");
+        verify(kestraClient, Mockito.times(1)).getLogs(any(), any());
     }
 
     @Test
@@ -562,13 +565,15 @@ class OfflineExecutionServiceBranchTest {
                     status,
                     Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
             ));
-            when(kestraClient.getLogs("exec-1", "transfer_orders")).thenReturn(List.of());
             when(kestraClient.getLogs("exec-1", null)).thenReturn(allLogs);
 
             var logs = service.getExecutionLogs(1L, "exec-1", "transfer_orders");
 
             assertThat(logs).extracting(entry -> entry.taskId() + ":" + entry.message())
                     .containsExactly("null:root error", "flow_dag:dag error");
+            verify(kestraClient, Mockito.times(1)).getLogs("exec-1", null);
+            verify(kestraClient, never()).getLogs("exec-1", "transfer_orders");
+            verify(kestraClient, Mockito.times(1)).getLogs(any(), any());
         }
 
         KestraClient emptyFallbackClient = Mockito.mock(KestraClient.class);
@@ -580,13 +585,15 @@ class OfflineExecutionServiceBranchTest {
                 "FAILED",
                 Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
         ));
-        when(emptyFallbackClient.getLogs("exec-empty", "transfer_orders")).thenReturn(List.of());
         when(emptyFallbackClient.getLogs("exec-empty", null)).thenReturn(List.of(
                 new KestraLogEntry(Instant.parse("2026-05-19T00:00:01Z"), "flow_dag", "INFO", "only info"),
                 new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "other_task", "ERROR", "other error")
         ));
 
         assertThat(emptyFallbackService.getExecutionLogs(1L, "exec-empty", "transfer_orders")).isEmpty();
+        verify(emptyFallbackClient, Mockito.times(1)).getLogs("exec-empty", null);
+        verify(emptyFallbackClient, never()).getLogs("exec-empty", "transfer_orders");
+        verify(emptyFallbackClient, Mockito.times(1)).getLogs(any(), any());
     }
 
     @Test
@@ -604,8 +611,26 @@ class OfflineExecutionServiceBranchTest {
             when(kestraClient.getLogs("exec-1", "transfer_orders")).thenReturn(List.of());
 
             assertThat(service.getExecutionLogs(1L, "exec-1", "transfer_orders")).isEmpty();
-            verify(kestraClient).getLogs("exec-1", "transfer_orders");
+            verify(kestraClient, Mockito.times(1)).getLogs("exec-1", "transfer_orders");
             verify(kestraClient, never()).getLogs("exec-1", null);
+
+            KestraClient hitClient = Mockito.mock(KestraClient.class);
+            OfflineExecutionService hitService = service(hitClient, repoStatusService("main"));
+            when(hitClient.getExecution("exec-2")).thenReturn(execution(
+                    "exec-2",
+                    "wb-debug-g1-bmain-0d6e4079-u7",
+                    "example",
+                    status,
+                    Map.of("wbdataGroupId", "1", "wbdataBranch", "main")
+            ));
+            when(hitClient.getLogs("exec-2", "transfer_orders")).thenReturn(List.of(
+                    new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "transfer_orders", "INFO", "running ok")
+            ));
+
+            var logs = hitService.getExecutionLogs(1L, "exec-2", "transfer_orders");
+            assertThat(logs).extracting(entry -> entry.message()).containsExactly("running ok");
+            verify(hitClient, Mockito.times(1)).getLogs("exec-2", "transfer_orders");
+            verify(hitClient, never()).getLogs("exec-2", null);
         }
     }
 
@@ -791,6 +816,295 @@ class OfflineExecutionServiceBranchTest {
         assertThat(detail.taskRuns()).hasSize(1);
         assertThat(detail.taskRuns().getFirst().exitCode()).isEqualTo(2);
         assertThat(detail.taskRuns().getFirst().errorMessage()).isNull();
+    }
+
+    @Test
+    void getExecution_sanitizesCredentialsInErrorSummaryAndTaskErrorMessage() {
+        String internalToken = "wb-internal-tok-9f8e7d";
+        OfflineTransferProperties transferProperties = new OfflineTransferProperties();
+        transferProperties.setInternalToken(internalToken);
+
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService service = service(kestraClient, repoStatusService("main"), transferProperties);
+        when(kestraClient.getExecution("exec-secret")).thenReturn(new KestraExecutionSnapshot(
+                "exec-secret",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:02Z"),
+                List.of(new KestraTaskRunSnapshot("fail_node", "FAILED", null, null, 1)),
+                Map.of(),
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        String nodeLog = "tok=" + internalToken
+                + " https://alice:gitPass@github.com/org/repo.git"
+                + " jdbc:mysql://root:dbP@ss@192.168.1.5:3306/dw"
+                + " password=plainPass1&useSSL=false"
+                + " PASSWORD = \"quoted pass 2\""
+                + " client_secret = 'singleSecret3'";
+        when(kestraClient.getLogs("exec-secret", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "fail_node", "ERROR", nodeLog)
+        ));
+
+        var detail = service.getExecution(1L, "exec-secret");
+        String taskError = detail.taskRuns().getFirst().errorMessage();
+        assertThat(taskError)
+                .isEqualTo(detail.errorSummary())
+                .contains("https://***@github.com/org/repo.git")
+                .contains("jdbc:mysql://***@192.168.1.5:3306/dw")
+                .contains("password=***&useSSL=false")
+                .contains("PASSWORD = \"***\"")
+                .contains("client_secret = '***'")
+                .contains("tok=***")
+                .doesNotContain(internalToken, "gitPass", "dbP@ss", "plainPass1", "quoted pass 2", "singleSecret3");
+
+        // Orchestration-level headers, JSON token, api_token
+        KestraClient headerClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService headerService = service(headerClient, repoStatusService("main"), transferProperties);
+        when(headerClient.getExecution("exec-headers")).thenReturn(new KestraExecutionSnapshot(
+                "exec-headers",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:02Z"),
+                List.of(),
+                Map.of(),
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        String headerLog = "Authorization: Bearer eyJ.secret.jwt\n"
+                + "authorization: Basic dXNlcjpwYXNz\n"
+                + "x-wb-data-internal-token: hdr-tok-42\n"
+                + "status=401\n"
+                + "{\"accessToken\": \"jsonTok4\"} api_token=rawTok5";
+        when(headerClient.getLogs("exec-headers", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "flow_dag", "ERROR", headerLog)
+        ));
+
+        var headerDetail = headerService.getExecution(1L, "exec-headers");
+        assertThat(headerDetail.errorSummary())
+                .contains("Authorization: ***")
+                .contains("authorization: ***")
+                .contains("x-wb-data-internal-token: ***")
+                .contains("status=401")
+                .contains("{\"accessToken\": \"***\"}")
+                .contains("api_token=***")
+                .doesNotContain("eyJ.secret.jwt", "dXNlcjpwYXNz", "hdr-tok-42", "jsonTok4", "rawTok5");
+
+        // Secret crossing the 240-char truncation boundary is sanitized BEFORE truncation
+        KestraClient truncateClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService truncateService = service(truncateClient, repoStatusService("main"), transferProperties);
+        when(truncateClient.getExecution("exec-trunc")).thenReturn(new KestraExecutionSnapshot(
+                "exec-trunc",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:02Z"),
+                List.of(new KestraTaskRunSnapshot("fail_node", "FAILED", null, null, 1)),
+                Map.of(),
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        String boundarySecret = "CrossBoundarySecretValue987654321";
+        String boundaryLog = "a".repeat(224) + " password=" + boundarySecret;
+        when(truncateClient.getLogs("exec-trunc", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "fail_node", "ERROR", boundaryLog)
+        ));
+
+        var truncateDetail = truncateService.getExecution(1L, "exec-trunc");
+        assertThat(truncateDetail.errorSummary())
+                .isEqualTo(truncateDetail.taskRuns().getFirst().errorMessage())
+                .contains("password=***")
+                .doesNotContain("CrossBoundary", boundarySecret);
+
+        // Blank internalToken does not corrupt normal error summaries
+        OfflineTransferProperties blankTokenProps = new OfflineTransferProperties();
+        blankTokenProps.setInternalToken("   ");
+        KestraClient normalClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService normalService = service(normalClient, repoStatusService("main"), blankTokenProps);
+        when(normalClient.getExecution("exec-normal")).thenReturn(new KestraExecutionSnapshot(
+                "exec-normal",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:02Z"),
+                List.of(),
+                Map.of(),
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        when(normalClient.getLogs("exec-normal", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "flow_dag", "ERROR",
+                        "InvalidTokenException calling https://token.example.com:8080/api; WB_DATA_INTERNAL_BASE_URL: parameter not set")
+        ));
+
+        var normalDetail = normalService.getExecution(1L, "exec-normal");
+        assertThat(normalDetail.errorSummary())
+                .isEqualTo("InvalidTokenException calling https://token.example.com:8080/api; WB_DATA_INTERNAL_BASE_URL: parameter not set");
+    }
+
+    @Test
+    void getExecution_resolveErrorSummaryThirdFallbackSkipsNormalTerminalNodes() {
+        KestraClient onlyNormalClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService onlyNormalService = service(onlyNormalClient, repoStatusService("main"));
+        when(onlyNormalClient.getExecution("exec-normal-only")).thenReturn(new KestraExecutionSnapshot(
+                "exec-normal-only",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:02Z"),
+                List.of(
+                        new KestraTaskRunSnapshot("ok_node", "SUCCESS", null, null, 0),
+                        new KestraTaskRunSnapshot("skip_node", "SKIPPED", null, null, null),
+                        new KestraTaskRunSnapshot("fail_node", "FAILED", null, null, 2)
+                ),
+                Map.of(),
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        when(onlyNormalClient.getLogs("exec-normal-only", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:01Z"), "ok_node", "ERROR", "non-fatal ok error"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "skip_node", "ERROR", "non-fatal skipped error")
+        ));
+
+        var onlyNormalDetail = onlyNormalService.getExecution(1L, "exec-normal-only");
+        assertThat(onlyNormalDetail.errorSummary()).isNull();
+        assertThat(onlyNormalDetail.taskRuns())
+                .allSatisfy(run -> assertThat(run.errorMessage()).isNull());
+
+        KestraClient killedClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService killedService = service(killedClient, repoStatusService("main"));
+        when(killedClient.getExecution("exec-killed")).thenReturn(new KestraExecutionSnapshot(
+                "exec-killed",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "KILLED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:02Z"),
+                List.of(
+                        new KestraTaskRunSnapshot("ok_node", "SUCCESS", null, null, 0),
+                        new KestraTaskRunSnapshot("skip_node", "SKIPPED", null, null, null),
+                        new KestraTaskRunSnapshot("running_node", "RUNNING", null, null, null)
+                ),
+                Map.of(),
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        when(killedClient.getLogs("exec-killed", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:01Z"), "ok_node", "ERROR", "non-fatal ok error"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "skip_node", "ERROR", "non-fatal skipped error"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:03Z"), "running_node", "ERROR", "killed while running")
+        ));
+
+        var killedDetail = killedService.getExecution(1L, "exec-killed");
+        assertThat(killedDetail.errorSummary()).isEqualTo("killed while running");
+    }
+
+    @Test
+    void getExecution_filtersBlankTaskIdsConsistentlyWithContainerTasks() {
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+        when(kestraClient.getExecution("exec-blank")).thenReturn(new KestraExecutionSnapshot(
+                "exec-blank",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "SUCCESS",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:05Z"),
+                List.of(
+                        new KestraTaskRunSnapshot(null, "SUCCESS", null, null, null),
+                        new KestraTaskRunSnapshot("", "SUCCESS", null, null, null),
+                        new KestraTaskRunSnapshot("   ", "SUCCESS", null, null, null),
+                        new KestraTaskRunSnapshot("flow_dag", "SUCCESS", null, null, null),
+                        new KestraTaskRunSnapshot(" flow_dag ", "SUCCESS", null, null, null),
+                        new KestraTaskRunSnapshot("parallel_stage_1", "SUCCESS", null, null, null),
+                        new KestraTaskRunSnapshot(" parallel_stage_2 ", "SUCCESS", null, null, null),
+                        new KestraTaskRunSnapshot("transfer_orders", "SUCCESS", null, null, 0)
+                ),
+                Map.of(),
+                Map.of(
+                        "wbdataGroupId", "1",
+                        "wbdataBranch", "main",
+                        "wbdataSelectedTaskIds", "   ---flow_dag---parallel_stage_1---queued_task---  "
+                ),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+
+        var detail = service.getExecution(1L, "exec-blank");
+        assertThat(detail.taskRuns())
+                .extracting(run -> run.taskId(), run -> run.status(), run -> run.exitCode())
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("transfer_orders", "SUCCESS", 0),
+                        org.assertj.core.groups.Tuple.tuple("queued_task", "QUEUED", null)
+                );
+
+        KestraClient failedClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService failedService = service(failedClient, repoStatusService("main"));
+        when(failedClient.getExecution("exec-blank-fail")).thenReturn(new KestraExecutionSnapshot(
+                "exec-blank-fail",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "example",
+                "FAILED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:02Z"),
+                List.of(new KestraTaskRunSnapshot("   ", "FAILED", null, null, 1)),
+                Map.of(),
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        when(failedClient.getLogs("exec-blank-fail", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "   ", "ERROR", "orchestration startup failed")
+        ));
+
+        var failedDetail = failedService.getExecution(1L, "exec-blank-fail");
+        assertThat(failedDetail.taskRuns()).isEmpty();
+        assertThat(failedDetail.errorSummary()).isEqualTo("orchestration startup failed");
     }
 
     @Test

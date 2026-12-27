@@ -203,7 +203,11 @@ final class OperationsExecutionDetailAssembler {
 
     private boolean isUserTaskRun(KestraTaskRunSnapshot taskRun) {
         String taskId = taskRun.taskId();
-        return taskId != null && !"flow_dag".equals(taskId) && !taskId.startsWith("parallel_");
+        if (taskId == null || taskId.isBlank()) {
+            return false;
+        }
+        String normalized = taskId.trim();
+        return !"flow_dag".equals(normalized) && !normalized.startsWith("parallel_");
     }
 
     private ExecutionLogEntry toLogEntry(KestraLogEntry log) {

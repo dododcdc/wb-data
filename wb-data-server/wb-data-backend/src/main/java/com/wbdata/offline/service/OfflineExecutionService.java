@@ -49,6 +49,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
@@ -59,6 +60,33 @@ public class OfflineExecutionService {
     private static final String FLOW_DAG_TASK_ID = "flow_dag";
     private static final String PARALLEL_TASK_PREFIX = "parallel_";
     private static final Set<String> ABNORMAL_TERMINAL_STATES = Set.of("FAILED", "WARNING", "KILLED", "CANCELLED");
+    private static final Set<String> NORMAL_TERMINAL_STATES = Set.of("SUCCESS", "SKIPPED");
+    private static final String REDACTED = "***";
+    private static final Pattern URL_CREDENTIAL_PATTERN =
+            Pattern.compile("(://)([^/\\s\"'<>]+)@");
+    private static final String SENSITIVE_HEADER_NAMES =
+            "(?:\\bAuthorization|(?<![a-zA-Z0-9_-])X-WB-Data-Internal-Token)";
+    private static final Pattern HEADER_DOUBLE_QUOTED_PATTERN = Pattern.compile(
+            "(?i)((?:[\"'])?" + SENSITIVE_HEADER_NAMES + "(?:[\"'])?[ \\t]*:[ \\t]*\")(?:[^\"\\\\\\r\\n]|\\\\.)+(\"|\\r|\\n|$)");
+    private static final Pattern HEADER_ESCAPED_DOUBLE_QUOTED_PATTERN = Pattern.compile(
+            "(?i)((?:\\\\\")?" + SENSITIVE_HEADER_NAMES + "(?:\\\\\")?[ \\t]*:[ \\t]*\\\\\")(?:[^\"\\\\\\r\\n]|\\\\(?!\"))+(\\\\\")");
+    private static final Pattern HEADER_SINGLE_QUOTED_PATTERN = Pattern.compile(
+            "(?i)((?:[\"'])?" + SENSITIVE_HEADER_NAMES + "(?:[\"'])?[ \\t]*:[ \\t]*')(?:[^'\\\\\\r\\n]|\\\\.)+('|\\r|\\n|$)");
+    private static final Pattern HEADER_UNQUOTED_PATTERN = Pattern.compile(
+            "(?i)((?:[\"'])?" + SENSITIVE_HEADER_NAMES + "(?:[\"'])?[ \\t]*:[ \\t]*)(?!\\\\\")"
+                    + "(?:(?:Bearer|Basic|Digest|Token|Api[-_]?Key|OAuth)[ \\t]+)?[^\\s,;'\"\\]})]+");
+    private static final String SENSITIVE_KEY_NAME =
+            "(?<![a-zA-Z0-9_./:-])(?:[a-zA-Z0-9_-]+\\.)*[a-zA-Z0-9_-]*"
+                    + "(?:password|passwd|secret|token)(?:[_-]?(?:key|value|val|str|id|hash|\\d+))?"
+                    + "(?![a-zA-Z0-9_.-])";
+    private static final Pattern KV_DOUBLE_QUOTED_PATTERN = Pattern.compile(
+            "(?i)(" + SENSITIVE_KEY_NAME + "(?:[\"'])?[ \\t]*[=:][ \\t]*\")(?:[^\"\\\\\\r\\n]|\\\\.)+(\"|\\r|\\n|$)");
+    private static final Pattern KV_ESCAPED_DOUBLE_QUOTED_PATTERN = Pattern.compile(
+            "(?i)(" + SENSITIVE_KEY_NAME + "(?:\\\\\")?[ \\t]*[=:][ \\t]*\\\\\")(?:[^\"\\\\\\r\\n]|\\\\(?!\"))+(\\\\\")");
+    private static final Pattern KV_SINGLE_QUOTED_PATTERN = Pattern.compile(
+            "(?i)(" + SENSITIVE_KEY_NAME + "(?:[\"'])?[ \\t]*[=:][ \\t]*')(?:[^'\\\\\\r\\n]|\\\\.)+('|\\r|\\n|$)");
+    private static final Pattern KV_UNQUOTED_PATTERN = Pattern.compile(
+            "(?i)(" + SENSITIVE_KEY_NAME + "(?:[\"'])?[ \\t]*[=:][ \\t]*)(?!\\\\\")[^\\s&;,\\]})'\"]+");
     private static final int MAX_ERROR_SUMMARY_LENGTH = 240;
     private static final int DEBUG_EXECUTION_LIST_LIMIT = 100;
     private static final String SORT_START_DATE_DESC = "state.startDate:desc";
@@ -477,18 +505,24 @@ public class OfflineExecutionService {
         KestraExecutionSnapshot execution = kestraClient.getExecution(executionId);
         ensureExecutionAccessible(execution, groupId);
         String normalizedTaskId = blankToNull(taskId);
-        List<ExecutionLogEntry> matched = toExecutionLogEntries(kestraClient.getLogs(executionId, normalizedTaskId));
-        if (normalizedTaskId != null && matched.isEmpty() && isAbnormalTerminalStatus(execution.status())) {
+        if (normalizedTaskId != null && isAbnormalTerminalStatus(execution.status())) {
             List<KestraLogEntry> allLogs = kestraClient.getLogs(executionId, null);
             if (allLogs == null || allLogs.isEmpty()) {
                 return List.of();
             }
+            List<ExecutionLogEntry> matched = allLogs.stream()
+                    .filter(entry -> entry != null && normalizedTaskId.equals(entry.taskId()))
+                    .map(this::toExecutionLogEntry)
+                    .toList();
+            if (!matched.isEmpty()) {
+                return matched;
+            }
             return allLogs.stream()
                     .filter(this::isFallbackOrchestrationErrorLog)
-                    .map(entry -> new ExecutionLogEntry(entry.timestamp(), entry.taskId(), entry.level(), entry.message()))
+                    .map(this::toExecutionLogEntry)
                     .toList();
         }
-        return matched;
+        return toExecutionLogEntries(kestraClient.getLogs(executionId, normalizedTaskId));
     }
 
     private List<KestraLogEntry> loadLogsQuietly(String executionId) {
@@ -524,15 +558,26 @@ public class OfflineExecutionService {
         for (KestraLogEntry entry : executionLogs) {
             if (entry != null
                     && isErrorLevel(entry.level())
-                    && (entry.taskId() == null || entry.taskId().isBlank() || !isUserTaskId(entry.taskId()))) {
+                    && !isUserTaskId(entry.taskId())) {
                 String summary = normalizeErrorSummary(entry.message());
                 if (summary != null) {
                     return summary;
                 }
             }
         }
+        Map<String, String> latestTaskStatusById = new LinkedHashMap<>();
+        for (ExecutionTaskRun run : taskRuns) {
+            if (run != null && run.taskId() != null && !run.taskId().isBlank()) {
+                latestTaskStatusById.put(run.taskId().trim(), run.status());
+            }
+        }
         for (KestraLogEntry entry : executionLogs) {
             if (entry != null && isErrorLevel(entry.level())) {
+                String taskId = entry.taskId();
+                if (taskId != null && !taskId.isBlank()
+                        && isNormalTerminalStatus(latestTaskStatusById.get(taskId.trim()))) {
+                    continue;
+                }
                 String summary = normalizeErrorSummary(entry.message());
                 if (summary != null) {
                     return summary;
@@ -548,18 +593,29 @@ public class OfflineExecutionService {
         }
         return logs.stream()
                 .filter(Objects::nonNull)
-                .map(entry -> new ExecutionLogEntry(entry.timestamp(), entry.taskId(), entry.level(), entry.message()))
+                .map(this::toExecutionLogEntry)
                 .toList();
     }
 
+    private ExecutionLogEntry toExecutionLogEntry(KestraLogEntry entry) {
+        return new ExecutionLogEntry(entry.timestamp(), entry.taskId(), entry.level(), entry.message());
+    }
+
     private boolean isUserTaskId(String taskId) {
-        return taskId != null
-                && !FLOW_DAG_TASK_ID.equals(taskId)
-                && !taskId.startsWith(PARALLEL_TASK_PREFIX);
+        if (taskId == null || taskId.isBlank()) {
+            return false;
+        }
+        String normalized = taskId.trim();
+        return !FLOW_DAG_TASK_ID.equals(normalized)
+                && !normalized.startsWith(PARALLEL_TASK_PREFIX);
     }
 
     private boolean isAbnormalTerminalStatus(String status) {
         return status != null && ABNORMAL_TERMINAL_STATES.contains(status.trim().toUpperCase(Locale.ROOT));
+    }
+
+    private boolean isNormalTerminalStatus(String status) {
+        return status != null && NORMAL_TERMINAL_STATES.contains(status.trim().toUpperCase(Locale.ROOT));
     }
 
     private boolean isErrorLevel(String level) {
@@ -571,7 +627,7 @@ public class OfflineExecutionService {
             return false;
         }
         String entryTaskId = entry.taskId();
-        return entryTaskId == null || entryTaskId.isBlank() || FLOW_DAG_TASK_ID.equals(entryTaskId);
+        return entryTaskId == null || entryTaskId.isBlank() || FLOW_DAG_TASK_ID.equals(entryTaskId.trim());
     }
 
     private String blankToNull(String value) {
@@ -582,7 +638,8 @@ public class OfflineExecutionService {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        String singleLine = raw.replaceAll("[\\r\\n\\t]+", " ")
+        String sanitized = sanitizeErrorSummary(raw);
+        String singleLine = sanitized.replaceAll("[\\r\\n\\t]+", " ")
                 .replaceAll(" {2,}", " ")
                 .trim();
         if (singleLine.isEmpty()) {
@@ -596,6 +653,28 @@ public class OfflineExecutionService {
             cut--;
         }
         return singleLine.substring(0, cut).stripTrailing() + "...";
+    }
+
+    private String sanitizeErrorSummary(String raw) {
+        String sanitized = raw;
+        String internalToken = transferProperties == null ? null : transferProperties.getInternalToken();
+        if (internalToken != null && !internalToken.isBlank()) {
+            sanitized = sanitized.replace(internalToken, REDACTED);
+            String trimmedToken = internalToken.trim();
+            if (!trimmedToken.equals(internalToken)) {
+                sanitized = sanitized.replace(trimmedToken, REDACTED);
+            }
+        }
+        sanitized = URL_CREDENTIAL_PATTERN.matcher(sanitized).replaceAll("$1" + REDACTED + "@");
+        sanitized = HEADER_DOUBLE_QUOTED_PATTERN.matcher(sanitized).replaceAll("$1" + REDACTED + "$2");
+        sanitized = HEADER_ESCAPED_DOUBLE_QUOTED_PATTERN.matcher(sanitized).replaceAll("$1" + REDACTED + "$2");
+        sanitized = HEADER_SINGLE_QUOTED_PATTERN.matcher(sanitized).replaceAll("$1" + REDACTED + "$2");
+        sanitized = HEADER_UNQUOTED_PATTERN.matcher(sanitized).replaceAll("$1" + REDACTED);
+        sanitized = KV_DOUBLE_QUOTED_PATTERN.matcher(sanitized).replaceAll("$1" + REDACTED + "$2");
+        sanitized = KV_ESCAPED_DOUBLE_QUOTED_PATTERN.matcher(sanitized).replaceAll("$1" + REDACTED + "$2");
+        sanitized = KV_SINGLE_QUOTED_PATTERN.matcher(sanitized).replaceAll("$1" + REDACTED + "$2");
+        sanitized = KV_UNQUOTED_PATTERN.matcher(sanitized).replaceAll("$1" + REDACTED);
+        return sanitized;
     }
 
     public void stopExecution(Long groupId, String executionId) {
