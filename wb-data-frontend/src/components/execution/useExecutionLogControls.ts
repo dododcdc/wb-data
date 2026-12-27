@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
-import { computeLogLevelCounts } from './executionPresentation';
+import { computeLogLevelCounts, isUserTaskId } from './executionPresentation';
 import {
     computeLogMatchIndices,
     type LogViewerHandle,
@@ -18,13 +18,17 @@ export function toLogViewerItems(
     activeLevels: ReadonlySet<string>,
 ): LogViewerItem[] {
     return logs
-        .map((entry, index) => ({
-            timestamp: entry.timestamp ?? '',
-            level: entry.level ?? 'INFO',
-            taskId: entry.taskId ?? 'flow',
-            message: entry.message ?? '',
-            index,
-        }))
+        .map((entry, index) => {
+            const normalizedTaskId = entry.taskId?.trim();
+            const displayTaskId = !normalizedTaskId || !isUserTaskId(normalizedTaskId) ? '编排层' : normalizedTaskId;
+            return {
+                timestamp: entry.timestamp ?? '',
+                level: entry.level ?? 'INFO',
+                taskId: displayTaskId,
+                message: entry.message ?? '',
+                index,
+            };
+        })
         .filter((item) => {
             if (activeLevels.size > 0 && !activeLevels.has(item.level)) return false;
             return true;

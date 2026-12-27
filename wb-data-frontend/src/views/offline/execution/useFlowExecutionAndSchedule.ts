@@ -65,9 +65,11 @@ export function useFlowExecutionAndSchedule({
     const [executionSubmitting, setExecutionSubmitting] = useState(false);
     const [executions, setExecutions] = useState<OfflineExecutionListItem[]>([]);
     const [executionsLoading, setExecutionsLoading] = useState(false);
+    const [executionsError, setExecutionsError] = useState<string | null>(null);
     const [activeExecutionId, setActiveExecutionId] = useState<string | null>(null);
     const [executionDetail, setExecutionDetail] = useState<OfflineExecutionDetail | null>(null);
     const [executionDetailLoading, setExecutionDetailLoading] = useState(false);
+    const [executionDetailError, setExecutionDetailError] = useState<string | null>(null);
     const [executionActionPending, setExecutionActionPending] = useState<string | null>(null);
     const [executionRequestedByFilter, setExecutionRequestedByFilter] = useState<number | null>(null);
     const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
@@ -83,6 +85,14 @@ export function useFlowExecutionAndSchedule({
     const groupIdRef = useRef(groupId);
     const actionVersionRef = useRef(0);
     const scheduleLoadVersionRef = useRef(0);
+    const executionListSeqRef = useRef(0);
+    const executionDetailSeqRef = useRef(0);
+    const executionDetailInFlightRef = useRef(false);
+    const activeExecutionIdRef = useRef<string | null>(activeExecutionId);
+    const executionDialogOpenRef = useRef(executionDialogOpen);
+    const skipNextAutoRefreshRef = useRef(false);
+    activeExecutionIdRef.current = activeExecutionId;
+    executionDialogOpenRef.current = executionDialogOpen;
     const defaultDebugEnvCode = useMemo(
         () => environments.find((env) => !env.isProd && env.isDefaultDebug)?.code
             ?? environments.find((env) => !env.isProd)?.code
@@ -126,6 +136,9 @@ export function useFlowExecutionAndSchedule({
         if (groupIdRef.current !== groupId) {
             groupIdRef.current = groupId;
             actionVersionRef.current += 1;
+            executionListSeqRef.current += 1;
+            executionDetailSeqRef.current += 1;
+            executionDetailInFlightRef.current = false;
         }
     }, [groupId]);
 
@@ -144,6 +157,11 @@ export function useFlowExecutionAndSchedule({
     }, [defaultDebugEnvCode]);
 
     const resetExecutionAndSchedule = useCallback(() => {
+        executionListSeqRef.current += 1;
+        executionDetailSeqRef.current += 1;
+        executionDetailInFlightRef.current = false;
+        activeExecutionIdRef.current = null;
+        skipNextAutoRefreshRef.current = false;
         setSchedule(null);
         setScheduleCron('');
         setSchedulePeriod('DAILY');
@@ -154,17 +172,34 @@ export function useFlowExecutionAndSchedule({
         setExecutionContextDialogOpen(false);
         setExecutionDialogOpen(false);
         setExecutions([]);
+        setExecutionsLoading(false);
+        setExecutionsError(null);
         setActiveExecutionId(null);
         setExecutionDetail(null);
+        setExecutionDetailLoading(false);
+        setExecutionDetailError(null);
     }, [setExecutionContextDialogOpen]);
 
     const loadExecutionDetail = useCallback(async (executionId: string, silent = false) => {
         if (!groupId) return;
-        if (!silent) setExecutionDetailLoading(true);
+        if (silent && executionDetailInFlightRef.current) return;
+        const isCurrentGroupAction = captureGroupActionGuard(groupId);
+        const seq = (executionDetailSeqRef.current += 1);
+        executionDetailInFlightRef.current = true;
+        const isCurrentRequest = () => isCurrentGroupAction() && executionDetailSeqRef.current === seq;
+        if (!silent) {
+            activeExecutionIdRef.current = executionId;
+            setActiveExecutionId(executionId);
+            setExecutionDetailLoading(true);
+            setExecutionDetailError(null);
+        }
         try {
             const detail = await getOfflineExecution(groupId, executionId);
+            if (!isCurrentRequest()) return;
+            activeExecutionIdRef.current = executionId;
             setActiveExecutionId(executionId);
             setExecutionDetail(detail);
+            setExecutionDetailError(null);
             setExecutions((current) => current.map((item) => {
                 if (item.executionId !== executionId) {
                     return item;
@@ -182,7 +217,13 @@ export function useFlowExecutionAndSchedule({
                 };
             }));
         } catch (error) {
+            if (!isCurrentRequest()) return;
             if (!silent) {
+                const message = getErrorMessage(error, '暂时无法读取执行详情。');
+                activeExecutionIdRef.current = executionId;
+                setActiveExecutionId(executionId);
+                setExecutionDetail(null);
+                setExecutionDetailError(message);
                 showFeedback({
                     tone: 'error',
                     title: '执行详情读取失败',
@@ -190,56 +231,85 @@ export function useFlowExecutionAndSchedule({
                 });
             }
         } finally {
-            if (!silent) setExecutionDetailLoading(false);
+            if (isCurrentRequest()) {
+                executionDetailInFlightRef.current = false;
+                setExecutionDetailLoading(false);
+            }
         }
-    }, [groupId, showFeedback]);
+    }, [captureGroupActionGuard, groupId, showFeedback]);
 
     const refreshExecutions = useCallback(async (preferExecutionId?: string | null, requestedByOverride?: number | null) => {
         if (!groupId || !activeFlowPath) return;
+        const isCurrentGroupAction = captureGroupActionGuard(groupId);
+        const seq = (executionListSeqRef.current += 1);
+        const isCurrentListRequest = () => isCurrentGroupAction() && executionListSeqRef.current === seq;
         setExecutionsLoading(true);
+        setExecutionsError(null);
         try {
             const nextExecutions = await listOfflineExecutions(
                 groupId,
                 activeFlowPath,
                 requestedByOverride === undefined ? executionRequestedByFilter : requestedByOverride,
             );
+            if (!isCurrentListRequest()) return;
             setExecutions(nextExecutions);
+            setExecutionsError(null);
             const fallbackId = preferExecutionId && nextExecutions.some((item) => item.executionId === preferExecutionId)
                 ? preferExecutionId
                 : nextExecutions[0]?.executionId ?? null;
             if (fallbackId) {
                 await loadExecutionDetail(fallbackId);
             } else {
+                executionDetailSeqRef.current += 1;
+                executionDetailInFlightRef.current = false;
+                activeExecutionIdRef.current = null;
+                setExecutionDetailLoading(false);
                 setActiveExecutionId(null);
                 setExecutionDetail(null);
+                setExecutionDetailError(null);
             }
         } catch (error) {
+            if (!isCurrentListRequest()) return;
+            setExecutionsError(getErrorMessage(error, '暂时无法读取执行记录。'));
             showFeedback({
                 tone: 'error',
                 title: '执行记录读取失败',
                 detail: getErrorMessage(error, ''),
             });
         } finally {
-            setExecutionsLoading(false);
+            if (isCurrentListRequest()) setExecutionsLoading(false);
         }
-    }, [activeFlowPath, executionRequestedByFilter, groupId, loadExecutionDetail, showFeedback]);
+    }, [activeFlowPath, captureGroupActionGuard, executionRequestedByFilter, groupId, loadExecutionDetail, showFeedback]);
 
     const openExecutionDialog = useCallback(() => {
+        executionListSeqRef.current += 1;
+        executionDetailSeqRef.current += 1;
+        executionDetailInFlightRef.current = false;
+        activeExecutionIdRef.current = null;
         setExecutions([]);
+        setExecutionsError(null);
         setActiveExecutionId(null);
         setExecutionDetail(null);
+        setExecutionDetailLoading(false);
+        setExecutionDetailError(null);
         setExecutionsLoading(true);
         setExecutionDialogOpen(true);
     }, []);
 
     useEffect(() => {
         if (!executionDialogOpen || !activeFlowPath) return;
-        void refreshExecutions(null);
+        if (skipNextAutoRefreshRef.current) {
+            skipNextAutoRefreshRef.current = false;
+            return;
+        }
+        void refreshExecutions(activeExecutionIdRef.current);
     }, [activeFlowPath, executionDialogOpen, refreshExecutions]);
+
+    const isExecutionDetailActive = Boolean(executionDetail && isActiveStatus(executionDetail.status));
 
     useEffect(() => {
         let timer: ReturnType<typeof setInterval> | null = null;
-        if (executionDialogOpen && activeExecutionId && executionDetail && isActiveStatus(executionDetail.status)) {
+        if (executionDialogOpen && activeExecutionId && isExecutionDetailActive) {
             timer = setInterval(() => {
                 void loadExecutionDetail(activeExecutionId, true);
             }, 3000);
@@ -247,7 +317,7 @@ export function useFlowExecutionAndSchedule({
         return () => {
             if (timer) clearInterval(timer);
         };
-    }, [activeExecutionId, executionDetail, executionDialogOpen, loadExecutionDetail]);
+    }, [activeExecutionId, executionDialogOpen, isExecutionDetailActive, loadExecutionDetail]);
 
     const validateExecutionRequest = useCallback(() => {
         if (!groupId || !activeFlowPath || !flowDocument) return;
@@ -301,6 +371,9 @@ export function useFlowExecutionAndSchedule({
             setPlannedTime('');
             setParameterOverrides({});
             setExecutionEnvCode(defaultDebugEnvCode);
+            if (!executionDialogOpenRef.current) {
+                skipNextAutoRefreshRef.current = true;
+            }
             openExecutionDialog();
             await refreshExecutions(response.executionId);
         } catch (error) {
@@ -608,9 +681,11 @@ export function useFlowExecutionAndSchedule({
         executionSubmitting,
         executions,
         executionsLoading,
+        executionsError,
         activeExecutionId,
         executionDetail,
         executionDetailLoading,
+        executionDetailError,
         executionActionPending,
         executionRequestedByFilter,
         setExecutionRequestedByFilter,

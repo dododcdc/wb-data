@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, renderHook } from '@testing-library/react';
 import type { Edge, Node } from '@xyflow/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -582,5 +584,178 @@ describe('useFlowExecutionAndSchedule', () => {
                 })],
             })],
         }));
+    });
+
+    it('guards loadExecutionDetail against out-of-order responses and stale rejections', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const makeDetail = (executionId: string, status: string) => ({
+            executionId,
+            mode: 'DEBUG' as const,
+            flowPath: '_flows/jack/test/flow.yaml',
+            requestedBy: 1,
+            branch: 'main',
+            sourceRevision: 'rev',
+            status,
+            createdAt: '2026-07-04T00:00:00Z',
+            startDate: '2026-07-04T00:00:00Z',
+            endDate: '2026-07-04T00:00:01Z',
+            taskRuns: [],
+            parameterResolutionStatus: 'NONE' as const,
+            parameters: [],
+        });
+
+        let resolveFirst!: (value: ReturnType<typeof makeDetail>) => void;
+        let resolveSecond!: (value: ReturnType<typeof makeDetail>) => void;
+        let rejectStale!: (reason?: unknown) => void;
+        let resolveThird!: (value: ReturnType<typeof makeDetail>) => void;
+
+        vi.mocked(offlineApi.getOfflineExecution)
+            .mockImplementationOnce(() => new Promise((res) => { resolveFirst = res; }))
+            .mockImplementationOnce(() => new Promise((res) => { resolveSecond = res; }))
+            .mockImplementationOnce(() => new Promise((_res, rej) => { rejectStale = rej; }))
+            .mockImplementationOnce(() => new Promise((res) => { resolveThird = res; }));
+
+        const { result, params } = renderExecutionAndSchedule();
+
+        let p1!: Promise<void>;
+        let p2!: Promise<void>;
+        act(() => {
+            p1 = result.current.loadExecutionDetail('exec-1');
+            p2 = result.current.loadExecutionDetail('exec-2');
+        });
+
+        await act(async () => {
+            resolveSecond(makeDetail('exec-2', 'SUCCESS'));
+            await p2;
+        });
+        expect(result.current.activeExecutionId).toBe('exec-2');
+        expect(result.current.executionDetail?.executionId).toBe('exec-2');
+
+        await act(async () => {
+            resolveFirst(makeDetail('exec-1', 'FAILED'));
+            await p1;
+        });
+        expect(result.current.activeExecutionId).toBe('exec-2');
+        expect(result.current.executionDetail?.executionId).toBe('exec-2');
+        expect(result.current.executionDetailError).toBeNull();
+
+        let p3!: Promise<void>;
+        let p4!: Promise<void>;
+        act(() => {
+            p3 = result.current.loadExecutionDetail('exec-stale-fail');
+            p4 = result.current.loadExecutionDetail('exec-3');
+        });
+
+        await act(async () => {
+            resolveThird(makeDetail('exec-3', 'SUCCESS'));
+            await p4;
+        });
+        await act(async () => {
+            rejectStale(new Error('stale boom'));
+            await p3;
+        });
+
+        expect(result.current.activeExecutionId).toBe('exec-3');
+        expect(result.current.executionDetail?.executionId).toBe('exec-3');
+        expect(result.current.executionDetailError).toBeNull();
+        expect(params.showFeedback).not.toHaveBeenCalled();
+    });
+
+    it('guards refreshExecutions against out-of-order list responses', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const makeItem = (executionId: string) => ({
+            executionId,
+            flowPath: '_flows/jack/test/flow.yaml',
+            displayName: executionId,
+            requestedBy: 1,
+            mode: 'DEBUG',
+            status: 'SUCCESS',
+            triggerType: 'MANUAL',
+            startDate: '2026-07-04T00:00:00Z',
+            endDate: '2026-07-04T00:00:01Z',
+            durationMs: 1000,
+            sourceRevision: 'rev',
+        });
+        const makeDetail = (executionId: string) => ({
+            executionId,
+            mode: 'DEBUG' as const,
+            flowPath: '_flows/jack/test/flow.yaml',
+            requestedBy: 1,
+            branch: 'main',
+            sourceRevision: 'rev',
+            status: 'SUCCESS',
+            createdAt: '2026-07-04T00:00:00Z',
+            startDate: '2026-07-04T00:00:00Z',
+            endDate: '2026-07-04T00:00:01Z',
+            taskRuns: [],
+            parameterResolutionStatus: 'NONE' as const,
+            parameters: [],
+        });
+
+        let resolveFirstList!: (value: ReturnType<typeof makeItem>[]) => void;
+        let resolveSecondList!: (value: ReturnType<typeof makeItem>[]) => void;
+
+        vi.mocked(offlineApi.listOfflineExecutions)
+            .mockImplementationOnce(() => new Promise((res) => { resolveFirstList = res; }))
+            .mockImplementationOnce(() => new Promise((res) => { resolveSecondList = res; }));
+        vi.mocked(offlineApi.getOfflineExecution).mockImplementation(async (_groupId, id) => makeDetail(id));
+
+        const { result } = renderExecutionAndSchedule();
+
+        let p1!: Promise<void>;
+        let p2!: Promise<void>;
+        act(() => {
+            p1 = result.current.refreshExecutions(null, null);
+            p2 = result.current.refreshExecutions(null, 1);
+        });
+
+        await act(async () => {
+            resolveSecondList([makeItem('exec-filtered')]);
+            await p2;
+        });
+        expect(result.current.executions.map((item) => item.executionId)).toEqual(['exec-filtered']);
+        expect(result.current.executionDetail?.executionId).toBe('exec-filtered');
+
+        await act(async () => {
+            resolveFirstList([makeItem('exec-stale-all')]);
+            await p1;
+        });
+        expect(result.current.executions.map((item) => item.executionId)).toEqual(['exec-filtered']);
+        expect(result.current.executionDetail?.executionId).toBe('exec-filtered');
+    });
+
+    it('fetches executions exactly once per user filter toggle when dialog is open', async () => {
+        const offlineApi = await import('../../../api/offline');
+        vi.mocked(offlineApi.listOfflineExecutions).mockResolvedValue([]);
+
+        const { result } = renderExecutionAndSchedule();
+
+        await act(async () => {
+            result.current.openExecutionDialog();
+            await Promise.resolve();
+        });
+        expect(offlineApi.listOfflineExecutions).toHaveBeenCalledTimes(1);
+
+        await act(async () => {
+            result.current.setExecutionRequestedByFilter(1);
+            await Promise.resolve();
+        });
+        expect(offlineApi.listOfflineExecutions).toHaveBeenCalledTimes(2);
+        expect(offlineApi.listOfflineExecutions).toHaveBeenLastCalledWith(1, '_flows/jack/test/flow.yaml', 1);
+
+        await act(async () => {
+            result.current.setExecutionRequestedByFilter(null);
+            await Promise.resolve();
+        });
+        expect(offlineApi.listOfflineExecutions).toHaveBeenCalledTimes(3);
+        expect(offlineApi.listOfflineExecutions).toHaveBeenLastCalledWith(1, '_flows/jack/test/flow.yaml', null);
+
+        const dialogsSource = readFileSync(
+            resolve(process.cwd(), 'src/views/offline/OfflineWorkbenchDialogs.tsx'),
+            'utf8',
+        );
+        const filterHandlerMatch = dialogsSource.match(/onRequestedByFilterChange=\{\(requestedBy\) => \{([\s\S]*?)\}\}/);
+        expect(filterHandlerMatch?.[1]).toContain('setExecutionRequestedByFilter(requestedBy)');
+        expect(filterHandlerMatch?.[1]).not.toContain('refreshExecutions');
     });
 });

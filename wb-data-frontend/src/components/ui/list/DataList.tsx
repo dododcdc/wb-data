@@ -21,6 +21,7 @@ interface DataListProps<T> {
     className?: string;
     onRowClick?: (row: T) => void;
     rowAriaLabel?: (row: T) => string;
+    rowClassName?: (row: T) => string | undefined;
     selectable?: boolean;
     selectedKeys?: Set<Key>;
     onToggleRow?: (key: Key) => void;
@@ -49,6 +50,7 @@ export function DataList<T>({
     className,
     onRowClick,
     rowAriaLabel,
+    rowClassName,
     selectable = false,
     selectedKeys,
     onToggleRow,
@@ -141,10 +143,14 @@ export function DataList<T>({
                             const key = rowKey(row, rowIndex);
                             const rowCanSelect = selectable && (!isRowSelectable || isRowSelectable(row));
                             const rowChecked = Boolean(selectable && selectedKeys?.has(key));
+                            const extraRowClass = rowClassName?.(row) ?? '';
+                            const trClassName = [onRowClick ? 'is-clickable' : '', rowChecked ? 'is-selected' : '', extraRowClass]
+                                .filter(Boolean)
+                                .join(' ') || undefined;
                             return (
                                 <tr
                                     key={key}
-                                    className={`${onRowClick ? 'is-clickable ' : ''}${rowChecked ? 'is-selected' : ''}`.trim() || undefined}
+                                    className={trClassName}
                                     tabIndex={onRowClick ? 0 : undefined}
                                     aria-label={onRowClick ? rowAriaLabel?.(row) : undefined}
                                     onClick={onRowClick ? () => onRowClick(row) : undefined}

@@ -126,8 +126,10 @@ export function OfflineWorkbenchDialogs({
                         taskName={activeFlowPath ? flowApiPathToTreePath(activeFlowPath) : null}
                         executions={flowExecutionAndSchedule.executions}
                         loading={flowExecutionAndSchedule.executionsLoading}
+                        listError={flowExecutionAndSchedule.executionsError}
                         detail={flowExecutionAndSchedule.executionDetail}
                         detailLoading={flowExecutionAndSchedule.executionDetailLoading}
+                        detailError={flowExecutionAndSchedule.executionDetailError}
                         activeExecutionId={flowExecutionAndSchedule.activeExecutionId}
                         actionPending={flowExecutionAndSchedule.executionActionPending}
                         requestedByFilter={flowExecutionAndSchedule.executionRequestedByFilter}
@@ -135,10 +137,12 @@ export function OfflineWorkbenchDialogs({
                         onOpenChange={(open) => flowExecutionAndSchedule.setExecutionDialogOpen(open)}
                         onRefresh={() => void flowExecutionAndSchedule.refreshExecutions(flowExecutionAndSchedule.activeExecutionId)}
                         onSelectExecution={(executionId) => void flowExecutionAndSchedule.loadExecutionDetail(executionId)}
+                        onRetryDetail={flowExecutionAndSchedule.activeExecutionId
+                            ? () => void flowExecutionAndSchedule.loadExecutionDetail(flowExecutionAndSchedule.activeExecutionId!)
+                            : undefined}
                         onStopAll={() => void flowExecutionAndSchedule.stopAllExecutions()}
                         onRequestedByFilterChange={(requestedBy) => {
                             flowExecutionAndSchedule.setExecutionRequestedByFilter(requestedBy);
-                            void flowExecutionAndSchedule.refreshExecutions(flowExecutionAndSchedule.activeExecutionId, requestedBy);
                         }}
                     />
                 ) : null}

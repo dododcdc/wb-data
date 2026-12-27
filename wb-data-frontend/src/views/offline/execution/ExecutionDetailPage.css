@@ -8,12 +8,74 @@
 }
 
 .log-page-empty {
-    display: grid;
-    place-items: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
     min-height: 100vh;
     padding: 24px;
     color: var(--color-text-muted);
     text-align: center;
+}
+
+.log-page-error p {
+    margin: 0;
+    color: var(--color-error);
+    font-size: 0.86rem;
+}
+
+.log-page-error button,
+.log-page-empty-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 14px;
+    border: 1px solid var(--color-border);
+    border-radius: 7px;
+    background: #fff;
+    color: var(--color-text-primary);
+    font: inherit;
+    font-size: 0.78rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.log-page-error button:hover,
+.log-page-empty-action:hover {
+    background: var(--color-bg-secondary);
+    border-color: var(--color-border-strong);
+}
+
+.log-page-empty-state {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 200px;
+    padding: 24px;
+    text-align: center;
+    color: var(--color-text-secondary);
+}
+
+.log-page-empty-state strong {
+    font-size: 0.88rem;
+    color: var(--color-text-primary);
+}
+
+.log-page-empty-state p {
+    margin: 0 0 4px;
+    font-size: 0.8rem;
+    color: var(--color-text-muted);
+}
+
+.log-viewer-pending {
+    flex: 1;
+    min-height: 0;
 }
 
 /* ── Top Bar ── */
@@ -165,6 +227,7 @@
 .execution-nodetab-icon.is-success { color: var(--color-success); }
 .execution-nodetab-icon.is-failed { color: var(--color-error); }
 .execution-nodetab-icon.is-running { color: var(--color-info); }
+.execution-nodetab-icon.is-neutral { color: var(--color-text-muted); }
 
 /* 页面级加载骨架 */
 .log-page-skeleton {
