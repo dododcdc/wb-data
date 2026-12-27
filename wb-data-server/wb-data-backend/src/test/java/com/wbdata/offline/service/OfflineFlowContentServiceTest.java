@@ -112,7 +112,7 @@ class OfflineFlowContentServiceTest {
         assertThat(flowDir).doesNotExist();
         assertThat(scriptsDir).doesNotExist();
         assertThat(Files.readString(repo.resolve("_flows").resolve(newName).resolve("flow.yaml")))
-                .isEqualTo("id: " + newName + "\nscript: scripts/" + newName + "/node.sh\n");
+                .isEqualTo("id: '" + newName + "'\nscript: scripts/" + newName + "/node.sh\n");
         assertThat(Files.readString(repo.resolve("scripts").resolve(newName).resolve("node.sh")))
                 .isEqualTo("echo 1\n");
     }
@@ -137,7 +137,7 @@ class OfflineFlowContentServiceTest {
         assertThat(flowDir).doesNotExist();
         assertThat(scriptsDir).doesNotExist();
         assertThat(Files.readString(repo.resolve("_flows/y/renamed/flow.yaml")))
-                .isEqualTo("id: renamed\nscript: scripts/y/renamed/node.sh\n");
+                .isEqualTo("id: 'renamed'\nscript: scripts/y/renamed/node.sh\n");
         assertThat(Files.readString(repo.resolve("scripts/y/renamed/node.sh")))
                 .isEqualTo("echo 1\n");
     }
@@ -415,7 +415,7 @@ class OfflineFlowContentServiceTest {
 
         service.moveFlow(1L, "_flows/example/flow.yaml", "_flows/y/new/flow.yaml");
 
-        String expected = "id: new\nnamespace: stable.namespace\nscript: scripts/y/new/nested/node.sh\n";
+        String expected = "id: 'new'\nnamespace: stable.namespace\nscript: scripts/y/new/nested/node.sh\n";
         assertThat(Files.readString(repo.resolve("_flows/y/new/flow.yaml"))).isEqualTo(expected);
         assertThat(Files.readString(mirrors.resolveFlowFile(repo, "_flows/y/new/flow.yaml"))).isEqualTo(expected);
         assertThat(mirrors.resolveFlowFile(repo, "_flows/example/flow.yaml")).doesNotExist();
@@ -441,7 +441,8 @@ class OfflineFlowContentServiceTest {
 
         assertTransfers(repo, "example", "_flows/y/example/flow.yaml");
         assertThat(repo.resolve("transfers/y")).doesNotExist();
-        String expected = transferYaml().replace("id: stable-id", "id: example")
+        String expected = transferYaml()
+                .replace("id: stable-id", "id: 'example'")
                 .replace("scripts/example/", "scripts/y/example/");
         assertThat(Files.readString(repo.resolve("_flows/y/example/flow.yaml"))).isEqualTo(expected);
         assertThat(Files.readString(repo.resolve(".wb-data/kestra-flows/example.yaml"))).isEqualTo(expected);
@@ -468,7 +469,7 @@ class OfflineFlowContentServiceTest {
         Path movedAttachment = repo.resolve("transfers/" + newName + "/nested/keep.txt");
         assertThat(Files.readString(movedAttachment)).isEqualTo("transfers/example/ must not be rewritten in unrelated files");
         assertThat(Files.getLastModifiedTime(movedAttachment)).isEqualTo(attachmentTime);
-        String expected = transferYaml().replace("id: stable-id", "id: " + newName)
+        String expected = transferYaml().replace("id: stable-id", "id: '" + newName + "'")
                 .replace("scripts/example/", "scripts/y/" + newName + "/")
                 .replace("transfers/example/", "transfers/" + newName + "/");
         assertThat(Files.readString(repo.resolve("_flows/y/" + newName + "/flow.yaml"))).isEqualTo(expected);

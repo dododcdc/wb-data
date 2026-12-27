@@ -31,10 +31,11 @@ final class OfflineFlowNameRules {
             "当前任务名称包含调度引擎不支持的字符，请将任务重命名为以字母或数字开头的英文标识后再执行";
     static final String ID_MISMATCH_MESSAGE = "任务标识需与任务名称一致";
     static final String DUPLICATE_TASK_MESSAGE = "同名任务已存在，请更换任务名称";
+    static final String PATH_SHAPE_MESSAGE = "任务路径不合法";
+    static final String ID_IMMUTABLE_MESSAGE = "已有任务不支持直接修改内部标识，请使用任务重命名功能";
 
+    private static final String FLOW_YAML_SUFFIX = "/flow.yaml";
     private static final Pattern TASK_NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]*$");
-    private static final Pattern YAML_NON_STRING_LIKE_PATTERN = Pattern.compile(
-            "(?i)([-+]?[0-9].*|true|false|yes|no|on|off|null|~)");
 
     private OfflineFlowNameRules() {
     }
@@ -57,19 +58,58 @@ final class OfflineFlowNameRules {
     }
 
     /**
-     * 在任何 Path 规范化（折叠 //、. 段）之前拦截空/空白叶子段，避免把父目录误认成任务叶子。
-     * 返回 HTTP 400（IllegalArgumentException 或 ResponseStatusException 经 GlobalExceptionHandler 均为 400），message 为字符规则中文句。
+     * 新建/目标/内容保存任务的原始 path 预检：绝不使用 Path 规范化，直接 substring 取紧贴 flow.yaml 的原始目录段。
+     * 先对 rawLeaf 执行三句分判（长度 100 → 连续点 → 字符正则，101 个空格也走长度句），再校验父段与路径形态。
      */
     static void assertRawTaskPathLeaf(String rawPath) {
-        if (rawPath == null || rawPath.isBlank()) {
-            throw new IllegalArgumentException(NAME_RULE_MESSAGE);
+        RawTaskPathParts parts = parseRawParts(rawPath, NAME_RULE_MESSAGE);
+        assertTaskNameValid(parts.rawLeaf());
+        assertRawParentSegmentsValid(parts);
+    }
+
+    /**
+     * move 源路径安全段预检：允许历史中文叶子目录改名自救，但拒绝空/`.`/`..`/反斜杠/NUL 与路径穿越段。
+     */
+    static void assertMoveSourcePathRaw(String rawPath) {
+        RawTaskPathParts parts = parseRawParts(rawPath, PATH_SHAPE_MESSAGE);
+        String rawLeaf = parts.rawLeaf();
+        if (rawLeaf.isEmpty() || ".".equals(rawLeaf)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, NAME_RULE_MESSAGE);
         }
-        String suffix = "/flow.yaml";
-        if (rawPath.endsWith(suffix)) {
-            String dirPart = rawPath.substring(0, rawPath.length() - suffix.length());
-            String rawLeaf = dirPart.substring(dirPart.lastIndexOf('/') + 1);
-            if (rawLeaf.isBlank() || (rawPath.startsWith("_flows/") && dirPart.equals("_flows"))) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, NAME_RULE_MESSAGE);
+        if (rawLeaf.contains("..")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, CONSECUTIVE_DOTS_MESSAGE);
+        }
+        assertRawParentSegmentsValid(parts);
+    }
+
+    private record RawTaskPathParts(String dirPart, String parentPart, String rawLeaf) {
+    }
+
+    private static RawTaskPathParts parseRawParts(String rawPath, String blankMessage) {
+        if (rawPath == null || rawPath.isBlank()) {
+            throw new IllegalArgumentException(blankMessage);
+        }
+        if (rawPath.indexOf('\\') >= 0 || rawPath.indexOf('\0') >= 0
+                || rawPath.indexOf('\r') >= 0 || rawPath.indexOf('\n') >= 0
+                || !rawPath.endsWith(FLOW_YAML_SUFFIX)) {
+            throw new IllegalArgumentException(PATH_SHAPE_MESSAGE);
+        }
+        String dirPart = rawPath.substring(0, rawPath.length() - FLOW_YAML_SUFFIX.length());
+        int slashIdx = dirPart.lastIndexOf('/');
+        String rawLeaf = slashIdx >= 0 ? dirPart.substring(slashIdx + 1) : dirPart;
+        String parentPart = slashIdx >= 0 ? dirPart.substring(0, slashIdx) : "";
+        return new RawTaskPathParts(dirPart, parentPart, rawLeaf);
+    }
+
+    private static void assertRawParentSegmentsValid(RawTaskPathParts parts) {
+        String parentPart = parts.parentPart();
+        if (parentPart.isEmpty()
+                || !(parentPart.equals("_flows") || parentPart.startsWith("_flows/"))) {
+            throw new IllegalArgumentException(PATH_SHAPE_MESSAGE);
+        }
+        for (String segment : parentPart.split("/", -1)) {
+            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
+                throw new IllegalArgumentException(PATH_SHAPE_MESSAGE);
             }
         }
     }
@@ -81,15 +121,6 @@ final class OfflineFlowNameRules {
 
     static void assertValidNewTaskLeaf(Path flowFile) {
         assertTaskNameValid(leafDirectoryName(flowFile));
-    }
-
-    static void assertMoveNewPathLeaf(String newPath) {
-        assertRawTaskPathLeaf(newPath);
-    }
-
-    static void assertValidMoveTargetLeaf(Path newFlowDir) {
-        Path leaf = newFlowDir == null ? null : newFlowDir.getFileName();
-        assertTaskNameValid(leaf == null ? null : leaf.toString());
     }
 
     static void assertValidExecutionFlowId(String flowId) {
@@ -121,7 +152,8 @@ final class OfflineFlowNameRules {
     }
 
     /**
-     * 仅最小替换 YAML 顶层 {@code id} 标量值，保留注释、键顺序、引号风格与其余文本逐字不变。
+     * 将顶层 {@code id} 所在键行连同其块标量值行整体替换为规范单行 {@code id: '<newName>'}（单引号保证字符串类型）。
+     * 行尾分隔符严格跟随原位置行尾；保留其前注释/空行与块后 {@code namespace:} 等后续行完整字节。
      */
     static String rewriteTopLevelFlowId(String yamlContent, String newFlowId) {
         Node root = new Yaml().compose(new StringReader(yamlContent));
@@ -130,24 +162,32 @@ final class OfflineFlowNameRules {
         }
         for (NodeTuple tuple : mapping.getValue()) {
             if (tuple.getKeyNode() instanceof ScalarNode key && "id".equals(key.getValue())) {
-                Node valueNode = tuple.getValueNode();
-                int startCp = valueNode.getStartMark().getIndex();
-                int endCp = valueNode.getEndMark().getIndex();
-                if (startCp < 0 || endCp < startCp
-                        || endCp > yamlContent.codePointCount(0, yamlContent.length())) {
-                    break;
+                int totalCp = yamlContent.codePointCount(0, yamlContent.length());
+                int keyCp = tuple.getKeyNode().getStartMark().getIndex();
+                int endCp = tuple.getValueNode().getEndMark().getIndex();
+                if (keyCp < 0 || keyCp > totalCp || endCp < keyCp || endCp > totalCp) {
+                    throw new IllegalStateException("无法定位顶层 id 节点位置，拒绝重命名");
                 }
-                int start = yamlContent.offsetByCodePoints(0, startCp);
-                int end = yamlContent.offsetByCodePoints(0, endCp);
-                String originalToken = yamlContent.substring(start, end);
-                String rendered = formatScalar(newFlowId, originalToken);
-                if (start == end) {
-                    boolean needSpace = start == 0 || !Character.isWhitespace(yamlContent.charAt(start - 1));
-                    return yamlContent.substring(0, start)
-                            + (needSpace ? " " : "") + rendered
-                            + yamlContent.substring(end);
+                int keyStartChar = yamlContent.offsetByCodePoints(0, keyCp);
+                int endChar = yamlContent.offsetByCodePoints(0, endCp);
+                int lineStart = keyStartChar <= 0 ? 0 : yamlContent.lastIndexOf('\n', keyStartChar - 1) + 1;
+                int firstNl = yamlContent.indexOf('\n', lineStart);
+                String lineSep = firstNl > 0 && yamlContent.charAt(firstNl - 1) == '\r' ? "\r\n" : "\n";
+
+                int regionEnd;
+                if (endChar <= lineStart || endChar > yamlContent.length()) {
+                    int nl = yamlContent.indexOf('\n', lineStart);
+                    regionEnd = nl < 0 ? yamlContent.length() : nl + 1;
+                } else if (yamlContent.charAt(endChar - 1) == '\n') {
+                    // 块标量 endMark 已停在下一行行首：前一行的换行即块与下一行的分隔，完整保留
+                    regionEnd = endChar;
+                } else {
+                    int nl = yamlContent.indexOf('\n', endChar);
+                    regionEnd = nl < 0 ? yamlContent.length() : nl + 1;
                 }
-                return yamlContent.substring(0, start) + rendered + yamlContent.substring(end);
+                return yamlContent.substring(0, lineStart)
+                        + "id: '" + newFlowId + "'" + lineSep
+                        + yamlContent.substring(regionEnd);
             }
         }
         String separator = yamlContent.contains("\r\n") ? "\r\n" : "\n";
@@ -158,20 +198,7 @@ final class OfflineFlowNameRules {
             insertAt = 4;
         }
         return yamlContent.substring(0, insertAt)
-                + "id: " + formatScalar(newFlowId, null) + separator
+                + "id: '" + newFlowId + "'" + separator
                 + yamlContent.substring(insertAt);
-    }
-
-    private static String formatScalar(String newFlowId, String originalToken) {
-        if (originalToken != null && originalToken.startsWith("\"")) {
-            return "\"" + newFlowId + "\"";
-        }
-        if (originalToken != null && originalToken.startsWith("'")) {
-            return "'" + newFlowId + "'";
-        }
-        if (YAML_NON_STRING_LIKE_PATTERN.matcher(newFlowId).matches()) {
-            return "'" + newFlowId + "'";
-        }
-        return newFlowId;
     }
 }

@@ -31,6 +31,9 @@ public class OfflineTransferProperties implements EnvironmentAware, Initializing
     @Nullable
     private transient Environment environment;
     private transient OfflineTransferBaseUrlResolver baseUrlResolver = new OfflineTransferBaseUrlResolver();
+    private transient boolean autoDeriveInDev;
+    @Nullable
+    private transient String derivedInternalBaseUrl;
 
     @Override
     public void setEnvironment(Environment environment) {
@@ -43,8 +46,12 @@ public class OfflineTransferProperties implements EnvironmentAware, Initializing
 
     @Override
     public void afterPropertiesSet() {
-        if (environment != null) {
-            this.internalBaseUrl = baseUrlResolver.resolve(this, environment);
+        autoDeriveInDev = OfflineTransferBaseUrlResolver.isPureDevProfile(environment)
+                && (internalBaseUrl == null || internalBaseUrl.isBlank());
+        if (autoDeriveInDev && environment != null) {
+            derivedInternalBaseUrl = baseUrlResolver.resolveAutoDerived(environment);
+        } else if (environment != null) {
+            internalBaseUrl = baseUrlResolver.resolve(this, environment);
         }
     }
 
@@ -75,7 +82,9 @@ public class OfflineTransferProperties implements EnvironmentAware, Initializing
     }
 
     public String getSeatunnelImage() {
-        return seatunnelImage;
+        return seatunnelImage == null || seatunnelImage.isBlank()
+                ? DEFAULT_SEATUNNEL_IMAGE
+                : seatunnelImage;
     }
 
     public void setSeatunnelImage(String seatunnelImage) {
@@ -115,6 +124,17 @@ public class OfflineTransferProperties implements EnvironmentAware, Initializing
     }
 
     public String getInternalBaseUrl() {
+        if (internalBaseUrl != null && !internalBaseUrl.isBlank()) {
+            return internalBaseUrl;
+        }
+        if (autoDeriveInDev && environment != null) {
+            Integer serverPort = environment.getProperty("server.port", Integer.class);
+            if (serverPort != null && serverPort == 0) {
+                // server.port=0 随机端口时懒解析，WebServer 写入 local.server.port 后取真实端口
+                return baseUrlResolver.resolveAutoDerived(environment);
+            }
+            return derivedInternalBaseUrl;
+        }
         return internalBaseUrl;
     }
 

@@ -98,6 +98,17 @@ public class OfflineFlowContentService {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, OfflineFlowNameRules.ID_MISMATCH_MESSAGE);
             }
         } else {
+            String existingDiskContent;
+            try {
+                existingDiskContent = Files.readString(flowPath, StandardCharsets.UTF_8);
+            } catch (IOException ex) {
+                throw new IllegalStateException("读取已有任务文件失败", ex);
+            }
+            String existingId = OfflineFlowNameRules.readTopLevelFlowId(existingDiskContent);
+            String submittedId = OfflineFlowNameRules.readTopLevelFlowId(request.content());
+            if (!java.util.Objects.equals(existingId, submittedId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, OfflineFlowNameRules.ID_IMMUTABLE_MESSAGE);
+            }
             OfflineFlowNameRules.assertSavableFlowDocument(flowPath, request.content(), false);
         }
         try {
@@ -198,10 +209,10 @@ public class OfflineFlowContentService {
 
     private void moveFlowUnlocked(Long groupId, String path, String newPath) {
         Path repoPath = offlineProperties.resolveRepoPath(groupId);
-        OfflineFlowNameRules.assertMoveNewPathLeaf(newPath);
+        OfflineFlowNameRules.assertMoveSourcePathRaw(path);
+        OfflineFlowNameRules.assertRawTaskPathLeaf(newPath);
         Path flowDir = OfflineRepoPaths.resolveFlowDirectory(repoPath, path);
         Path newFlowDir = OfflineRepoPaths.resolveFlowDirectory(repoPath, newPath);
-        OfflineFlowNameRules.assertValidMoveTargetLeaf(newFlowDir);
         try {
             java.util.Set<Path> conflictingMirrors = (offlineFlowIndexService != null
                     && offlineFlowIndexService.isEnabled()

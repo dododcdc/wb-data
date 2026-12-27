@@ -1,5 +1,7 @@
 package com.wbdata.offline.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.wbdata.offline.yaml.FlowYamlMapper;
 import com.wbdata.offline.entity.WbOfflineFlowDatasourceRef;
 import com.wbdata.offline.entity.WbOfflineFlowDependency;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
@@ -127,6 +129,9 @@ final class OfflineFlowIndexProjector {
         try {
             OfflineFlowIndexContext.FileStat stat = OfflineFlowIndexContext.readFileStat(newFlowFile);
             String diskContent = OfflineFlowIndexContext.readStringIfRegularFile(newFlowFile);
+            if (diskContent != null) {
+                assertMovedYamlParseable(diskContent);
+            }
             String newParentDir = OfflineFlowIndexService.extractParentDir(newNormalized);
             var parameterRefMapper = ctx.getParameterRefMapper();
             ctx.runInTransaction(() -> {
@@ -166,6 +171,20 @@ final class OfflineFlowIndexProjector {
             log.error("移动离线任务索引失败，已标记待自愈: groupId={}, branch={}, oldPath={}, newPath={}",
                     groupId, branch, oldNormalized, newNormalized, ex);
             ctx.markDirty(groupId, branch);
+            throw ex;
+        }
+    }
+
+    private static void assertMovedYamlParseable(String yamlContent) {
+        try {
+            FlowYamlMapper.parse(yamlContent);
+            JsonNode root = FlowYamlMapper.parseTree(yamlContent);
+            JsonNode idNode = root.get("id");
+            if (idNode == null || !idNode.isTextual() || idNode.asText().isBlank()) {
+                throw new IllegalStateException("移动后任务顶层 id 不是有效字符串");
+            }
+        } catch (RuntimeException ex) {
+            throw new IllegalStateException("移动后任务 YAML 解析失败，拒绝投影为无效任务", ex);
         }
     }
 

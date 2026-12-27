@@ -4,24 +4,37 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.wbdata.offline.yaml.FlowYamlMapper;
+import com.wbdata.offline.yaml.KestraFlowModel;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
 import org.springframework.web.server.ResponseStatusException;
+import org.yaml.snakeyaml.DumperOptions.ScalarStyle;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.NodeTuple;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.SequenceNode;
 
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
@@ -278,8 +291,19 @@ final class OfflineRepoPaths {
             transferMoves.put(file, prepareTransferMove(repoPath, file, movedFile));
         }
 
+        Map<String, String> selfPathPairs = new LinkedHashMap<>();
+        selfPathPairs.put("scripts/" + oldSubPath, "scripts/" + newSubPath);
+        selfPathPairs.put("_flows/" + oldSubPath, "_flows/" + newSubPath);
+        selfPathPairs.put("transfers/" + oldSubPath, "transfers/" + newSubPath);
+        selfPathPairs.put(relative(repoPath, transferSourceDir(repoPath, source)), relative(repoPath, transferTargetDir(repoPath, target)));
+
+        Map<Path, JsonNode> originalTrees = new LinkedHashMap<>();
         List<Undo> undo = new ArrayList<>();
         try {
+            for (var entry : contents.entrySet()) {
+                originalTrees.put(entry.getKey(), FlowYamlMapper.parseTree(
+                        new String(entry.getValue().bytes(), StandardCharsets.UTF_8)));
+            }
             createDirectories(target.getParent(), undo);
             Files.move(source, target);
             undo.add(() -> Files.move(target, source));
@@ -303,8 +327,7 @@ final class OfflineRepoPaths {
                 }
                 FileSnapshot original = entry.getValue();
                 String content = new String(original.bytes(), StandardCharsets.UTF_8);
-                String updated = content.replace("scripts/" + oldSubPath + "/", "scripts/" + newSubPath + "/")
-                        .replace(relative(repoPath, transfer.source()) + "/", relative(repoPath, transfer.target()) + "/");
+                String updated = rewriteSelfPathReferences(content, selfPathPairs);
                 if (flow) {
                     updated = OfflineFlowNameRules.rewriteTopLevelFlowId(
                             updated, movedFile.getParent().getFileName().toString());
@@ -323,6 +346,13 @@ final class OfflineRepoPaths {
                     Files.deleteIfExists(oldMirror);
                 }
             }
+            for (var entry : originalTrees.entrySet()) {
+                Path movedFile = target.resolve(source.relativize(entry.getKey()));
+                Path newMirror = mirrors.resolveFlowFile(repoPath, relative(repoPath, movedFile));
+                String expectedLeafId = flow ? movedFile.getParent().getFileName().toString() : null;
+                verifyMovedYaml(movedFile, entry.getValue(), expectedLeafId);
+                verifyMovedYaml(newMirror, entry.getValue(), expectedLeafId);
+            }
         } catch (IOException | RuntimeException ex) {
             // Best-effort rollback: keep trying subsequent undo steps even if one fails.
             for (int i = undo.size() - 1; i >= 0; i--) {
@@ -333,6 +363,155 @@ final class OfflineRepoPaths {
                 }
             }
             throw ex;
+        }
+    }
+
+    private static Path transferSourceDir(Path repoPath, Path taskDir) {
+        return repoPath.resolve("transfers").resolve(taskDir.getFileName().toString());
+    }
+
+    private static Path transferTargetDir(Path repoPath, Path taskDir) {
+        return repoPath.resolve("transfers").resolve(taskDir.getFileName().toString());
+    }
+
+    private static void verifyMovedYaml(Path file, JsonNode originalTree, @Nullable String expectedLeafId)
+            throws IOException {
+        if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("移动后任务 YAML 文件不存在，执行回滚");
+        }
+        String yamlText = Files.readString(file, StandardCharsets.UTF_8);
+        KestraFlowModel model;
+        try {
+            model = FlowYamlMapper.parse(yamlText);
+        } catch (RuntimeException ex) {
+            throw new IllegalStateException("移动后任务 YAML 解析失败，执行回滚", ex);
+        }
+        JsonNode tree = FlowYamlMapper.parseTree(yamlText);
+        JsonNode idNode = tree.get("id");
+        if (expectedLeafId == null) {
+            if (!Objects.equals(tree.get("id"), originalTree.get("id"))) {
+                throw new IllegalStateException("移动文件夹后任务 id 发生变化，执行回滚");
+            }
+        } else if (idNode == null || !idNode.isTextual() || idNode.asText().isEmpty()) {
+            throw new IllegalStateException("移动后任务顶层 id 不是非空字符串，执行回滚");
+        }
+        if (expectedLeafId != null
+                && (!expectedLeafId.equals(idNode.asText()) || !expectedLeafId.equals(model.getId()))) {
+            throw new IllegalStateException("移动后任务顶层 id 与新名称不一致，执行回滚");
+        }
+        if (!Objects.equals(tree.get("namespace"), originalTree.get("namespace"))) {
+            throw new IllegalStateException("移动后任务 namespace 与原文件不一致，执行回滚");
+        }
+        var fieldNames = originalTree.fieldNames();
+        while (fieldNames.hasNext()) {
+            String key = fieldNames.next();
+            if (!tree.has(key)) {
+                throw new IllegalStateException("移动后任务缺少原顶层字段，执行回滚");
+            }
+        }
+    }
+
+    /**
+     * 仅对 YAML AST 标量值节点内部（跳过 id、description 与全部注释）做带严格左右段边界的相对自路径替换：
+     * 绝不改动注释、描述文本或 /opt/...、/home/... 等外部绝对路径。
+     */
+    private static String rewriteSelfPathReferences(String yaml, Map<String, String> pathPairs) {
+        List<Map.Entry<Pattern, String>> rules = new ArrayList<>();
+        for (var entry : pathPairs.entrySet()) {
+            if (entry.getKey().equals(entry.getValue())) {
+                continue;
+            }
+            Pattern pattern = Pattern.compile(
+                    "(?<![A-Za-z0-9_.\\\\/-])" + Pattern.quote(entry.getKey()) + "(?![A-Za-z0-9_.\\\\-])");
+            rules.add(Map.entry(pattern, java.util.regex.Matcher.quoteReplacement(entry.getValue())));
+        }
+        if (rules.isEmpty()) {
+            return yaml;
+        }
+        Node root = new Yaml().compose(new StringReader(yaml));
+        if (root == null) {
+            return yaml;
+        }
+        List<int[]> spans = new ArrayList<>();
+        List<String> texts = new ArrayList<>();
+        collectScalarPathEdits(root, null, yaml, rules, spans, texts);
+        if (spans.isEmpty()) {
+            return yaml;
+        }
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < spans.size(); i++) {
+            order.add(i);
+        }
+        order.sort(Comparator.comparingInt(i -> spans.get(i)[0]));
+
+        StringBuilder out = new StringBuilder(yaml.length());
+        int cursor = 0;
+        for (int idx : order) {
+            int start = spans.get(idx)[0];
+            int end = spans.get(idx)[1];
+            if (start < cursor) {
+                continue;
+            }
+            out.append(yaml, cursor, start).append(texts.get(idx));
+            cursor = end;
+        }
+        out.append(yaml, cursor, yaml.length());
+        return out.toString();
+    }
+
+    private static void collectScalarPathEdits(Node node, @Nullable String fieldName, String yaml,
+                                               List<Map.Entry<Pattern, String>> rules,
+                                               List<int[]> spans, List<String> texts) {
+        if (node instanceof MappingNode mapping) {
+            for (NodeTuple tuple : mapping.getValue()) {
+                String childKey = tuple.getKeyNode() instanceof ScalarNode keyNode ? keyNode.getValue() : null;
+                collectScalarPathEdits(tuple.getValueNode(), childKey, yaml, rules, spans, texts);
+            }
+            return;
+        }
+        if (node instanceof SequenceNode sequence) {
+            for (Node child : sequence.getValue()) {
+                collectScalarPathEdits(child, fieldName, yaml, rules, spans, texts);
+            }
+            return;
+        }
+        if (!(node instanceof ScalarNode scalar)) {
+            return;
+        }
+        if ("id".equals(fieldName)
+                || ("description".equalsIgnoreCase(fieldName) && !scalar.getValue().startsWith("[wbdata-meta]"))) {
+            return;
+        }
+        int totalCp = yaml.codePointCount(0, yaml.length());
+        int startCp = scalar.getStartMark().getIndex();
+        int endCp = scalar.getEndMark().getIndex();
+        if (startCp < 0 || endCp <= startCp || endCp > totalCp) {
+            return;
+        }
+        int start = yaml.offsetByCodePoints(0, startCp);
+        int end = yaml.offsetByCodePoints(0, endCp);
+        int innerStart = start;
+        int innerEnd = end;
+        ScalarStyle style = scalar.getScalarStyle();
+        if (style == ScalarStyle.SINGLE_QUOTED || style == ScalarStyle.DOUBLE_QUOTED) {
+            innerStart = start + 1;
+            innerEnd = end - 1;
+        }
+        if (innerStart >= innerEnd) {
+            return;
+        }
+        String rawInner = yaml.substring(innerStart, innerEnd);
+        // 多行折叠或含转义导致原始片段与解析值不一致时跳过，保证不改坏引号/转义
+        if (!rawInner.equals(scalar.getValue())) {
+            return;
+        }
+        String replaced = rawInner;
+        for (var rule : rules) {
+            replaced = rule.getKey().matcher(replaced).replaceAll(rule.getValue());
+        }
+        if (!replaced.equals(rawInner)) {
+            spans.add(new int[]{innerStart, innerEnd});
+            texts.add(replaced);
         }
     }
 

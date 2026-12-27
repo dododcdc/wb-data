@@ -70,6 +70,8 @@ SQL 节点在 Kestra 容器进程内执行，传输节点默认再起一个 SeaT
    - **`dev` profile 默认自动推导回连地址**：未显式设置 `WB_DATA_TRANSFER_INTERNAL_BASE_URL`（`wbdata.offline.transfer.internal-base-url`）时，后端按 `wbdata.offline.kestra.base-url`（其次 `spring.datasource.url` 的 host，默认 `omarchy.local`）做 UDP `connect()` 路由探测取得本机源 IPv4（探测失败再兜底非 loopback 网卡的 site-local IPv4），拼成 `http://<本机局域网IP>:<server.port>` 注入传输节点 `env`，无需手工配置。注意台式机容器里的 `omarchy.local` / `host.docker.internal` 指向台式机网关而非 Mac，因此不能拿它们当 SeaTunnel 回连地址。
    - **显式环境变量优先**：设置 `WB_DATA_TRANSFER_INTERNAL_BASE_URL=http://<mac-lan-ip>:<port>` 可覆盖自动推导；非 `dev` profile 不做自动推导，仍必须显式配置，否则前置校验返回 400 中文报错。
    - `dev` profile 默认 `internal-token` 使用本地开发默认值（与 Kestra 容器注入的 `SECRET_WB_DATA_INTERNAL_TOKEN` 一致，无需手工设置，也不要写入报告明文）、`docker-network=wb-data_default`、`docker-volumes=wb-data_hive-warehouse:/opt/hive/data/warehouse`、`container-host-rewrite=host.docker.internal`；该 warehouse 卷挂载路径与 Hive 容器一致，不影响 MySQL JDBC 传输。
+   - **生效范围边界（`internal-base-url` 与 `docker-volumes` 何时进入任务 env）**：两者在**保存编译**时写入任务 env；**草稿画布调试（`/debug/document`）会按当前配置重新编译**，因此重启 dev 后端后画布点调试立即用新默认回连地址；而**历史已保存未重新保存的任务文件调试（`/debug/current`）和已发布同步到 Kestra 的旧任务不会自动改写**其中的 env，需要**重新保存并按 Git 发布链路提交、推送、同步**后才会使用新地址。不要误以为重启 dev 后端会让所有老传输任务自动痊愈。
+   - **任务路径形态与重命名边界**：任务路径必须是以 `/` 分隔、位于 `_flows/` 下、以 `/flow.yaml` 结尾的规范相对路径；路径形态不合法（如缺 `/flow.yaml`、父目录段为空/`.`/`..`、含反斜杠或 NUL 等）统一返回 HTTP 400 **`任务路径不合法`**，而以 `/flow.yaml` 结尾但倒数第二段为空/`.`/`..` 时优先按叶子命名规则返回对应三句之一。任务重命名会同步改写两份 YAML 的 `id`（统一单引号字符串 `id: '<新名>'`）与相对自路径引用（不改注释、描述和外部绝对路径），但**其他任务若引用了旧任务 `id`/路径不会自动跨组改写**，需同步调整下游引用。
 
 ```bash
 SPRING_PROFILES_ACTIVE=dev \

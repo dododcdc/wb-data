@@ -200,6 +200,7 @@ class OfflineTransferBaseUrlResolverTest {
         MockEnvironment env = new MockEnvironment().withProperty("server.port", "18082");
         yamlSources.forEach(ps -> env.getPropertySources().addLast(ps));
         env.setActiveProfiles("dev");
+        env.setProperty("wbdata.offline.transfer.internal-token", "test-sentinel-internal-token");
 
         OfflineTransferProperties props = Binder.get(env)
                 .bind("wbdata.offline.transfer", OfflineTransferProperties.class)
@@ -210,7 +211,7 @@ class OfflineTransferBaseUrlResolverTest {
 
         assertThat(props.getInternalBaseUrl()).isEqualTo("http://192.168.1.4:18082");
         assertThat(props.getDockerVolumes()).containsExactly("wb-data_hive-warehouse:/opt/hive/data/warehouse");
-        assertThat(props.getInternalToken()).isEqualTo("wb-data-local-dev-internal-token");
+        assertThat(props.getInternalToken()).isNotEmpty().isEqualTo("test-sentinel-internal-token");
 
         MockEnvironment envWithExplicit = new MockEnvironment()
                 .withProperty("server.port", "18082")
@@ -227,6 +228,114 @@ class OfflineTransferBaseUrlResolverTest {
         explicitProps.afterPropertiesSet();
 
         assertThat(explicitProps.getInternalBaseUrl()).isEqualTo("http://192.168.1.99:9999");
+    }
+
+    @Test
+    void devServerPortZeroUsesLocalServerPortLazilyAfterWebServerStarts() throws Exception {
+        MockEnvironment env = new MockEnvironment().withProperty("server.port", "0");
+        env.setActiveProfiles("dev");
+        OfflineTransferBaseUrlResolver resolver = new OfflineTransferBaseUrlResolver(
+                (host, port) -> ipv4("192.168.1.4"), List::of);
+
+        assertThat(resolver.resolve(liveProps(env, "192.168.1.4"), env)).isEqualTo("http://192.168.1.4:8080");
+
+        MockEnvironment readyEnv = new MockEnvironment()
+                .withProperty("server.port", "0")
+                .withProperty("local.server.port", "18765");
+        readyEnv.setActiveProfiles("dev");
+        OfflineTransferProperties readyProps = liveProps(readyEnv, "192.168.1.4");
+        readyProps.setEnvironment(readyEnv);
+        readyProps.afterPropertiesSet();
+        assertThat(readyProps.getInternalBaseUrl()).isEqualTo("http://192.168.1.4:18765");
+
+        MockEnvironment bothPortsEnv = new MockEnvironment()
+                .withProperty("server.port", "18082")
+                .withProperty("local.server.port", "18765");
+        bothPortsEnv.setActiveProfiles("dev");
+        OfflineTransferProperties bothPortsProps = liveProps(bothPortsEnv, "192.168.1.4");
+        bothPortsProps.setEnvironment(bothPortsEnv);
+        bothPortsProps.afterPropertiesSet();
+        assertThat(bothPortsProps.getInternalBaseUrl()).isEqualTo("http://192.168.1.4:18765");
+
+        // 模拟 WebServer 启动前 afterPropertiesSet（server.port=0 时 local.server.port 尚未写入），启动后再读 getter
+        OfflineTransferProperties lazyProps = liveProps(env, "192.168.1.4");
+        lazyProps.setEnvironment(env);
+        lazyProps.afterPropertiesSet();
+        assertThat(lazyProps.getInternalBaseUrl()).isEqualTo("http://192.168.1.4:8080");
+        env.setProperty("local.server.port", "18765");
+        assertThat(lazyProps.getInternalBaseUrl()).isEqualTo("http://192.168.1.4:18765");
+    }
+
+    private static OfflineTransferProperties liveProps(MockEnvironment env, String ip) throws Exception {
+        OfflineTransferProperties p = new OfflineTransferProperties();
+        p.setInternalBaseUrl("");
+        p.setBaseUrlResolver(new OfflineTransferBaseUrlResolver((host, port) -> ipv4(ip), List::of));
+        p.setEnvironment(env);
+        return p;
+    }
+
+    @Test
+    void devProbeTriesOrderedDeduplicatedHostsAndFallsThroughFailedKestraToJdbcHost() throws Exception {
+        MockEnvironment env = new MockEnvironment()
+                .withProperty("wbdata.offline.kestra.base-url", "http://kestra-first.internal:8090")
+                .withProperty("spring.datasource.url", "jdbc:mysql://jdbc-second.internal:3306/wb_data")
+                .withProperty("server.port", "18082");
+        env.setActiveProfiles("dev");
+
+        List<String> triedHosts = new java.util.ArrayList<>();
+        OfflineTransferProperties props = new OfflineTransferProperties();
+        props.setBaseUrlResolver(new OfflineTransferBaseUrlResolver((host, port) -> {
+            triedHosts.add(host);
+            if ("kestra-first.internal".equals(host)) {
+                throw new java.net.SocketException("no route to kestra host");
+            }
+            return ipv4("192.168.1.4");
+        }, () -> {
+            throw new AssertionError("候选主机 jdbc-second 探测成功时不应触发网卡兜底");
+        }));
+        props.setEnvironment(env);
+        props.afterPropertiesSet();
+
+        assertThat(props.getInternalBaseUrl()).isEqualTo("http://192.168.1.4:18082");
+        assertThat(triedHosts).containsExactly("kestra-first.internal", "jdbc-second.internal");
+
+        // Kestra 与 JDBC host 相同则去重；两者失败继续尝试 omarchy.local
+        MockEnvironment sameHostEnv = new MockEnvironment()
+                .withProperty("wbdata.offline.kestra.base-url", "http://same-host.internal:8090")
+                .withProperty("spring.datasource.url", "jdbc:mysql://same-host.internal:3306/wb_data")
+                .withProperty("server.port", "18082");
+        sameHostEnv.setActiveProfiles("dev");
+        List<String> dedupTried = new java.util.ArrayList<>();
+        OfflineTransferProperties dedupProps = new OfflineTransferProperties();
+        dedupProps.setBaseUrlResolver(new OfflineTransferBaseUrlResolver((host, port) -> {
+            dedupTried.add(host);
+            if ("same-host.internal".equals(host)) {
+                throw new java.net.SocketException("no route");
+            }
+            return ipv4("192.168.1.4");
+        }, List::of));
+        dedupProps.setEnvironment(sameHostEnv);
+        dedupProps.afterPropertiesSet();
+        assertThat(dedupProps.getInternalBaseUrl()).isEqualTo("http://192.168.1.4:18082");
+        assertThat(dedupTried).containsExactly("same-host.internal", "omarchy.local");
+    }
+
+    @Test
+    void devWithProdAlsoActiveDoesNotAutoDeriveAndKeepsPrecheck400() throws Exception {
+        MockEnvironment env = new MockEnvironment().withProperty("server.port", "18082");
+        env.setActiveProfiles("dev", "prod");
+        OfflineTransferProperties props = new OfflineTransferProperties();
+        props.setInternalBaseUrl("");
+        props.setBaseUrlResolver(new OfflineTransferBaseUrlResolver((host, port) -> {
+            throw new AssertionError("dev+prod 同时激活时不应做路由探测");
+        }, () -> {
+            throw new AssertionError("dev+prod 同时激活时不应遍历网卡");
+        }));
+        props.setEnvironment(env);
+        props.afterPropertiesSet();
+
+        assertThat(props.getInternalBaseUrl()).isNullOrEmpty();
+        assertTransferPrecheckRejects(props);
     }
 
     private static void assertTransferPrecheckRejects(OfflineTransferProperties props) {
