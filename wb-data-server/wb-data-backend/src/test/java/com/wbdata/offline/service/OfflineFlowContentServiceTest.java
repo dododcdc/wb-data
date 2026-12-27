@@ -230,7 +230,9 @@ class OfflineFlowContentServiceTest {
 
         assertThatThrownBy(() -> contentService(properties).moveFlow(
                 1L, "_flows/example/flow.yaml", "_flows/y/new/flow.yaml"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("scripts");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("目标位置已存在同名任务或目录，请更换名称")
+                .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain("scripts", "Kestra", "mirror", "transfers"));
         assertThat(files()).isEqualTo(before);
         assertThat(repo.resolve("_flows/y")).doesNotExist();
     }
@@ -302,7 +304,8 @@ class OfflineFlowContentServiceTest {
 
         assertThatThrownBy(() -> contentService(properties).moveFlow(
                 1L, "_flows/example/flow.yaml", "_flows/new/flow.yaml"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("mirror");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("目标位置已存在同名任务或目录，请更换名称");
         assertThat(files()).isEqualTo(before);
     }
 
@@ -320,7 +323,9 @@ class OfflineFlowContentServiceTest {
 
         assertThatThrownBy(() -> contentService(properties).moveFlow(
                 1L, "_flows/example/flow.yaml", "_flows/y/new/flow.yaml"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("mirror");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("目标任务标识与其他任务冲突，请更换任务名称")
+                .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain("mirror", "Kestra"));
         assertThat(files()).isEqualTo(before);
     }
 
@@ -512,7 +517,9 @@ class OfflineFlowContentServiceTest {
 
         assertThatThrownBy(() -> contentService(properties).moveFlow(
                 1L, "_flows/example/flow.yaml", "_flows/y/new/flow.yaml"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("transfers");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("目标位置已存在同名任务或目录，请更换名称")
+                .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain("transfers", "scripts"));
         assertThat(files()).isEqualTo(before);
     }
 

@@ -69,7 +69,7 @@ SQL 节点在 Kestra 容器进程内执行，传输节点默认再起一个 SeaT
 4. 跑传输节点时，SeaTunnel 子容器需回连宿主机后端：
    - **`dev` profile 默认自动推导回连地址**：未显式设置 `WB_DATA_TRANSFER_INTERNAL_BASE_URL`（`wbdata.offline.transfer.internal-base-url`）时，后端按 `wbdata.offline.kestra.base-url`（其次 `spring.datasource.url` 的 host，默认 `omarchy.local`）做 UDP `connect()` 路由探测取得本机源 IPv4（探测失败再兜底非 loopback 网卡的 site-local IPv4），拼成 `http://<本机局域网IP>:<server.port>` 注入传输节点 `env`，无需手工配置。注意台式机容器里的 `omarchy.local` / `host.docker.internal` 指向台式机网关而非 Mac，因此不能拿它们当 SeaTunnel 回连地址。
    - **显式环境变量优先**：设置 `WB_DATA_TRANSFER_INTERNAL_BASE_URL=http://<mac-lan-ip>:<port>` 可覆盖自动推导；非 `dev` profile 不做自动推导，仍必须显式配置，否则前置校验返回 400 中文报错。
-   - `dev` profile 默认 `internal-token=wb-data-local-dev-internal-token`（与本地 Kestra `SECRET_WB_DATA_INTERNAL_TOKEN` 一致）、`docker-network=wb-data_default`、`docker-volumes=wb-data_hive-warehouse:/opt/hive/data/warehouse`、`container-host-rewrite=host.docker.internal`；该 warehouse 卷挂载路径与 Hive 容器一致，不影响 MySQL JDBC 传输。
+   - `dev` profile 默认 `internal-token` 使用本地开发默认值（与 Kestra 容器注入的 `SECRET_WB_DATA_INTERNAL_TOKEN` 一致，无需手工设置，也不要写入报告明文）、`docker-network=wb-data_default`、`docker-volumes=wb-data_hive-warehouse:/opt/hive/data/warehouse`、`container-host-rewrite=host.docker.internal`；该 warehouse 卷挂载路径与 Hive 容器一致，不影响 MySQL JDBC 传输。
 
 ```bash
 SPRING_PROFILES_ACTIVE=dev \

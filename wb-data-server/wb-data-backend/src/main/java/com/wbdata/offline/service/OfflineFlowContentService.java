@@ -82,11 +82,23 @@ public class OfflineFlowContentService {
     }
 
     private OfflineFlowContentResponse saveFlowContentUnlocked(SaveOfflineFlowRequest request) {
+        OfflineFlowNameRules.assertRawTaskPathLeaf(request.path());
         Path repoPath = offlineProperties.resolveRepoPath(request.groupId());
         Path flowPath = resolveFlowPath(repoPath, request.path());
         boolean isNewFile = !Files.exists(flowPath);
-        OfflineFlowNameRules.assertSavableFlowDocument(flowPath, request.content(), isNewFile);
+        OfflineFlowNameRules.assertValidNewTaskLeaf(flowPath);
         securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
+        if (isNewFile) {
+            String flowId = OfflineFlowNameRules.readTopLevelFlowId(request.content());
+            if (!OfflineFlowNameRules.isValidTaskName(flowId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, OfflineFlowNameRules.NAME_RULE_MESSAGE);
+            }
+            if (!OfflineFlowNameRules.leafDirectoryName(flowPath).equals(flowId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, OfflineFlowNameRules.ID_MISMATCH_MESSAGE);
+            }
+        } else {
+            OfflineFlowNameRules.assertSavableFlowDocument(flowPath, request.content(), false);
+        }
         try {
             if (!isNewFile) {
                 OfflineFlowContentResponse current = readFlowContent(request.groupId(), request.path(), flowPath);

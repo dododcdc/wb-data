@@ -296,7 +296,8 @@ class OfflineRepoTreeServiceTest {
         Map<String, String> before = snapshot();
 
         assertThatThrownBy(() -> service().moveFolder(1L, "_flows/source", "_flows/destination"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("mirror");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("目标任务标识与其他任务冲突，请更换任务名称");
         assertThat(snapshot()).isEqualTo(before);
     }
 
@@ -627,7 +628,7 @@ class OfflineRepoTreeServiceTest {
 
         assertThatThrownBy(() -> treeService.moveFolder(1L, "_flows/source", "_flows/destination"))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("mirror");
+                .hasMessage("目标任务标识与其他任务冲突，请更换任务名称");
         verify(indexService).findFlowPathsByFlowIds(eq(1L), any());
     }
 }

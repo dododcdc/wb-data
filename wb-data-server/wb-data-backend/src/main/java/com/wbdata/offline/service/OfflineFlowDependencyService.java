@@ -124,6 +124,7 @@ public class OfflineFlowDependencyService {
     /** Must be called before taking any group lock; the callback keeps validation and all writes together. */
     public <T> T saveDocument(SaveOfflineFlowDocumentRequest request,
                               List<ProjectGroupContextItem> accessibleGroups, Supplier<T> save) {
+        OfflineFlowNameRules.assertRawTaskPathLeaf(request.path());
         Path relative = validateFlowPath(request.path());
         SaveFastPathOutcome<T> fastOutcome = trySaveFastPath(request, relative, save);
         if (fastOutcome.completed()) {

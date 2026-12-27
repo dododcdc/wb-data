@@ -16,16 +16,19 @@ import java.util.regex.Pattern;
 
 /**
  * 任务名称与内部调度标识（flow id）统一命名规则（方案甲）：
- * 与调度引擎 {@code ^[a-zA-Z0-9][a-zA-Z0-9._-]*$} 一致，长度上限 100 字符；不 trim，直接判原始值。
+ * 正则与调度引擎一致（{@code ^[a-zA-Z0-9][a-zA-Z0-9._-]*$}），长度上限 100 字符；不 trim，直接判原始值。
+ * 不额外禁 {@code a..b}（仅真正的 {@code .}/{@code ..} 路径段与穿越仍由路径段校验拒绝）；
+ * 既有版本/单任务推送对路径子串 {@code ..} 的兼容限制见 OfflineFlowVersionService / GitCommandService，不在本规则层扩权修改。
  */
 final class OfflineFlowNameRules {
 
     static final int MAX_TASK_NAME_LENGTH = 100;
-    static final String TOO_LONG_MESSAGE = "任务名称长度不能超过 100 个字符";
-    static final String CONSECUTIVE_DOTS_MESSAGE = "任务名称不能包含连续的点（..）";
-    static final String NAME_RULE_MESSAGE = "任务名称需以字母或数字开头，仅包含字母、数字、点、下划线和短横线";
+    static final String NAME_RULE_MESSAGE =
+            "任务名称需以字母或数字开头，仅包含字母、数字、点、下划线和短横线，长度不超过 100 个字符";
     static final String LEGACY_INVALID_ID_MESSAGE =
             "当前任务名称包含调度引擎不支持的字符，请将任务重命名为以字母或数字开头的英文标识后再执行";
+    static final String ID_MISMATCH_MESSAGE = "任务标识需与任务名称一致";
+    static final String DUPLICATE_TASK_MESSAGE = "同名任务已存在，请更换任务名称";
 
     private static final Pattern TASK_NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]*$");
     private static final Pattern YAML_NON_STRING_LIKE_PATTERN = Pattern.compile(
@@ -38,18 +41,25 @@ final class OfflineFlowNameRules {
         return name != null
                 && !name.isEmpty()
                 && name.length() <= MAX_TASK_NAME_LENGTH
-                && !name.contains("..")
                 && TASK_NAME_PATTERN.matcher(name).matches();
     }
 
-    static String taskNameErrorMessage(String name) {
-        if (name != null && name.length() > MAX_TASK_NAME_LENGTH) {
-            return TOO_LONG_MESSAGE;
+    /**
+     * 在任何 Path 规范化（折叠 //、. 段）之前拦截空/空白叶子段，避免把父目录误认成任务叶子。
+     * 使用 IllegalArgumentException 与既有的 GlobalExceptionHandler 400 分支一致，message 为统一中文句。
+     */
+    static void assertRawTaskPathLeaf(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            throw new IllegalArgumentException(NAME_RULE_MESSAGE);
         }
-        if (name != null && name.contains("..")) {
-            return CONSECUTIVE_DOTS_MESSAGE;
+        String suffix = "/flow.yaml";
+        if (rawPath.endsWith(suffix)) {
+            String dirPart = rawPath.substring(0, rawPath.length() - suffix.length());
+            String rawLeaf = dirPart.substring(dirPart.lastIndexOf('/') + 1);
+            if (rawLeaf.isBlank() || (rawPath.startsWith("_flows/") && dirPart.equals("_flows"))) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, NAME_RULE_MESSAGE);
+            }
         }
-        return isValidTaskName(name) ? null : NAME_RULE_MESSAGE;
     }
 
     static String leafDirectoryName(Path flowFile) {
@@ -62,17 +72,7 @@ final class OfflineFlowNameRules {
     }
 
     static void assertMoveNewPathLeaf(String newPath) {
-        if (newPath == null || newPath.isBlank()) {
-            throw new IllegalArgumentException(NAME_RULE_MESSAGE);
-        }
-        String slashPath = newPath.replace('\\', '/');
-        if (slashPath.endsWith("/flow.yaml")) {
-            String dirPart = slashPath.substring(0, slashPath.length() - "/flow.yaml".length());
-            String leaf = dirPart.substring(dirPart.lastIndexOf('/') + 1);
-            if (leaf.isBlank()) {
-                throw new IllegalArgumentException(NAME_RULE_MESSAGE);
-            }
-        }
+        assertRawTaskPathLeaf(newPath);
     }
 
     static void assertValidMoveTargetLeaf(Path newFlowDir) {
@@ -88,7 +88,7 @@ final class OfflineFlowNameRules {
 
     static void assertSavableFlowDocument(Path flowFile, String yamlContent, boolean isNewFile) {
         assertTaskNameValid(leafDirectoryName(flowFile));
-        String flowId = readTopLevelId(yamlContent);
+        String flowId = readTopLevelFlowId(yamlContent);
         if (!isValidTaskName(flowId)) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST, isNewFile ? NAME_RULE_MESSAGE : LEGACY_INVALID_ID_MESSAGE);
@@ -96,13 +96,12 @@ final class OfflineFlowNameRules {
     }
 
     private static void assertTaskNameValid(String name) {
-        String error = taskNameErrorMessage(name);
-        if (error != null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, error);
+        if (!isValidTaskName(name)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, NAME_RULE_MESSAGE);
         }
     }
 
-    private static String readTopLevelId(String yamlContent) {
+    static String readTopLevelFlowId(String yamlContent) {
         JsonNode root = FlowYamlMapper.parseTree(yamlContent);
         JsonNode idNode = root.get("id");
         return idNode != null && idNode.isValueNode() && !idNode.isNull() ? idNode.asText() : null;
@@ -121,7 +120,6 @@ final class OfflineFlowNameRules {
                 Node valueNode = tuple.getValueNode();
                 int startCp = valueNode.getStartMark().getIndex();
                 int endCp = valueNode.getEndMark().getIndex();
-                // SnakeYAML Mark.index 统计 Unicode code point 数，需换算为 Java UTF-16 下标（兼容 emoji/BMP 外字符）
                 if (startCp < 0 || endCp < startCp
                         || endCp > yamlContent.codePointCount(0, yamlContent.length())) {
                     break;

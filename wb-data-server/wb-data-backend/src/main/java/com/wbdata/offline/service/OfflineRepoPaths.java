@@ -29,6 +29,8 @@ final class OfflineRepoPaths {
 
     private static final ObjectMapper TRANSFER_JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final String TARGET_CONFLICT_MESSAGE = "目标位置已存在同名任务或目录，请更换名称";
+    private static final String MIRROR_CONFLICT_MESSAGE = "目标任务标识与其他任务冲突，请更换任务名称";
 
     private OfflineRepoPaths() {
     }
@@ -238,7 +240,7 @@ final class OfflineRepoPaths {
             throw new IllegalArgumentException("不能移动到自身子目录");
         }
         if (Files.exists(target, NOFOLLOW_LINKS) || Files.exists(newScripts, NOFOLLOW_LINKS)) {
-            throw new IllegalArgumentException("目标目录或 scripts 路径已存在");
+            throw new IllegalArgumentException(TARGET_CONFLICT_MESSAGE);
         }
 
         Map<Path, FileSnapshot> contents = new LinkedHashMap<>();
@@ -259,16 +261,16 @@ final class OfflineRepoPaths {
             assertNoSymlinks(repoPath, newMirror);
             if (conflictingMirrors != null) {
                 if (conflictingMirrors.contains(oldMirror) || conflictingMirrors.contains(newMirror)) {
-                    throw new IllegalArgumentException("Kestra mirror 与其他任务冲突");
+                    throw new IllegalArgumentException(MIRROR_CONFLICT_MESSAGE);
                 }
             } else {
                 if (hasForeignMirrorOwner(mirrorOwners, oldMirror, file)
                         || hasForeignMirrorOwner(mirrorOwners, newMirror, file)) {
-                    throw new IllegalArgumentException("Kestra mirror 与其他任务冲突");
+                    throw new IllegalArgumentException(MIRROR_CONFLICT_MESSAGE);
                 }
             }
             if (!oldMirror.equals(newMirror) && Files.exists(newMirror, NOFOLLOW_LINKS)) {
-                throw new IllegalArgumentException("目标 Kestra mirror 已存在");
+                throw new IllegalArgumentException(TARGET_CONFLICT_MESSAGE);
             }
             contents.put(file, FileSnapshot.read(file));
             mirrorContents.put(oldMirror, FileSnapshot.read(oldMirror));
@@ -407,7 +409,7 @@ final class OfflineRepoPaths {
             inspectTransferDirectory(repoPath, target);
             // A stale target must not be reused, even when this flow has no transfer directory yet.
             if (Files.exists(target, NOFOLLOW_LINKS)) {
-                throw new IllegalArgumentException("目标 transfers 目录已存在");
+                throw new IllegalArgumentException(TARGET_CONFLICT_MESSAGE);
             }
         }
         List<TransferUpdate> updates = new ArrayList<>();
