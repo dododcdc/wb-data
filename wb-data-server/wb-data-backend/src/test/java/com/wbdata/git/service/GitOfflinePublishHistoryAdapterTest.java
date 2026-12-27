@@ -65,6 +65,40 @@ class GitOfflinePublishHistoryAdapterTest {
     }
 
     @Test
+    void resolvePostPushSync_distinguishesDisabledTriggeredAndFailedStates() {
+        WbGitSyncConfig disabled = new WbGitSyncConfig();
+        disabled.setEnabled(false);
+        when(syncConfigMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(disabled);
+        assertThat(adapter.resolvePostPushSync(4L, "feature/x", 11L, true, null))
+                .isEqualTo(new OfflinePublishHistoryPort.PushSyncStatus(false, false, null));
+
+        WbGitSyncConfig enabled = new WbGitSyncConfig();
+        enabled.setEnabled(true);
+        when(syncConfigMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(enabled);
+
+        WbOfflinePublishRecord running = new WbOfflinePublishRecord();
+        running.setId(11L);
+        running.setSyncExecutionId("exec-123");
+        running.setSyncStatus("RUNNING");
+        when(publishRecordMapper.selectById(11L)).thenReturn(running);
+        assertThat(adapter.resolvePostPushSync(4L, "feature/x", 11L, true, null))
+                .isEqualTo(new OfflinePublishHistoryPort.PushSyncStatus(true, true, null));
+
+        WbOfflinePublishRecord failed = new WbOfflinePublishRecord();
+        failed.setId(12L);
+        failed.setSyncStatus("FAILED");
+        failed.setSyncMessage("Kestra 执行创建失败：HTTP 503");
+        when(publishRecordMapper.selectById(12L)).thenReturn(failed);
+        assertThat(adapter.resolvePostPushSync(4L, "feature/x", 12L, true, null))
+                .isEqualTo(new OfflinePublishHistoryPort.PushSyncStatus(true, false, "Kestra 执行创建失败：HTTP 503"));
+
+        OfflinePublishHistoryPort.PushSyncStatus listenerFailed =
+                adapter.resolvePostPushSync(4L, "feature/x", null, false, "listener boom");
+        assertThat(listenerFailed.syncTriggered()).isFalse();
+        assertThat(listenerFailed.failureReason()).isEqualTo("listener boom");
+    }
+
+    @Test
     void recordPushWithFlowsAndLoadFlowPublishHistoryUsePublishFlowMapper() {
         WbOfflinePublishFlowMapper flowMapper = mock(WbOfflinePublishFlowMapper.class);
         adapter.setPublishFlowMapper(flowMapper);

@@ -53,6 +53,19 @@ public interface OfflinePublishHistoryPort {
                                     Map<String, String> flowPathToAttributedSha) {
     }
 
+    record PushSyncStatus(boolean syncEnabled, boolean syncTriggered, String failureReason) {}
+
+    /**
+     * 推送已完成到远端后，解析自动同步是否开启、是否成功触发及失败原因；默认实现表示未开启自动同步。
+     */
+    default PushSyncStatus resolvePostPushSync(Long groupId,
+                                               String branch,
+                                               @Nullable Long publishRecordId,
+                                               boolean eventPublished,
+                                               @Nullable String listenerError) {
+        return new PushSyncStatus(false, false, null);
+    }
+
     /** 查询指定项目组和分支的同步部署状态及已启用同步的推送记录 */
     BranchPublishHistory loadBranchPublishHistory(Long groupId, String branch);
 

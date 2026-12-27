@@ -48,21 +48,17 @@ public final class GitProcessRunner {
             }
             Process process = builder.start();
 
+            CompletableFuture<byte[]> stdoutFuture = readStreamAsync(process.getInputStream());
             if (mergeStderr) {
-                CompletableFuture<byte[]> stdoutFuture = readStreamAsync(process.getInputStream());
                 writeStdin(process, stdinInput);
                 waitOrDestroy(process, timeoutSeconds, commandLine);
-                return new ExecutionResult(process.exitValue(), stdoutFuture.join(), new byte[0]);
+                return new ExecutionResult(process.exitValue(), joinStream(stdoutFuture), new byte[0]);
             }
 
             CompletableFuture<byte[]> stderrFuture = readStreamAsync(process.getErrorStream());
             writeStdin(process, stdinInput);
-            byte[] stdout;
-            try (InputStream in = process.getInputStream()) {
-                stdout = in.readAllBytes();
-            }
             waitOrDestroy(process, timeoutSeconds, commandLine);
-            return new ExecutionResult(process.exitValue(), stdout, stderrFuture.join());
+            return new ExecutionResult(process.exitValue(), joinStream(stdoutFuture), joinStream(stderrFuture));
         } catch (IOException ex) {
             throw new ExecutionFailureException(FailureKind.IO_ERROR, commandLine, ex);
         } catch (InterruptedException ex) {
@@ -89,10 +85,35 @@ public final class GitProcessRunner {
         }
     }
 
+    private static byte[] joinStream(CompletableFuture<byte[]> future) {
+        try {
+            return future.get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            future.cancel(true);
+            return new byte[0];
+        } catch (Exception ex) {
+            future.cancel(true);
+            return new byte[0];
+        }
+    }
+
     private static void waitOrDestroy(Process process, long timeoutSeconds, String commandLine)
             throws InterruptedException, ExecutionFailureException {
         if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+            java.util.List<ProcessHandle> descendants = process.descendants().toList();
             process.destroyForcibly();
+            for (ProcessHandle handle : descendants) {
+                handle.destroyForcibly();
+            }
+            try {
+                process.getInputStream().close();
+                process.getErrorStream().close();
+                process.getOutputStream().close();
+            } catch (IOException ignored) {
+                // Best-effort stream close to unblock reader threads.
+            }
+            process.waitFor(5, TimeUnit.SECONDS);
             throw new ExecutionFailureException(FailureKind.TIMEOUT, commandLine, null);
         }
     }

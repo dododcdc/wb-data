@@ -119,6 +119,73 @@ class OfflineRepoStatusServiceTest {
         assertThat(service.listDirtyFlowPaths(3L)).hasSize(2500);
     }
 
+    @Test
+    void repoStatusReportsPendingTaskDeletionsWithoutListingNonTaskOrModifiedFiles() throws Exception {
+        OfflineProperties properties = properties();
+        Path repo = properties.resolveRepoPath(4L);
+        initRepo(repo);
+        write(repo, ".kestraignore", "_flows/\n");
+        write(repo, "_flows/keep/flow.yaml", "id: keep\n");
+        write(repo, "_flows/删除旧任务/flow.yaml", "id: 删除旧任务\n");
+        write(repo, "_flows/删除旧任务/.layout.json", "{}\n");
+        write(repo, ".wb-data/kestra-flows/删除旧任务.yaml", "id: 删除旧任务\n");
+        write(repo, "scripts/删除旧任务/node_1.sql", "select 1;\n");
+        write(repo, "transfers/删除旧任务/node_1.transfer.json", "{}\n");
+        write(repo, "scripts/keep/stage_del.sql", "select 2;\n");
+        write(repo, "docs/readme.txt", "doc\n");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-m", "init");
+
+        // 1) 工作树未暂存删除（含中文路径）
+        Files.delete(repo.resolve("_flows/删除旧任务/flow.yaml"));
+        Files.delete(repo.resolve("_flows/删除旧任务/.layout.json"));
+        Files.delete(repo.resolve(".wb-data/kestra-flows/删除旧任务.yaml"));
+        Files.delete(repo.resolve("scripts/删除旧任务/node_1.sql"));
+        Files.delete(repo.resolve("transfers/删除旧任务/node_1.transfer.json"));
+        // 2) git rm 已暂存删除
+        git(repo, "rm", "-q", "scripts/keep/stage_del.sql");
+        // 3) 非任务资产路径删除不应进入 pendingDeletions
+        Files.delete(repo.resolve("docs/readme.txt"));
+        // 4) 仅修改未删除的任务文件不应进入 pendingDeletions
+        write(repo, "_flows/keep/flow.yaml", "id: keep\n# changed\n");
+
+        OfflineRepoStatusService service = new OfflineRepoStatusService(properties);
+        OfflineRepoStatusResponse status = service.getRepoStatus(4L);
+
+        assertThat(status.dirty()).isTrue();
+        assertThat(status.pendingDeletions()).containsExactlyInAnyOrder(
+                "_flows/删除旧任务/flow.yaml",
+                "_flows/删除旧任务/.layout.json",
+                ".wb-data/kestra-flows/删除旧任务.yaml",
+                "scripts/删除旧任务/node_1.sql",
+                "transfers/删除旧任务/node_1.transfer.json",
+                "scripts/keep/stage_del.sql"
+        );
+        assertThat(status.pendingDeletions()).noneMatch(p -> p.equals(".gitkeep") || p.startsWith("docs/"));
+
+        // 解析器直接验证 porcelain v2 重命名行与非任务路径过滤（纯字符串解析，不发 git 命令）
+        List<String> parsedRename = service.parsePendingTaskDeletions(String.join("\n",
+                "# branch.oid abc",
+                "1 .D N... 100644 000000 100644 111 222 _flows/a/flow.yaml",
+                "1 .M N... 100644 100644 100644 111 222 _flows/b/flow.yaml",
+                "2 R. N... 100644 100644 100644 111 222 R100 _flows/new name/flow.yaml\t_flows/old name/flow.yaml",
+                "2 .R N... 100644 100644 100644 111 222 R100 _flows/renamed/flow.yaml\t_flows/原目录/flow.yaml",
+                "? _flows/untracked/flow.yaml",
+                "1 .D N... 100644 000000 100644 111 222 docs/guide.md"
+        ));
+        assertThat(parsedRename).contains("_flows/a/flow.yaml", "_flows/原目录/flow.yaml")
+                .doesNotContain("_flows/b/flow.yaml", "_flows/new name/flow.yaml", "docs/guide.md");
+
+        // 清理删除后 pendingDeletions 恢复 []
+        git(repo, "checkout", "--", ".");
+        git(repo, "restore", "--staged", ".");
+        git(repo, "checkout", "--", ".");
+        // git rm 的文件需要显式恢复
+        git(repo, "reset", "--hard", "HEAD");
+        OfflineRepoStatusResponse clean = service.getRepoStatus(4L);
+        assertThat(clean.pendingDeletions()).isEmpty();
+    }
+
     private OfflineProperties properties() {
         OfflineProperties properties = new OfflineProperties();
         properties.setRepoBaseDir(tempDir.toString());

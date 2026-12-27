@@ -207,9 +207,11 @@ public class OfflineRepoController {
         GitCommandService.CommitResult result = gitCommandService.commitCurrentFlow(
                 context.groupId(),
                 request.flowPath(),
-                request.message()
+                request.message(),
+                request.includePendingDeletions()
         );
-        return Result.success(new CommitResponse(result.success(), result.message()));
+        return Result.success(new CommitResponse(
+                result.success(), result.message(), result.committedFiles(), result.pendingDeletions()));
     }
 
     @Operation(summary = "获取当前任务 的改动状态")
@@ -235,13 +237,7 @@ public class OfflineRepoController {
                 request.flowPath(),
                 context.user().id()
         );
-        return Result.success(new PushResponse(
-                result.success(),
-                result.message(),
-                result.remoteUrl(),
-                result.remoteCreated(),
-                result.remoteDeleted()
-        ));
+        return Result.success(toPushResponse(result));
     }
 
     @Operation(summary = "提交仓库所有改动")
@@ -264,7 +260,7 @@ public class OfflineRepoController {
             @Valid @RequestBody PushRequest request
     ) {
         GitCommandService.PushResult result = gitCommandService.push(context.groupId(), context.user().id());
-        return Result.success(new PushResponse(result.success(), result.message(), result.remoteUrl(), result.remoteCreated(), result.remoteDeleted()));
+        return Result.success(toPushResponse(result));
     }
 
     @Operation(summary = "重建远程仓库并推送")
@@ -273,7 +269,22 @@ public class OfflineRepoController {
             @RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context
     ) {
         GitCommandService.PushResult result = gitCommandService.rebuild(context.groupId(), context.user().id());
-        return Result.success(new PushResponse(result.success(), result.message(), result.remoteUrl(), result.remoteCreated(), result.remoteDeleted()));
+        return Result.success(toPushResponse(result));
+    }
+
+    private PushResponse toPushResponse(GitCommandService.PushResult result) {
+        return new PushResponse(
+                result.success(),
+                result.message(),
+                result.remoteUrl(),
+                result.remoteCreated(),
+                result.remoteDeleted(),
+                result.pushed(),
+                result.branch(),
+                result.afterSha(),
+                result.syncTriggered(),
+                result.warning()
+        );
     }
 
     @Operation(summary = "在离线仓库中创建文件夹")

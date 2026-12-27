@@ -63,6 +63,31 @@ public class GitOfflinePublishHistoryAdapter implements OfflinePublishHistoryPor
     }
 
     @Override
+    public OfflinePublishHistoryPort.PushSyncStatus resolvePostPushSync(Long groupId,
+                                                                       String branch,
+                                                                       @Nullable Long publishRecordId,
+                                                                       boolean eventPublished,
+                                                                       @Nullable String listenerError) {
+        String normalizedBranch = branch == null ? "" : branch.trim();
+        WbGitSyncConfig config = syncConfigMapper.selectOne(new LambdaQueryWrapper<WbGitSyncConfig>()
+                .eq(WbGitSyncConfig::getGroupId, groupId)
+                .eq(WbGitSyncConfig::getBranch, normalizedBranch));
+        boolean syncEnabled = config != null && Boolean.TRUE.equals(config.getEnabled());
+        if (!syncEnabled) {
+            return new OfflinePublishHistoryPort.PushSyncStatus(false, false, null);
+        }
+        WbOfflinePublishRecord record = publishRecordId == null ? null : publishRecordMapper.selectById(publishRecordId);
+        if (record != null && record.getSyncExecutionId() != null
+                && ("RUNNING".equals(record.getSyncStatus()) || "SUCCESS".equals(record.getSyncStatus()))) {
+            return new OfflinePublishHistoryPort.PushSyncStatus(true, true, null);
+        }
+        String reason = record != null && record.getSyncMessage() != null && !record.getSyncMessage().isBlank()
+                ? record.getSyncMessage()
+                : (listenerError != null && !listenerError.isBlank() ? listenerError : null);
+        return new OfflinePublishHistoryPort.PushSyncStatus(true, false, reason);
+    }
+
+    @Override
     @Transactional
     public void recordPublishFlows(Long publishRecordId,
                                    Long groupId,

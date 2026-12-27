@@ -12,6 +12,7 @@ public class OfflineProperties {
 
     private String repoBaseDir = "/data/repos";
     private String repoDirPrefix = "wb-data-";
+    private long gitRemoteTimeoutSeconds = 60L;
 
     public String getRepoBaseDir() {
         return repoBaseDir;
@@ -27,6 +28,14 @@ public class OfflineProperties {
 
     public void setRepoDirPrefix(String repoDirPrefix) {
         this.repoDirPrefix = repoDirPrefix;
+    }
+
+    public long getGitRemoteTimeoutSeconds() {
+        return gitRemoteTimeoutSeconds;
+    }
+
+    public void setGitRemoteTimeoutSeconds(long gitRemoteTimeoutSeconds) {
+        this.gitRemoteTimeoutSeconds = gitRemoteTimeoutSeconds;
     }
 
     public Path resolveRepoPath(Long groupId) {

@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 
 @Service
 @RequiredArgsConstructor
@@ -100,7 +101,7 @@ public class OfflineRepoStatusService {
             );
         }
 
-        String statusOutput = runGitCommandRaw(repoPath, "status", "--porcelain=v2", "--branch");
+        String statusOutput = runGitCommandRaw(repoPath, "-c", "core.quotepath=false", "status", "--porcelain=v2", "--branch");
         ParsedStatus parsed = parsePorcelainV2Status(statusOutput);
 
         String headCommitMessage = null;
@@ -132,8 +133,55 @@ public class OfflineRepoStatusService {
                 parsed.branch(),
                 parsed.headCommitId(),
                 headCommitMessage,
-                headCommitAt
+                headCommitAt,
+                parsePendingTaskDeletions(statusOutput)
         );
+    }
+
+    /**
+     * 直接从已读取的 porcelain v2 输出解析尚未提交的任务资产删除（暂存 D. 或工作树 .D），零额外 git 子进程。
+     */
+    List<String> parsePendingTaskDeletions(String statusOutput) {
+        if (statusOutput == null || statusOutput.isBlank()) {
+            return List.of();
+        }
+        Set<String> deleted = new TreeSet<>();
+        for (String line : statusOutput.split("\\R")) {
+            if (line.isEmpty() || line.startsWith("# ") || line.startsWith("? ")) {
+                continue;
+            }
+            if (line.startsWith("1 ")) {
+                String[] parts = line.split(" ", 9);
+                if (parts.length == 9 && parts[1].length() == 2) {
+                    String xy = parts[1];
+                    if (xy.charAt(0) == 'D' || xy.charAt(1) == 'D') {
+                        addIfTaskDeletionPath(deleted, parts[8]);
+                    }
+                }
+            } else if (line.startsWith("2 ")) {
+                // 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\t<origPath>
+                String[] parts = line.split(" ", 10);
+                if (parts.length == 10 && parts[1].length() == 2) {
+                    String xy = parts[1];
+                    String rest = parts[9];
+                    int tab = rest.indexOf('\t');
+                    String newPath = tab >= 0 ? rest.substring(0, tab) : rest;
+                    String origPath = tab >= 0 ? rest.substring(tab + 1) : "";
+                    if (xy.charAt(1) == 'D') {
+                        addIfTaskDeletionPath(deleted, newPath);
+                    } else if (xy.charAt(1) == 'R' && !origPath.isEmpty()) {
+                        addIfTaskDeletionPath(deleted, origPath);
+                    }
+                }
+            }
+        }
+        return List.copyOf(deleted);
+    }
+
+    private static void addIfTaskDeletionPath(Set<String> target, String path) {
+        if (path != null && GitCommandService.isTaskAssetPath(path)) {
+            target.add(path.replace('\\', '/'));
+        }
     }
 
     ParsedStatus parsePorcelainV2Status(String statusOutput) {

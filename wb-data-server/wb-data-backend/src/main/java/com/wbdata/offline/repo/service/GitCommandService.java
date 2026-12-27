@@ -6,6 +6,7 @@ import com.wbdata.offline.repo.dto.BranchListResponse;
 import com.wbdata.offline.repo.dto.SyncBranchResponse;
 import com.wbdata.offline.service.OfflineFlowDocumentService;
 import com.wbdata.offline.service.OfflineFlowIndexService;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
@@ -24,11 +25,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * 持有仓库锁的 Git 操作入口：负责任务级/仓库级提交、推送与历史文件读取，
  * 分支管理委托 {@link GitBranchOperations}（协作类自身不加锁）。
  */
+@Slf4j
 @Service
 public class GitCommandService extends GitRepositoryOperations {
 
@@ -42,8 +45,18 @@ public class GitCommandService extends GitRepositoryOperations {
     @Nullable
     private OfflineFlowIndexService offlineFlowIndexService;
 
-    public record PushResult(boolean success, String message, String remoteUrl, boolean remoteCreated, boolean remoteDeleted) {}
-    public record CommitResult(boolean success, String message) {}
+    public record PushResult(boolean success, String message, String remoteUrl, boolean remoteCreated, boolean remoteDeleted,
+                             boolean pushed, String branch, String afterSha, boolean syncTriggered, String warning) {
+        public PushResult(boolean success, String message, String remoteUrl, boolean remoteCreated, boolean remoteDeleted) {
+            this(success, message, remoteUrl, remoteCreated, remoteDeleted, success, null, null, false, null);
+        }
+    }
+
+    public record CommitResult(boolean success, String message, List<String> committedFiles, List<String> pendingDeletions) {
+        public CommitResult(boolean success, String message) {
+            this(success, message, List.of(), List.of());
+        }
+    }
 
     public GitCommandService(OfflineProperties offlineProperties,
                              OfflineGitRemotePort gitRemotePort,
@@ -360,25 +373,116 @@ public class GitCommandService extends GitRepositoryOperations {
      * 提交当前任务 关联文件的改动
      */
     public CommitResult commitCurrentFlow(Long groupId, String flowPath, String commitMessage) {
-        return repoLockManager.withBranchWriteLock(groupId, () -> commitCurrentFlowUnlocked(groupId, flowPath, commitMessage));
+        return commitCurrentFlow(groupId, flowPath, commitMessage, false);
     }
 
-    private CommitResult commitCurrentFlowUnlocked(Long groupId, String flowPath, String commitMessage) {
+    public CommitResult commitCurrentFlow(Long groupId, String flowPath, String commitMessage, boolean includePendingDeletions) {
+        return repoLockManager.withBranchWriteLock(groupId,
+                () -> commitCurrentFlowUnlocked(groupId, flowPath, commitMessage, includePendingDeletions));
+    }
+
+    private CommitResult commitCurrentFlowUnlocked(Long groupId, String flowPath, String commitMessage,
+                                                   boolean includePendingDeletions) {
         Path repoPath = repoPath(groupId);
         ensureRepoExists(repoPath);
         List<String> trackedFiles = resolveFlowTrackedFiles(repoPath, groupId, flowPath);
 
-        ensureNoOutOfScopeStagedChanges(repoPath, trackedFiles);
+        List<String> pendingDeletionsBefore = includePendingDeletions ? listPendingTaskDeletions(repoPath) : List.of();
+        ensureNoOutOfScopeStagedChanges(repoPath, trackedFiles, pendingDeletionsBefore);
 
-        String scopedStatus = runGitWithPaths(repoPath, List.of("status", "--porcelain"), trackedFiles).trim();
-        if (scopedStatus.isEmpty()) {
-            return new CommitResult(true, "当前任务 暂无改动需提交");
+        String scopedStatus = trackedFiles.isEmpty()
+                ? ""
+                : runGitWithPaths(repoPath, List.of("status", "--porcelain"), trackedFiles).trim();
+        if (scopedStatus.isEmpty() && pendingDeletionsBefore.isEmpty()) {
+            return new CommitResult(true, "当前任务 暂无改动需提交", List.of(), listPendingTaskDeletions(repoPath));
         }
 
         ensureGitAuthorIdentity(repoPath);
-        runGitWithPaths(repoPath, List.of("add", "-A"), trackedFiles);
-        runGitWithPaths(repoPath, List.of("commit", "-m", normalizeCommitMessage(commitMessage)), trackedFiles);
-        return new CommitResult(true, "当前任务 版本提交成功");
+        for (List<String> batch : partitionPaths(trackedFiles)) {
+            runGitWithPaths(repoPath, List.of("add", "-A"), batch);
+        }
+        List<String> worktreeDeletionsToStage = pendingDeletionsBefore.stream()
+                .filter(path -> !Files.exists(repoPath.resolve(path)))
+                .toList();
+        for (List<String> batch : partitionPaths(worktreeDeletionsToStage)) {
+            // 仅按已确认删除的精确文件路径暂存删除，绝不使用目录级 git add -u 波及其他任务修改
+            runGitWithPaths(repoPath, List.of("add", "-A"), batch);
+        }
+
+        String staged = runGit(repoPath, "-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z");
+        if (staged.isBlank()) {
+            return new CommitResult(true, "当前任务 暂无改动需提交", List.of(), listPendingTaskDeletions(repoPath));
+        }
+        List<String> committedFiles = new ArrayList<>(splitNullSeparated(staged));
+        Collections.sort(committedFiles);
+        runGit(repoPath, "commit", "-m", normalizeCommitMessage(commitMessage));
+        return new CommitResult(true, "当前任务 版本提交成功", committedFiles, listPendingTaskDeletions(repoPath));
+    }
+
+    /**
+     * 本地尚未提交的任务资产删除路径（工作树删除 ∪ 已暂存删除），仅覆盖任务目录、脚本、传输与 .wb-data 镜像 YAML。
+     */
+    private List<String> listPendingTaskDeletions(Path repoPath) {
+        Set<String> deleted = new TreeSet<>();
+        String worktreeDeleted = runGit(repoPath, "-c", "core.quotepath=false", "ls-files", "-z", "--deleted");
+        for (String path : splitNullSeparated(worktreeDeleted)) {
+            if (isTaskAssetPath(path)) {
+                deleted.add(path);
+            }
+        }
+        String stagedDeleted = runGit(repoPath,
+                "-c", "core.quotepath=false", "diff", "--cached", "--diff-filter=D", "--name-only", "-z");
+        for (String path : splitNullSeparated(stagedDeleted)) {
+            if (isTaskAssetPath(path)) {
+                deleted.add(path);
+            }
+        }
+        return List.copyOf(deleted);
+    }
+
+    static boolean isTaskAssetPath(String path) {
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        String p = path.replace('\\', '/');
+        if (p.endsWith("/.gitkeep") || p.equals(".gitkeep")) {
+            return false;
+        }
+        if (p.startsWith("_flows/") && p.length() > "_flows/".length()) {
+            return true;
+        }
+        if (p.startsWith("scripts/") && p.length() > "scripts/".length()) {
+            return true;
+        }
+        if (p.startsWith("transfers/") && p.length() > "transfers/".length()) {
+            return true;
+        }
+        return p.startsWith(".wb-data/kestra-flows/")
+                && (p.endsWith(".yaml") || p.endsWith(".yml"));
+    }
+
+    private static List<String> splitNullSeparated(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        for (String part : raw.split("\u0000")) {
+            if (!part.isEmpty()) {
+                result.add(part);
+            }
+        }
+        return result;
+    }
+
+    private static List<List<String>> partitionPaths(List<String> paths) {
+        if (paths == null || paths.isEmpty()) {
+            return List.of();
+        }
+        List<List<String>> batches = new ArrayList<>();
+        for (int i = 0; i < paths.size(); i += 200) {
+            batches.add(paths.subList(i, Math.min(paths.size(), i + 200)));
+        }
+        return batches;
     }
 
     public boolean hasFlowChanges(Long groupId, String flowPath) {
@@ -462,11 +566,16 @@ public class GitCommandService extends GitRepositoryOperations {
     }
 
     private List<String> resolveFlowTrackedFiles(Path repoPath, Long groupId, String flowPath) {
-        LinkedHashSet<String> tracked = new LinkedHashSet<>(offlineFlowDocumentService.resolveManagedFiles(groupId, flowPath));
+        LinkedHashSet<String> tracked = new LinkedHashSet<>();
+        try {
+            tracked.addAll(offlineFlowDocumentService.resolveManagedFiles(groupId, flowPath));
+        } catch (RuntimeException ignored) {
+            // 任务文件已删除或不在磁盘时仍可通过 git ls-files 找到已跟踪路径。
+        }
         Path parent = Path.of(flowPath).normalize().getParent();
         if (parent != null) {
             String flowDir = parent.toString().replace('\\', '/');
-            List<String> lsFilesArgs = new java.util.ArrayList<>(List.of("-c", "core.quotepath=false", "ls-files", "--", flowDir));
+            List<String> lsFilesArgs = new java.util.ArrayList<>(List.of("-c", "core.quotepath=false", "ls-files", "-z", "--", flowDir));
             if (flowDir.startsWith("_flows/") && flowDir.length() > "_flows/".length()) {
                 lsFilesArgs.add("scripts/" + flowDir.substring("_flows/".length()));
             }
@@ -476,10 +585,7 @@ public class GitCommandService extends GitRepositoryOperations {
                 lsFilesArgs.add(".wb-data/kestra-flows/" + leafName + ".yaml");
             }
             String trackedFiles = runGit(repoPath, lsFilesArgs.toArray(String[]::new));
-            trackedFiles.lines()
-                    .map(String::trim)
-                    .filter(line -> !line.isEmpty())
-                    .forEach(tracked::add);
+            tracked.addAll(splitNullSeparated(trackedFiles));
         }
         return List.copyOf(tracked);
     }
@@ -490,17 +596,21 @@ public class GitCommandService extends GitRepositoryOperations {
                 : commitMessage;
     }
 
-    private void ensureNoOutOfScopeStagedChanges(Path repoPath, List<String> trackedFiles) {
-        Set<String> tracked = new LinkedHashSet<>(trackedFiles);
-        String staged = runGit(repoPath, "diff", "--cached", "--name-only");
-        for (String line : staged.lines().filter(s -> !s.isBlank()).toList()) {
-            if (!tracked.contains(line.trim())) {
+    private void ensureNoOutOfScopeStagedChanges(Path repoPath, List<String> trackedFiles, List<String> allowedDeletions) {
+        Set<String> allowed = new LinkedHashSet<>(trackedFiles);
+        allowed.addAll(allowedDeletions);
+        String staged = runGit(repoPath, "-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z");
+        for (String entry : splitNullSeparated(staged)) {
+            if (!allowed.contains(entry)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "检测到当前任务 之外的文件已暂存，请先完成仓库级提交");
             }
         }
     }
 
     private String runGitWithPaths(Path repoPath, List<String> args, List<String> trackedFiles) {
+        if (trackedFiles == null || trackedFiles.isEmpty()) {
+            return "";
+        }
         java.util.ArrayList<String> command = new java.util.ArrayList<>(args);
         command.add("--");
         command.addAll(trackedFiles);
@@ -535,9 +645,12 @@ public class GitCommandService extends GitRepositoryOperations {
         String message = (commitMessage == null || commitMessage.isBlank())
                 ? "update: sync offline changes"
                 : commitMessage;
+        String staged = runGit(repoPath, "-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z");
+        List<String> committedFiles = new ArrayList<>(splitNullSeparated(staged));
+        Collections.sort(committedFiles);
         runGit(repoPath, "commit", "-m", message);
 
-        return new CommitResult(true, "仓库版本提交成功");
+        return new CommitResult(true, "仓库版本提交成功", committedFiles, listPendingTaskDeletions(repoPath));
     }
 
     private record RemoteOriginSetup(String displayUrl, boolean remoteCreated, boolean remoteDeleted) {}
@@ -587,25 +700,28 @@ public class GitCommandService extends GitRepositoryOperations {
         String repoName = "wb-data-" + groupId;
         RemoteOriginSetup remote = prepareRemoteOrigin(repoPath, groupId, repoName);
         if (remote.remoteDeleted()) {
-            return new PushResult(false, "远程仓库已不存在", null, false, true);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "远程仓库已不存在，无法推送");
         }
 
         String branch = getCurrentBranch(repoPath);
         String beforeSha = readOriginBranchSha(repoPath, groupId, branch);
-        boolean rebased = false;
         try {
             runRemoteGit(repoPath, gitRemotePort, groupId, "push", "-u", "origin", "HEAD");
         } catch (GitException ex) {
+            if (!ex.isNonFastForward()) {
+                throw toPushStatusException(ex);
+            }
+            boolean rebased = false;
             try {
                 rebased = true;
                 ensureGitAuthorIdentity(repoPath);
                 runRemoteGit(repoPath, gitRemotePort, groupId, "pull", "--rebase");
-                beforeSha = readOriginBranchSha(repoPath, groupId, branch);
                 runRemoteGit(repoPath, gitRemotePort, groupId, "push", "-u", "origin", "HEAD");
             } catch (GitException pullEx) {
                 abortRebase(repoPath);
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "推送失败，已回滚拉取操作，请检查远程分支冲突或 Token 权限");
+                        "推送失败，已回滚拉取操作，请检查远程分支冲突或 Token 权限（" + briefGitDetail(pullEx.getMessage()) + "）",
+                        pullEx);
             } finally {
                 if (rebased) {
                     reconcileIndex(groupId);
@@ -613,8 +729,14 @@ public class GitCommandService extends GitRepositoryOperations {
             }
         }
 
-        publishPushedEvent(groupId, pushedBy, repoPath, beforeSha);
-        return new PushResult(true, "推送成功", remote.displayUrl(), remote.remoteCreated(), false);
+        String afterSha = tryRevParse(repoPath, "HEAD");
+        if (afterSha == null) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "推送后读取本地提交失败");
+        }
+        PostPushOutcome outcome = publishPushedEvent(groupId, pushedBy, repoPath, branch, beforeSha, afterSha);
+        String warning = mergeWarnings(outcome.warning(), pendingDeletionWarning(repoPath));
+        return new PushResult(true, "推送成功", remote.displayUrl(), remote.remoteCreated(), false,
+                true, branch, afterSha, outcome.syncTriggered(), warning);
     }
 
     private PushResult pushCurrentFlowUnlocked(Long groupId, String flowPath, Long pushedBy) {
@@ -630,59 +752,112 @@ public class GitCommandService extends GitRepositoryOperations {
         String repoName = "wb-data-" + groupId;
         RemoteOriginSetup remote = prepareRemoteOrigin(repoPath, groupId, repoName);
         if (remote.remoteDeleted()) {
-            return new PushResult(false, "远程仓库已不存在", null, false, true);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "远程仓库已不存在，无法推送");
         }
 
         String branch = getCurrentBranch(repoPath);
         String beforeSha = readOriginBranchSha(repoPath, groupId, branch);
         if (beforeSha != null) {
-            runRemoteGit(repoPath, gitRemotePort, groupId,
-                    "fetch", "origin", "+refs/heads/" + branch + ":refs/remotes/origin/" + branch);
+            try {
+                runRemoteGit(repoPath, gitRemotePort, groupId,
+                        "fetch", "origin", "+refs/heads/" + branch + ":refs/remotes/origin/" + branch);
+            } catch (GitException ex) {
+                throw new ResponseStatusException(
+                        ex.isTimeout() ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY,
+                        describeRemoteFailure(ex, "拉取"),
+                        ex);
+            }
             String fetchedSha = tryRevParse(repoPath, "refs/remotes/origin/" + branch);
             if (fetchedSha != null) {
                 beforeSha = fetchedSha;
             }
         }
 
-        List<String> unpushedFlowPaths = beforeSha == null
-                ? listPathsInTree(repoPath, headSha, flowPathSpecs)
-                : listChangedPathsBetween(repoPath, beforeSha, headSha, flowPathSpecs);
+        String newBranchBaseSha = null;
+        if (beforeSha == null) {
+            newBranchBaseSha = resolveLocalUpstreamBase(repoPath, branch, headSha);
+        }
+        String changeBaseSha = beforeSha != null ? beforeSha : newBranchBaseSha;
+        // 已提交进本地历史的任务资产删除一并纳入推送范围（承接 includePendingDeletions=true 的提交结果）；
+        // 未提交到工作树的删除不在 diff 内，绝不随 push 偷跑。
+        List<String> committedDeletedTaskPaths = listDeletedPathsBetween(repoPath, changeBaseSha, headSha).stream()
+                .filter(GitCommandService::isTaskAssetPath)
+                .toList();
+        List<String> pushScopeSpecs = new ArrayList<>(flowPathSpecs);
+        for (String deletedPath : committedDeletedTaskPaths) {
+            if (!pathBelongsToFlow(deletedPath, pushScopeSpecs)) {
+                pushScopeSpecs.add(deletedPath);
+            }
+        }
+
+        List<String> unpushedFlowPaths = listChangedPathsBetween(repoPath, changeBaseSha, headSha, pushScopeSpecs);
         if (unpushedFlowPaths.isEmpty()) {
             if (hasFlowChangesUnlocked(groupId, flowPath)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前任务有未提交的修改，请先提交当前任务后再推送");
             }
-            return new PushResult(true, "当前任务已是最新线上状态，无需重复推送", remote.displayUrl(), remote.remoteCreated(), false);
+            if (beforeSha == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前任务在当前分支暂无可推送的已提交文件");
+            }
+            String alignWarning = isAncestor(repoPath, beforeSha, headSha)
+                    ? null
+                    : reconcileLocalOnlyWithRemote(repoPath, groupId, branch, beforeSha, headSha, flowPathSpecs);
+            return new PushResult(true, "当前任务已是最新线上状态，无需重复推送", remote.displayUrl(), remote.remoteCreated(), false,
+                    true, branch, beforeSha, false, mergeWarnings(alignWarning, pendingDeletionWarning(repoPath)));
         }
 
-        if (beforeSha == null) {
-            List<String> allHeadFiles = listPathsInTree(repoPath, headSha, List.of());
-            if (allHeadFiles.stream().allMatch(path -> pathBelongsToFlow(path, flowPathSpecs))) {
+        boolean fastForwardDirect = beforeSha != null
+                && isAncestor(repoPath, beforeSha, headSha)
+                && listChangedPathsBetween(repoPath, beforeSha, headSha, List.of()).stream()
+                        .allMatch(path -> pathBelongsToFlow(path, pushScopeSpecs));
+        if (fastForwardDirect) {
+            try {
                 runRemoteGit(repoPath, gitRemotePort, groupId, "push", "-u", "origin", "HEAD");
-                publishPushedEvent(groupId, pushedBy, repoPath, null, headSha);
-                return new PushResult(true, "当前任务推送成功", remote.displayUrl(), remote.remoteCreated(), false);
+            } catch (GitException ex) {
+                throw toPushStatusException(ex);
             }
-        } else if (isAncestor(repoPath, beforeSha, headSha)) {
-            List<String> allChangedPaths = listChangedPathsBetween(repoPath, beforeSha, headSha, List.of());
-            if (allChangedPaths.stream().allMatch(path -> pathBelongsToFlow(path, flowPathSpecs))) {
-                runRemoteGit(repoPath, gitRemotePort, groupId, "push", "-u", "origin", "HEAD");
-                publishPushedEvent(groupId, pushedBy, repoPath, beforeSha, headSha);
-                return new PushResult(true, "当前任务推送成功", remote.displayUrl(), remote.remoteCreated(), false);
-            }
+            PostPushOutcome outcome = publishPushedEvent(groupId, pushedBy, repoPath, branch, beforeSha, headSha);
+            String warning = mergeWarnings(outcome.warning(), pendingDeletionWarning(repoPath));
+            return new PushResult(true, "当前任务推送成功", remote.displayUrl(), remote.remoteCreated(), false,
+                    true, branch, headSha, outcome.syncTriggered(), warning);
         }
 
-        String baseSha = resolvePushBase(repoPath, beforeSha, headSha, flowPathSpecs);
-        List<String> remoteChangedPaths = (beforeSha != null && baseSha != null && !beforeSha.equals(baseSha))
-                ? listChangedPathsBetween(repoPath, baseSha, beforeSha, List.of())
-                : List.of();
-        String pushedCommit = replaySingleFlowCommitsAndRebaseRemainder(
-                repoPath, groupId, branch, beforeSha, baseSha, headSha, flowPathSpecs, remoteChangedPaths);
-        publishPushedEvent(groupId, pushedBy, repoPath, beforeSha, pushedCommit);
-        return new PushResult(true, "当前任务推送成功", remote.displayUrl(), remote.remoteCreated(), false);
+        String baseSha = beforeSha != null
+                ? resolvePushBase(repoPath, beforeSha, headSha, flowPathSpecs)
+                : newBranchBaseSha;
+        if (baseSha == null || baseSha.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无法确定推送基线提交，已中止选择性推送");
+        }
+
+        SelectivePushOutcome selective;
+        try {
+            selective = replayFlowCommitsOntoRemoteHead(
+                    repoPath, groupId, branch, beforeSha, baseSha, headSha, pushScopeSpecs);
+        } catch (ResponseStatusException ex) {
+            throw ex;
+        } catch (GitException ex) {
+            throw toPushStatusException(ex);
+        }
+        if (!selective.newCommitPushed()) {
+            return new PushResult(true, "当前任务已是最新线上状态，无需重复推送", remote.displayUrl(), remote.remoteCreated(), false,
+                    true, branch, selective.afterSha(), false,
+                    mergeWarnings(selective.alignmentWarning(), pendingDeletionWarning(repoPath)));
+        }
+
+        PostPushOutcome outcome = publishPushedEvent(
+                groupId, pushedBy, repoPath, branch, beforeSha, selective.afterSha());
+        return new PushResult(true, "当前任务推送成功", remote.displayUrl(), remote.remoteCreated(), false,
+                true, branch, selective.afterSha(), outcome.syncTriggered(),
+                mergeWarnings(outcome.warning(), selective.alignmentWarning(), pendingDeletionWarning(repoPath)));
+    }
+
+    private ResponseStatusException toPushStatusException(GitException ex) {
+        HttpStatus status = ex.isTimeout() ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_REQUEST;
+        return new ResponseStatusException(status, describeRemoteFailure(ex, "推送"), ex);
     }
 
     private String resolvePushBase(Path repoPath, String beforeSha, String headSha, List<String> flowPathSpecs) {
-        if (beforeSha == null) {
-            return null;
+        if (beforeSha == null || beforeSha.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "远端分支基线缺失，已中止选择性推送");
         }
         if (isAncestor(repoPath, beforeSha, headSha)) {
             return beforeSha;
@@ -694,7 +869,7 @@ public class GitCommandService extends GitRepositoryOperations {
         List<String> remoteChangedPaths = listChangedPathsBetween(repoPath, baseSha, beforeSha, List.of());
         if (!remoteChangedPaths.isEmpty()) {
             Set<String> localAndWorktree = new LinkedHashSet<>(listChangedPathsBetween(repoPath, baseSha, headSha, List.of()));
-            localAndWorktree.addAll(listWorkingTreePaths(repoPath));
+            localAndWorktree.addAll(listProtectedWorktreeAndIndexPaths(repoPath));
             for (String remotePath : remoteChangedPaths) {
                 if (pathBelongsToFlow(remotePath, flowPathSpecs)) {
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "远端分支上当前任务已有新提交，请先同步后再推送");
@@ -707,14 +882,24 @@ public class GitCommandService extends GitRepositoryOperations {
         return baseSha;
     }
 
-    private String replaySingleFlowCommitsAndRebaseRemainder(Path repoPath,
-                                                             Long groupId,
-                                                             String branch,
-                                                             String beforeSha,
-                                                             String baseSha,
-                                                             String headSha,
-                                                             List<String> flowPathSpecs,
-                                                             List<String> remoteChangedPaths) {
+    private record SelectivePushOutcome(String afterSha, boolean newCommitPushed, String alignmentWarning) {}
+
+    /**
+     * 选择性推送：远端提交严格以远端原 HEAD（远端分支不存在时为本地分支相对 main 的上游基线 baseSha）为父派生，
+     * 临时索引始终基于真实基线树 read-tree（绝不 --empty），commit-tree 始终携带 -p。
+     * 推送成功后本地 HEAD 对齐为「pushedCommit + 其他任务未推送净变更」，保持本地 HEAD 为远端后代的干净线性关系。
+     */
+    private SelectivePushOutcome replayFlowCommitsOntoRemoteHead(Path repoPath,
+                                                                 Long groupId,
+                                                                 String branch,
+                                                                 @Nullable String beforeSha,
+                                                                 String baseSha,
+                                                                 String headSha,
+                                                                 List<String> flowPathSpecs) {
+        String startParent = beforeSha != null ? beforeSha : baseSha;
+        if (startParent == null || startParent.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无法确定远端推送父提交，已中止推送");
+        }
         Path tempIndex;
         try {
             tempIndex = Files.createTempFile("wb-data-flow-push-", ".index");
@@ -725,22 +910,15 @@ public class GitCommandService extends GitRepositoryOperations {
 
         try {
             Map<String, String> indexEnv = Map.of("GIT_INDEX_FILE", tempIndex.toString());
-            if (beforeSha != null) {
-                runGitWithEnv(repoPath, indexEnv, "read-tree", beforeSha);
-            } else {
-                runGitWithEnv(repoPath, indexEnv, "read-tree", "--empty");
-            }
+            runGitWithEnv(repoPath, indexEnv, "read-tree", startParent);
 
-            String range = baseSha == null ? headSha : baseSha + ".." + headSha;
+            String currentCommit = startParent;
+            String currentTree = runGit(repoPath, "rev-parse", startParent + "^{tree}");
+            String range = baseSha + ".." + headSha;
             List<String> commits = runGit(repoPath, "rev-list", "--reverse", range).lines()
                     .map(String::trim)
                     .filter(s -> !s.isEmpty())
                     .toList();
-
-            String currentCommit = beforeSha;
-            String currentTree = beforeSha == null
-                    ? runGitWithEnv(repoPath, indexEnv, "write-tree")
-                    : runGit(repoPath, "rev-parse", beforeSha + "^{tree}");
 
             for (String commitSha : commits) {
                 List<String> matchingPaths = listCommitChangedPaths(repoPath, commitSha).stream()
@@ -758,35 +936,21 @@ public class GitCommandService extends GitRepositoryOperations {
             }
 
             String pushedCommit = currentCommit;
-            if (pushedCommit == null) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前任务暂无可推送改动");
+            if (beforeSha != null && pushedCommit.equals(beforeSha)) {
+                String alignmentWarning = reconcileLocalOnlyWithRemote(
+                        repoPath, groupId, branch, beforeSha, headSha, flowPathSpecs);
+                return new SelectivePushOutcome(beforeSha, false, alignmentWarning);
             }
+
+            // push 退出码 0 即代表远端 ref 更新成功；绝不在本地对齐前把已推送事实改写为失败
             runRemoteGit(repoPath, gitRemotePort, groupId, "push", "origin", pushedCommit + ":refs/heads/" + branch);
-            runGit(repoPath, "update-ref", "refs/remotes/origin/" + branch, pushedCommit);
-            runGit(repoPath, "config", "branch." + branch + ".remote", "origin");
-            runGit(repoPath, "config", "branch." + branch + ".merge", "refs/heads/" + branch);
 
-            for (String commitSha : commits) {
-                List<String> otherPaths = listCommitChangedPaths(repoPath, commitSha).stream()
-                        .filter(path -> !pathBelongsToFlow(path, flowPathSpecs))
-                        .toList();
-                if (otherPaths.isEmpty()) {
-                    continue;
-                }
-                applyPathsFromCommitToIndex(repoPath, indexEnv, commitSha, otherPaths);
-                String nextTree = runGitWithEnv(repoPath, indexEnv, "write-tree");
-                if (!nextTree.equals(currentTree)) {
-                    currentCommit = createCommitFromMetadata(repoPath, commitSha, nextTree, currentCommit);
-                    currentTree = nextTree;
-                }
-            }
-
-            runGit(repoPath, "update-ref", "HEAD", currentCommit, headSha);
-            if (!remoteChangedPaths.isEmpty()) {
-                runGitWithPaths(repoPath, List.of("checkout", currentCommit), remoteChangedPaths);
-                reconcileIndex(groupId);
-            }
-            return pushedCommit;
+            List<String> nonFlowChangedPaths = listChangedPathsBetween(repoPath, baseSha, headSha, List.of()).stream()
+                    .filter(path -> !pathBelongsToFlow(path, flowPathSpecs))
+                    .toList();
+            String alignmentWarning = alignLocalBranchToPushedCommit(
+                    repoPath, groupId, branch, pushedCommit, headSha, nonFlowChangedPaths, indexEnv);
+            return new SelectivePushOutcome(pushedCommit, true, alignmentWarning);
         } finally {
             try {
                 Files.deleteIfExists(tempIndex);
@@ -796,49 +960,155 @@ public class GitCommandService extends GitRepositoryOperations {
         }
     }
 
-    private List<String> listPathsInTree(Path repoPath, String revision, List<String> pathSpecs) {
-        List<String> args = List.of("-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", revision);
-        String output = pathSpecs.isEmpty()
-                ? runGit(repoPath, args.toArray(String[]::new))
-                : runGitWithPaths(repoPath, args, pathSpecs);
-        return output.lines().map(String::trim).filter(s -> !s.isEmpty()).toList();
+    /**
+     * 远端分支首次不存在时解析本地分支的真实上游基线（与 main 的 merge-base），确保首推提交有父且与 main 有共同祖先。
+     */
+    private String resolveLocalUpstreamBase(Path repoPath, String branch, String headSha) {
+        LinkedHashSet<String> candidateRefs = new LinkedHashSet<>();
+        String upstreamSha = tryRevParse(repoPath, "@{upstream}");
+        if (upstreamSha != null) {
+            candidateRefs.add("@{upstream}");
+        }
+        candidateRefs.add("refs/remotes/origin/main");
+        if (!OfflineBranchContext.MAIN_BRANCH.equals(branch)) {
+            candidateRefs.add("refs/heads/main");
+        }
+        for (String ref : candidateRefs) {
+            String refSha = tryRevParse(repoPath, ref);
+            if (refSha == null) {
+                continue;
+            }
+            String mergeBase = tryMergeBase(repoPath, refSha, headSha);
+            if (mergeBase != null && !mergeBase.isBlank() && !mergeBase.equals(headSha)) {
+                return mergeBase;
+            }
+        }
+        String roots = runGit(repoPath, "rev-list", "--max-parents=0", headSha);
+        for (String line : roots.lines().toList()) {
+            String rootSha = line.trim();
+            if (!rootSha.isEmpty()) {
+                return rootSha;
+            }
+        }
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "本地分支尚无可用基线提交，无法安全首推");
+    }
+
+    private String alignLocalBranchToPushedCommit(Path repoPath, Long groupId, String branch, String pushedCommit,
+                                                  String oldHeadSha, List<String> nonFlowChangedPaths,
+                                                  Map<String, String> indexEnv) {
+        try {
+            runGit(repoPath, "update-ref", "refs/remotes/origin/" + branch, pushedCommit);
+            runGit(repoPath, "config", "branch." + branch + ".remote", "origin");
+            runGit(repoPath, "config", "branch." + branch + ".merge", "refs/heads/" + branch);
+
+            String targetHead = pushedCommit;
+            if (!nonFlowChangedPaths.isEmpty()) {
+                runGitWithEnv(repoPath, indexEnv, "read-tree", pushedCommit);
+                applyPathsFromCommitToIndex(repoPath, indexEnv, oldHeadSha, nonFlowChangedPaths);
+                String localTree = runGitWithEnv(repoPath, indexEnv, "write-tree");
+                String pushedTree = runGit(repoPath, "rev-parse", pushedCommit + "^{tree}");
+                if (!localTree.equals(pushedTree)) {
+                    targetHead = createLocalAlignmentCommit(repoPath, localTree, pushedCommit);
+                }
+            }
+            return alignLocalHead(repoPath, groupId, oldHeadSha, targetHead);
+        } catch (RuntimeException ex) {
+            log.warn("推送成功但本地分支对齐未完成: branch={}, pushedCommit={}", branch, pushedCommit, ex);
+            return "代码已推送成功到远端，但本地分支状态同步未完成，请稍后检查本地提交记录";
+        }
+    }
+
+    private String reconcileLocalOnlyWithRemote(Path repoPath, Long groupId, String branch, String beforeSha,
+                                                String headSha, List<String> flowPathSpecs) {
+        try {
+            String baseSha = tryMergeBase(repoPath, beforeSha, headSha);
+            if (baseSha == null || baseSha.isBlank()) {
+                return "远端当前任务已是最新，但本地与远端分支历史无共同祖先，请先同步分支";
+            }
+            List<String> nonFlowChangedPaths = listChangedPathsBetween(repoPath, baseSha, headSha, List.of()).stream()
+                    .filter(path -> !pathBelongsToFlow(path, flowPathSpecs))
+                    .toList();
+            Path tempIndex = Files.createTempFile("wb-data-flow-align-", ".index");
+            Files.deleteIfExists(tempIndex);
+            try {
+                Map<String, String> indexEnv = Map.of("GIT_INDEX_FILE", tempIndex.toString());
+                runGitWithEnv(repoPath, indexEnv, "read-tree", beforeSha);
+                if (!nonFlowChangedPaths.isEmpty()) {
+                    applyPathsFromCommitToIndex(repoPath, indexEnv, headSha, nonFlowChangedPaths);
+                }
+                String localTree = runGitWithEnv(repoPath, indexEnv, "write-tree");
+                String remoteTree = runGit(repoPath, "rev-parse", beforeSha + "^{tree}");
+                String targetHead = localTree.equals(remoteTree)
+                        ? beforeSha
+                        : createLocalAlignmentCommit(repoPath, localTree, beforeSha);
+                runGit(repoPath, "update-ref", "refs/remotes/origin/" + branch, beforeSha);
+                return alignLocalHead(repoPath, groupId, headSha, targetHead);
+            } finally {
+                Files.deleteIfExists(tempIndex);
+            }
+        } catch (Exception ex) {
+            log.warn("本地分支对齐远端失败: branch={}, beforeSha={}", branch, beforeSha, ex);
+            return "远端当前任务已是最新，但本地分支与远端存在历史分叉，请先同步分支";
+        }
+    }
+
+    private String alignLocalHead(Path repoPath, Long groupId, String oldHeadSha, String newLocalHead) {
+        List<String> differingPaths = listChangedPathsBetween(repoPath, oldHeadSha, newLocalHead, List.of());
+        Set<String> protectedPaths = new LinkedHashSet<>(listProtectedWorktreeAndIndexPaths(repoPath));
+        runGit(repoPath, "update-ref", "HEAD", newLocalHead, oldHeadSha);
+        if (differingPaths.isEmpty()) {
+            return null;
+        }
+        List<String> safePaths = differingPaths.stream().filter(p -> !protectedPaths.contains(p)).toList();
+        for (List<String> batch : partitionPaths(safePaths)) {
+            runGitWithPaths(repoPath, List.of("restore", "--source", newLocalHead, "--staged", "--worktree"), batch);
+        }
+        reconcileIndex(groupId);
+        if (safePaths.size() < differingPaths.size()) {
+            return "代码已推送成功到远端，部分本地已修改文件保留原状未覆盖";
+        }
+        return null;
+    }
+
+    private List<String> listProtectedWorktreeAndIndexPaths(Path repoPath) {
+        LinkedHashSet<String> protectedPaths = new LinkedHashSet<>();
+        protectedPaths.addAll(splitNullSeparated(runGit(repoPath, "-c", "core.quotepath=false", "ls-files", "-m", "-z")));
+        protectedPaths.addAll(splitNullSeparated(runGit(repoPath, "-c", "core.quotepath=false", "ls-files", "--deleted", "-z")));
+        protectedPaths.addAll(splitNullSeparated(runGit(repoPath,
+                "-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z")));
+        protectedPaths.addAll(splitNullSeparated(runGit(repoPath,
+                "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z")));
+        return List.copyOf(protectedPaths);
+    }
+
+    private String createLocalAlignmentCommit(Path repoPath, String treeSha, String parentCommitSha) {
+        ensureGitAuthorIdentity(repoPath);
+        return runGitWithEnvAndInput(repoPath, Map.of(), "chore: preserve local unpushed changes\n",
+                "commit-tree", treeSha, "-p", parentCommitSha, "-F", "-");
     }
 
     private List<String> listChangedPathsBetween(Path repoPath, String fromRev, String toRev, List<String> pathSpecs) {
-        List<String> args = List.of("-c", "core.quotepath=false", "diff", "--no-renames", "--name-only", fromRev, toRev);
+        List<String> args = List.of("-c", "core.quotepath=false", "diff", "--no-renames", "--name-only", "-z", fromRev, toRev);
         String output = pathSpecs.isEmpty()
                 ? runGit(repoPath, args.toArray(String[]::new))
                 : runGitWithPaths(repoPath, args, pathSpecs);
-        return output.lines().map(String::trim).filter(s -> !s.isEmpty()).toList();
+        return splitNullSeparated(output);
+    }
+
+    private List<String> listDeletedPathsBetween(Path repoPath, String fromRev, String toRev) {
+        String output = runGit(repoPath, "-c", "core.quotepath=false",
+                "diff", "--no-renames", "--diff-filter=D", "--name-only", "-z", fromRev, toRev);
+        return splitNullSeparated(output);
     }
 
     private List<String> listCommitChangedPaths(Path repoPath, String commitSha) {
         String output = runGit(
                 repoPath,
                 "-c", "core.quotepath=false",
-                "diff-tree", "-m", "--first-parent", "--no-renames", "--no-commit-id", "--name-only", "-r", "--root",
+                "diff-tree", "-m", "--first-parent", "--no-renames", "--no-commit-id", "--name-only", "-z", "-r", "--root",
                 commitSha
         );
-        return output.lines().map(String::trim).filter(s -> !s.isEmpty()).distinct().toList();
-    }
-
-    private List<String> listWorkingTreePaths(Path repoPath) {
-        String status = runGit(repoPath, "-c", "core.quotepath=false", "status", "--porcelain", "-uall");
-        LinkedHashSet<String> paths = new LinkedHashSet<>();
-        for (String line : status.lines().toList()) {
-            if (line.length() <= 3) {
-                continue;
-            }
-            String entry = line.substring(3).trim();
-            int renameArrow = entry.indexOf(" -> ");
-            if (renameArrow >= 0) {
-                paths.add(entry.substring(0, renameArrow).trim());
-                paths.add(entry.substring(renameArrow + 4).trim());
-            } else {
-                paths.add(entry);
-            }
-        }
-        return List.copyOf(paths);
+        return splitNullSeparated(output).stream().distinct().toList();
     }
 
     private void applyPathsFromCommitToIndex(Path repoPath,
@@ -903,7 +1173,7 @@ public class GitCommandService extends GitRepositoryOperations {
             env.put("GIT_COMMITTER_DATE", parts[5]);
         }
         if (parentCommitSha == null || parentCommitSha.isBlank()) {
-            return runGitWithEnvAndInput(repoPath, env, message + "\n", "commit-tree", treeSha, "-F", "-");
+            throw new IllegalStateException("禁止创建无父提交的推送提交（缺少 parentCommitSha）");
         }
         return runGitWithEnvAndInput(repoPath, env, message + "\n", "commit-tree", treeSha, "-p", parentCommitSha, "-F", "-");
     }
@@ -960,10 +1230,18 @@ public class GitCommandService extends GitRepositoryOperations {
         runGit(repoPath, "remote", "add", "origin", displayUrl);
 
         // git push
-        runRemoteGit(repoPath, gitRemotePort, groupId, "push", "-u", "origin", "HEAD");
+        try {
+            runRemoteGit(repoPath, gitRemotePort, groupId, "push", "-u", "origin", "HEAD");
+        } catch (GitException ex) {
+            throw toPushStatusException(ex);
+        }
 
-        publishPushedEvent(groupId, pushedBy, repoPath, null);
-        return new PushResult(true, "推送成功", displayUrl, true, false);
+        String branch = getCurrentBranch(repoPath);
+        String afterSha = tryRevParse(repoPath, "HEAD");
+        PostPushOutcome outcome = publishPushedEvent(groupId, pushedBy, repoPath, branch, null, afterSha);
+        String warning = mergeWarnings(outcome.warning(), pendingDeletionWarning(repoPath));
+        return new PushResult(true, "推送成功", displayUrl, true, false,
+                true, branch, afterSha, outcome.syncTriggered(), warning);
     }
 
     @Autowired
@@ -987,46 +1265,125 @@ public class GitCommandService extends GitRepositoryOperations {
                 () -> readOriginBranchSha(primaryRepoPath(groupId), groupId, branch));
     }
 
-    private String readOriginBranchSha(Path repoPath, Long groupId, String branch) {
+    /**
+     * 读取远端分支 HEAD：仅在 ls-remote 退出码 0 且目标 ref 不存在时返回 null；
+     * 超时、认证失败、5xx 等任何命令失败均抛出带中文原因的 ResponseStatusException，绝不冒充分支不存在。
+     */
+    String readOriginBranchSha(Path repoPath, Long groupId, String branch) {
         if (branch == null || branch.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前分支不能为空");
         }
+        String normalizedBranch = branch.trim();
+        String output;
         try {
-            String output = runRemoteGit(repoPath, gitRemotePort, groupId,
-                    "ls-remote", "--heads", "origin", "refs/heads/" + branch);
-            if (output.isBlank()) {
-                return null;
-            }
-            return output.lines().findFirst()
-                    .map(line -> line.split("\\s+")[0])
-                    .orElse(null);
+            output = runRemoteGit(repoPath, gitRemotePort, groupId,
+                    "ls-remote", "--heads", "origin", "refs/heads/" + normalizedBranch);
         } catch (GitException ex) {
+            HttpStatus status = ex.isTimeout() ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY;
+            String reason;
+            if (ex.isTimeout()) {
+                reason = "无法连接远端仓库或读取分支超时，请检查网络后重试";
+            } else {
+                String detail = briefGitDetail(ex.getMessage());
+                reason = "无法读取远端分支状态（" + (ex.isAuthFailure() ? "认证失败或权限不足" : "远端连接或仓库错误")
+                        + "），请检查网络与 Git Token 后重试" + (detail.isEmpty() ? "" : "：" + detail);
+            }
+            throw new ResponseStatusException(status, reason, ex);
+        }
+        if (output == null || output.isBlank()) {
             return null;
         }
-    }
-
-    private void publishPushedEvent(Long groupId, Long pushedBy, Path repoPath, String beforeSha) {
-        publishPushedEvent(groupId, pushedBy, repoPath, beforeSha, runGit(repoPath, "rev-parse", "HEAD"));
-    }
-
-    private void publishPushedEvent(Long groupId, Long pushedBy, Path repoPath, String beforeSha, String afterSha) {
-        String branch = getCurrentBranch(repoPath);
-        String remoteAfterSha = readOriginBranchSha(repoPath, groupId, branch);
-        if (!afterSha.equals(remoteAfterSha)) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    "推送后远端分支校验失败，发布记录未写入");
+        String expectedRef = "refs/heads/" + normalizedBranch;
+        for (String line : output.split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String[] parts = trimmed.split("\\s+");
+            if (parts.length >= 2 && expectedRef.equals(parts[1]) && parts[0].matches("[0-9a-fA-F]{40,64}")) {
+                return parts[0];
+            }
         }
+        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "读取远端分支返回格式异常，已中止操作以保护提交历史");
+    }
+
+    private record PostPushOutcome(boolean syncTriggered, String warning) {}
+
+    /**
+     * 推送成功（git push 退出码 0）后的可靠收尾：不做二次 ls-remote 网络校验，
+     * 同一可靠路径执行发布记录落库与 GitRepoPushedEvent 发布；任一步异常均兜底记录并如实返回 pushed=true + warning。
+     */
+    private PostPushOutcome publishPushedEvent(Long groupId, Long pushedBy, Path repoPath, String branch,
+                                               String beforeSha, String afterSha) {
         Map<String, String> attributedFlows = extractAttributedFlowPaths(repoPath, groupId, branch, beforeSha, afterSha);
-        Long publishRecordId;
+        Long publishRecordId = null;
+        String recordError = null;
         try {
             publishRecordId = publishHistoryPort.recordPushWithFlows(
                     groupId, pushedBy, branch, beforeSha, afterSha, attributedFlows);
         } catch (RuntimeException ex) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                    "推送已成功，但发布记录写入失败，请稍后通过版本历史对账", ex);
+            recordError = briefGitDetail(ex.getMessage());
+            log.warn("推送已成功但写入发布记录失败: groupId={}, branch={}, afterSha={}", groupId, branch, afterSha, ex);
         }
-        applicationEventPublisher.publishEvent(
-                new GitRepoPushedEvent(publishRecordId, groupId, branch, beforeSha, afterSha));
+
+        boolean eventPublished = false;
+        String listenerError = null;
+        try {
+            applicationEventPublisher.publishEvent(
+                    new GitRepoPushedEvent(publishRecordId, groupId, branch, beforeSha, afterSha));
+            eventPublished = true;
+        } catch (RuntimeException ex) {
+            listenerError = briefGitDetail(ex.getMessage());
+            log.warn("推送已成功但发布 GitRepoPushedEvent 异常: groupId={}, branch={}, afterSha={}",
+                    groupId, branch, afterSha, ex);
+        }
+
+        OfflinePublishHistoryPort.PushSyncStatus syncStatus = null;
+        try {
+            syncStatus = publishHistoryPort.resolvePostPushSync(
+                    groupId, branch, publishRecordId, eventPublished, listenerError);
+        } catch (RuntimeException ex) {
+            log.warn("查询推送后自动同步状态失败: groupId={}, branch={}", groupId, branch, ex);
+        }
+
+        boolean syncTriggered = syncStatus != null && syncStatus.syncTriggered();
+        List<String> warnings = new ArrayList<>();
+        if (recordError != null) {
+            warnings.add("推送已成功到远端，但发布记录写入失败"
+                    + (recordError.isEmpty() ? "" : "（" + recordError + "）")
+                    + "，请稍后在同步设置中确认同步状态");
+        }
+        if (listenerError != null) {
+            warnings.add("推送已成功到远端，但自动同步事件处理异常"
+                    + (listenerError.isEmpty() ? "" : "（" + listenerError + "）") + "，请手动触发同步");
+        } else if (syncStatus != null && syncStatus.syncEnabled() && !syncTriggered) {
+            String reason = syncStatus.failureReason() == null || syncStatus.failureReason().isBlank()
+                    ? "" : "：" + syncStatus.failureReason();
+            warnings.add("推送已成功到远端，但自动同步未完成触发" + reason + "，可在同步设置中手动触发同步");
+        }
+        return new PostPushOutcome(syncTriggered, mergeWarnings(warnings.toArray(String[]::new)));
+    }
+
+    private String pendingDeletionWarning(Path repoPath) {
+        List<String> pending = listPendingTaskDeletions(repoPath);
+        if (pending.isEmpty()) {
+            return null;
+        }
+        String sample = String.join("、", pending.subList(0, Math.min(3, pending.size())));
+        return "仓库仍有 " + pending.size() + " 个未提交的已删除任务文件（如 " + sample
+                + "），本次推送未包含它们，远端可能仍保留已删任务；如需远端一并删除，请提交时包含这些删除项或使用仓库提交清理";
+    }
+
+    private static String mergeWarnings(String... parts) {
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        if (parts != null) {
+            for (String part : parts) {
+                if (part != null && !part.isBlank()) {
+                    merged.add(part.trim());
+                }
+            }
+        }
+        return merged.isEmpty() ? null : String.join("；", merged);
     }
 
     private Map<String, String> extractAttributedFlowPaths(Path repoPath,

@@ -67,6 +67,7 @@ wbdata:
   offline:
     repo-base-dir: ${WB_DATA_OFFLINE_REPO_BASE_DIR}
     repo-dir-prefix: ${WB_DATA_OFFLINE_REPO_DIR_PREFIX:wb-data-}
+    git-remote-timeout-seconds: ${WB_DATA_OFFLINE_GIT_REMOTE_TIMEOUT_SECONDS:60}
     transfer:
       internal-token: ${WB_DATA_TRANSFER_INTERNAL_TOKEN:}
       internal-base-url: ${WB_DATA_TRANSFER_INTERNAL_BASE_URL:}

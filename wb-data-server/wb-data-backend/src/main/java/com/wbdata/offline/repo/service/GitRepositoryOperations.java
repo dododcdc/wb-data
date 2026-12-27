@@ -203,8 +203,12 @@ abstract class GitRepositoryOperations {
         env.put("GIT_TERMINAL_PROMPT", "0");
         env.put("GCM_INTERACTIVE", "never");
 
+        long timeoutSeconds = offlineProperties.getGitRemoteTimeoutSeconds() > 0
+                ? offlineProperties.getGitRemoteTimeoutSeconds()
+                : 60L;
+
         if (credentials.isEmpty()) {
-            return runGitWithEnvAndInput(repoPath, env, null, 120L, args);
+            return executeRemoteGit(repoPath, env, timeoutSeconds, args);
         }
 
         Path askPassScript = createAskPassScript();
@@ -217,7 +221,7 @@ abstract class GitRepositoryOperations {
             commandArgs[0] = "-c";
             commandArgs[1] = "credential.helper=";
             System.arraycopy(args, 0, commandArgs, 2, args.length);
-            return runGitWithEnvAndInput(repoPath, env, null, 120L, commandArgs);
+            return executeRemoteGit(repoPath, env, timeoutSeconds, commandArgs);
         } finally {
             try {
                 Files.deleteIfExists(askPassScript);
@@ -225,6 +229,72 @@ abstract class GitRepositoryOperations {
                 // Best-effort temp askpass script cleanup.
             }
         }
+    }
+
+    private String executeRemoteGit(Path repoPath, Map<String, String> env, long timeoutSeconds, String... args) {
+        try {
+            GitProcessRunner.ExecutionResult result =
+                    GitProcessRunner.execute(repoPath, false, env, null, false, timeoutSeconds, args);
+            String stdout = new String(result.stdout(), StandardCharsets.UTF_8).trim();
+            if (result.exitCode() == 0) {
+                return stdout;
+            }
+            String stderr = new String(result.stderr(), StandardCharsets.UTF_8);
+            String combined = sanitizeGitOutput((stdout + "\n" + stderr).trim(), env);
+            throw new GitException(combined);
+        } catch (GitProcessRunner.ExecutionFailureException ex) {
+            throw switch (ex.kind()) {
+                case TIMEOUT -> new GitException("远端 Git 操作超时", true, false, false);
+                case INTERRUPTED -> new GitException("远端 Git 操作被中断", false, false, false);
+                case IO_ERROR -> new GitException("启动远端 Git 命令失败", false, false, false);
+            };
+        }
+    }
+
+    protected static String briefGitDetail(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String picked = "";
+        for (String line : raw.split("\\R")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("hint:") || t.startsWith("remote: Counting")
+                    || t.startsWith("remote: Compressing") || t.startsWith("remote: Enumerating")) {
+                continue;
+            }
+            if (t.startsWith("fatal:")) {
+                t = t.substring("fatal:".length()).trim();
+            } else if (t.startsWith("error:")) {
+                t = t.substring("error:".length()).trim();
+            }
+            if (!t.isEmpty()) {
+                picked = t;
+                if (!t.startsWith("remote:")) {
+                    break;
+                }
+            }
+        }
+        if (picked.startsWith("{") || picked.startsWith("[")) {
+            return "";
+        }
+        String singleLine = picked.replaceAll("\\s+", " ").trim();
+        return singleLine.length() > 160 ? singleLine.substring(0, 160) + "..." : singleLine;
+    }
+
+    protected static String describeRemoteFailure(GitException ex, String operationLabel) {
+        if (ex.isTimeout()) {
+            return "读取分支".equals(operationLabel)
+                    ? "无法连接远端仓库或读取分支超时，请检查网络后重试"
+                    : operationLabel + "失败：远端仓库连接超时（超过单次操作时限），请检查网络后重试";
+        }
+        if (ex.isAuthFailure()) {
+            return operationLabel + "失败：远端仓库认证失败或权限不足，请检查 Git Token 与仓库权限";
+        }
+        if (ex.isNonFastForward()) {
+            return operationLabel + "失败：远端分支已有新提交（non-fast-forward），请同步后重试";
+        }
+        String detail = briefGitDetail(ex.getMessage());
+        return operationLabel + "失败：" + (detail.isEmpty() ? "无法连接远端仓库，请检查网络与仓库地址" : detail);
     }
 
     private Path createAskPassScript() {
@@ -297,8 +367,44 @@ abstract class GitRepositoryOperations {
     }
 
     static class GitException extends RuntimeException {
+        private final boolean timeout;
+        private final boolean nonFastForward;
+        private final boolean authFailure;
+
         GitException(String message) {
             super(message);
+            String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
+            this.timeout = lower.contains("timeout") || lower.contains("timed out") || lower.contains("超时");
+            this.nonFastForward = lower.contains("non-fast-forward") || lower.contains("fetch first")
+                    || lower.contains("tip of your current branch is behind") || lower.contains("stale info");
+            this.authFailure = lower.contains("authentication failed")
+                    || lower.contains("invalid username or password")
+                    || lower.contains("could not read username")
+                    || lower.contains("could not read password")
+                    || lower.contains("http basic: access denied")
+                    || lower.contains("returned error: 401")
+                    || lower.contains("returned error: 403")
+                    || lower.contains("permission denied")
+                    || lower.contains("access denied");
+        }
+
+        GitException(String message, boolean timeout, boolean nonFastForward, boolean authFailure) {
+            super(message);
+            this.timeout = timeout;
+            this.nonFastForward = nonFastForward;
+            this.authFailure = authFailure;
+        }
+
+        boolean isTimeout() {
+            return timeout;
+        }
+
+        boolean isNonFastForward() {
+            return nonFastForward;
+        }
+
+        boolean isAuthFailure() {
+            return authFailure;
         }
     }
 }
