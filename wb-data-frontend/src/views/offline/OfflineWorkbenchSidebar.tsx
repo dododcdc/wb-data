@@ -228,6 +228,7 @@ function GitPushIcon({ dirty }: { dirty: boolean }) {
 }
 
 export function OfflineWorkbenchSidebar({
+    isGroupAdmin = false,
     branch,
     repository,
     creation,
@@ -640,37 +641,45 @@ export function OfflineWorkbenchSidebar({
                     {creation.canWrite ? (
                         <Tooltip>
                             <TooltipTrigger asChild>
-                                <button
-                                    type="button"
-                                    className="offline-rail-toolbar-btn"
-                                    aria-label="提交仓库改动"
-                                    onClick={repository.onOpenCommit}
-                                    disabled={!repository.canCommit || repository.committing || repository.loading || tree.loading}
-                                >
-                                    <span className="relative flex">
-                                        <GitCommitHorizontal size={14} />
-                                        {repository.dirty && <span className="offline-toolbar-dot" />}
-                                    </span>
-                                </button>
+                                <span style={{ display: 'inline-flex' }}>
+                                    <button
+                                        type="button"
+                                        className="offline-rail-toolbar-btn"
+                                        aria-label="提交仓库改动"
+                                        onClick={repository.onOpenCommit}
+                                        disabled={!isGroupAdmin || !repository.canCommit || repository.committing || repository.loading || tree.loading}
+                                    >
+                                        <span className="relative flex">
+                                            <GitCommitHorizontal size={14} />
+                                            {isGroupAdmin && repository.dirty && <span className="offline-toolbar-dot" />}
+                                        </span>
+                                    </button>
+                                </span>
                             </TooltipTrigger>
-                            <TooltipContent className="tooltip-content" side="bottom">提交仓库改动</TooltipContent>
+                            <TooltipContent className="tooltip-content" side="bottom">
+                                {isGroupAdmin ? '提交仓库改动' : '需要项目组管理权限（group.settings）才能提交仓库改动'}
+                            </TooltipContent>
                         </Tooltip>
                     ) : null}
 
                     {creation.canWrite ? (
                         <Tooltip>
                             <TooltipTrigger asChild>
-                                <button
-                                    type="button"
-                                    className="offline-rail-toolbar-btn"
-                                    aria-label="推送"
-                                    onClick={repository.onOpenPush}
-                                    disabled={!repository.canPush || repository.pushLoading || repository.loading || tree.loading}
-                                >
-                                    {repository.pushLoading ? <LoaderCircle size={14} className="offline-spin" /> : <GitPushIcon dirty={repository.ahead} />}
-                                </button>
+                                <span style={{ display: 'inline-flex' }}>
+                                    <button
+                                        type="button"
+                                        className="offline-rail-toolbar-btn"
+                                        aria-label="推送"
+                                        onClick={repository.onOpenPush}
+                                        disabled={!isGroupAdmin || !repository.canPush || repository.pushLoading || repository.loading || tree.loading}
+                                    >
+                                        {repository.pushLoading && isGroupAdmin ? <LoaderCircle size={14} className="offline-spin" /> : <GitPushIcon dirty={isGroupAdmin && repository.ahead} />}
+                                    </button>
+                                </span>
                             </TooltipTrigger>
-                            <TooltipContent className="tooltip-content" side="bottom">推送</TooltipContent>
+                            <TooltipContent className="tooltip-content" side="bottom">
+                                {isGroupAdmin ? '推送' : '需要项目组管理权限（group.settings）才能推送仓库'}
+                            </TooltipContent>
                         </Tooltip>
                     ) : null}
                 </div>

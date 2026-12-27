@@ -33,6 +33,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -658,15 +660,163 @@ public class KestraHttpClient implements KestraClient {
     }
 
     private ResponseStatusException toKestraException(HttpResponse<byte[]> response, String defaultMessage) {
-        String message = new String(response.body(), StandardCharsets.UTF_8);
-        if (message == null || message.isBlank()) {
-            message = defaultMessage;
-        }
+        String message = cleanKestraErrorMessage(new String(response.body(), StandardCharsets.UTF_8), defaultMessage);
         HttpStatus status = HttpStatus.resolve(response.statusCode());
         if (status == null) {
             status = HttpStatus.BAD_GATEWAY;
         }
         return new ResponseStatusException(status, message);
+    }
+
+    private static final Pattern INVALID_ENTITY_FIELD_PATTERN =
+            Pattern.compile("Invalid entity:\\s*([A-Za-z0-9_.\\[\\]]+)\\s*:\\s*must match");
+    private static final Pattern INVALID_TYPE_PATTERN = Pattern.compile("Invalid type:\\s*([A-Za-z0-9_.$-]+)");
+    private static final Pattern DEFINED_TYPE_PATTERN =
+            Pattern.compile("defined type:\\s*'([^']+)'|defined type:\\s*([A-Za-z0-9_.$-]+)");
+
+    private String cleanKestraErrorMessage(String raw, String defaultMessage) {
+        return cleanKestraErrorMessage(raw, defaultMessage, 0);
+    }
+
+    private String cleanKestraErrorMessage(String raw, String defaultMessage, int depth) {
+        if (raw == null || raw.isBlank() || depth > 4) {
+            return defaultMessage;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("{")) {
+            try {
+                JsonNode node = objectMapper.readTree(trimmed);
+                if (node == null || !node.isObject()) {
+                    return defaultMessage;
+                }
+                List<String> details = new ArrayList<>();
+                JsonNode errors = node.path("_embedded").path("errors");
+                if (errors.isArray()) {
+                    for (JsonNode error : errors) {
+                        if (details.size() >= 2) {
+                            break;
+                        }
+                        String field = error.path("path").isTextual() ? error.path("path").asText().trim() : "";
+                        String rawDetail = error.path("message").isTextual() ? error.path("message").asText().trim() : "";
+                        String detail = cleanKestraErrorMessage(rawDetail, "", depth + 1);
+                        if (isUsableErrorDetail(detail)) {
+                            String humanized = humanizeKestraMessage(detail, field);
+                            String entry = field.isEmpty() || humanized.length() != detail.length()
+                                    || humanized.startsWith(field)
+                                    ? humanized
+                                    : field + ": " + humanized;
+                            if (!humanized.isEmpty() && !details.contains(entry)) {
+                                details.add(entry);
+                            }
+                        }
+                    }
+                }
+                JsonNode messageNode = node.get("message");
+                String message = messageNode != null && messageNode.isTextual() ? messageNode.asText().trim() : "";
+                if (message.startsWith("{") || message.startsWith("\"")) {
+                    String nested = cleanKestraErrorMessage(message, "", depth + 1);
+                    message = isUsableErrorDetail(nested) ? nested : "";
+                } else if (message.contains("\n")) {
+                    message = message.split("\\R", 2)[0].trim();
+                }
+                if (!message.isEmpty() && !isGenericErrorMessage(message)) {
+                    String humanized = humanizeKestraMessage(message, extractPatternField(message));
+                    if (!humanized.isEmpty()) {
+                        return humanized;
+                    }
+                }
+                if (!details.isEmpty()) {
+                    return String.join("；", details);
+                }
+                if (!message.isEmpty()) {
+                    String humanized = humanizeKestraMessage(message, "");
+                    if (!humanized.isEmpty()) {
+                        return humanized;
+                    }
+                }
+                return defaultMessage;
+            } catch (Exception ignored) {
+                return defaultMessage;
+            }
+        }
+        if (trimmed.startsWith("\"")) {
+            try {
+                JsonNode node = objectMapper.readTree(trimmed);
+                if (node != null && node.isTextual()) {
+                    return cleanKestraErrorMessage(node.asText(), defaultMessage, depth + 1);
+                }
+            } catch (Exception ignored) {
+                return defaultMessage;
+            }
+            return defaultMessage;
+        }
+        if (trimmed.startsWith("<")) {
+            return defaultMessage;
+        }
+        String compact = trimmed.replaceAll("\\s+", " ");
+        return compact.length() <= 500 ? compact : compact.substring(0, 500);
+    }
+
+    private boolean isUsableErrorDetail(String detail) {
+        if (detail == null || detail.isBlank()) {
+            return false;
+        }
+        String value = detail.trim();
+        return !value.startsWith("{") && !value.startsWith("\"") && !value.contains("\"_links\"");
+    }
+
+    private boolean isGenericErrorMessage(String message) {
+        String normalized = message.trim().replaceAll(":+$", "").trim().toLowerCase(java.util.Locale.ROOT);
+        return switch (normalized) {
+            case "invalid entity", "bad request", "unprocessable entity", "unprocessable content",
+                    "internal server error", "validation failed" -> true;
+            default -> false;
+        };
+    }
+
+    private String extractPatternField(String message) {
+        Matcher matcher = INVALID_ENTITY_FIELD_PATTERN.matcher(message);
+        return matcher.find() ? matcher.group(1) : "";
+    }
+
+    private String humanizeKestraMessage(String message, String fieldPath) {
+        if (message.contains("must match") && message.contains("a-zA-Z0-9._-")) {
+            if (isFlowIdField(fieldPath)) {
+                return "任务标识（id）不合法：仅支持字母、数字、下划线、点、短横线，且需以字母或数字开头";
+            }
+            return "字段 " + fieldPath + " 格式不合法：仅支持字母、数字、下划线、点、短横线，且需以字母或数字开头";
+        }
+        if (message.contains("must match")) {
+            return isFlowIdField(fieldPath) || fieldPath == null || fieldPath.isBlank()
+                    ? "参数格式不符合要求"
+                    : "字段 " + fieldPath + " 格式不符合要求";
+        }
+        if (message.contains("No plugin registered for the defined type") || message.contains("Invalid type:")) {
+            String pluginType = extractPluginType(message);
+            return "Kestra 插件类型不可用（请检查 Kestra 插件版本是否与后端一致）"
+                    + (pluginType.isEmpty() ? "" : "：" + pluginType);
+        }
+        String firstLine = message.split("\\R", 2)[0].trim();
+        return isUsableErrorDetail(firstLine) ? firstLine : "";
+    }
+
+    private boolean isFlowIdField(String fieldPath) {
+        if (fieldPath == null || fieldPath.isBlank()) {
+            return true;
+        }
+        return fieldPath.equals("id") || fieldPath.endsWith(".id") || fieldPath.matches(".*\\[\\d+\\]\\.id$");
+    }
+
+    private String extractPluginType(String message) {
+        Matcher invalidType = INVALID_TYPE_PATTERN.matcher(message);
+        if (invalidType.find()) {
+            return invalidType.group(1);
+        }
+        Matcher definedType = DEFINED_TYPE_PATTERN.matcher(message);
+        if (definedType.find()) {
+            return definedType.group(1) != null ? definedType.group(1) : definedType.group(2);
+        }
+        return "";
     }
 
     private boolean isSuccessful(int statusCode) {

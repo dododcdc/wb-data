@@ -34,6 +34,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -41,10 +42,12 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -56,6 +59,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 离线任务批量补数核心服务：
@@ -940,6 +945,39 @@ public class BackfillService {
         }
         // Kestra 1.3 Label.from(String) splits on ':' and expects exactly 2 parts, so strip colons/spaces.
         return raw.trim().replace(':', '-').replace(' ', '_');
+    }
+
+    private static final Pattern BACKFILL_LABEL_PATTERN =
+            Pattern.compile("^(\\d{4}-\\d{2}-\\d{2})(?:_(\\d{2})-(\\d{2})(?:-(\\d{2}))?)?$");
+    private static final DateTimeFormatter STRICT_DATE_FORMATTER =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd").withResolverStyle(ResolverStyle.STRICT);
+
+    /** 把 wbdataBackfillKey 标签还原为业务点火时间（纯日期标签取当天 00:00），非法或 unknown 返回 null。 */
+    @Nullable
+    static LocalDateTime parseBackfillPlannedTime(@Nullable String rawLabel) {
+        if (rawLabel == null || rawLabel.isBlank()) {
+            return null;
+        }
+        Matcher matcher = BACKFILL_LABEL_PATTERN.matcher(rawLabel.trim());
+        if (!matcher.matches()) {
+            return null;
+        }
+        try {
+            LocalDate date = LocalDate.parse(matcher.group(1), STRICT_DATE_FORMATTER);
+            int hour = matcher.group(2) == null ? 0 : Integer.parseInt(matcher.group(2));
+            int minute = matcher.group(3) == null ? 0 : Integer.parseInt(matcher.group(3));
+            int second = matcher.group(4) == null ? 0 : Integer.parseInt(matcher.group(4));
+            return LocalDateTime.of(date, LocalTime.of(hour, minute, second));
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    /** 列表展示用的业务日期（yyyy-MM-dd），标签非法或缺失时返回 null。 */
+    @Nullable
+    static String businessDateLabel(@Nullable String rawLabel) {
+        LocalDateTime parsed = parseBackfillPlannedTime(rawLabel);
+        return parsed == null ? null : parsed.toLocalDate().toString();
     }
 
     private boolean allUpstreamsSucceeded(WbBackfillItem item, ItemIndex index) {

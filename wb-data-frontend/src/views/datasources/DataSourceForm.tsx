@@ -476,8 +476,8 @@ export default function DataSourceForm({ open, onOpenChange, dataSourceId, group
                     </DialogTitle>
                     <DialogDescription className="sr-only">
                         {isView
-                            ? 'View read-only data source connection details.'
-                            : 'Form to configure settings for a data source connection.'}
+                            ? '查看只读数据源连接详情'
+                            : '配置数据源连接参数的表单'}
                     </DialogDescription>
                 </DialogHeader>
 

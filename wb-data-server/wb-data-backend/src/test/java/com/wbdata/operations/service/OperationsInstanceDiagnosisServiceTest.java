@@ -368,6 +368,187 @@ class OperationsInstanceDiagnosisServiceTest {
     }
 
     @Test
+    void diagnoseByExecution_resolvesBackfillBusinessPeriodWithoutPlannedTime() {
+        Fixture fixture = new Fixture();
+        fixture.stubOwnFlow(dailyFlowYaml(null, null, false));
+        KestraExecutionSnapshot backfill = new KestraExecutionSnapshot(
+                "exec-bf", "g4-main", "task_a", "FAILED",
+                null, Instant.parse("2026-12-27T14:21:43Z"), Instant.parse("2026-12-27T14:21:43Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "2026-12-24"), Map.of(), null, null, null);
+        when(fixture.kestraClient.getExecution("exec-bf")).thenReturn(backfill);
+        fixture.stubExecutions("g4-main", "task_a", List.of());
+
+        OperationsInstanceDiagnosisResponse response = fixture.service.diagnoseByExecution(
+                4L, "exec-bf", fixture.accessibleGroups());
+
+        assertThat(response.scheduleKey()).isEqualTo("2026-12-24");
+        assertThat(response.executions()).extracting("id").contains("exec-bf");
+    }
+
+    @Test
+    void diagnoseByPeriod_doesNotMergeBackfillResultsOrChangeScheduleState() {
+        Fixture fixture = new Fixture(Instant.parse("2026-10-10T00:00:00Z"));
+        fixture.stubOwnFlow(dailyFlowYaml(null, null, false));
+        KestraExecutionSnapshot scheduled = execution("exec-sched", "g4-main", "task_a", "SUCCESS",
+                "2026-10-06T02:00:00Z", "2026-10-06T02:00:01Z", List.of(), Map.of());
+        KestraExecutionSnapshot backfill = new KestraExecutionSnapshot(
+                "exec-bf", "g4-main", "task_a", "FAILED",
+                null, Instant.parse("2026-10-08T14:21:43Z"), Instant.parse("2026-10-08T14:21:43Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "2026-10-06"), Map.of(), null, null, null);
+        when(fixture.kestraClient.searchExecutions(Mockito.any())).thenAnswer(invocation -> {
+            Map<String, String> filters = invocation.getArgument(0);
+            if (filters.containsKey("filters[labels][EQUALS][wbdataBackfillKey]")) {
+                return List.of(backfill);
+            }
+            return List.of(scheduled);
+        });
+
+        OperationsInstanceDiagnosisResponse response = fixture.service.diagnose(
+                4L, "main", "task_a", "2026-10-06", fixture.accessibleGroups());
+
+        assertThat(response.state()).isEqualTo("SUCCESS");
+        assertThat(response.executions()).extracting("id").containsExactly("exec-sched");
+        Mockito.verify(fixture.kestraClient, Mockito.never()).searchExecutions(argThat(
+                filters -> filters != null && filters.containsKey("filters[labels][EQUALS][wbdataBackfillKey]")));
+    }
+
+    @Test
+    void diagnoseByPeriod_withTargetExecutionId_keepsTargetInListWithoutChangingPeriodState() {
+        Fixture fixture = new Fixture(Instant.parse("2026-10-10T00:00:00Z"));
+        fixture.stubOwnFlow(dailyFlowYaml(null, null, false));
+        KestraExecutionSnapshot scheduled = execution("exec-sched", "g4-main", "task_a", "SUCCESS",
+                "2026-10-06T02:00:00Z", "2026-10-06T02:00:01Z", List.of(), Map.of());
+        KestraExecutionSnapshot backfill = new KestraExecutionSnapshot(
+                "exec-bf", "g4-main", "task_a", "FAILED",
+                null, Instant.parse("2026-10-08T14:21:43Z"), Instant.parse("2026-10-08T14:21:43Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "2026-10-06"), Map.of(), null, null, null);
+        when(fixture.kestraClient.getExecution("exec-bf")).thenReturn(backfill);
+        when(fixture.kestraClient.searchExecutions(Mockito.any())).thenReturn(List.of(scheduled));
+
+        OperationsInstanceDiagnosisResponse response = fixture.service.diagnose(
+                4L, "main", "task_a", "2026-10-06", fixture.accessibleGroups(), "exec-bf");
+
+        assertThat(response.state()).isEqualTo("SUCCESS");
+        assertThat(response.executions()).extracting("id").contains("exec-bf", "exec-sched");
+        assertThat(response.executions().stream().filter(e -> e.id().equals("exec-bf")).findFirst().orElseThrow().status())
+                .isEqualTo("FAILED");
+    }
+
+    @Test
+    void diagnoseByExecution_resolvesIntradayAndWeeklyBackfillKeys() {
+        Fixture hourlyFixture = new Fixture(Instant.parse("2026-10-10T00:00:00Z"));
+        hourlyFixture.stubOwnFlow("""
+                id: task_a
+                namespace: g4-main
+                labels:
+                  wbdataSchedulePeriod: HOURLY
+                triggers:
+                  - id: schedule
+                    type: io.kestra.plugin.core.trigger.Schedule
+                    cron: "15 * * * *"
+                tasks: []
+                """);
+        KestraExecutionSnapshot intradayBackfill = new KestraExecutionSnapshot(
+                "exec-bf-hour", "g4-main", "task_a", "FAILED",
+                null, Instant.parse("2026-10-08T14:21:43Z"), Instant.parse("2026-10-08T14:21:43Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "2026-10-06_14-15"), Map.of(), null, null, null);
+        when(hourlyFixture.kestraClient.getExecution("exec-bf-hour")).thenReturn(intradayBackfill);
+        hourlyFixture.stubExecutions("g4-main", "task_a", List.of());
+
+        OperationsInstanceDiagnosisResponse hourly = hourlyFixture.service.diagnoseByExecution(
+                4L, "exec-bf-hour", hourlyFixture.accessibleGroups());
+
+        assertThat(hourly.period()).isEqualTo("HOURLY");
+        assertThat(hourly.scheduleKey()).isEqualTo("2026-10-06T14");
+        assertThat(hourly.plannedFireAt()).isEqualTo(Instant.parse("2026-10-06T14:15:00Z"));
+        assertThat(hourly.executions()).extracting("id").contains("exec-bf-hour");
+
+        Fixture weeklyFixture = new Fixture(Instant.parse("2026-10-10T00:00:00Z"));
+        weeklyFixture.stubOwnFlow("""
+                id: task_a
+                namespace: g4-main
+                labels:
+                  wbdataSchedulePeriod: WEEKLY
+                triggers:
+                  - id: schedule
+                    type: io.kestra.plugin.core.trigger.Schedule
+                    cron: "0 2 * * 2"
+                tasks: []
+                """);
+        KestraExecutionSnapshot weeklyBackfill = new KestraExecutionSnapshot(
+                "exec-bf-week", "g4-main", "task_a", "FAILED",
+                null, Instant.parse("2026-10-09T09:00:00Z"), Instant.parse("2026-10-09T09:00:00Z"), null,
+                List.of(), Map.of(), Map.of("wbdataBackfillKey", "2026-10-06"), Map.of(), null, null, null);
+        when(weeklyFixture.kestraClient.getExecution("exec-bf-week")).thenReturn(weeklyBackfill);
+        weeklyFixture.stubExecutions("g4-main", "task_a", List.of());
+
+        OperationsInstanceDiagnosisResponse weekly = weeklyFixture.service.diagnoseByExecution(
+                4L, "exec-bf-week", weeklyFixture.accessibleGroups());
+
+        assertThat(weekly.period()).isEqualTo("WEEKLY");
+        assertThat(weekly.scheduleKey()).isEqualTo("2026-W41");
+        assertThat(weekly.plannedFireAt()).isEqualTo(Instant.parse("2026-10-06T02:00:00Z"));
+        assertThat(weekly.executions()).extracting("id").contains("exec-bf-week");
+    }
+
+    @Test
+    void executionItemPlannedAt_usesPlannedTimeLabelConsistentWithScheduleKey() {
+        Fixture fixture = new Fixture(Instant.parse("2026-10-10T00:00:00Z"));
+        fixture.stubOwnFlow(dailyFlowYaml(null, null, false));
+        KestraExecutionSnapshot rerun = new KestraExecutionSnapshot(
+                "exec-rerun", "g4-main", "task_a", "FAILED",
+                null, Instant.parse("2026-10-06T05:00:00Z"), Instant.parse("2026-10-06T05:00:00Z"), null,
+                List.of(), Map.of(), Map.of("wbdataPlannedTime", "2026-10-06T02:00:00Z"), Map.of(), null, null, null);
+        when(fixture.kestraClient.getExecution("exec-rerun")).thenReturn(rerun);
+        fixture.stubExecutions("g4-main", "task_a", List.of());
+
+        OperationsInstanceDiagnosisResponse response = fixture.service.diagnoseByExecution(
+                4L, "exec-rerun", fixture.accessibleGroups());
+
+        assertThat(response.scheduleKey()).isEqualTo("2026-10-06");
+        assertThat(response.executions().getFirst().plannedAt()).isEqualTo(Instant.parse("2026-10-06T02:00:00Z"));
+    }
+
+    @Test
+    void diagnoseByExecution_supportsNoScheduleAndCustomFlowsForTargetExecution() {
+        Fixture fixture = new Fixture();
+        fixture.stubOwnFlow("""
+                id: task_a
+                namespace: g4-main
+                tasks: []
+                """);
+        KestraExecutionSnapshot manual = execution("exec-manual", "g4-main", "task_a", "FAILED",
+                null, "2026-10-06T05:00:00Z", List.of(), Map.of());
+        when(fixture.kestraClient.getExecution("exec-manual")).thenReturn(manual);
+
+        OperationsInstanceDiagnosisResponse noSchedule = fixture.service.diagnoseByExecution(
+                4L, "exec-manual", fixture.accessibleGroups());
+
+        assertThat(noSchedule.state()).isEqualTo(OperationsInstanceDiagnosisService.STATE_NO_SCHEDULE);
+        assertThat(noSchedule.scheduleKey()).isNull();
+        assertThat(noSchedule.executions()).extracting("id").containsExactly("exec-manual");
+
+        fixture.stubOwnFlow("""
+                id: task_a
+                namespace: g4-main
+                labels:
+                  wbdataSchedulePeriod: CUSTOM
+                triggers:
+                  - id: schedule
+                    type: io.kestra.plugin.core.trigger.Schedule
+                    cron: "*/7 * * * *"
+                tasks: []
+                """);
+
+        OperationsInstanceDiagnosisResponse custom = fixture.service.diagnoseByExecution(
+                4L, "exec-manual", fixture.accessibleGroups());
+
+        assertThat(custom.period()).isEqualTo("CUSTOM");
+        assertThat(custom.scheduleKey()).isNull();
+        assertThat(custom.executions()).extracting("id").containsExactly("exec-manual");
+    }
+
+    @Test
     void diagnoseByExecution_rejectsExecutionOutsideGroupScope() {
         Fixture fixture = new Fixture();
         when(fixture.kestraClient.getExecution("exec-x")).thenReturn(

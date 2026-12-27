@@ -41,6 +41,7 @@ export interface OperationsExecutionListItem {
     ownerName?: string | null;
     ownerUsername?: string | null;
     ownerStatus?: OwnerStatus | null;
+    businessPeriod?: string | null;
 }
 
 export interface OperationsExecutionStatusCounts {
@@ -343,6 +344,7 @@ export interface OperationsInstanceDiagnosisQuery {
     flowId?: string | null;
     scheduleKey?: string | null;
     executionId?: string | null;
+    targetExecutionId?: string | null;
 }
 
 export const getOperationsInstanceDiagnosis = (groupId: number, query: OperationsInstanceDiagnosisQuery) => {
@@ -351,6 +353,7 @@ export const getOperationsInstanceDiagnosis = (groupId: number, query: Operation
     if (query.flowId?.trim()) params.set('flowId', query.flowId.trim());
     if (query.scheduleKey?.trim()) params.set('scheduleKey', query.scheduleKey.trim());
     if (query.executionId?.trim()) params.set('executionId', query.executionId.trim());
+    if (query.targetExecutionId?.trim()) params.set('targetExecutionId', query.targetExecutionId.trim());
     const suffix = params.size > 0 ? `?${params.toString()}` : '';
     return request.get<unknown, OperationsInstanceDiagnosis>(
         `${groupScopedPath(groupId, '/operations/instances/diagnosis')}${suffix}`

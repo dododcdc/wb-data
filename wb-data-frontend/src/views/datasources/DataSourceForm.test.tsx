@@ -182,6 +182,21 @@ describe('DataSourceForm', () => {
         vi.clearAllMocks();
     });
 
+    it('uses Chinese sr-only description and Chinese inline errors on empty test connection (SIM-002)', async () => {
+        renderForm();
+        await screen.findByLabelText(/HiveServer2 地址/);
+
+        expect(screen.queryByText('Form to configure settings for a data source connection.')).toBeNull();
+        expect(screen.getByText('配置数据源连接参数的表单')).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+
+        expect(await screen.findByText('请输入HiveServer2 地址')).toBeTruthy();
+        expect(screen.getByText('请输入用户名')).toBeTruthy();
+        expect(screen.queryByText('Invalid input')).toBeNull();
+        expect(testNewConnection).not.toHaveBeenCalled();
+    });
+
     it('saves and tests Hive metastore URI as a connection param', async () => {
         renderForm();
 

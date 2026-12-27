@@ -72,6 +72,40 @@ describe('useOfflineRepositoryWorkflow', () => {
         expect(showFeedback).not.toHaveBeenCalled();
     });
 
+    it('surfaces backend reason when repo commit or push fails with 403 (SIM-015)', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const AxiosError = (await import('axios')).AxiosError;
+        const forbidden = new AxiosError('Forbidden', 'ERR_BAD_REQUEST', undefined, undefined, {
+            status: 403,
+            statusText: 'Forbidden',
+            headers: {},
+            config: { headers: {} as never },
+            data: { code: 403, message: '当前项目组下无此操作权限: group.settings' },
+        });
+        vi.mocked(offlineApi.commitOfflineRepo).mockRejectedValue(forbidden);
+        vi.mocked(offlineApi.pushOfflineRepo).mockRejectedValue(forbidden);
+        const showFeedback = vi.fn();
+        const { result } = renderRepositoryWorkflow(showFeedback);
+
+        await act(async () => {
+            await result.current.commitRepo('test commit');
+        });
+        expect(showFeedback).toHaveBeenCalledWith({
+            tone: 'error',
+            title: '仓库提交失败',
+            detail: '当前项目组下无此操作权限: group.settings',
+        });
+
+        await act(async () => {
+            await result.current.push();
+        });
+        expect(showFeedback).toHaveBeenCalledWith({
+            tone: 'error',
+            title: '推送失败',
+            detail: '当前项目组下无此操作权限: group.settings',
+        });
+    });
+
     it('pushes and refreshes remote and repository status on success', async () => {
         const offlineApi = await import('../../../api/offline');
         const showFeedback = vi.fn();

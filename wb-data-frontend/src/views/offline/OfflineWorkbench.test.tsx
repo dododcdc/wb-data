@@ -1051,8 +1051,11 @@ describe('OfflineWorkbench commit UI', () => {
 
         await screen.findByRole('button', { name: /切换分支，当前 feature\/dev/ });
         expect(screen.queryByText('main 分支仅只读查看')).toBeNull();
-        expect(screen.getByRole('button', { name: '提交仓库改动' })).toBeTruthy();
-        expect(screen.getByRole('button', { name: '推送' })).toBeTruthy();
+        // 仓库级提交/推送需要 group.settings 权限：非管理员禁用并给出原因提示（SIM-015）
+        expect((screen.getByRole('button', { name: '提交仓库改动' }) as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole('button', { name: '推送' }) as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByText(/才能提交仓库改动/)).toBeTruthy();
+        expect(screen.getByText(/才能推送仓库/)).toBeTruthy();
 
         fireEvent.click(screen.getByRole('button', { name: /切换分支，当前 feature\/dev/ }));
         await screen.findByRole('dialog', { name: '切换分支' });

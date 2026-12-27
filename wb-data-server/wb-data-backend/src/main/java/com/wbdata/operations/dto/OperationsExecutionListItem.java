@@ -25,6 +25,7 @@ public record OperationsExecutionListItem(
         Long ownerUserId,
         String ownerName,
         String ownerUsername,
-        String ownerStatus
+        String ownerStatus,
+        String businessPeriod
 ) {
 }
