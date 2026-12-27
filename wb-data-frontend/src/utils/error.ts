@@ -70,6 +70,19 @@ function safeFallbackText(fallback: unknown, defaultFallback: string): string {
     return typeof fallback === 'string' && fallback.trim() ? fallback : defaultFallback;
 }
 
+function objectEnd(text: string, start: number) {
+    let quoted = false;
+    let level = 0;
+    for (let i = start; i < text.length; i++) {
+        const char = text[i];
+        if (quoted && char === '\\') i++;
+        else if (char === '"') quoted = !quoted;
+        else if (!quoted && char === '{') level++;
+        else if (!quoted && char === '}' && --level === 0) return i + 1;
+    }
+    return -1;
+}
+
 function cleanDisplayString(raw: string, fallback: string, depth = 0): string {
     if (depth > 4 || typeof raw !== 'string') return fallback;
     const cleaned = stripStackLines(raw);
@@ -99,26 +112,24 @@ function cleanDisplayString(raw: string, fallback: string, depth = 0): string {
         return fallback;
     }
 
-    // Only treat suffix starting at first '{' as JSON if JSON.parse genuinely succeeds on that suffix.
-    const firstBraceIndex = cleaned.indexOf('{');
-    if (firstBraceIndex >= 0) {
-        const suffix = cleaned.slice(firstBraceIndex);
+    let start = cleaned.indexOf('{');
+    for (let i = 0; i < 3 && start >= 0; i++, start = cleaned.indexOf('{', start + 1)) {
+        const end = objectEnd(cleaned, start);
+        if (end < 0) continue;
+        let fragment: unknown;
         try {
-            const suffixParsed: unknown = JSON.parse(suffix);
-            if (suffixParsed !== null && typeof suffixParsed === 'object') {
-                const innerMessage = isPlainRecord(suffixParsed)
-                    ? nonEmptyString(readPropSafely(suffixParsed, 'message'))
-                    : null;
-                if (innerMessage) {
-                    return cleanDisplayString(innerMessage, fallback, depth + 1);
-                }
-                return fallback;
-            }
+            fragment = JSON.parse(cleaned.slice(start, end));
         } catch {
-            // Not valid JSON suffix -> treat as normal user text.
+            continue;
+        }
+        if (!isPlainRecord(fragment)) continue;
+        const message = nonEmptyString(fragment.message);
+        if (end === cleaned.length) return message ? cleanDisplayString(message, fallback, depth + 1) : fallback;
+        if ('code' in fragment || 'status' in fragment || 'error' in fragment) {
+            if (!message) return fallback;
+            return cleanDisplayString(cleaned.slice(0, start) + message + cleaned.slice(end), fallback, depth + 1);
         }
     }
-
     return cleaned;
 }
 

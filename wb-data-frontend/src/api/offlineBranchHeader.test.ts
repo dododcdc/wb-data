@@ -4,11 +4,12 @@ import request from '../utils/request';
 import { REMOTE_GIT_REQUEST_TIMEOUT_MS } from './offline/shared';
 import {
     commitOfflineCurrentFlow,
+    commitOfflineRepo,
     getOfflineRepoStatus,
     pushOfflineCurrentFlow,
     pushOfflineRepo,
 } from './offline/repo';
-import { saveOfflineFlowDocument } from './offline/flows';
+import { getOfflineFlowDocument, saveOfflineFlowDocument } from './offline/flows';
 import { clearSelectedOfflineBranch, setSelectedOfflineBranch } from '../utils/offlineBranchStore';
 
 describe('offline repo branch header pinning', () => {
@@ -62,6 +63,15 @@ describe('offline repo branch header pinning', () => {
             flowPath: '_flows/a/flow.yaml',
             includePendingDeletions: true,
         });
+    });
+
+    it('pins document GET and repo commit to A while omitted options still inherit B', async () => {
+        setSelectedOfflineBranch(1, 'B');
+        await getOfflineFlowDocument(1, 'task', { branch: 'A' });
+        await commitOfflineRepo(1, '保存', { branch: 'A' });
+        await getOfflineFlowDocument(1, 'task');
+        await commitOfflineRepo(1, '保存');
+        expect(seenConfigs.map(c => c.headers.get('X-Offline-Branch'))).toEqual(['A', 'A', 'B', 'B']);
     });
 
     it('pins X-Offline-Branch on saveOfflineFlowDocument PUT when branch option is given', async () => {

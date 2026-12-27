@@ -291,6 +291,7 @@ export function OfflineWorkbenchDialogs({
                 branchLabel={branchLabel}
                 hasUncommittedChanges={isDirty || flowCommitDirty}
                 pushing={publishWorkflow.pushingFlow}
+                isPushBusyLive={publishWorkflow.isPushBusyLive}
                 errorMessage={publishWorkflow.flowPushDialogError}
                 onClose={() => publishWorkflow.handleFlowPushDialogOpenChange(false)}
                 onConfirmPush={() => void publishWorkflow.handleConfirmPushCurrentFlow()}

@@ -13,6 +13,8 @@ import {
 } from '../../../utils/offlineBranchStore';
 import { useFlowEditingSession } from '../draft/useFlowEditingSession';
 import { OfflineCommitDialogs } from './OfflineCommitDialogs';
+import { OfflineFlowPushDialog } from './OfflineFlowPushDialog';
+import { readRecoverySnapshot } from '../draft/recoverySnapshotStore';
 import { OfflineRepositoryDialogs } from './OfflineRepositoryDialogs';
 import { useOfflinePublishWorkflow } from './useOfflinePublishWorkflow';
 import { useOfflineRepositoryWorkflow } from './useOfflineRepositoryWorkflow';
@@ -77,6 +79,9 @@ describe('round-3 cross-branch, blocked-state, unlock and timer guards (real hoo
     let commitCallCount: number;
     let pushFlowCallCount: number;
     let savedCounter: number;
+    const originalAdapter = request.defaults.adapter;
+    const path = '_flows/a/flow.yaml';
+    let beforeDocumentResponse: (method: string) => Promise<number>;
 
     function deferred<T>() {
         let resolve!: (value: T) => void;
@@ -138,8 +143,9 @@ describe('round-3 cross-branch, blocked-state, unlock and timer guards (real hoo
             activeRollbackIssues: {},
             validateDocumentForAction: session.validateDocumentForAction,
             flushDraftNow: session.flushDraftNow,
+            captureSessionGuard: session.captureSessionGuard,
             commitCurrentFlow: session.commitCurrentFlow,
-            commitRepository: async () => true,
+            commitRepository: repo.commitRepo,
             refreshRemoteStatus: repo.refreshRemoteStatus,
             refreshRepoStatus: repo.refreshRepoStatus,
             refreshFlowCommitStatus: session.refreshFlowCommitStatus,
@@ -183,6 +189,16 @@ describe('round-3 cross-branch, blocked-state, unlock and timer guards (real hoo
                     flowFrozenIncludeDeletions={publish.flowFrozenIncludeDeletions}
                     flowInFlightBusy={publish.flowInFlightBusy}
                     isFlowBusyLive={publish.isFlowDialogBusyLive}
+                />
+                <OfflineFlowPushDialog
+                    open={publish.flowPushDialogOpen}
+                    flowLabel="任务"
+                    branchLabel={repo.branchLabel}
+                    pushing={publish.pushingFlow}
+                    isPushBusyLive={publish.isPushBusyLive}
+                    hasUncommittedChanges={false}
+                    onClose={() => publish.handleFlowPushDialogOpenChange(false)}
+                    onConfirmPush={() => void publish.handleConfirmPushCurrentFlow()}
                 />
                 <OfflineRepositoryDialogs
                     pushDialogOpen={repo.pushDialogOpen}
@@ -243,6 +259,7 @@ describe('round-3 cross-branch, blocked-state, unlock and timer guards (real hoo
         commitCallCount = 0;
         pushFlowCallCount = 0;
         savedCounter = 0;
+        beforeDocumentResponse = async () => 200;
         pushFlowGate = null;
         pushFlowBehavior = 'ok';
         commitBehavior = (call) => ({ status: 200, body: { success: true, message: '提交成功', commitSha: 'sha-' + call, committedFiles: [], pendingDeletions: [] } });
@@ -272,6 +289,13 @@ describe('round-3 cross-branch, blocked-state, unlock and timer guards (real hoo
             }
             if (method === 'GET' && pathPart.endsWith('/repo/remote')) {
                 return okResponse(config, { hasRemote: true, remoteUrl: 'https://example.com/r.git' });
+            }
+            if (method === 'POST' && pathPart.endsWith('/repo/commit')) {
+                return okResponse(config, { success: true, message: '仓库提交成功' });
+            }
+            if (pathPart.endsWith('/flows/document')) {
+                const status = await beforeDocumentResponse(method);
+                if (status !== 200) throw errResponse(config, status, { code: status, message: '保存失败' });
             }
             if (method === 'GET' && pathPart.endsWith('/flows/document')) {
                 const q = new URLSearchParams(url.split('?')[1] ?? '').get('path') ?? '_flows/a/flow.yaml';
@@ -318,6 +342,9 @@ describe('round-3 cross-branch, blocked-state, unlock and timer guards (real hoo
     });
 
     afterEach(() => {
+        request.defaults.adapter = originalAdapter;
+        useFeedbackStore.getState().dismiss();
+        if (vi.isFakeTimers()) vi.clearAllTimers();
         vi.useRealTimers();
         localStorage.clear();
     });
@@ -330,6 +357,185 @@ describe('round-3 cross-branch, blocked-state, unlock and timer guards (real hoo
         await flushRealMicrotasks();
     }
 
+    function pauseNextDocument() {
+        const gate = deferred<number>();
+        beforeDocumentResponse = () => {
+            beforeDocumentResponse = async () => 200;
+            return gate.promise;
+        };
+        return gate;
+    }
+
+    it.each(['reset', 'storage'])('P0① drops GET A after %s switches to B through debounce', async change => {
+        vi.useFakeTimers();
+        const { refs } = renderChain();
+        const gate = pauseNextDocument();
+        let opening!: Promise<boolean>;
+        await act(async () => { opening = refs.session!.openFlowDocument(path); });
+        expect(log[log.length - 1]?.branchHeader).toBe('branch-A');
+        setSelectedOfflineBranch(1, 'branch-B');
+        if (change === 'reset') act(() => refs.session!.resetAfterBranchSwitch());
+        await act(async () => { gate.resolve(200); await opening; });
+        if (refs.session!.flowDocument) act(() => { refs.session!.addNode('SHELL', { x: 0, y: 0 }); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(2300); });
+        expect(putHeaderHistory).toEqual([]);
+        expect(refs.session!.flowDocument).toBeNull();
+        expect(refs.session!.flowLoading).toBe(false);
+    });
+
+    it('P0① keeps newest GET loading despite late response and rejected empty/dirty opens', async () => {
+        const { refs } = renderChain();
+        await openLoadedFlowOnBranchA(refs);
+        act(() => { refs.session!.addNode('SHELL', { x: 0, y: 0 }); });
+        const first = pauseNextDocument();
+        let old!: Promise<boolean>;
+        await act(async () => { old = refs.session!.openFlowDocument(path); });
+        const second = pauseNextDocument();
+        let latest!: Promise<boolean>;
+        await act(async () => {
+            latest = refs.session!.openFlowDocument(path);
+            expect(await refs.session!.openFlowDocument(' ')).toBe(false);
+            expect(await refs.session!.openFlowDocument('_flows/b/flow.yaml')).toBe(false);
+        });
+        await act(async () => { first.resolve(200); await old; });
+        const loading = refs.session!.flowLoading;
+        docByPath[path] = makeDoc(path, 'latest');
+        await act(async () => { second.resolve(200); await latest; });
+        expect(loading).toBe(true);
+        expect(refs.session!.flowDocument?.flowId).toBe('latest');
+        expect(refs.session!.flowLoading).toBe(false);
+    });
+
+    it('P0① late same-path PUT cannot rebase a reopened dirty session or delete its snapshot', async () => {
+        const { refs } = renderChain();
+        await openLoadedFlowOnBranchA(refs);
+        const gate = pauseNextDocument();
+        let saving!: Promise<boolean>;
+        await act(async () => { saving = refs.session!.persistDraft(); });
+        act(() => refs.session!.resetAfterBranchSwitch());
+        docByPath[path] = makeDoc(path, 'reopened');
+        await act(async () => { await refs.session!.openFlowDocument(path); });
+        act(() => {
+            refs.session!.addNode('SHELL', { x: 10, y: 10 });
+            refs.session!.leaveCurrentFlow();
+        });
+        await act(async () => { gate.resolve(200); await saving; });
+        expect(refs.session!.draftSession?.baseDocument.documentHash).toBe('hash-reopened');
+        expect(refs.session!.isDirty).toBe(true);
+        expect(readRecoverySnapshot(1, path, 'branch-A')?.document.stages[0].nodes).toHaveLength(2);
+    });
+
+    it.each(['before', 'during', 'none'])('P0② conflict overwrite with drift %s latest GET', async drift => {
+        const { refs } = renderChain();
+        await openLoadedFlowOnBranchA(refs);
+        act(() => { refs.session!.addNode('SHELL', { x: 10, y: 10 }); });
+        beforeDocumentResponse = async () => 409;
+        await act(async () => { await refs.session!.flushDraftNow(); });
+        expect(refs.session!.saveConflictState).not.toBeNull();
+        const snapshot = readRecoverySnapshot(1, path, 'branch-A');
+        expect(snapshot?.document.stages[0].nodes).toHaveLength(2);
+        docByPath[path] = makeDoc(path, 'latest');
+        if (drift === 'before') setSelectedOfflineBranch(1, 'branch-B');
+        const gate = pauseNextDocument();
+        let overwrite!: Promise<void>;
+        await act(async () => { overwrite = refs.session!.overwriteSaveConflict(); });
+        if (drift === 'during') setSelectedOfflineBranch(1, 'branch-B');
+        await act(async () => { gate.resolve(200); await overwrite; });
+        const docs = log.filter(r => r.pathPart.endsWith('/flows/document'));
+        expect(docs.every(r => r.branchHeader === 'branch-A')).toBe(true);
+        expect(refs.session!.nodeCount).toBe(2);
+        if (drift === 'none') {
+            expect(docs.map(r => r.method)).toEqual(['GET', 'PUT', 'GET', 'PUT']);
+            expect(docs[docs.length - 1]?.body?.documentHash).toBe('hash-latest');
+            expect(refs.session!.isDirty).toBe(false);
+            expect(readRecoverySnapshot(1, path, 'branch-A')).toBeNull();
+        } else {
+            expect(docs).toHaveLength(drift === 'before' ? 2 : 3);
+            expect(refs.session!.isDirty).toBe(true);
+            expect(refs.session!.draftSession?.baseDocument.documentHash).toBe('hash-flow_a');
+            expect(readRecoverySnapshot(1, path, 'branch-A')).toEqual(snapshot);
+            expect(useFeedbackStore.getState().current?.title).toContain('分支');
+        }
+    });
+
+    it.each(['before', 'during', 'session', 'none'])('P0③ repo save and commit with drift %s', async drift => {
+        const { refs, update } = renderChain();
+        await openLoadedFlowOnBranchA(refs);
+        act(() => { refs.session!.addNode('SHELL', { x: 10, y: 10 }); });
+        if (drift === 'before' || drift === 'session') setSelectedOfflineBranch(1, 'branch-B');
+        if (drift === 'session') {
+            await act(async () => { await refs.repo!.refreshRepoStatus(); });
+            update({ currentBranch: 'branch-B' });
+        }
+        act(() => { refs.publish!.handleOpenRepoCommitDialog(); });
+        const gate = pauseNextDocument();
+        log = [];
+        let committing!: Promise<void>;
+        await act(async () => { committing = refs.publish!.handleRepoCommit('save-and-commit'); });
+        if (drift === 'during') setSelectedOfflineBranch(1, 'branch-B');
+        await act(async () => { gate.resolve(200); await committing; });
+        expect(log.filter(r => r.branchHeader !== 'branch-A')).toEqual([]);
+        expect(log.filter(r => r.pathPart.endsWith('/repo/commit'))).toHaveLength(drift === 'none' ? 1 : 0);
+        expect(log.filter(r => r.pathPart.endsWith('/repo/push'))).toHaveLength(0);
+        expect(putHeaderHistory).toEqual(['none', 'during'].includes(drift) ? ['branch-A'] : []);
+        expect(refs.publish!.committing).toBe(false);
+        if (drift === 'none') {
+            expect(refs.publish!.repoCommitDialogOpen).toBe(false);
+            expect(useFeedbackStore.getState().current?.tone).toBe('success');
+        } else {
+            expect(useFeedbackStore.getState().current?.title).toContain('分支');
+        }
+    });
+
+    it.each(['commit', 'push', 'silent'])('P1④ old %s cannot resume after B → A or close a new dialog', async stage => {
+        const { refs } = renderChain();
+        await openLoadedFlowOnBranchA(refs);
+        const gate = deferred<unknown>();
+        if (stage !== 'push') commitBehavior = async () => ({ status: 200, body: await gate.promise });
+        else { pushFlowBehavior = 'manual'; pushFlowGate = gate; }
+        await act(async () => { refs.publish!.handleOpenFlowCommitDialog(); });
+        let action!: Promise<void>;
+        await act(async () => { action = refs.publish!.handleFlowCommitAndPush('saved-only'); });
+        expect(commitCallCount).toBe(1);
+        expect(pushFlowCallCount).toBe(stage === 'push' ? 1 : 0);
+        setSelectedOfflineBranch(1, 'branch-B');
+        if (stage === 'commit') act(() => { refs.publish!.isFlowDialogBusyLive(); });
+        if (stage === 'push') fireEvent.keyDown(document.body, { key: 'Escape' });
+        setSelectedOfflineBranch(1, 'branch-A');
+        if (stage === 'push') await act(async () => { refs.publish!.handleOpenFlowCommitDialog(); });
+        await act(async () => { gate.resolve({ success: true, pushed: true, branch: 'branch-A' }); await action; });
+        expect(pushFlowCallCount).toBe(stage === 'push' ? 1 : 0);
+        expect(refs.publish!.flowCommitDialogOpen).toBe(true);
+        expect(refs.publish!.flowCommitPhase).toBe('idle');
+        expect(refs.publish!.pushingFlow).toBe(false);
+        expect(useFeedbackStore.getState().current).toBeNull();
+    });
+
+    it.each(['Escape', 'close', 'cancel'])('P1⑥ standalone %s checks live attempt without rerender', async close => {
+        const { refs } = renderChain();
+        await openLoadedFlowOnBranchA(refs);
+        act(() => refs.publish!.setFlowPushDialogOpen(true));
+        if (close === 'cancel') {
+            fireEvent.click(screen.getByRole('button', { name: '取消' }));
+            expect(refs.publish!.flowPushDialogOpen).toBe(false);
+            return;
+        }
+        pushFlowBehavior = 'manual';
+        pushFlowGate = deferred<unknown>();
+        let pushing!: Promise<void>;
+        await act(async () => { pushing = refs.publish!.handleConfirmPushCurrentFlow(); });
+        fireEvent.keyDown(document.body, { key: 'Escape' });
+        expect(refs.publish!.flowPushDialogOpen && refs.publish!.pushingFlow).toBe(true);
+        setSelectedOfflineBranch(1, 'branch-B');
+        if (close === 'Escape') fireEvent.keyDown(document.body, { key: 'Escape' });
+        else fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+        const state = [refs.publish!.flowPushDialogOpen, refs.publish!.pushingFlow];
+        setSelectedOfflineBranch(1, 'branch-A');
+        await act(async () => { pushFlowGate!.resolve({ success: true, pushed: true }); await pushing; });
+        expect(state).toEqual([false, false]);
+        expect(refs.publish!.flowPushDialogOpen).toBe(false);
+        expect(useFeedbackStore.getState().current).toBeNull();
+    });
     it('P0 1a: debounce auto-save never PUTs A draft to B during >2100ms drift window and resumes on A after restore', async () => {
         vi.useFakeTimers();
         try {
@@ -570,7 +776,7 @@ describe('round-3 cross-branch, blocked-state, unlock and timer guards (real hoo
         });
         await flushRealMicrotasks();
         expect(screen.queryByRole('dialog', { name: '提交改动' })).toBeNull();
-        expect(useFeedbackStore.getState().current?.title).not.toContain('已推送到远端分支');
+        expect(useFeedbackStore.getState().current).toBeNull();
     });
 
     it('P1 4-②b: page branch prop change mid-push resets attempt out of busy phase (never leaves unlocked-open pushing limbo)', async () => {

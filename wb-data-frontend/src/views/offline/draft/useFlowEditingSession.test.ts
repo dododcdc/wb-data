@@ -98,6 +98,7 @@ function renderSessionHook(options?: {
 describe('useFlowEditingSession', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.mocked(getOfflineFlowDocument).mockImplementation(async (_, path) => makeFlowDocument({ path }));
         vi.mocked(readRecoverySnapshot).mockReturnValue(null);
         vi.mocked(getOfflineFlowCommitStatus).mockResolvedValue({
             groupId: 1,
@@ -173,7 +174,7 @@ describe('useFlowEditingSession', () => {
                     ],
                 }),
             ],
-        }));
+        }), { branch: 'main' });
     });
 
     it('stores conflict state when save returns 409 and overwrites from the latest server document', async () => {
@@ -248,7 +249,7 @@ describe('useFlowEditingSession', () => {
                     ],
                 }),
             ],
-        }));
+        }), { branch: 'main' });
         expect(result.current.saveConflictState).toBeNull();
     });
 
@@ -294,7 +295,7 @@ describe('useFlowEditingSession', () => {
         expect(committed).toBe(true);
         expect(vi.mocked(saveOfflineFlowDocument).mock.invocationCallOrder[0])
             .toBeLessThan(vi.mocked(commitOfflineCurrentFlow).mock.invocationCallOrder[0]);
-        expect(commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/jack/demo/flow.yaml', 'save then commit');
+        expect(commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/jack/demo/flow.yaml', 'save then commit', { branch: 'main' });
     });
 
     it('passes includePendingDeletions and supports inline feedback callbacks in commitCurrentFlow', async () => {
@@ -327,7 +328,7 @@ describe('useFlowEditingSession', () => {
             1,
             '_flows/jack/demo/flow.yaml',
             'commit with deletions',
-            { includePendingDeletions: false },
+            { includePendingDeletions: false, branch: 'main' },
         );
         expect(onSuccessResult).toHaveBeenCalledWith(expect.objectContaining({
             pendingDeletions: ['_flows/old/flow.yaml'],
@@ -599,6 +600,7 @@ describe('useFlowEditingSession', () => {
                     ],
                 }),
             }),
+            'main',
         );
     });
 
@@ -617,7 +619,7 @@ describe('useFlowEditingSession', () => {
         });
 
         expect(writeRecoverySnapshot).not.toHaveBeenCalled();
-        expect(removeRecoverySnapshot).toHaveBeenCalledWith(1, '_flows/jack/demo/flow.yaml');
+        expect(removeRecoverySnapshot).toHaveBeenCalledWith(1, '_flows/jack/demo/flow.yaml', 'main');
     });
 
     it('resets execution and schedule state when opening a different Flow', async () => {
@@ -801,6 +803,7 @@ describe('useFlowEditingSession', () => {
                     ],
                 }),
             }),
+            'main',
         );
     });
 
@@ -1155,11 +1158,12 @@ describe('useFlowEditingSession', () => {
                     edges: [],
                 }),
             }),
+            'main',
         );
     });
 
     it('resets draftSaveState and draftSaveError when opening or switching to another flow', async () => {
-        vi.mocked(getOfflineFlowDocument).mockResolvedValue(makeFlowDocument());
+        vi.mocked(getOfflineFlowDocument).mockImplementation(async (_, path) => makeFlowDocument({ path }));
         vi.mocked(saveOfflineFlowDocument).mockRejectedValue(new Error('节点 mysql_node_1 保存前必须绑定数据源'));
         const { result } = renderSessionHook();
 
@@ -1190,7 +1194,7 @@ describe('useFlowEditingSession', () => {
         const slowSavePromise = new Promise<never>((_, reject) => {
             rejectSave = reject;
         });
-        vi.mocked(getOfflineFlowDocument).mockResolvedValue(makeFlowDocument());
+        vi.mocked(getOfflineFlowDocument).mockImplementation(async (_, path) => makeFlowDocument({ path }));
         vi.mocked(saveOfflineFlowDocument).mockImplementation(() => slowSavePromise);
         const { result } = renderSessionHook();
 

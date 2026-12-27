@@ -15,6 +15,7 @@ interface OfflineFlowPushDialogProps {
     branchLabel: string;
     hasUncommittedChanges: boolean;
     pushing: boolean;
+    isPushBusyLive?: () => boolean;
     errorMessage?: string | null;
     onClose: () => void;
     onConfirmPush: () => void;
@@ -26,30 +27,33 @@ export function OfflineFlowPushDialog({
     branchLabel,
     hasUncommittedChanges,
     pushing,
+    isPushBusyLive,
     errorMessage = null,
     onClose,
     onConfirmPush,
 }: OfflineFlowPushDialogProps) {
+    const busyNow = () => isPushBusyLive ? isPushBusyLive() : pushing;
+    const requestClose = () => {
+        if (!busyNow()) onClose();
+    };
     return (
         <Dialog
             open={open}
             onOpenChange={(nextOpen) => {
-                if (!nextOpen && !pushing) {
-                    onClose();
-                }
+                if (!nextOpen) requestClose();
             }}
         >
             <DialogContent
                 style={{ maxWidth: '460px' }}
                 hideClose
                 onEscapeKeyDown={(event) => {
-                    if (pushing) event.preventDefault();
+                    if (busyNow()) event.preventDefault();
                 }}
                 onPointerDownOutside={(event) => {
-                    if (pushing) event.preventDefault();
+                    if (busyNow()) event.preventDefault();
                 }}
                 onInteractOutside={(event) => {
-                    if (pushing) event.preventDefault();
+                    if (busyNow()) event.preventDefault();
                 }}
             >
                 <div className="dialog-toolbar">
@@ -67,8 +71,9 @@ export function OfflineFlowPushDialog({
                         data-slot="dialog-close"
                         className="dialog-close-button"
                         aria-label="关闭"
-                        onClick={onClose}
-                        disabled={pushing}
+                        onClick={requestClose}
+                        disabled={pushing && !isPushBusyLive}
+                        aria-busy={pushing}
                     >
                         <X size={16} />
                     </button>
@@ -108,8 +113,9 @@ export function OfflineFlowPushDialog({
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={onClose}
-                        disabled={pushing}
+                        onClick={requestClose}
+                        disabled={pushing && !isPushBusyLive}
+                        aria-busy={pushing}
                     >
                         {errorMessage && !pushing ? '关闭' : '取消'}
                     </Button>

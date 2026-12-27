@@ -15,6 +15,8 @@ vi.mock('../utils/request', () => ({
 import {
     buildExecutionListSearchParams,
     commitOfflineCurrentFlow,
+    commitOfflineRepo,
+    getOfflineFlowDocument,
     createBranch,
     createOfflineDocumentDebugExecution,
     getOfflineExecutionLogs,
@@ -35,6 +37,15 @@ import {
 describe('offline API group-scoped routes', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+    });
+
+    it('keeps original document GET and repository commit configs without branch options', async () => {
+        await getOfflineFlowDocument(1, 'a/b');
+        await commitOfflineRepo(1, '保存');
+        expect(requestMock.get).toHaveBeenCalledWith('/api/v1/groups/1/offline/flows/document?path=a%2Fb');
+        expect(requestMock.post).toHaveBeenCalledWith('/api/v1/groups/1/offline/repo/commit', { message: '保存' }, {
+            headers: { 'Content-Type': 'application/json' },
+        });
     });
 
     it('uses the group-scoped route for repo status', async () => {

@@ -220,11 +220,11 @@ export interface RollbackOfflineFlowResponse {
     nodeIssues: Record<string, string>;
 }
 
-export const getOfflineFlowDocument = (groupId: number, path: string) => {
-    const params = new URLSearchParams({
-        path,
-    });
-    return request.get<unknown, OfflineFlowDocument>(`${offlinePath(groupId, '/flows/document')}?${params.toString()}`);
+export const getOfflineFlowDocument = (groupId: number, path: string, options?: { branch?: string }) => {
+    const url = `${offlinePath(groupId, '/flows/document')}?${new URLSearchParams({ path })}`;
+    return options?.branch
+        ? request.get<unknown, OfflineFlowDocument>(url, { headers: { 'X-Offline-Branch': options.branch } })
+        : request.get<unknown, OfflineFlowDocument>(url);
 };
 
 export const getOfflineFlowVersions = (

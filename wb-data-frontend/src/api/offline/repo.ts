@@ -176,8 +176,11 @@ export const searchOfflineRepoTree = (
     });
 };
 
-export const getOfflineRepoRemote = (groupId: number) => {
-    return request.get<unknown, RemoteStatus>(offlinePath(groupId, '/repo/remote'));
+export const getOfflineRepoRemote = (groupId: number, options?: OfflineBranchRequestOptions) => {
+    const url = offlinePath(groupId, '/repo/remote');
+    return options?.branch
+        ? request.get<unknown, RemoteStatus>(url, { headers: { 'X-Offline-Branch': options.branch } })
+        : request.get<unknown, RemoteStatus>(url);
 };
 
 export const commitOfflineCurrentFlow = (
@@ -218,9 +221,12 @@ export const getOfflineFlowCommitStatus = (
     return request.get<unknown, OfflineFlowCommitStatus>(url);
 };
 
-export const commitOfflineRepo = (groupId: number, message: string) => {
+export const commitOfflineRepo = (groupId: number, message: string, options?: OfflineBranchRequestOptions) => {
     return request.post<unknown, CommitResult>(offlinePath(groupId, '/repo/commit'), { message }, {
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+            'Content-Type': 'application/json',
+            ...(options?.branch ? { 'X-Offline-Branch': options.branch } : {}),
+        },
     });
 };
 

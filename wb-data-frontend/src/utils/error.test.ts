@@ -68,6 +68,13 @@ describe('getErrorMessage', () => {
         );
     });
 
+    it('scrubs balanced JSON errors before a Chinese suffix, including escaped quotes and nested braces', () => {
+        expect(getSafeDisplayText('前缀：{"code":500}，请重试', '兜底')).toBe('兜底');
+        expect(getPushErrorMessage('前缀：{"error":{"detail":1}}，请重试', '兜底')).toBe('兜底');
+        const payload = JSON.stringify({ status: 500, context: {}, message: '名称 "}" 错误' });
+        expect(getUserFacingErrorMessage(`{任务}：${payload}，请重试`)).toBe('{任务}：名称 "}" 错误，请重试');
+    });
+
     it('preserves normal Chinese strings containing braces or quotes without loose JSON guessing', () => {
         for (const text of [
             '配置项 "branch": 不能为空',

@@ -110,6 +110,9 @@ describe('useOfflineRepositoryWorkflow', () => {
         const { result } = renderRepositoryWorkflow(showFeedback);
 
         await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
             await result.current.commitRepo('test commit');
         });
         expect(showFeedback).toHaveBeenCalledWith({
@@ -157,8 +160,8 @@ describe('useOfflineRepositoryWorkflow', () => {
         });
 
         expect(offlineApi.pushOfflineRepo).toHaveBeenCalledWith(1, expect.objectContaining({ branch: expect.any(String) }));
-        expect(offlineApi.getOfflineRepoRemote).toHaveBeenCalledWith(1);
-        expect(offlineApi.getOfflineRepoStatus).toHaveBeenCalledWith(1);
+        expect(offlineApi.getOfflineRepoRemote).toHaveBeenCalledWith(1, { branch: 'main' });
+        expect(offlineApi.getOfflineRepoStatus).toHaveBeenLastCalledWith(1, { branch: 'main' });
         expect(result.current.pushDialogOpen).toBe(false);
         expect(result.current.remoteStatus?.hasRemote).toBe(true);
         expect(showFeedback).toHaveBeenCalledWith({ tone: 'success', title: '推送成功', detail: '' });
@@ -438,6 +441,9 @@ describe('useOfflineRepositoryWorkflow', () => {
         const { result } = renderRepositoryWorkflow(showFeedback);
 
         await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
             const committed = await result.current.commitRepo('repo commit', {
                 saveCurrentFlowBeforeCommit,
                 afterCommit,
@@ -446,9 +452,9 @@ describe('useOfflineRepositoryWorkflow', () => {
         });
 
         expect(saveCurrentFlowBeforeCommit).toHaveBeenCalled();
-        expect(offlineApi.commitOfflineRepo).toHaveBeenCalledWith(1, 'repo commit');
+        expect(offlineApi.commitOfflineRepo).toHaveBeenCalledWith(1, 'repo commit', { branch: 'main' });
         expect(afterCommit).toHaveBeenCalled();
-        expect(offlineApi.getOfflineRepoStatus).toHaveBeenCalledWith(1);
+        expect(offlineApi.getOfflineRepoStatus).toHaveBeenLastCalledWith(1, { branch: 'main' });
         expect(showFeedback).toHaveBeenCalledWith({ tone: 'success', title: 'repo committed', detail: '' });
     });
 

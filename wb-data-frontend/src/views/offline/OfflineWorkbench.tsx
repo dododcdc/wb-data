@@ -132,6 +132,9 @@ export default function OfflineWorkbench() {
         activeNodeId,
         isDirty,
         flushDraftNow,
+        captureSessionGuard,
+        flushPendingDraftIfDirty,
+        hasUnsavedChanges,
         refreshFlowCommitStatus,
         saveNodeEditorDraft,
         stageNodeEditorDraft,
@@ -211,6 +214,7 @@ export default function OfflineWorkbench() {
         activeRollbackIssues: versionWorkflow.activeRollbackIssues,
         validateDocumentForAction: flowEditing.validateDocumentForAction,
         flushDraftNow,
+        captureSessionGuard,
         commitCurrentFlow: flowEditing.commitCurrentFlow,
         commitRepository: repoWorkflow.commitRepo,
         refreshRemoteStatus,
@@ -253,39 +257,52 @@ export default function OfflineWorkbench() {
         flushDraft: flushDraftNow,
     });
 
-    const handleBranchSwitchRequest = useCallback((branchName: string) => {
-        void (async () => {
-            if (isDirty) await flushDraftNow();
-            requestBranchSwitch(branchName, {
-                afterSwitch: async () => {
-                    resetAfterBranchSwitch();
-                    await refreshWorkspace();
-                },
-            });
-        })();
-    }, [flushDraftNow, isDirty, refreshWorkspace, requestBranchSwitch, resetAfterBranchSwitch]);
+    const switchingContext = useRef(false);
+    const withSavedDraft = useCallback(async (run: (canApply: () => boolean) => Promise<boolean | void> | void) => {
+        if (switchingContext.current) return false;
+        switchingContext.current = true;
+        const isSameSession = captureSessionGuard();
+        const cancel = () => {
+            showFeedback({
+                tone: 'error', title: '当前任务修改尚未保存成功，已取消本次切换',
+                detail: '为避免丢失改动，请稍后重试或处理保存冲突',
+            }, null);
+            return false;
+        };
+        const canApply = () => isSameSession() && (!hasUnsavedChanges() || cancel());
+        try {
+            let saved: boolean;
+            try {
+                saved = await flushPendingDraftIfDirty();
+            } catch {
+                saved = false;
+            }
+            if (!isSameSession()) return false;
+            if (!saved || hasUnsavedChanges()) return cancel();
+            return (await run(canApply)) ?? true;
+        } finally {
+            switchingContext.current = false;
+        }
+    }, [captureSessionGuard, flushPendingDraftIfDirty, hasUnsavedChanges, showFeedback]);
 
-    const handleCreateBranchConfirm = useCallback(async (branchName: string, baseBranch: string) => {
-        if (isDirty) await flushDraftNow();
-        return repoWorkflow.createBranchAndSwitch(branchName, baseBranch, {
-            afterSwitch: async () => {
-                resetAfterBranchSwitch();
-                await refreshWorkspace();
-            },
-        });
-    }, [flushDraftNow, isDirty, refreshWorkspace, repoWorkflow, resetAfterBranchSwitch]);
+    const afterContextSwitch = useCallback(async () => {
+        resetAfterBranchSwitch();
+        await refreshWorkspace();
+    }, [refreshWorkspace, resetAfterBranchSwitch]);
+
+    const handleBranchSwitchRequest = useCallback((branchName: string) => {
+        void withSavedDraft(canApply => requestBranchSwitch(branchName, { canApply, afterSwitch: afterContextSwitch }));
+    }, [afterContextSwitch, requestBranchSwitch, withSavedDraft]);
+
+    const handleCreateBranchConfirm = useCallback((branchName: string, baseBranch: string) => (
+        withSavedDraft(canApply => repoWorkflow.createBranchAndSwitch(branchName, baseBranch, {
+            canApply, afterSwitch: afterContextSwitch,
+        }))
+    ), [afterContextSwitch, repoWorkflow, withSavedDraft]);
 
     const handleSyncFromMainRequest = useCallback(() => {
-        void (async () => {
-            if (isDirty) await flushDraftNow();
-            await repoWorkflow.syncFromMain({
-                afterSync: async () => {
-                    resetAfterBranchSwitch();
-                    await refreshWorkspace();
-                },
-            });
-        })();
-    }, [flushDraftNow, isDirty, refreshWorkspace, repoWorkflow, resetAfterBranchSwitch]);
+        void withSavedDraft(canApply => repoWorkflow.syncFromMain({ canApply, afterSync: afterContextSwitch }));
+    }, [afterContextSwitch, repoWorkflow, withSavedDraft]);
 
     const treeMutations = useOfflineTreeMutations({
         groupId,

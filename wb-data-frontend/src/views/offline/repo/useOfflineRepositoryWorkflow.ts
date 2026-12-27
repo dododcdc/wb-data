@@ -16,7 +16,7 @@ import {
     type OfflineRepoStatus,
     type RemoteStatus,
 } from '../../../api/offline';
-import { getActiveOfflineBranchForRequest, setSelectedOfflineBranch } from '../../../utils/offlineBranchStore';
+import { captureOfflineBranchGuard, getActiveOfflineBranchForRequest, setSelectedOfflineBranch } from '../../../utils/offlineBranchStore';
 import { getErrorMessage, getPushErrorMessage, getSafeDisplayText } from '../../../utils/error';
 import type { FeedbackPayload } from '../../../hooks/useOperationFeedback';
 import { buildPushWarningDetail } from './pushFeedback';
@@ -40,6 +40,7 @@ export interface BranchDirtyState {
 }
 
 interface BranchSwitchCallbacks {
+    canApply?: () => boolean;
     discardDraft?: () => void | Promise<void>;
     afterSwitch?: (branchName: string) => void | Promise<void>;
 }
@@ -48,7 +49,9 @@ interface RequestBranchSwitchOptions extends BranchSwitchCallbacks {
     hasUnsavedDraft?: boolean;
 }
 
-interface CommitRepoOptions {
+export interface CommitRepoOptions {
+    branch?: string;
+    shouldContinue?: () => boolean;
     saveCurrentFlowBeforeCommit?: () => Promise<boolean>;
     afterCommit?: () => Promise<void>;
 }
@@ -212,12 +215,14 @@ export function useOfflineRepositoryWorkflow({
         }
     }, [captureGroupActionGuard, groupId]);
 
-    const refreshRemoteStatus = useCallback(async () => {
+    const refreshRemoteStatus = useCallback(async (options?: { branch?: string }) => {
         if (!groupId) return;
         const isCurrentGroupAction = captureGroupActionGuard(groupId);
         const reqSeq = ++remoteStatusSeqRef.current;
         try {
-            const nextRemoteStatus = await getOfflineRepoRemote(groupId);
+            const nextRemoteStatus = options?.branch
+                ? await getOfflineRepoRemote(groupId, options)
+                : await getOfflineRepoRemote(groupId);
             if (reqSeq === remoteStatusSeqRef.current && isCurrentGroupAction()) {
                 setRemoteStatus(nextRemoteStatus);
             }
@@ -294,7 +299,7 @@ export function useOfflineRepositoryWorkflow({
             }
 
             await switchBranch(groupId, branchName);
-            if (!isCurrentGroupAction()) return;
+            if (!isCurrentGroupAction() || options.callbacks?.canApply?.() === false) return;
 
             setSelectedOfflineBranch(groupId, branchName);
             setBranchDirtyState(null);
@@ -348,7 +353,7 @@ export function useOfflineRepositoryWorkflow({
     const createBranchAndSwitch = useCallback(async (
         name: string,
         baseBranch: string,
-        callbacks: { afterSwitch?: (branchName: string) => void | Promise<void> } = {},
+        callbacks: BranchSwitchCallbacks = {},
     ) => {
         const trimmedName = name.trim();
         if (!groupId || !canCreateBranchFlag) return false;
@@ -360,7 +365,7 @@ export function useOfflineRepositoryWorkflow({
         setBranchCreating(true);
         try {
             await createBranch(groupId, trimmedName, baseBranch || 'main');
-            if (!isCurrentGroupAction()) return false;
+            if (!isCurrentGroupAction() || callbacks.canApply?.() === false) return false;
             setSelectedOfflineBranch(groupId, trimmedName);
             setBranchDirtyState(null);
             setBranchDirtyDialogOpen(false);
@@ -388,13 +393,13 @@ export function useOfflineRepositoryWorkflow({
         }
     }, [canCreateBranchFlag, captureGroupActionGuard, groupId, showFeedback]);
 
-    const syncFromMain = useCallback(async (callbacks: { afterSync?: () => void | Promise<void> } = {}) => {
+    const syncFromMain = useCallback(async (callbacks: { canApply?: () => boolean; afterSync?: () => void | Promise<void> } = {}) => {
         if (!groupId || !canSyncFromMainFlag || branchLabel === 'main') return;
         const isCurrentGroupAction = captureGroupActionGuard(groupId);
         setBranchSyncing(true);
         try {
             const res = await syncBranchFromMain(groupId, branchLabel);
-            if (!isCurrentGroupAction()) return;
+            if (!isCurrentGroupAction() || callbacks.canApply?.() === false) return;
             setBranchMenuOpen(false);
             if (res.upToDate) {
                 showFeedback({ tone: 'info', title: '当前分支已是最新', detail: res.message });
@@ -442,7 +447,7 @@ export function useOfflineRepositoryWorkflow({
             return;
         }
         pendingBranchSwitchCallbacksRef.current = null;
-        void executeBranchSwitch(branchName, { callbacks: options });
+        return executeBranchSwitch(branchName, { callbacks: options });
     }, [branchLabel, canSwitchBranch, executeBranchSwitch]);
 
     const confirmDiscardDraftAndSwitchBranch = useCallback(() => {
@@ -549,6 +554,7 @@ export function useOfflineRepositoryWorkflow({
 
         // Confirm/retry drift check: frozen page branch must be non-empty and equal current storage branch.
         if (!frozenTarget.branch
+            || frozenTarget.branch !== pageBranchNow
             || frozenTarget.groupId !== groupId
             || storageBranch !== frozenTarget.branch) {
             pushOpSeqRef.current += 1;
@@ -563,9 +569,11 @@ export function useOfflineRepositoryWorkflow({
         const targetGroupId = frozenTarget.groupId;
         const targetBranch = frozenTarget.branch;
         const opSeq = ++pushOpSeqRef.current;
+        const isSameBranch = captureOfflineBranchGuard(targetGroupId);
         const isOpActive = () => mountedRef.current
             && pushOpSeqRef.current === opSeq
-            && groupIdRef.current === targetGroupId;
+            && groupIdRef.current === targetGroupId
+            && isSameBranch() && getActiveOfflineBranchForRequest(targetGroupId) === targetBranch;
 
         pushInFlightRef.current = true;
         lastRepoPushAttemptRef.current = { groupId: targetGroupId, branch: targetBranch, opSeq };
@@ -575,8 +583,8 @@ export function useOfflineRepositoryWorkflow({
 
         const triggerBackgroundRefresh = () => {
             try {
-                const pRemote = refreshRemoteStatus();
-                const pRepo = refreshRepoStatus();
+                const pRemote = refreshRemoteStatus({ branch: targetBranch });
+                const pRepo = refreshRepoStatus({ branch: targetBranch });
                 void Promise.allSettled([pRemote, pRepo]).catch(() => undefined);
             } catch { /* background refresh must never disturb push dialog state */ }
         };
@@ -666,23 +674,33 @@ export function useOfflineRepositoryWorkflow({
 
     const commitRepo = useCallback(async (message: string, options: CommitRepoOptions = {}) => {
         if (!groupId) return false;
+        const branch = options.branch ?? pageBranchRef.current;
+        const isSameBranch = captureOfflineBranchGuard(groupId);
+        const isSameGroup = captureGroupActionGuard(groupId);
+        const canContinue = () => {
+            if (!mountedRef.current || !isSameGroup() || options.shouldContinue?.() === false) return false;
+            if (branch && isSameBranch() && branch === pageBranchRef.current
+                && getActiveOfflineBranchForRequest(groupId) === branch) return true;
+            showFeedback({ tone: 'error', title: '仓库分支已变化，已中止提交', detail: '请刷新页面，确认当前分支后再提交' }, null);
+            return false;
+        };
+        if (!canContinue()) return false;
         try {
             if (options.saveCurrentFlowBeforeCommit) {
                 const saved = await options.saveCurrentFlowBeforeCommit();
-                if (!saved) return false;
+                if (!canContinue() || !saved) return false;
             }
-            const result = await commitOfflineRepo(groupId, message);
-            if (result.success) {
-                await Promise.all([refreshRepoStatus(), options.afterCommit?.()]);
-                showFeedback({ tone: 'success', title: getSafeDisplayText(result.message, '仓库提交成功'), detail: '' });
-                return true;
-            }
-            return false;
+            const result = await commitOfflineRepo(groupId, message, { branch });
+            if (!canContinue() || !result.success) return false;
+            await Promise.all([refreshRepoStatus({ branch }), options.afterCommit?.()]);
+            if (!canContinue()) return false;
+            showFeedback({ tone: 'success', title: getSafeDisplayText(result.message, '仓库提交成功'), detail: '' });
+            return true;
         } catch (error) {
-            showFeedback({ tone: 'error', title: '仓库提交失败', detail: getErrorMessage(error, '') });
+            if (canContinue()) showFeedback({ tone: 'error', title: '仓库提交失败', detail: getErrorMessage(error, '') });
             return false;
         }
-    }, [groupId, refreshRepoStatus, showFeedback]);
+    }, [captureGroupActionGuard, groupId, refreshRepoStatus, showFeedback]);
 
     const rebuildRemote = useCallback(async () => {
         if (!groupId) return;
