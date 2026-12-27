@@ -74,6 +74,8 @@ export interface OfflineExecutionTaskRun {
     startDate: string | null;
     endDate: string | null;
     durationMs?: number | null;
+    exitCode?: number | null;
+    errorMessage?: string | null;
 }
 
 export interface ExecutionParameterValue {
@@ -97,6 +99,7 @@ export interface OfflineExecutionDetail {
     taskRuns: OfflineExecutionTaskRun[];
     parameterResolutionStatus: 'NONE' | 'AVAILABLE' | 'PENDING' | 'UNAVAILABLE';
     parameters: ExecutionParameterValue[];
+    errorSummary?: string | null;
 }
 
 export interface OfflineExecutionScript {
@@ -143,7 +146,8 @@ export const getOfflineExecution = (groupId: number, executionId: string) => {
 
 export const getOfflineExecutionLogs = (groupId: number, executionId: string, taskId?: string | null) => {
     const params = new URLSearchParams();
-    if (taskId) params.set('taskId', taskId);
+    const normalizedTaskId = taskId?.trim();
+    if (normalizedTaskId) params.set('taskId', normalizedTaskId);
     const suffix = params.size > 0 ? `?${params.toString()}` : '';
     return request.get<unknown, OfflineExecutionLogEntry[]>(
         `${offlinePath(groupId, `/executions/${encodeURIComponent(executionId)}/logs`)}${suffix}`

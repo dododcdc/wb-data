@@ -1,5 +1,5 @@
-// wb-data-frontend/src/views/offline/LogToolbar.tsx
-import { useState, useCallback } from 'react';
+// wb-data-frontend/src/views/offline/execution/LogToolbar.tsx
+import { useState, useCallback, useEffect } from 'react';
 import { ArrowDownToLine, X, ChevronUp, ChevronDown } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../../components/ui/tooltip';
 
@@ -8,6 +8,7 @@ interface LogToolbarProps {
     activeLevels: Set<string>;
     onToggleLevel: (level: string) => void;
     onSearch: (query: string) => void;
+    searchQuery?: string;
     onScrollToBottom: () => void;
     isAtBottom: boolean;
     matchCount: number;
@@ -30,6 +31,7 @@ export default function LogToolbar({
     activeLevels,
     onToggleLevel,
     onSearch,
+    searchQuery,
     onScrollToBottom,
     isAtBottom,
     matchCount,
@@ -38,6 +40,12 @@ export default function LogToolbar({
     onPrevMatch,
 }: LogToolbarProps) {
     const [searchValue, setSearchValue] = useState('');
+
+    useEffect(() => {
+        if (searchQuery !== undefined && searchQuery === '') {
+            setSearchValue('');
+        }
+    }, [searchQuery]);
 
     const handleSearchKeyDown = useCallback(
         (e: React.KeyboardEvent<HTMLInputElement>) => {

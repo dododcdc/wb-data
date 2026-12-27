@@ -1,6 +1,6 @@
-// wb-data-frontend/src/views/offline/ExecutionDetailPage.tsx
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Terminal } from 'lucide-react';
 import {
     getOfflineExecution,
     getOfflineExecutionLogs,
@@ -10,7 +10,7 @@ import {
 import { useAuthStore } from '../../../utils/auth';
 import { getErrorMessage } from '../../../utils/error';
 import { useDelayedBusy } from '../../../hooks/useDelayedBusy';
-import { isRunningStatus, isUserTaskId } from '../../../components/execution/executionPresentation';
+import { isRunningStatus } from '../../../components/execution/executionPresentation';
 import ExecutionTopBar from './ExecutionTopBar';
 import ExecutionNodeTabs from './ExecutionNodeTabs';
 import LogToolbar from './LogToolbar';
@@ -18,15 +18,11 @@ import LogViewer, { type LogViewerHandle } from '../../../components/execution/L
 import { useExecutionLogControls } from '../../../components/execution/useExecutionLogControls';
 import './ExecutionDetailPage.css';
 
-function getFirstVisibleTaskId(taskRuns: { taskId: string }[]) {
-    return taskRuns.find(t => isUserTaskId(t.taskId))?.taskId ?? '';
-}
-
 export default function ExecutionDetailPage() {
     const navigate = useNavigate();
     const { executionId } = useParams<{ executionId: string }>();
     const [searchParams] = useSearchParams();
-    const initialTaskId = searchParams.get('taskId');
+    const initialTaskId = searchParams.get('taskId')?.trim() || null;
     const currentGroup = useAuthStore((state) => state.currentGroup);
     const groupId = currentGroup?.id ?? null;
 
@@ -36,8 +32,11 @@ export default function ExecutionDetailPage() {
     const [logs, setLogs] = useState<OfflineExecutionLogEntry[]>([]);
     const [logsLoading, setLogsLoading] = useState(false);
     const [logsError, setLogsError] = useState<string | null>(null);
-    const [selectedTaskId, setSelectedTaskId] = useState<string>(initialTaskId ?? '');
+    const [selectedTaskId, setSelectedTaskId] = useState<string | null>(initialTaskId);
     const logViewerRef = useRef<LogViewerHandle>(null);
+    const detailSeqRef = useRef(0);
+    const logSeqRef = useRef(0);
+
     const {
         activeLevels,
         searchQuery,
@@ -61,56 +60,72 @@ export default function ExecutionDetailPage() {
         setDetailError(null);
         setLogs([]);
         setLogsError(null);
-        setSelectedTaskId(initialTaskId ?? '');
+        setSelectedTaskId(initialTaskId);
         resetControls();
     }, [executionId, groupId, initialTaskId, resetControls]);
 
-    // Default to first visible node when no initial taskId and detail loads
-    useEffect(() => {
-        if (detail && !selectedTaskId && !initialTaskId) {
-            const firstId = getFirstVisibleTaskId(detail.taskRuns);
-            if (firstId) setSelectedTaskId(firstId);
-        }
-    }, [detail, selectedTaskId, initialTaskId]);
-
-    // Fetch execution detail
-    useEffect(() => {
+    const fetchDetail = useCallback(async () => {
         if (!groupId || !executionId) return;
-        let cancelled = false;
+        const seq = (detailSeqRef.current += 1);
         setDetailLoading(true);
         setDetailError(null);
-        void getOfflineExecution(groupId, executionId)
-            .then((nextDetail) => { if (!cancelled) setDetail(nextDetail); })
-            .catch((error) => { if (!cancelled) setDetailError(getErrorMessage(error, '暂时无法读取执行详情。')); })
-            .finally(() => { if (!cancelled) setDetailLoading(false); });
-        return () => { cancelled = true; };
-    }, [executionId, groupId]);
-
-    // Fetch logs (refetched on tab change)
-    const fetchLogs = useCallback(async (taskId: string) => {
-        if (!groupId || !executionId) return;
-        setLogsLoading(true);
-        setLogsError(null);
         try {
-            const nextLogs = await getOfflineExecutionLogs(groupId, executionId, taskId || null);
-            setLogs(nextLogs);
+            const nextDetail = await getOfflineExecution(groupId, executionId);
+            if (seq !== detailSeqRef.current) return;
+            setDetail(nextDetail);
         } catch (error) {
-            setLogsError(getErrorMessage(error, '暂时无法读取执行日志。'));
+            if (seq !== detailSeqRef.current) return;
+            setDetailError(getErrorMessage(error, '暂时无法读取执行详情。'));
         } finally {
-            setLogsLoading(false);
+            if (seq === detailSeqRef.current) setDetailLoading(false);
         }
     }, [executionId, groupId]);
 
     useEffect(() => {
-        if (selectedTaskId) void fetchLogs(selectedTaskId);
+        void fetchDetail();
+    }, [fetchDetail]);
+
+    // Fetch logs (supports null = all logs including orchestration layer)
+    const fetchLogs = useCallback(async (taskId: string | null, silent = false) => {
+        if (!groupId || !executionId) return;
+        const seq = silent ? logSeqRef.current : (logSeqRef.current += 1);
+        if (!silent) {
+            setLogsLoading(true);
+            setLogsError(null);
+        }
+        try {
+            const nextLogs = await getOfflineExecutionLogs(groupId, executionId, taskId ?? undefined);
+            if (seq !== logSeqRef.current) return;
+            setLogs(nextLogs);
+            setLogsError(null);
+        } catch (error) {
+            if (seq !== logSeqRef.current) return;
+            if (!silent) {
+                setLogsError(getErrorMessage(error, '暂时无法读取执行日志。'));
+            }
+        } finally {
+            if (!silent && seq === logSeqRef.current) setLogsLoading(false);
+        }
+    }, [executionId, groupId]);
+
+    useEffect(() => {
+        setLogs([]);
+        setLogsError(null);
+        void fetchLogs(selectedTaskId);
     }, [fetchLogs, selectedTaskId]);
 
-    // Auto-refresh for running executions
+    // Auto-refresh silently for running executions
     useEffect(() => {
         if (!detail || !isRunningStatus(detail.status)) return;
-        const timer = setInterval(() => { void fetchLogs(selectedTaskId); }, 3000);
+        const timer = setInterval(() => { void fetchLogs(selectedTaskId, true); }, 3000);
         return () => clearInterval(timer);
     }, [detail, fetchLogs, selectedTaskId]);
+
+    const handleSelectTask = useCallback((taskId: string | null) => {
+        if (taskId === selectedTaskId) return;
+        resetControls();
+        setSelectedTaskId(taskId);
+    }, [resetControls, selectedTaskId]);
 
     const handleBack = useCallback(() => {
         const flowPath = detail?.flowPath;
@@ -150,7 +165,12 @@ export default function ExecutionDetailPage() {
     }
 
     if (detailError) {
-        return <div className="log-page-empty">{detailError}</div>;
+        return (
+            <div className="log-page-empty log-page-error" role="alert">
+                <p>{detailError}</p>
+                <button type="button" onClick={() => { void fetchDetail(); }}>重试</button>
+            </div>
+        );
     }
 
     if (!detail) {
@@ -169,13 +189,14 @@ export default function ExecutionDetailPage() {
             <ExecutionNodeTabs
                 taskRuns={detail.taskRuns}
                 selectedTaskId={selectedTaskId}
-                onSelect={setSelectedTaskId}
+                onSelect={handleSelectTask}
             />
             <LogToolbar
                 levelCounts={levelCounts}
                 activeLevels={activeLevels}
                 onToggleLevel={handleToggleLevel}
                 onSearch={setSearchQuery}
+                searchQuery={searchQuery}
                 onScrollToBottom={() => logViewerRef.current?.scrollToBottom()}
                 isAtBottom={isAtBottom}
                 matchCount={matchIndices.length}
@@ -184,8 +205,9 @@ export default function ExecutionDetailPage() {
                 onPrevMatch={handlePrevMatch}
             />
             {logsBusy ? (
-                <div className="log-viewer-loading">
-                    <div className="log-viewer-skeleton">
+                <div className="log-viewer-loading" role="status">
+                    <span className="sr-only">正在加载日志</span>
+                    <div className="log-viewer-skeleton" aria-hidden="true">
                         {Array.from({ length: 12 }).map((_, i) => (
                             <div key={i} className="log-line-skeleton">
                                 <span className="skeleton-block w-16" />
@@ -196,9 +218,49 @@ export default function ExecutionDetailPage() {
                     </div>
                 </div>
             ) : logsError ? (
-                <div className="log-viewer-error">
+                <div className="log-viewer-error" role="alert">
                     <p>{logsError}</p>
                     <button type="button" onClick={() => { void fetchLogs(selectedTaskId); }}>重试</button>
+                </div>
+            ) : logsLoading && logs.length === 0 ? (
+                <div className="log-viewer-pending" aria-hidden="true" />
+            ) : logs.length === 0 ? (
+                <div className="log-page-empty-state">
+                    {selectedTaskId !== null ? (
+                        <>
+                            <strong>当前节点暂无日志</strong>
+                            <p>该节点尚未输出日志，或执行在编排阶段提前结束。</p>
+                            <button
+                                type="button"
+                                className="log-page-empty-action"
+                                onClick={() => handleSelectTask(null)}
+                            >
+                                <Terminal size={13} aria-hidden="true" />
+                                查看全部日志
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            <strong>暂无日志</strong>
+                            <p>
+                                {isRunningStatus(detail.status)
+                                    ? '执行进行中，日志生成后将自动刷新。'
+                                    : '本次执行暂无可展示的日志记录。'}
+                            </p>
+                        </>
+                    )}
+                </div>
+            ) : displayedItems.length === 0 ? (
+                <div className="log-page-empty-state">
+                    <strong>当前筛选条件下暂无匹配日志</strong>
+                    <p>可清空关键词或级别筛选后重新查看。</p>
+                    <button
+                        type="button"
+                        className="log-page-empty-action"
+                        onClick={resetControls}
+                    >
+                        重置筛选
+                    </button>
                 </div>
             ) : (
                 <LogViewer
@@ -207,6 +269,7 @@ export default function ExecutionDetailPage() {
                     searchQuery={searchQuery}
                     currentMatchPosition={currentMatchPosition}
                     onAtBottomChange={setIsAtBottom}
+                    hideTaskColumn={selectedTaskId !== null}
                 />
             )}
         </div>

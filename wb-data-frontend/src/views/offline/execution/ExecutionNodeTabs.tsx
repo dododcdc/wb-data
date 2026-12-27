@@ -1,17 +1,16 @@
-// wb-data-frontend/src/views/offline/ExecutionNodeTabs.tsx
-import { useRef, useEffect, useMemo, useState } from 'react';
-import { getTaskStatusIcon } from '../../../components/execution/executionPresentation';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Layers } from 'lucide-react';
+import {
+    getExecutionPresentation,
+    getTaskStatusIcon,
+    isUserTaskId,
+} from '../../../components/execution/executionPresentation';
 import type { OfflineExecutionTaskRun } from '../../../api/offline';
 
 interface ExecutionNodeTabsProps {
     taskRuns: OfflineExecutionTaskRun[];
-    selectedTaskId: string;
-    onSelect: (taskId: string) => void;
-}
-
-/** Filter internal tasks that should not appear as tabs */
-function isVisibleTask(task: OfflineExecutionTaskRun) {
-    return !task.taskId.startsWith('parallel_') && task.taskId !== 'flow_dag';
+    selectedTaskId: string | null;
+    onSelect: (taskId: string | null) => void;
 }
 
 export default function ExecutionNodeTabs({ taskRuns, selectedTaskId, onSelect }: ExecutionNodeTabsProps) {
@@ -19,7 +18,10 @@ export default function ExecutionNodeTabs({ taskRuns, selectedTaskId, onSelect }
     const [showLeftFade, setShowLeftFade] = useState(false);
     const [showRightFade, setShowRightFade] = useState(false);
 
-    const visibleTasks = useMemo(() => taskRuns.filter(isVisibleTask), [taskRuns]);
+    const visibleTasks = useMemo(
+        () => taskRuns.filter((task) => isUserTaskId(task.taskId)),
+        [taskRuns],
+    );
 
     const updateFadeIndicators = () => {
         const el = scrollRef.current;
@@ -36,17 +38,29 @@ export default function ExecutionNodeTabs({ taskRuns, selectedTaskId, onSelect }
         <div className="execution-nodetabs-wrapper">
             {showLeftFade && <div className="execution-nodetabs-fade is-left" />}
             <div className="execution-nodetabs" ref={scrollRef} onScroll={updateFadeIndicators}>
+                <button
+                    type="button"
+                    className={`execution-nodetab${selectedTaskId === null ? ' is-active' : ''}`}
+                    aria-pressed={selectedTaskId === null}
+                    onClick={() => onSelect(null)}
+                >
+                    <Layers size={12} className="execution-nodetab-icon" aria-hidden="true" />
+                    <span className="execution-nodetab-label">全部日志</span>
+                </button>
                 {visibleTasks.map((task) => {
                     const StatusIcon = getTaskStatusIcon(task.status);
+                    const tone = getExecutionPresentation(task.status).dotTone;
+                    const active = selectedTaskId === task.taskId;
                     return (
                         <button
                             key={task.taskId}
                             type="button"
-                            className={`execution-nodetab${selectedTaskId === task.taskId ? ' is-active' : ''}`}
+                            className={`execution-nodetab${active ? ' is-active' : ''}`}
+                            aria-pressed={active}
                             onClick={() => onSelect(task.taskId)}
                         >
-                            <StatusIcon size={12} className={`execution-nodetab-icon is-${task.status.toLowerCase()}`} />
-                            <span className="execution-nodetab-label">{task.taskId}</span>
+                            <StatusIcon size={12} className={`execution-nodetab-icon is-${tone}`} aria-hidden="true" />
+                            <span className="execution-nodetab-label" title={task.taskId}>{task.taskId}</span>
                         </button>
                     );
                 })}

@@ -16,6 +16,7 @@ import {
     buildExecutionListSearchParams,
     createBranch,
     createOfflineDocumentDebugExecution,
+    getOfflineExecutionLogs,
     getOfflineRepoStatus,
     listBranches,
     listOfflineExecutions,
@@ -257,6 +258,25 @@ describe('offline API group-scoped routes', () => {
         expect(requestMock.get).toHaveBeenNthCalledWith(
             2,
             '/api/v1/groups/4/offline/executions?flowPath=_flows%2Fdemo%2Fflow.yaml&requestedBy=42',
+        );
+    });
+
+    it('omits taskId query param when loading all execution logs', async () => {
+        await getOfflineExecutionLogs(4, 'exec/1');
+        await getOfflineExecutionLogs(4, 'exec/1', undefined);
+        await getOfflineExecutionLogs(4, 'exec/1', null);
+        await getOfflineExecutionLogs(4, 'exec/1', '');
+        await getOfflineExecutionLogs(4, 'exec/1', '   ');
+        await getOfflineExecutionLogs(4, 'exec/1', 'sql_node_1');
+
+        expect(requestMock.get).toHaveBeenNthCalledWith(1, '/api/v1/groups/4/offline/executions/exec%2F1/logs');
+        expect(requestMock.get).toHaveBeenNthCalledWith(2, '/api/v1/groups/4/offline/executions/exec%2F1/logs');
+        expect(requestMock.get).toHaveBeenNthCalledWith(3, '/api/v1/groups/4/offline/executions/exec%2F1/logs');
+        expect(requestMock.get).toHaveBeenNthCalledWith(4, '/api/v1/groups/4/offline/executions/exec%2F1/logs');
+        expect(requestMock.get).toHaveBeenNthCalledWith(5, '/api/v1/groups/4/offline/executions/exec%2F1/logs');
+        expect(requestMock.get).toHaveBeenNthCalledWith(
+            6,
+            '/api/v1/groups/4/offline/executions/exec%2F1/logs?taskId=sql_node_1',
         );
     });
 });

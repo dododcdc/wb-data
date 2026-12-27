@@ -65,9 +65,11 @@ export function useFlowExecutionAndSchedule({
     const [executionSubmitting, setExecutionSubmitting] = useState(false);
     const [executions, setExecutions] = useState<OfflineExecutionListItem[]>([]);
     const [executionsLoading, setExecutionsLoading] = useState(false);
+    const [executionsError, setExecutionsError] = useState<string | null>(null);
     const [activeExecutionId, setActiveExecutionId] = useState<string | null>(null);
     const [executionDetail, setExecutionDetail] = useState<OfflineExecutionDetail | null>(null);
     const [executionDetailLoading, setExecutionDetailLoading] = useState(false);
+    const [executionDetailError, setExecutionDetailError] = useState<string | null>(null);
     const [executionActionPending, setExecutionActionPending] = useState<string | null>(null);
     const [executionRequestedByFilter, setExecutionRequestedByFilter] = useState<number | null>(null);
     const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
@@ -154,17 +156,23 @@ export function useFlowExecutionAndSchedule({
         setExecutionContextDialogOpen(false);
         setExecutionDialogOpen(false);
         setExecutions([]);
+        setExecutionsError(null);
         setActiveExecutionId(null);
         setExecutionDetail(null);
+        setExecutionDetailError(null);
     }, [setExecutionContextDialogOpen]);
 
     const loadExecutionDetail = useCallback(async (executionId: string, silent = false) => {
         if (!groupId) return;
-        if (!silent) setExecutionDetailLoading(true);
+        if (!silent) {
+            setExecutionDetailLoading(true);
+            setExecutionDetailError(null);
+        }
         try {
             const detail = await getOfflineExecution(groupId, executionId);
             setActiveExecutionId(executionId);
             setExecutionDetail(detail);
+            setExecutionDetailError(null);
             setExecutions((current) => current.map((item) => {
                 if (item.executionId !== executionId) {
                     return item;
@@ -183,6 +191,10 @@ export function useFlowExecutionAndSchedule({
             }));
         } catch (error) {
             if (!silent) {
+                const message = getErrorMessage(error, '暂时无法读取执行详情。');
+                setActiveExecutionId(executionId);
+                setExecutionDetail(null);
+                setExecutionDetailError(message);
                 showFeedback({
                     tone: 'error',
                     title: '执行详情读取失败',
@@ -197,6 +209,7 @@ export function useFlowExecutionAndSchedule({
     const refreshExecutions = useCallback(async (preferExecutionId?: string | null, requestedByOverride?: number | null) => {
         if (!groupId || !activeFlowPath) return;
         setExecutionsLoading(true);
+        setExecutionsError(null);
         try {
             const nextExecutions = await listOfflineExecutions(
                 groupId,
@@ -204,6 +217,7 @@ export function useFlowExecutionAndSchedule({
                 requestedByOverride === undefined ? executionRequestedByFilter : requestedByOverride,
             );
             setExecutions(nextExecutions);
+            setExecutionsError(null);
             const fallbackId = preferExecutionId && nextExecutions.some((item) => item.executionId === preferExecutionId)
                 ? preferExecutionId
                 : nextExecutions[0]?.executionId ?? null;
@@ -212,8 +226,10 @@ export function useFlowExecutionAndSchedule({
             } else {
                 setActiveExecutionId(null);
                 setExecutionDetail(null);
+                setExecutionDetailError(null);
             }
         } catch (error) {
+            setExecutionsError(getErrorMessage(error, '暂时无法读取执行记录。'));
             showFeedback({
                 tone: 'error',
                 title: '执行记录读取失败',
@@ -226,8 +242,10 @@ export function useFlowExecutionAndSchedule({
 
     const openExecutionDialog = useCallback(() => {
         setExecutions([]);
+        setExecutionsError(null);
         setActiveExecutionId(null);
         setExecutionDetail(null);
+        setExecutionDetailError(null);
         setExecutionsLoading(true);
         setExecutionDialogOpen(true);
     }, []);
@@ -608,9 +626,11 @@ export function useFlowExecutionAndSchedule({
         executionSubmitting,
         executions,
         executionsLoading,
+        executionsError,
         activeExecutionId,
         executionDetail,
         executionDetailLoading,
+        executionDetailError,
         executionActionPending,
         executionRequestedByFilter,
         setExecutionRequestedByFilter,
