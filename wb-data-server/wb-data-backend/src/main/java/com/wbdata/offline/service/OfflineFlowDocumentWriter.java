@@ -94,6 +94,9 @@ final class OfflineFlowDocumentWriter {
             Path repoPath = offlineProperties.resolveRepoPath(request.groupId());
             Path flowFile = store.resolveRepoFile(repoPath, request.path());
             boolean isNewFile = !Files.exists(flowFile);
+            if (isNewFile && request.documentHash() != null && !request.documentHash().isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, OfflineFlowNameRules.MISSING_UPDATE_TARGET_MESSAGE);
+            }
             if (isNewFile) {
                 OfflineFlowNameRules.assertValidNewTaskLeaf(flowFile);
             } else if (request.documentHash() != null && request.documentHash().isEmpty()) {

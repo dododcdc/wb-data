@@ -125,6 +125,12 @@ public class OfflineFlowDependencyService {
     public <T> T saveDocument(SaveOfflineFlowDocumentRequest request,
                               List<ProjectGroupContextItem> accessibleGroups, Supplier<T> save) {
         OfflineFlowNameRules.assertRawTaskPathLeaf(request.path());
+        Path precheckFlowFile = offlineProperties.resolveRepoPath(request.groupId())
+                .resolve(request.path()).normalize();
+        if (!Files.exists(precheckFlowFile)
+                && request.documentHash() != null && !request.documentHash().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, OfflineFlowNameRules.MISSING_UPDATE_TARGET_MESSAGE);
+        }
         Path relative = validateFlowPath(request.path());
         SaveFastPathOutcome<T> fastOutcome = trySaveFastPath(request, relative, save);
         if (fastOutcome.completed()) {

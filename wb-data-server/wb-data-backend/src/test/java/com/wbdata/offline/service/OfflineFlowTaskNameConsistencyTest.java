@@ -1195,6 +1195,125 @@ class OfflineFlowTaskNameConsistencyTest {
         assertThat(Files.readString(mirror, StandardCharsets.UTF_8)).isEqualTo(updatedKeepingId);
     }
 
+    @Test
+    void lateSaveToMovedOrDeletedPathWithNonEmptyHashReturns409AndNeverRecreatesGhostDir() throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
+        ObjectMapper mapper = new ObjectMapper();
+        String ghostMsg = "目标任务文件不存在或已被移动，请刷新任务列表后重试";
+
+        // 1) move 后迟到/重试旧路径保存
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"path":"_flows/ghost_src/flow.yaml","documentHash":"","documentUpdatedAt":0,
+                                 "stages":[],"edges":[],"layout":{},"runtimeTimezone":"Asia/Shanghai",
+                                 "dependencyConfig":{"dependencies":[],"failurePolicy":"PAUSE","crossGroupDependency":"ALLOW"}}
+                                """))
+                .andExpect(status().isOk());
+        String docJson = mvc.perform(get("/api/v1/groups/1/offline/flows/document").param("path", "_flows/ghost_src/flow.yaml"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        String oldHash = mapper.readTree(docJson).path("data").path("documentHash").asText();
+        long oldTs = mapper.readTree(docJson).path("data").path("documentUpdatedAt").asLong();
+        assertThat(oldHash).isNotBlank();
+
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/ghost_src/flow.yaml\",\"newPath\":\"_flows/ghost_moved/flow.yaml\"}"))
+                .andExpect(status().isOk());
+
+        Map<String, String> afterMoveFiles = filesSnapshot();
+        List<String> afterMoveIndex = indexSnapshot(fixture);
+        clearInvocations(fixture.indexFixture.indexMapper);
+
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "path", "_flows/ghost_src/flow.yaml", "documentHash", oldHash, "documentUpdatedAt", oldTs,
+                                "stages", List.of(), "edges", List.of(), "layout", Map.of(), "runtimeTimezone", "Asia/Shanghai"))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409))
+                .andExpect(jsonPath("$.message").value(ghostMsg));
+        assertThat(filesSnapshot()).isEqualTo(afterMoveFiles);
+        assertThat(fixture.properties.resolveRepoPath(1L).resolve("_flows/ghost_src")).doesNotExist();
+        assertThat(fixture.properties.resolveRepoPath(1L).resolve(".wb-data/kestra-flows/ghost_src.yaml")).doesNotExist();
+        assertThat(indexSnapshot(fixture)).isEqualTo(afterMoveIndex);
+        verifyNoInteractions(fixture.indexFixture.indexMapper);
+
+        // 2) 删除后带旧非空 hash 的迟到保存同样 409 不重建
+        fixture.saveDocument("del_src");
+        String delDoc = mvc.perform(get("/api/v1/groups/1/offline/flows/document").param("path", "_flows/del_src/flow.yaml"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        String delHash = mapper.readTree(delDoc).path("data").path("documentHash").asText();
+        long delTs = mapper.readTree(delDoc).path("data").path("documentUpdatedAt").asLong();
+        fixture.contentService.deleteFlow(1L, "_flows/del_src/flow.yaml");
+        Map<String, String> afterDeleteFiles = filesSnapshot();
+        List<String> afterDeleteIndex = indexSnapshot(fixture);
+
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "path", "_flows/del_src/flow.yaml", "documentHash", delHash, "documentUpdatedAt", delTs,
+                                "stages", List.of(), "edges", List.of(), "layout", Map.of(), "runtimeTimezone", "Asia/Shanghai"))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409))
+                .andExpect(jsonPath("$.message").value(ghostMsg));
+        assertThat(filesSnapshot()).isEqualTo(afterDeleteFiles);
+        assertThat(indexSnapshot(fixture)).isEqualTo(afterDeleteIndex);
+
+        // 3) 对照：documentHash="" 新建 200；已有文件最新非空 hash 正常保存 200
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"path":"_flows/fresh_after_guard/flow.yaml","documentHash":"","documentUpdatedAt":0,
+                                 "stages":[],"edges":[],"layout":{},"runtimeTimezone":"Asia/Shanghai",
+                                 "dependencyConfig":{"dependencies":[],"failurePolicy":"PAUSE","crossGroupDependency":"ALLOW"}}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.flowId").value("fresh_after_guard"));
+        String freshDoc = mvc.perform(get("/api/v1/groups/1/offline/flows/document").param("path", "_flows/fresh_after_guard/flow.yaml"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        String fh = mapper.readTree(freshDoc).path("data").path("documentHash").asText();
+        long fts = mapper.readTree(freshDoc).path("data").path("documentUpdatedAt").asLong();
+        assertThat(fh).isNotBlank();
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"path":"_flows/fresh_after_guard/flow.yaml","documentHash":"%s","documentUpdatedAt":%d,
+                                 "stages":[],"edges":[],"layout":{},"runtimeTimezone":"Asia/Shanghai",
+                                 "dependencyConfig":{"dependencies":[],"failurePolicy":"CONTINUE","crossGroupDependency":"ALLOW"}}
+                                """.formatted(fh, fts)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+    }
+
+    @Test
+    void missingFileWithNullHashStillCreatesWhileServiceDirectNonEmptyHashRejected409() throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        String ghostMsg = "目标任务文件不存在或已被移动，请刷新任务列表后重试";
+
+        var nullHashReq = new SaveOfflineFlowDocumentRequest(
+                1L, "_flows/null_compat_new/flow.yaml", null, 0L,
+                List.of(), List.of(), Map.of(), null, null, null, "Asia/Shanghai", null, null);
+        var created = fixture.documentService.saveFlowDocument(nullHashReq);
+        assertThat(created.flowId()).isEqualTo("null_compat_new");
+
+        Path missingFile = fixture.properties.resolveRepoPath(1L).resolve("_flows/missing_direct/flow.yaml");
+        var directReq = new SaveOfflineFlowDocumentRequest(
+                1L, "_flows/missing_direct/flow.yaml", "non-empty-update-hash", 1L,
+                List.of(), List.of(), Map.of(), null, null, null, "Asia/Shanghai", null, null);
+        assertThatThrownBy(() -> fixture.documentService.saveFlowDocument(directReq))
+                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
+                    assertThat(ex.getStatusCode().value()).isEqualTo(409);
+                    assertThat(ex.getReason()).isEqualTo(ghostMsg);
+                });
+        assertThat(missingFile).doesNotExist();
+        assertThat(fixture.properties.resolveRepoPath(1L).resolve("_flows/missing_direct")).doesNotExist();
+        assertThat(fixture.indexFixture.flows.stream().noneMatch(r -> String.valueOf(r.getFlowPath()).contains("missing_direct")))
+                .isTrue();
+    }
+
     private static List<String> indexSnapshot(Fixture fixture) {
         return fixture.indexFixture.flows.stream()
                 .map(r -> r.getFlowPath() + "|" + r.getFlowId() + "|" + r.getFileMtimeMs() + "|" + r.getFileSize())

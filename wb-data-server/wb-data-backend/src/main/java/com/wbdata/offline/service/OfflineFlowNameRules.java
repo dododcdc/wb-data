@@ -33,6 +33,7 @@ final class OfflineFlowNameRules {
     static final String DUPLICATE_TASK_MESSAGE = "同名任务已存在，请更换任务名称";
     static final String PATH_SHAPE_MESSAGE = "任务路径不合法";
     static final String ID_IMMUTABLE_MESSAGE = "已有任务不支持直接修改内部标识，请使用任务重命名功能";
+    static final String MISSING_UPDATE_TARGET_MESSAGE = "目标任务文件不存在或已被移动，请刷新任务列表后重试";
 
     private static final String FLOW_YAML_SUFFIX = "/flow.yaml";
     private static final Pattern TASK_NAME_PATTERN = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]*$");
