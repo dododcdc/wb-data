@@ -228,10 +228,22 @@ public class OfflineFlowContentService {
         } catch (IOException ex) {
             throw new IllegalStateException("移动任务失败", ex);
         }
-        if (offlineFlowIndexService != null) {
-            offlineFlowIndexService.onFlowMoved(groupId, path, newPath, newFlowDir.resolve("flow.yaml"));
+        try {
+            if (offlineFlowIndexService != null) {
+                offlineFlowIndexService.onFlowMoved(groupId, path, newPath, newFlowDir.resolve("flow.yaml"));
+            }
+        } catch (RuntimeException ex) {
+            org.slf4j.LoggerFactory.getLogger(OfflineFlowContentService.class)
+                    .warn("任务移动已完成落盘，索引投影失败已交由标脏自愈: groupId={}, newPath={}, reason={}",
+                            groupId, newPath, ex.getMessage());
         }
-        recentFlowService.onFlowMoved(groupId, path, newPath);
+        try {
+            recentFlowService.onFlowMoved(groupId, path, newPath);
+        } catch (RuntimeException ex) {
+            org.slf4j.LoggerFactory.getLogger(OfflineFlowContentService.class)
+                    .warn("任务移动已完成落盘，最近访问更新失败: groupId={}, newPath={}, reason={}",
+                            groupId, newPath, ex.getMessage());
+        }
     }
 
     private void deleteDirectory(Path dir) throws IOException {

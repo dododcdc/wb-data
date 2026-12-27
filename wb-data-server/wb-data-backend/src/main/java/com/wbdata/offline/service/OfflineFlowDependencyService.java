@@ -142,6 +142,9 @@ public class OfflineFlowDependencyService {
                 Path repoPath = offlineProperties.resolveRepoPath(request.groupId());
                 Path flowFile = repoPath.resolve(relative);
                 boolean existsOnDisk = Files.exists(flowFile);
+                if (!existsOnDisk && request.documentHash() != null && !request.documentHash().isEmpty()) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, OfflineFlowNameRules.MISSING_UPDATE_TARGET_MESSAGE);
+                }
                 String source = existsOnDisk
                         ? offlineFlowContentService.getFlowContent(request.groupId(), request.path()).content()
                         : yamlSupport.buildEmptyFlowYaml(relative.getParent().getFileName().toString(), "pg-" + request.groupId());

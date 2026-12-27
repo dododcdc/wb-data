@@ -171,7 +171,6 @@ final class OfflineFlowIndexProjector {
             log.error("移动离线任务索引失败，已标记待自愈: groupId={}, branch={}, oldPath={}, newPath={}",
                     groupId, branch, oldNormalized, newNormalized, ex);
             ctx.markDirty(groupId, branch);
-            throw ex;
         }
     }
 

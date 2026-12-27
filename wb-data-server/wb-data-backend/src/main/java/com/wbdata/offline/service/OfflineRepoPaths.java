@@ -10,22 +10,12 @@ import com.wbdata.offline.yaml.KestraFlowModel;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
 import org.springframework.web.server.ResponseStatusException;
-import org.yaml.snakeyaml.DumperOptions.ScalarStyle;
-import org.yaml.snakeyaml.Yaml;
-import org.yaml.snakeyaml.nodes.MappingNode;
-import org.yaml.snakeyaml.nodes.Node;
-import org.yaml.snakeyaml.nodes.NodeTuple;
-import org.yaml.snakeyaml.nodes.ScalarNode;
-import org.yaml.snakeyaml.nodes.SequenceNode;
-
 import java.io.IOException;
-import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -34,7 +24,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
@@ -44,8 +33,6 @@ final class OfflineRepoPaths {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final String TARGET_CONFLICT_MESSAGE = "目标位置已存在同名任务或目录，请更换名称";
     private static final String MIRROR_CONFLICT_MESSAGE = "目标任务标识与其他任务冲突，请更换任务名称";
-    private static final Set<String> SELF_PATH_REFERENCE_FIELDS =
-            Set.of("include", "scriptPath", "script", "transferConfigPath", "commands");
 
     private OfflineRepoPaths() {
     }
@@ -329,7 +316,7 @@ final class OfflineRepoPaths {
                 }
                 FileSnapshot original = entry.getValue();
                 String content = new String(original.bytes(), StandardCharsets.UTF_8);
-                String updated = rewriteSelfPathReferences(content, selfPathPairs);
+                String updated = OfflineFlowSelfPathRewriter.rewrite(content, selfPathPairs);
                 if (flow) {
                     updated = OfflineFlowNameRules.rewriteTopLevelFlowId(
                             updated, movedFile.getParent().getFileName().toString());
@@ -413,110 +400,6 @@ final class OfflineRepoPaths {
         }
     }
 
-    /**
-     * 仅对 YAML AST 标量值节点内部（跳过 id、description 与全部注释）做带严格左右段边界的相对自路径替换：
-     * 绝不改动注释、描述文本或 /opt/...、/home/... 等外部绝对路径。
-     */
-    private static String rewriteSelfPathReferences(String yaml, Map<String, String> pathPairs) {
-        List<Map.Entry<Pattern, String>> rules = new ArrayList<>();
-        for (var entry : pathPairs.entrySet()) {
-            if (entry.getKey().equals(entry.getValue())) {
-                continue;
-            }
-            Pattern pattern = Pattern.compile(
-                    "(?<![A-Za-z0-9_.\\\\/-])" + Pattern.quote(entry.getKey()) + "(?![A-Za-z0-9_.\\\\-])");
-            rules.add(Map.entry(pattern, java.util.regex.Matcher.quoteReplacement(entry.getValue())));
-        }
-        if (rules.isEmpty()) {
-            return yaml;
-        }
-        Node root = new Yaml().compose(new StringReader(yaml));
-        if (root == null) {
-            return yaml;
-        }
-        List<int[]> spans = new ArrayList<>();
-        List<String> texts = new ArrayList<>();
-        collectScalarPathEdits(root, null, yaml, rules, spans, texts);
-        if (spans.isEmpty()) {
-            return yaml;
-        }
-        List<Integer> order = new ArrayList<>();
-        for (int i = 0; i < spans.size(); i++) {
-            order.add(i);
-        }
-        order.sort(Comparator.comparingInt(i -> spans.get(i)[0]));
-
-        StringBuilder out = new StringBuilder(yaml.length());
-        int cursor = 0;
-        for (int idx : order) {
-            int start = spans.get(idx)[0];
-            int end = spans.get(idx)[1];
-            if (start < cursor) {
-                continue;
-            }
-            out.append(yaml, cursor, start).append(texts.get(idx));
-            cursor = end;
-        }
-        out.append(yaml, cursor, yaml.length());
-        return out.toString();
-    }
-
-    private static void collectScalarPathEdits(Node node, @Nullable String fieldName, String yaml,
-                                               List<Map.Entry<Pattern, String>> rules,
-                                               List<int[]> spans, List<String> texts) {
-        if (node instanceof MappingNode mapping) {
-            for (NodeTuple tuple : mapping.getValue()) {
-                String childKey = tuple.getKeyNode() instanceof ScalarNode keyNode ? keyNode.getValue() : null;
-                collectScalarPathEdits(tuple.getValueNode(), childKey, yaml, rules, spans, texts);
-            }
-            return;
-        }
-        if (node instanceof SequenceNode sequence) {
-            for (Node child : sequence.getValue()) {
-                collectScalarPathEdits(child, fieldName, yaml, rules, spans, texts);
-            }
-            return;
-        }
-        if (!(node instanceof ScalarNode scalar)) {
-            return;
-        }
-        boolean isMetaDescription = "description".equalsIgnoreCase(fieldName)
-                && scalar.getValue().startsWith("[wbdata-meta]");
-        if (!isMetaDescription && (fieldName == null || !SELF_PATH_REFERENCE_FIELDS.contains(fieldName))) {
-            return;
-        }
-        int totalCp = yaml.codePointCount(0, yaml.length());
-        int startCp = scalar.getStartMark().getIndex();
-        int endCp = scalar.getEndMark().getIndex();
-        if (startCp < 0 || endCp <= startCp || endCp > totalCp) {
-            return;
-        }
-        int start = yaml.offsetByCodePoints(0, startCp);
-        int end = yaml.offsetByCodePoints(0, endCp);
-        int innerStart = start;
-        int innerEnd = end;
-        ScalarStyle style = scalar.getScalarStyle();
-        if (style == ScalarStyle.SINGLE_QUOTED || style == ScalarStyle.DOUBLE_QUOTED) {
-            innerStart = start + 1;
-            innerEnd = end - 1;
-        }
-        if (innerStart >= innerEnd) {
-            return;
-        }
-        String rawInner = yaml.substring(innerStart, innerEnd);
-        // 多行折叠或含转义导致原始片段与解析值不一致时跳过，保证不改坏引号/转义
-        if (!rawInner.equals(scalar.getValue())) {
-            return;
-        }
-        String replaced = rawInner;
-        for (var rule : rules) {
-            replaced = rule.getKey().matcher(replaced).replaceAll(rule.getValue());
-        }
-        if (!replaced.equals(rawInner)) {
-            spans.add(new int[]{innerStart, innerEnd});
-            texts.add(replaced);
-        }
-    }
 
     private static Map<Path, Set<Path>> collectMirrorOwners(Path repoPath,
                                                             Path flowsRoot,

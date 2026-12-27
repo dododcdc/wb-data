@@ -1,6 +1,7 @@
 package com.wbdata.offline.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.wbdata.auth.context.GroupAuthContext;
 import com.wbdata.auth.service.AuthContextService;
 import com.wbdata.auth.service.AuthSession;
@@ -1079,18 +1080,20 @@ class OfflineFlowTaskNameConsistencyTest {
     }
 
     @Test
-    void indexProjectorOnFlowMovedRejectsUnparseableYamlWithoutMutatingIndex() throws Exception {
+    void indexProjectorOnFlowMovedMarksDirtyOnUnparseableYamlWithoutThrowing() throws Exception {
         Fixture fixture = new Fixture(tempDir, true);
         fixture.saveDocument("old_task");
+        fixture.indexFixture.indexService.reconcileGroup(1L);
+        assertThat(fixture.indexFixture.indexService.isGroupBranchIndexed(1L)).isTrue();
         List<String> indexBefore = indexSnapshot(fixture);
         Path badFile = tempDir.resolve("outside_bad_flow.yaml");
         writeFile(badFile, "id: [unclosed\n  - broken\n");
 
-        assertThatThrownBy(() -> fixture.indexFixture.indexService.onFlowMoved(
-                1L, "_flows/old_task/flow.yaml", "_flows/new_task/flow.yaml", badFile))
-                .isInstanceOf(RuntimeException.class);
+        assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> fixture.indexFixture.indexService.onFlowMoved(
+                1L, "_flows/old_task/flow.yaml", "_flows/new_task/flow.yaml", badFile))).isNull();
 
         assertThat(indexSnapshot(fixture)).isEqualTo(indexBefore);
+        assertThat(fixture.indexFixture.indexService.isGroupBranchIndexed(1L)).isFalse();
     }
 
     @Test
@@ -1472,11 +1475,11 @@ class OfflineFlowTaskNameConsistencyTest {
                 "namespace: pg-1",
                 "script: scripts/new_ref/n.sh",
                 "description: \"备注描述 scripts/old_ref/n.sh 不动\"",
-                "notes: scripts/old_ref/n.sh",
-                "remark: \"备注见 scripts/old_ref/n.sh 不改\"",
+                "notes: scripts/new_ref/n.sh",
+                "remark: \"备注见 scripts/new_ref/n.sh 不改\"",
                 "labels:",
-                "  note: scripts/old_ref/n.sh",
-                "  memo: scripts/old_ref/n.sh",
+                "  note: scripts/new_ref/n.sh",
+                "  memo: scripts/new_ref/n.sh",
                 "tasks:",
                 "  - id: n1",
                 "    type: io.kestra.plugin.scripts.shell.Commands",
@@ -1493,6 +1496,367 @@ class OfflineFlowTaskNameConsistencyTest {
         assertThat(Files.readString(main, StandardCharsets.UTF_8)).isEqualTo(expected);
         assertThat(Files.readString(mirror, StandardCharsets.UTF_8)).isEqualTo(expected);
         assertThat(FlowYamlMapper.parse(Files.readString(main, StandardCharsets.UTF_8)).getId()).isEqualTo("new_ref");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"LF", "CRLF"})
+    void compiledRealFlowSelfReferencesAllUpdatedOnMove(String lineEndingTag) throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
+        ObjectMapper mapper = new ObjectMapper();
+        String oldLeaf = "real_old_" + lineEndingTag;
+        String newLeaf = "real_new_" + lineEndingTag;
+        String lineSep = "CRLF".equals(lineEndingTag) ? "\r\n" : "\n";
+
+        List<Map<String, Object>> stages = new java.util.ArrayList<>();
+        stages.add(Map.of("stageId", "s1", "nodes", List.of(Map.of(
+                "taskId", "shell_1", "kind", "SHELL", "scriptContent", "echo real_shell",
+                "scriptPath", "scripts/" + oldLeaf + "/shell_1.sh"))));
+        stages.add(Map.of("stageId", "s2", "nodes", List.of(Map.of(
+                "taskId", "transfer_1", "kind", "TRANSFER", "transfer", sampleMysqlTransfer()))));
+        Map<String, Object> saveBody = new java.util.HashMap<>();
+        saveBody.put("path", "_flows/" + oldLeaf + "/flow.yaml");
+        saveBody.put("documentHash", "");
+        saveBody.put("documentUpdatedAt", 0);
+        saveBody.put("stages", stages);
+        saveBody.put("edges", List.of());
+        saveBody.put("layout", Map.of());
+        saveBody.put("runtimeTimezone", "Asia/Shanghai");
+
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(saveBody)))
+                .andExpect(status().isOk());
+
+        Path repo = fixture.properties.resolveRepoPath(1L);
+        String savedYaml = Files.readString(repo.resolve("_flows/" + oldLeaf + "/flow.yaml"), StandardCharsets.UTF_8);
+        assertThat(savedYaml).contains("\\\"");
+
+        JsonNode root = FlowYamlMapper.parseTree(savedYaml);
+        com.fasterxml.jackson.databind.node.ObjectNode tfTask =
+                (com.fasterxml.jackson.databind.node.ObjectNode) findObjectNodeById(root, "transfer_1");
+        assertThat(tfTask).isNotNull();
+        List<String> tfIncludes = new java.util.ArrayList<>();
+        collectStringsOfField(tfTask.get("namespaceFiles"), "include", tfIncludes);
+        String oldTrCfg = tfIncludes.stream().filter(s -> s.startsWith("transfers/")).findFirst()
+                .orElseThrow(() -> new AssertionError("transfer include missing"));
+        assertThat(repo.resolve(oldTrCfg)).isRegularFile();
+
+        String userProse = "用户自定义说明文字 scripts/" + oldLeaf + "/prose.sh 与 /opt/scripts/" + oldLeaf + "/x.sh 不改";
+        String mergedDesc = OfflineTaskMetadataCodec.mergeTransfer(userProse, oldTrCfg);
+        tfTask.set("description", com.fasterxml.jackson.databind.node.TextNode.valueOf(mergedDesc));
+
+        List<String> lines = new java.util.ArrayList<>(List.of(
+                new com.fasterxml.jackson.dataformat.yaml.YAMLMapper().writeValueAsString(root).split("\n")));
+        while (!lines.isEmpty() && lines.get(lines.size() - 1).isEmpty()) {
+            lines.remove(lines.size() - 1);
+        }
+        for (int i = 0; i < lines.size(); i++) {
+            if (lines.get(i).startsWith("id:")) {
+                lines.set(i, "id: '" + oldLeaf + "' # 行内id注释保留");
+                break;
+            }
+        }
+        lines.add("extraSingle: 'scripts/" + oldLeaf + "/s.sh'");
+        lines.add("extraDouble: \"" + "\\" + "u0073cripts/" + oldLeaf + "/d.sh and \\\"quoted\\\"\"");
+        lines.add("extraPlain: scripts/" + oldLeaf + "/p.sh");
+        lines.add("extraLiteral: |-");
+        lines.add("  bash scripts/" + oldLeaf + "/l.sh");
+        lines.add("  cat /opt/scripts/" + oldLeaf + "/abs.sh");
+        lines.add("extraFolded: >-");
+        lines.add("  run scripts/" + oldLeaf + "/f.sh");
+        lines.add("  second line");
+        String fixtureYaml = String.join(lineSep, lines) + lineSep;
+        writeFile(repo.resolve("_flows/" + oldLeaf + "/flow.yaml"), fixtureYaml);
+        new OfflineKestraFlowFileService(fixture.properties).syncFlowFile(repo, "_flows/" + oldLeaf + "/flow.yaml");
+
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "path", "_flows/" + oldLeaf + "/flow.yaml",
+                                "newPath", "_flows/" + newLeaf + "/flow.yaml"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        Path mainPath = repo.resolve("_flows/" + newLeaf + "/flow.yaml");
+        Path mirrorPath = repo.resolve(".wb-data/kestra-flows/" + newLeaf + ".yaml");
+        assertThat(repo.resolve("_flows/" + oldLeaf)).doesNotExist();
+        assertThat(repo.resolve(".wb-data/kestra-flows/" + oldLeaf + ".yaml")).doesNotExist();
+        String mainText = Files.readString(mainPath, StandardCharsets.UTF_8);
+        assertThat(Files.readString(mirrorPath, StandardCharsets.UTF_8)).isEqualTo(mainText);
+        assertThat(mainText).contains("id: '" + newLeaf + "' # 行内id注释保留");
+        if ("CRLF".equals(lineEndingTag)) {
+            assertThat(mainText).contains("\r\n");
+            assertThat(mainText.replace("\r\n", "")).doesNotContain("\n");
+        } else {
+            assertThat(mainText).doesNotContain("\r");
+        }
+
+        assertThat(FlowYamlMapper.parse(mainText).getId()).isEqualTo(newLeaf);
+        JsonNode moved = FlowYamlMapper.parseTree(mainText);
+
+        // 命令与 include 解码文本中旧相对自路径出现次数为 0，且新路径已生效
+        List<String> allCommands = new java.util.ArrayList<>();
+        collectStringsOfField(moved, "commands", allCommands);
+        List<String> allIncludes = new java.util.ArrayList<>();
+        collectStringsOfField(moved, "include", allIncludes);
+        assertThat(allCommands).allSatisfy(c -> assertThat(c)
+                .doesNotContain("scripts/" + oldLeaf + "/", "transfers/" + oldLeaf + "/"));
+        assertThat(allIncludes).allSatisfy(s -> assertThat(s)
+                .doesNotContain("scripts/" + oldLeaf + "/", "transfers/" + oldLeaf + "/"));
+        assertThat(String.join("\n", allCommands)).contains("transfers/" + newLeaf + "/");
+        assertThat(String.join("\n", allIncludes)).contains("scripts/" + newLeaf + "/");
+
+        // 新脚本与 transfer.json 在磁盘新位置真实存在
+        assertThat(repo.resolve("scripts/" + newLeaf + "/shell_1.sh")).isRegularFile();
+        assertThat(repo.resolve("transfers/" + oldLeaf)).doesNotExist();
+
+        // 带用户说明的 meta 在第二行：用户说明原文不动，transferConfigPath 指向新且磁盘存在的 JSON
+        JsonNode tfMoved = findObjectNodeById(moved, "transfer_1");
+        String movedDesc = tfMoved.get("description").asText();
+        assertThat(movedDesc.startsWith(userProse)).as("user description prose unchanged: " + movedDesc).isTrue();
+        String newTrCfg = OfflineTaskMetadataCodec.parse(movedDesc).transferConfigPath();
+        assertThat(newTrCfg).isNotNull().startsWith("transfers/" + newLeaf + "/").endsWith(".transfer.json");
+        assertThat(repo.resolve(newTrCfg)).as("meta transferConfigPath points to existing migrated json").isRegularFile();
+
+        // 四种标量样式 + unicode 转义 + 块标量解码回写精确相等
+        assertThat(moved.get("extraSingle").asText()).isEqualTo("scripts/" + newLeaf + "/s.sh");
+        assertThat(moved.get("extraDouble").asText()).isEqualTo("scripts/" + newLeaf + "/d.sh and \"quoted\"");
+        assertThat(moved.get("extraPlain").asText()).isEqualTo("scripts/" + newLeaf + "/p.sh");
+        assertThat(moved.get("extraLiteral").asText())
+                .isEqualTo("bash scripts/" + newLeaf + "/l.sh\ncat /opt/scripts/" + oldLeaf + "/abs.sh");
+        assertThat(moved.get("extraFolded").asText()).contains("run scripts/" + newLeaf + "/f.sh")
+                .doesNotContain("scripts/" + oldLeaf + "/f.sh");
+    }
+
+    @Test
+    void parameterizedShellBase64AndEscapedJsonSelfPathUpdatedByCompiler() throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
+        OfflineTransferProperties props = new OfflineTransferProperties();
+        OfflineNodeTaskCompiler compiler = new OfflineNodeTaskCompiler(props);
+        com.wbdata.offline.yaml.KestraStandardTask compiledTask = compiler.compile(
+                null, new OfflineFlowNode("param_sh", "SHELL", "scripts/old_param/param.sh", null, null, null),
+                Map.of(), "{\"p\":\"1\"}", true);
+
+        com.wbdata.offline.yaml.KestraFlowModel model = com.wbdata.offline.yaml.KestraFlowModel.empty("old_param", "pg-1");
+        model.getTasks().add(compiledTask);
+        String yaml = FlowYamlMapper.dump(model);
+        assertThat(yaml).contains("base64 -w 0").contains("\\\"");
+
+        Path repo = fixture.properties.resolveRepoPath(1L);
+        writeFile(repo.resolve("_flows/old_param/flow.yaml"), yaml);
+        new OfflineKestraFlowFileService(fixture.properties).syncFlowFile(repo, "_flows/old_param/flow.yaml");
+
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/old_param/flow.yaml\",\"newPath\":\"_flows/new_param/flow.yaml\"}"))
+                .andExpect(status().isOk());
+
+        String movedText = Files.readString(repo.resolve("_flows/new_param/flow.yaml"), StandardCharsets.UTF_8);
+        JsonNode paramTask = findObjectNodeById(FlowYamlMapper.parseTree(movedText), "param_sh");
+        List<String> commands = new java.util.ArrayList<>();
+        collectStringsOfField(paramTask, "commands", commands);
+        String joined = String.join("\n", commands);
+        assertThat(joined).contains("base64 -w 0").contains("scripts/new_param/param.sh");
+        assertThat(joined).doesNotContain("scripts/old_param/param.sh");
+    }
+
+    @Test
+    void moveReturns200WhenIndexWriteFailsMarksDirtyAndStillUpdatesRecentFlow() throws Exception {
+        OfflineRecentFlowService recentMock = mock(OfflineRecentFlowService.class);
+        Fixture fixture = new Fixture(tempDir, true, recentMock);
+        MockMvc mvc = fixture.mvc();
+        fixture.saveDocument("idx");
+        Path repo = fixture.properties.resolveRepoPath(1L);
+        writeFile(repo.resolve("scripts/idx/helper.sh"), "echo helper\n");
+        writeFile(repo.resolve("transfers/idx/extra.txt"), "attachment\n");
+        new OfflineKestraFlowFileService(fixture.properties).syncFlowFile(repo, "_flows/idx/flow.yaml");
+
+        fixture.indexFixture.indexService.reconcileGroup(1L);
+        assertThat(fixture.indexFixture.indexService.isGroupBranchIndexed(1L)).isTrue();
+        List<String> indexBefore = indexSnapshot(fixture);
+
+        fixture.indexFixture.failNextWrite.set(true);
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/idx/flow.yaml\",\"newPath\":\"_flows/idx_new/flow.yaml\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        assertThat(repo.resolve("_flows/idx/flow.yaml")).doesNotExist();
+        assertThat(repo.resolve(".wb-data/kestra-flows/idx.yaml")).doesNotExist();
+        assertThat(repo.resolve("_flows/idx_new/flow.yaml")).isRegularFile();
+        assertThat(repo.resolve(".wb-data/kestra-flows/idx_new.yaml")).isRegularFile();
+        assertThat(Files.readString(repo.resolve("_flows/idx_new/flow.yaml"), StandardCharsets.UTF_8))
+                .contains("id: 'idx_new'");
+        assertThat(repo.resolve("scripts/idx_new/helper.sh")).isRegularFile();
+        assertThat(repo.resolve("scripts/idx")).doesNotExist();
+        assertThat(repo.resolve("transfers/idx_new/extra.txt")).isRegularFile();
+        assertThat(repo.resolve("transfers/idx")).doesNotExist();
+
+        assertThat(fixture.indexFixture.indexService.isGroupBranchIndexed(1L)).isFalse();
+        assertThat(indexSnapshot(fixture)).isEqualTo(indexBefore);
+        verify(recentMock, org.mockito.Mockito.times(1)).onFlowMoved(
+                org.mockito.ArgumentMatchers.eq(1L),
+                org.mockito.ArgumentMatchers.eq("_flows/idx/flow.yaml"),
+                org.mockito.ArgumentMatchers.eq("_flows/idx_new/flow.yaml"));
+
+        org.mockito.Mockito.doThrow(new RuntimeException("recent best-effort failure"))
+                .when(recentMock).onFlowMoved(org.mockito.ArgumentMatchers.eq(1L),
+                        org.mockito.ArgumentMatchers.eq("_flows/idx_new/flow.yaml"),
+                        org.mockito.ArgumentMatchers.eq("_flows/idx_after_recent/flow.yaml"));
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/idx_new/flow.yaml\",\"newPath\":\"_flows/idx_after_recent/flow.yaml\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertThat(repo.resolve("_flows/idx_after_recent/flow.yaml")).isRegularFile();
+    }
+
+    @Test
+    void saveDocumentInterleavedMoveInsideLockReturns409Not422() throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        Path repo = fixture.properties.resolveRepoPath(1L);
+        fixture.documentService.saveFlowDocument(new SaveOfflineFlowDocumentRequest(
+                1L, "_flows/grp_a/task_a/flow.yaml", "", 0L, List.of(), List.of(), Map.of(),
+                null, null, null, "Asia/Shanghai", null, null));
+        var current = fixture.contentService.getFlowContent(1L, "_flows/grp_a/task_a/flow.yaml");
+        assertThat(current.contentHash()).isNotBlank();
+
+        OfflineFlowIndexService mockIdx = mock(OfflineFlowIndexService.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            Files.createDirectories(repo.resolve("_flows/grp_b"));
+            Files.move(repo.resolve("_flows/grp_a/task_a"), repo.resolve("_flows/grp_b/task_a"));
+            return null;
+        }).when(mockIdx).assertGraphHealthy();
+        when(mockIdx.findByGroupAndFlowId(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq("task_a")))
+                .thenReturn(new OfflineFlowIndexService.IndexedFlowSnapshot(
+                        1L, 1L, "_flows/grp_b/task_a/flow.yaml", "task_a", true, false, null, null, null, null,
+                        "Asia/Shanghai", false));
+
+        SaveOfflineFlowDocumentRequest req = new SaveOfflineFlowDocumentRequest(
+                1L, "_flows/grp_a/task_a/flow.yaml", current.contentHash(), current.fileUpdatedAt(),
+                List.of(), List.of(), Map.of(),
+                new com.wbdata.offline.schedule.dto.OfflineFlowSchedule(
+                        "0 3 * * *", "Asia/Shanghai", true,
+                        com.wbdata.offline.enums.OfflineSchedulePeriod.DAILY, false, null, null),
+                null, null, "Asia/Shanghai", null, null);
+        OfflineFlowDependencyService depService = new OfflineFlowDependencyService(
+                fixture.properties, fixture.contentService, fixture.locks,
+                new com.wbdata.auth.service.PermissionService(), mockIdx);
+        boolean[] supplierCalled = {false};
+
+        assertThatThrownBy(() -> depService.saveDocument(req, List.of(), () -> {
+            supplierCalled[0] = true;
+            return fixture.documentService.saveFlowDocument(req);
+        })).isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
+            assertThat(ex.getStatusCode().value()).isEqualTo(409);
+            assertThat(ex.getReason()).isEqualTo("目标任务文件不存在或已被移动，请刷新任务列表后重试");
+        });
+        assertThat(supplierCalled[0]).isFalse();
+        assertThat(repo.resolve("_flows/grp_b/task_a/flow.yaml")).isRegularFile();
+    }
+
+    private static Object sampleMysqlTransfer() {
+        return new com.wbdata.offline.transfer.dto.TransferConfig(
+                new com.wbdata.offline.transfer.dto.TransferEndpointConfig(1L, "MYSQL", "transfer_demo", "src_t", null,
+                        com.wbdata.offline.transfer.dto.TransferWriteMode.APPEND, null, null),
+                new com.wbdata.offline.transfer.dto.TransferEndpointConfig(2L, "MYSQL", "transfer_demo", "dst_t", null,
+                        com.wbdata.offline.transfer.dto.TransferWriteMode.OVERWRITE_TABLE, null, null),
+                List.of(new com.wbdata.offline.transfer.dto.TransferFieldMapping("id",
+                        com.wbdata.offline.transfer.dto.TransferMappingKind.SOURCE_FIELD, "id", null, null)),
+                List.of());
+    }
+
+    private static JsonNode findObjectNodeById(JsonNode node, String id) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isObject()) {
+            if (id.equals(node.path("id").asText(null))) {
+                return node;
+            }
+            for (var it = node.fields(); it.hasNext(); ) {
+                JsonNode found = findObjectNodeById(it.next().getValue(), id);
+                if (found != null) {
+                    return found;
+                }
+            }
+        } else if (node.isArray()) {
+            for (JsonNode child : node) {
+                JsonNode found = findObjectNodeById(child, id);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void collectStringsOfField(JsonNode node, String fieldName, List<String> out) {
+        if (node == null || node.isNull()) {
+            return;
+        }
+        if (node.isObject()) {
+            for (var it = node.fields(); it.hasNext(); ) {
+                var entry = it.next();
+                if (fieldName.equals(entry.getKey())) {
+                    JsonNode val = entry.getValue();
+                    if (val != null && val.isArray()) {
+                        for (JsonNode item : val) {
+                            if (item.isTextual()) {
+                                out.add(item.asText());
+                            }
+                        }
+                    } else if (val != null && val.isTextual()) {
+                        out.add(val.asText());
+                    }
+                }
+                collectStringsOfField(entry.getValue(), fieldName, out);
+            }
+        } else if (node.isArray()) {
+            for (JsonNode child : node) {
+                collectStringsOfField(child, fieldName, out);
+            }
+        }
+    }
+
+    @Test
+    void selfPathRewriterRoundTripsAllScalarStylesWithUnicodeQuotesDollarAndNewlines() throws Exception {
+        String uEsc = "\\" + "u4e2d";
+        String yaml = String.join("\n",
+                "id: keep_id",
+                "pPlain: scripts/old_x/a.sh # 尾注释保留",
+                "sQuoted: '中文 ''引号'' scripts/old_x/s.sh 路径\\尾 $var'",
+                "dQuoted: \"双引号 \\\"嵌套\\\" " + uEsc + "文 scripts/old_x/d.sh 换行\\n第二行 $p\"",
+                "lBlock: |-",
+                "  第一行 scripts/old_x/l1.sh $HOME \\反斜杠",
+                "  第二行 scripts/old_x/l2.sh \"引号\"",
+                "description: \"用户散文 scripts/old_x/prose.sh 不改\\n[wbdata-meta] nodeKind=TRANSFER;transferConfigPath=transfers/old_x/t.transfer.json\"",
+                "") + "\n";
+        Map<String, String> pairs = new java.util.LinkedHashMap<>();
+        pairs.put("scripts/old_x", "scripts/new_x");
+        pairs.put("transfers/old_x", "transfers/new_x");
+
+        String rewritten = OfflineFlowSelfPathRewriter.rewrite(yaml, pairs);
+        JsonNode beforeTree = FlowYamlMapper.parseTree(yaml);
+        JsonNode afterTree = FlowYamlMapper.parseTree(rewritten);
+
+        assertThat(afterTree.get("id").asText()).isEqualTo("keep_id");
+        for (String f : List.of("pPlain", "sQuoted", "dQuoted", "lBlock")) {
+            String beforeVal = beforeTree.get(f).asText();
+            assertThat(beforeVal).contains("scripts/old_x");
+            String expectedVal = beforeVal.replace("scripts/old_x", "scripts/new_x");
+            assertThat(afterTree.get(f).asText()).as("field " + f).isEqualTo(expectedVal);
+        }
+        assertThat(rewritten).contains(" # 尾注释保留");
+        assertThat(afterTree.get("lBlock").asText()).isEqualTo(beforeTree.get("lBlock").asText()
+                .replace("scripts/old_x", "scripts/new_x"));
+
+        String descBefore = beforeTree.get("description").asText();
+        assertThat(descBefore).contains("scripts/old_x/prose.sh");
+        String expectedDesc = "用户散文 scripts/old_x/prose.sh 不改\n[wbdata-meta] nodeKind=TRANSFER;transferConfigPath=transfers/new_x/t.transfer.json";
+        assertThat(afterTree.get("description").asText()).isEqualTo(expectedDesc);
     }
 
     private static List<String> indexSnapshot(Fixture fixture) {
@@ -1558,13 +1922,17 @@ class OfflineFlowTaskNameConsistencyTest {
         final OfflineFlowController controller;
 
         Fixture(Path tempDir, boolean withIndex) {
+            this(tempDir, withIndex, new OfflineRecentFlowService(null));
+        }
+
+        Fixture(Path tempDir, boolean withIndex, OfflineRecentFlowService recentFlowService) {
             this.indexFixture = new OfflineFlowIndexServiceTest.InMemoryIndexFixture(tempDir, true);
             this.properties = indexFixture.properties;
             this.locks = indexFixture.repoLockManager;
             OfflineFlowIndexService indexService = withIndex ? indexFixture.indexService : null;
             OfflineKestraFlowFileService mirrors = new OfflineKestraFlowFileService(properties);
             this.contentService = new OfflineFlowContentService(
-                    properties, locks, mirrors, new OfflineRecentFlowService(null), indexService);
+                    properties, locks, mirrors, recentFlowService, indexService);
             ObjectMapper objectMapper = new ObjectMapper();
             FlowParameterSnapshotStore snapshotStore = new FlowParameterSnapshotStore(objectMapper);
             TransferConfigFileService transferConfigFileService = new TransferConfigFileService(objectMapper);
