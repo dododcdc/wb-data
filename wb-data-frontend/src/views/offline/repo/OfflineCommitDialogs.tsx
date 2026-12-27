@@ -1,4 +1,5 @@
-import { LoaderCircle } from 'lucide-react';
+import { useId } from 'react';
+import { AlertCircle, LoaderCircle } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import {
     Dialog,
@@ -10,6 +11,8 @@ import {
 } from '../../../components/ui/dialog';
 
 export type CommitMode = 'save-and-commit' | 'saved-only';
+export type FlowCommitPhase = 'idle' | 'committing' | 'pushing' | 'commit-error' | 'push-error';
+export type FlowCommitRetryTarget = 'commit' | 'commit-and-push';
 
 export interface OfflineCommitDialogsProps {
     flowCommitOpen: boolean;
@@ -26,9 +29,18 @@ export interface OfflineCommitDialogsProps {
     onCommitFlow: (mode: CommitMode) => void;
     onCommitAndPushFlow?: (mode: CommitMode) => void;
     onCommitRepo: (mode: CommitMode) => void;
+    flowCommitPhase?: FlowCommitPhase;
+    flowCommitError?: string | null;
+    flowCommitPushError?: string | null;
+    flowCommitRetryTarget?: FlowCommitRetryTarget;
+    flowPendingDeletions?: string[];
+    flowIncludePendingDeletions?: boolean;
+    onFlowIncludePendingDeletionsChange?: (checked: boolean) => void;
+    onRetryFlowPush?: () => void;
 }
 
 interface CommitDialogShellProps {
+    kind: 'flow' | 'repo';
     open: boolean;
     title: string;
     description: string;
@@ -40,10 +52,19 @@ interface CommitDialogShellProps {
     onCommitMessageChange: (message: string) => void;
     onCommit: (mode: CommitMode) => void;
     onCommitAndPush?: (mode: CommitMode) => void;
+    phase?: FlowCommitPhase;
+    commitError?: string | null;
+    pushError?: string | null;
+    retryTarget?: FlowCommitRetryTarget;
+    pendingDeletions?: string[];
+    includePendingDeletions?: boolean;
+    onIncludePendingDeletionsChange?: (checked: boolean) => void;
+    onRetryPush?: () => void;
 }
 
 function CommitDialogShell(props: CommitDialogShellProps) {
     const {
+        kind,
         open,
         title,
         description,
@@ -55,14 +76,45 @@ function CommitDialogShell(props: CommitDialogShellProps) {
         onCommitMessageChange,
         onCommit,
         onCommitAndPush,
+        phase = 'idle',
+        commitError = null,
+        pushError = null,
+        retryTarget = 'commit-and-push',
+        pendingDeletions = [],
+        includePendingDeletions = true,
+        onIncludePendingDeletionsChange,
+        onRetryPush,
     } = props;
-    const canCommit = !!commitMessage.trim() && !committing;
-    const showSavedOnlyAction = draftDirty && savedDirty;
+    const deletionCheckboxId = useId();
+    const isFlow = kind === 'flow';
+    const busy = isFlow
+        ? phase === 'committing' || phase === 'pushing'
+        : committing;
+    const canCommit = !!commitMessage.trim() && !committing && !busy;
+    const showSavedOnlyAction = draftDirty && savedDirty && phase === 'idle';
     const primaryMode: CommitMode = draftDirty ? 'save-and-commit' : 'saved-only';
 
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent style={{ maxWidth: '500px' }}>
+        <Dialog
+            open={open}
+            onOpenChange={(nextOpen) => {
+                if (!nextOpen && busy) return;
+                onOpenChange(nextOpen);
+            }}
+        >
+            <DialogContent
+                style={{ maxWidth: '500px' }}
+                hideClose={busy}
+                onEscapeKeyDown={(event) => {
+                    if (busy) event.preventDefault();
+                }}
+                onPointerDownOutside={(event) => {
+                    if (busy) event.preventDefault();
+                }}
+                onInteractOutside={(event) => {
+                    if (busy) event.preventDefault();
+                }}
+            >
                 <DialogHeader>
                     <DialogTitle>{title}</DialogTitle>
                     <DialogDescription className="sr-only">
@@ -80,52 +132,184 @@ function CommitDialogShell(props: CommitDialogShellProps) {
                         autoFocus
                         rows={4}
                         className="offline-commit-textarea"
+                        disabled={busy || (isFlow && phase === 'push-error')}
                     />
+
+                    {isFlow && (phase === 'committing' || phase === 'pushing') ? (
+                        <div className="offline-push-stage" role="status" aria-live="polite">
+                            <LoaderCircle size={14} className="offline-spin" aria-hidden="true" />
+                            <span>{phase === 'pushing' ? '本地提交已完成，正在推送到远端…' : '正在提交当前任务…'}</span>
+                        </div>
+                    ) : null}
+
+                    {isFlow && phase === 'commit-error' && commitError ? (
+                        <div className="offline-push-inline-error" role="alert">
+                            <AlertCircle size={16} className="offline-push-inline-error-icon" aria-hidden="true" />
+                            <div className="offline-push-inline-error-copy">
+                                <strong>提交失败</strong>
+                                <p>{commitError}</p>
+                            </div>
+                        </div>
+                    ) : null}
+
+                    {isFlow && phase === 'push-error' && pushError ? (
+                        <div className="offline-push-inline-error" role="alert">
+                            <AlertCircle size={16} className="offline-push-inline-error-icon" aria-hidden="true" />
+                            <div className="offline-push-inline-error-copy">
+                                <strong>已提交，但推送失败</strong>
+                                <p>{pushError}</p>
+                            </div>
+                        </div>
+                    ) : null}
+
+                    {isFlow && pendingDeletions.length > 0 ? (
+                        <div className="offline-pending-deletions">
+                            <div className="offline-pending-deletions-title">
+                                检测到本地有 {pendingDeletions.length} 个已删除文件
+                            </div>
+                            <ul className="offline-pending-deletions-list" aria-label="本地已删除文件列表">
+                                {pendingDeletions.map((path) => (
+                                    <li key={path} title={path}>{path}</li>
+                                ))}
+                            </ul>
+                            <label className="offline-pending-deletions-check" htmlFor={deletionCheckboxId}>
+                                <input
+                                    id={deletionCheckboxId}
+                                    type="checkbox"
+                                    checked={includePendingDeletions}
+                                    disabled={busy || phase === 'push-error'}
+                                    onChange={(event) => onIncludePendingDeletionsChange?.(event.target.checked)}
+                                />
+                                <span>一并提交这些已删除的文件</span>
+                            </label>
+                            <p className="offline-pending-deletions-note">
+                                勾选后推送会同步删除远端对应文件；不勾选这些删除会留在本地。
+                            </p>
+                        </div>
+                    ) : null}
                 </div>
                 <DialogFooter>
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => onOpenChange(false)}
-                        disabled={committing}
-                    >
-                        取消
-                    </Button>
-                    {showSavedOnlyAction && (
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => onCommit('saved-only')}
-                            disabled={!canCommit}
-                        >
-                            {committing ? <LoaderCircle size={14} className="offline-spin" /> : null}
-                            仅提交已保存内容
-                        </Button>
+                    {isFlow && phase === 'push-error' ? (
+                        <>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => onOpenChange(false)}
+                            >
+                                关闭
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="default"
+                                size="sm"
+                                onClick={() => onRetryPush?.()}
+                            >
+                                重试推送
+                            </Button>
+                        </>
+                    ) : isFlow && busy ? (
+                        <>
+                            <Button type="button" variant="outline" size="sm" disabled>
+                                取消
+                            </Button>
+                            <Button type="button" variant="default" size="sm" disabled>
+                                <LoaderCircle size={14} className="offline-spin" />
+                                {phase === 'pushing' ? '推送中…' : '提交中…'}
+                            </Button>
+                        </>
+                    ) : isFlow ? (
+                        <>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => onOpenChange(false)}
+                                disabled={committing}
+                            >
+                                取消
+                            </Button>
+                            {phase === 'commit-error' ? (
+                                <Button
+                                    type="button"
+                                    variant="default"
+                                    size="sm"
+                                    onClick={() => retryTarget === 'commit' ? onCommit(primaryMode) : onCommitAndPush?.(primaryMode)}
+                                    disabled={!canCommit}
+                                >
+                                    {retryTarget === 'commit' ? '重新提交' : '重新提交并推送'}
+                                </Button>
+                            ) : (
+                                <>
+                                    {showSavedOnlyAction ? (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() => onCommit('saved-only')}
+                                            disabled={!canCommit}
+                                        >
+                                            仅提交已保存内容
+                                        </Button>
+                                    ) : null}
+                                    <Button
+                                        type="button"
+                                        variant={onCommitAndPush ? 'outline' : 'default'}
+                                        size="sm"
+                                        onClick={() => onCommit(primaryMode)}
+                                        disabled={!canCommit}
+                                    >
+                                        {draftDirty ? '保存并提交' : '提交'}
+                                    </Button>
+                                    {onCommitAndPush ? (
+                                        <Button
+                                            type="button"
+                                            variant="default"
+                                            size="sm"
+                                            onClick={() => onCommitAndPush(primaryMode)}
+                                            disabled={!canCommit}
+                                        >
+                                            {draftDirty ? '保存、提交并推送' : '提交并推送'}
+                                        </Button>
+                                    ) : null}
+                                </>
+                            )}
+                        </>
+                    ) : (
+                        <>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => onOpenChange(false)}
+                                disabled={committing}
+                            >
+                                取消
+                            </Button>
+                            {showSavedOnlyAction && (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => onCommit('saved-only')}
+                                    disabled={!canCommit}
+                                >
+                                    {committing ? <LoaderCircle size={14} className="offline-spin" /> : null}
+                                    仅提交已保存内容
+                                </Button>
+                            )}
+                            <Button
+                                type="button"
+                                variant={onCommitAndPush ? 'outline' : 'default'}
+                                size="sm"
+                                onClick={() => onCommit(primaryMode)}
+                                disabled={!canCommit}
+                            >
+                                {committing ? <LoaderCircle size={14} className="offline-spin" /> : null}
+                                {committing ? '提交中…' : draftDirty ? '保存并提交' : '提交'}
+                            </Button>
+                        </>
                     )}
-                    <Button
-                        type="button"
-                        variant={onCommitAndPush ? 'outline' : 'default'}
-                        size="sm"
-                        onClick={() => onCommit(primaryMode)}
-                        disabled={!canCommit}
-                    >
-                        {committing ? <LoaderCircle size={14} className="offline-spin" /> : null}
-                        {committing ? '提交中…' : draftDirty ? '保存并提交' : '提交'}
-                    </Button>
-                    {onCommitAndPush ? (
-                        <Button
-                            type="button"
-                            variant="default"
-                            size="sm"
-                            onClick={() => onCommitAndPush(primaryMode)}
-                            disabled={!canCommit}
-                        >
-                            {committing ? <LoaderCircle size={14} className="offline-spin" /> : null}
-                            {committing ? '提交并推送中…' : draftDirty ? '保存、提交并推送' : '提交并推送'}
-                        </Button>
-                    ) : null}
                 </DialogFooter>
             </DialogContent>
         </Dialog>
@@ -148,11 +332,20 @@ export function OfflineCommitDialogs(props: OfflineCommitDialogsProps) {
         onCommitFlow,
         onCommitAndPushFlow,
         onCommitRepo,
+        flowCommitPhase = 'idle',
+        flowCommitError = null,
+        flowCommitPushError = null,
+        flowCommitRetryTarget = 'commit-and-push',
+        flowPendingDeletions = [],
+        flowIncludePendingDeletions = true,
+        onFlowIncludePendingDeletionsChange,
+        onRetryFlowPush,
     } = props;
 
     return (
         <>
             <CommitDialogShell
+                kind="flow"
                 open={flowCommitOpen}
                 title="提交改动"
                 description="提交当前任务的已保存内容，或先保存当前草稿再提交。"
@@ -164,8 +357,17 @@ export function OfflineCommitDialogs(props: OfflineCommitDialogsProps) {
                 onCommitMessageChange={onCommitMessageChange}
                 onCommit={onCommitFlow}
                 onCommitAndPush={onCommitAndPushFlow}
+                phase={flowCommitPhase}
+                commitError={flowCommitError}
+                pushError={flowCommitPushError}
+                retryTarget={flowCommitRetryTarget}
+                pendingDeletions={flowPendingDeletions}
+                includePendingDeletions={flowIncludePendingDeletions}
+                onIncludePendingDeletionsChange={onFlowIncludePendingDeletionsChange}
+                onRetryPush={onRetryFlowPush}
             />
             <CommitDialogShell
+                kind="repo"
                 open={repoCommitOpen}
                 title="提交仓库"
                 description="提交当前项目组离线仓库中的已保存改动，或先保存当前草稿再提交。"

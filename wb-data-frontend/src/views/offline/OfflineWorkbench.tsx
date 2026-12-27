@@ -203,6 +203,7 @@ export default function OfflineWorkbench() {
         groupId,
         activeFlowPath,
         flowDocument,
+        branchLabel: repoWorkflow.branchLabel,
         isGroupAdmin,
         isDirty,
         activeRollbackIssues: versionWorkflow.activeRollbackIssues,

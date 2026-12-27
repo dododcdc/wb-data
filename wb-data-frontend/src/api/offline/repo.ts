@@ -14,11 +14,18 @@ export interface PushResult {
     remoteUrl: string | null;
     remoteCreated: boolean;
     remoteDeleted: boolean;
+    pushed?: boolean;
+    branch?: string;
+    afterSha?: string;
+    syncTriggered?: boolean;
+    warning?: string | null;
 }
 
 export interface CommitResult {
     success: boolean;
     message: string;
+    pendingDeletions?: string[];
+    committedFiles?: string[];
 }
 
 export interface OfflineFlowCommitStatus {
@@ -41,6 +48,10 @@ export interface OfflineRepoStatus {
     headCommitId: string | null;
     headCommitMessage: string | null;
     headCommitAt: string | null;
+    pendingDeletions?: string[];
+    deletedFiles?: string[];
+    changedFiles?: string[];
+    changedFlowDetails?: DirtyFlowChange[];
 }
 
 export type OfflineScheduleState = 'NONE' | 'DISABLED' | 'ENABLED';
@@ -160,10 +171,21 @@ export const getOfflineRepoRemote = (groupId: number) => {
     return request.get<unknown, RemoteStatus>(offlinePath(groupId, '/repo/remote'));
 };
 
-export const commitOfflineCurrentFlow = (groupId: number, flowPath: string, message: string) => {
+export const commitOfflineCurrentFlow = (
+    groupId: number,
+    flowPath: string,
+    message: string,
+    options?: { includePendingDeletions?: boolean },
+) => {
     return request.post<unknown, CommitResult>(
         offlinePath(groupId, '/repo/commit/flow'),
-        { flowPath, message },
+        {
+            flowPath,
+            message,
+            ...(options?.includePendingDeletions !== undefined
+                ? { includePendingDeletions: options.includePendingDeletions }
+                : {}),
+        },
         { headers: { 'Content-Type': 'application/json' } }
     );
 };

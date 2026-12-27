@@ -17,8 +17,9 @@ import {
     type RemoteStatus,
 } from '../../../api/offline';
 import { setSelectedOfflineBranch } from '../../../utils/offlineBranchStore';
-import { getErrorMessage } from '../../../utils/error';
+import { getErrorMessage, getPushErrorMessage } from '../../../utils/error';
 import type { FeedbackPayload } from '../../../hooks/useOperationFeedback';
+import { buildPushWarningDetail } from './pushFeedback';
 
 interface UseOfflineRepositoryWorkflowParams {
     groupId: number | null;
@@ -27,7 +28,7 @@ interface UseOfflineRepositoryWorkflowParams {
     canCreateBranch?: boolean;
     canSyncFromMain?: boolean;
     hasUnsavedFlowDraft?: boolean;
-    showFeedback: (payload: FeedbackPayload) => void;
+    showFeedback: (payload: FeedbackPayload, durationMs?: number | null) => void;
 }
 
 export interface BranchDirtyState {
@@ -104,7 +105,9 @@ export function useOfflineRepositoryWorkflow({
     const [repoLoading, setRepoLoading] = useState(false);
     const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
     const [pushLoading, setPushLoading] = useState(false);
-    const [pushDialogOpen, setPushDialogOpen] = useState(false);
+    const [pushDialogOpen, setPushDialogOpenState] = useState(false);
+    const [pushError, setPushError] = useState<string | null>(null);
+    const pushInFlightRef = useRef(false);
     const [rebuildLoading, setRebuildLoading] = useState(false);
     const [rebuildDialogOpen, setRebuildDialogOpen] = useState(false);
     const [branchMenuOpen, setBranchMenuOpen] = useState(false);
@@ -129,7 +132,10 @@ export function useOfflineRepositoryWorkflow({
             actionVersionRef.current += 1;
             setRepoStatus(null);
             setRemoteStatus(null);
-            setPushDialogOpen(false);
+            pushInFlightRef.current = false;
+            setPushLoading(false);
+            setPushDialogOpenState(false);
+            setPushError(null);
             setRebuildDialogOpen(false);
             setBranchMenuOpen(false);
             setCreateBranchDialogOpen(false);
@@ -433,28 +439,61 @@ export function useOfflineRepositoryWorkflow({
         }
     }, [repoStatus?.dirty]);
 
+    const setPushDialogOpen = useCallback((open: boolean) => {
+        if (!open && pushInFlightRef.current) return;
+        setPushDialogOpenState(open);
+        setPushError(null);
+    }, []);
+
     const push = useCallback(async () => {
-        if (!groupId) return;
+        if (!groupId || pushInFlightRef.current) return;
+        const isCurrentGroupAction = captureGroupActionGuard(groupId);
+        pushInFlightRef.current = true;
         setPushLoading(true);
+        setPushError(null);
         try {
             const result = await pushOfflineRepo(groupId);
-            if (result.success) {
-                setPushDialogOpen(false);
-                showFeedback({ tone: 'success', title: '推送成功', detail: '' });
+            if (!isCurrentGroupAction()) return;
+            const pushed = typeof result.pushed === 'boolean' ? result.pushed : result.success;
+            if (pushed) {
+                setPushDialogOpenState(false);
+                setPushError(null);
+                const warningDetail = buildPushWarningDetail({
+                    warning: result.warning,
+                    syncTriggered: result.syncTriggered,
+                });
+                if (warningDetail) {
+                    showFeedback({
+                        tone: 'warning',
+                        title: '推送成功',
+                        detail: warningDetail,
+                        action: { label: '知道了', onClick: () => {} },
+                    }, null);
+                } else {
+                    showFeedback({ tone: 'success', title: '推送成功', detail: '' });
+                }
                 await refreshRemoteStatus();
                 await refreshRepoStatus();
             } else if (result.remoteDeleted) {
-                setPushDialogOpen(false);
+                setPushDialogOpenState(false);
                 setRebuildDialogOpen(true);
             } else {
-                showFeedback({ tone: 'error', title: '推送失败', detail: result.message || '' });
+                const detail = result.message?.trim() || '推送未完成，请重试推送';
+                setPushError(detail);
+                showFeedback({ tone: 'error', title: '推送失败', detail });
             }
         } catch (error) {
-            showFeedback({ tone: 'error', title: '推送失败', detail: getErrorMessage(error, '') });
+            if (!isCurrentGroupAction()) return;
+            const detail = getPushErrorMessage(error);
+            setPushError(detail);
+            showFeedback({ tone: 'error', title: '推送失败', detail });
         } finally {
-            setPushLoading(false);
+            pushInFlightRef.current = false;
+            if (isCurrentGroupAction()) {
+                setPushLoading(false);
+            }
         }
-    }, [groupId, refreshRemoteStatus, refreshRepoStatus, showFeedback]);
+    }, [captureGroupActionGuard, groupId, refreshRemoteStatus, refreshRepoStatus, showFeedback]);
 
     const commitRepo = useCallback(async (message: string, options: CommitRepoOptions = {}) => {
         if (!groupId) return false;
@@ -508,6 +547,7 @@ export function useOfflineRepositoryWorkflow({
         canPush,
         pushLoading,
         pushDialogOpen,
+        pushError,
         setPushDialogOpen,
         rebuildLoading,
         rebuildDialogOpen,

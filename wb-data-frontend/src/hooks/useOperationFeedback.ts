@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { FEEDBACK_DURATION } from '../constants/feedback';
 import { getErrorMessage } from '../utils/error';
 
-export type FeedbackTone = 'success' | 'error' | 'info';
+export type FeedbackTone = 'success' | 'error' | 'info' | 'warning';
 
 export interface FeedbackAction {
     label: string;
@@ -20,7 +20,7 @@ export interface FeedbackPayload {
 interface FeedbackState {
     current: FeedbackPayload | null;
     timerId: number | null;
-    show: (payload: FeedbackPayload, durationMs?: number) => void;
+    show: (payload: FeedbackPayload, durationMs?: number | null) => void;
     dismiss: () => void;
 }
 
@@ -31,6 +31,11 @@ export const useFeedbackStore = create<FeedbackState>((set, get) => ({
     show: (payload, durationMs) => {
         const prev = get().timerId;
         if (prev != null) window.clearTimeout(prev);
+
+        if (durationMs === null) {
+            set({ current: payload, timerId: null });
+            return;
+        }
 
         const ms = durationMs ?? FEEDBACK_DURATION[payload.tone];
 

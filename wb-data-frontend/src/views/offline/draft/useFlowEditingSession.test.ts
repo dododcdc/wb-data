@@ -297,6 +297,57 @@ describe('useFlowEditingSession', () => {
         expect(commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/jack/demo/flow.yaml', 'save then commit');
     });
 
+    it('passes includePendingDeletions and supports inline feedback callbacks in commitCurrentFlow', async () => {
+        vi.mocked(commitOfflineCurrentFlow).mockResolvedValueOnce({
+            success: true,
+            message: 'committed',
+            pendingDeletions: ['_flows/old/flow.yaml'],
+        });
+        const showFeedback = vi.fn();
+        const { result } = renderSessionHook({ showFeedback });
+
+        await act(async () => {
+            await result.current.openFlowDocument('_flows/jack/demo/flow.yaml');
+        });
+
+        const onSuccessResult = vi.fn();
+        const onError = vi.fn();
+        let committed = false;
+        await act(async () => {
+            committed = await result.current.commitCurrentFlow('commit with deletions', 'saved-only', {
+                includePendingDeletions: false,
+                suppressFeedback: true,
+                onSuccessResult,
+                onError,
+            });
+        });
+
+        expect(committed).toBe(true);
+        expect(commitOfflineCurrentFlow).toHaveBeenCalledWith(
+            1,
+            '_flows/jack/demo/flow.yaml',
+            'commit with deletions',
+            { includePendingDeletions: false },
+        );
+        expect(onSuccessResult).toHaveBeenCalledWith(expect.objectContaining({
+            pendingDeletions: ['_flows/old/flow.yaml'],
+        }));
+        expect(onError).not.toHaveBeenCalled();
+        expect(showFeedback).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'success' }));
+
+        vi.mocked(commitOfflineCurrentFlow).mockRejectedValueOnce(new Error('远端拒绝提交'));
+        await act(async () => {
+            committed = await result.current.commitCurrentFlow('fail commit', 'saved-only', {
+                includePendingDeletions: true,
+                suppressFeedback: true,
+                onError,
+            });
+        });
+        expect(committed).toBe(false);
+        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: '远端拒绝提交' }));
+        expect(showFeedback).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'error' }));
+    });
+
     it('persists drafts without datasource as valid intermediate state and keeps the pending draft in the recovery snapshot when leaving', async () => {
         vi.mocked(getOfflineFlowDocument).mockResolvedValue(makeFlowDocument({
             stages: [

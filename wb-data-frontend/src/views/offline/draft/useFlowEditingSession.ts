@@ -15,6 +15,7 @@ import {
     getOfflineFlowCommitStatus,
     getOfflineFlowDocument,
     saveOfflineFlowDocument,
+    type CommitResult,
     type NodePosition,
     type OfflineFlowDocument,
     type OfflineFlowNode,
@@ -65,6 +66,13 @@ import {
 import { useNodeEditorDraftController } from '../editor/useNodeEditorDraftController';
 
 const EMPTY_SELECTED_TASK_IDS: string[] = [];
+
+export interface CommitCurrentFlowOptions {
+    includePendingDeletions?: boolean;
+    suppressFeedback?: boolean;
+    onSuccessResult?: (result: CommitResult) => void;
+    onError?: (error: unknown) => void;
+}
 
 export interface UseFlowEditingSessionParams {
     groupId: number | null;
@@ -710,6 +718,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const commitCurrentFlow = useCallback(async (
         message: string,
         mode: 'save-and-commit' | 'saved-only',
+        options?: CommitCurrentFlowOptions,
     ) => {
         if (!groupId || !activeFlowPath) return false;
         try {
@@ -718,6 +727,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
             const pendingDraftChanged = hasPendingNodeEditorDraftChanges(currentSession, pendingDraft);
             // 提交前校验数据源/Transfer 完整性（不校验连通性）
             if (!validateDocumentForAction()) {
+                options?.onError?.(new Error('请先完善当前任务的节点配置后再提交'));
                 return false;
             }
             if (
@@ -726,16 +736,33 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
                 && (hasFlowDraftChanges(currentSession) || pendingDraftChanged)
             ) {
                 const saved = await persistDraft({ refreshRepo: false });
-                if (!saved) return false;
+                if (!saved) {
+                    options?.onError?.(new Error('当前任务草稿保存失败，请检查节点配置后重试'));
+                    return false;
+                }
             }
-            const result = await commitOfflineCurrentFlow(groupId, activeFlowPath, message);
+            const result = options?.includePendingDeletions === undefined
+                ? await commitOfflineCurrentFlow(groupId, activeFlowPath, message)
+                : await commitOfflineCurrentFlow(groupId, activeFlowPath, message, {
+                    includePendingDeletions: options.includePendingDeletions,
+                });
             if (result.success) {
                 await Promise.all([refreshRepoStatus(), refreshCurrentFlowCommitStatus()]);
-                showFeedback({ tone: 'success', title: result.message, detail: '' });
+                if (options?.suppressFeedback) {
+                    options.onSuccessResult?.(result);
+                } else {
+                    showFeedback({ tone: 'success', title: result.message, detail: '' });
+                }
+            } else if (options?.suppressFeedback) {
+                options.onError?.(new Error(result.message || '提交未生效，请稍后重试'));
             }
             return result.success;
         } catch (error) {
-            showFeedback({ tone: 'error', title: '当前任务提交失败', detail: getErrorMessage(error, '') });
+            if (options?.suppressFeedback) {
+                options.onError?.(error);
+            } else {
+                showFeedback({ tone: 'error', title: '当前任务提交失败', detail: getErrorMessage(error, '') });
+            }
             return false;
         }
     }, [

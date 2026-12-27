@@ -1,5 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
+import { AxiosError } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as offlineApi from '../../../api/offline';
 import { clearSelectedOfflineBranch, getSelectedOfflineBranch } from '../../../utils/offlineBranchStore';
 import { useOfflineRepositoryWorkflow } from './useOfflineRepositoryWorkflow';
 
@@ -134,6 +136,89 @@ describe('useOfflineRepositoryWorkflow', () => {
         expect(result.current.pushDialogOpen).toBe(false);
         expect(result.current.remoteStatus?.hasRemote).toBe(true);
         expect(showFeedback).toHaveBeenCalledWith({ tone: 'success', title: '推送成功', detail: '' });
+    });
+
+    it('keeps push dialog open with persistent inline pushError on failure and retry succeeds without reopening', async () => {
+        const showFeedback = vi.fn();
+        vi.mocked(offlineApi.pushOfflineRepo)
+            .mockRejectedValueOnce(new AxiosError('Server Error', 'ERR_BAD_RESPONSE', undefined, undefined, {
+                status: 500,
+                statusText: 'Internal Server Error',
+                headers: {},
+                config: {} as never,
+                data: { code: 500, message: '远端分支已更新，请先拉取后再推送' },
+            }))
+            .mockResolvedValueOnce({
+                success: true,
+                message: 'pushed',
+                remoteUrl: 'https://github.example/team/wb-data-1',
+                remoteCreated: false,
+                remoteDeleted: false,
+            });
+        vi.mocked(offlineApi.getOfflineRepoRemote).mockResolvedValue({ hasRemote: true, remoteUrl: 'origin-url' });
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockResolvedValue(makeRepoStatus());
+
+        const { result } = renderRepositoryWorkflow(showFeedback);
+        act(() => {
+            result.current.setPushDialogOpen(true);
+        });
+
+        await act(async () => {
+            await result.current.push();
+        });
+
+        expect(result.current.pushDialogOpen).toBe(true);
+        expect(result.current.pushLoading).toBe(false);
+        expect(result.current.pushError).toBe('远端分支已更新，请先拉取后再推送');
+
+        // Closing while not pushing clears stale error
+        act(() => {
+            result.current.setPushDialogOpen(false);
+        });
+        expect(result.current.pushError).toBeNull();
+        act(() => {
+            result.current.setPushDialogOpen(true);
+        });
+
+        await act(async () => {
+            await result.current.push();
+        });
+
+        expect(result.current.pushDialogOpen).toBe(false);
+        expect(result.current.pushError).toBeNull();
+        expect(offlineApi.pushOfflineRepo).toHaveBeenCalledTimes(2);
+        expect(showFeedback).toHaveBeenLastCalledWith({ tone: 'success', title: '推送成功', detail: '' });
+    });
+
+    it('blocks closing repo push dialog while push is in flight and shows timeout hint on timeout', async () => {
+        let rejectPush!: (reason: unknown) => void;
+        const pendingPush = new Promise<never>((_resolve, reject) => { rejectPush = reject; });
+        vi.mocked(offlineApi.pushOfflineRepo).mockReturnValueOnce(pendingPush);
+
+        const { result } = renderRepositoryWorkflow();
+        act(() => {
+            result.current.setPushDialogOpen(true);
+        });
+
+        let pushPromise!: Promise<void>;
+        act(() => {
+            pushPromise = result.current.push();
+        });
+        expect(result.current.pushLoading).toBe(true);
+
+        act(() => {
+            result.current.setPushDialogOpen(false);
+        });
+        expect(result.current.pushDialogOpen).toBe(true);
+
+        await act(async () => {
+            rejectPush(new AxiosError('timeout of 90000ms exceeded', 'ECONNABORTED'));
+            await pushPromise;
+        });
+
+        expect(result.current.pushDialogOpen).toBe(true);
+        expect(result.current.pushError).toBe('推送请求超时，远端可能已收到或仍在处理，请先查看分支状态或重试推送');
+        expect(result.current.pushLoading).toBe(false);
     });
 
     it('allows the first push when the repo has a remote but no upstream yet', async () => {

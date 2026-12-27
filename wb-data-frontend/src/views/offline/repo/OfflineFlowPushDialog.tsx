@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpRight, LoaderCircle, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ArrowUpRight, LoaderCircle, X } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import {
     Dialog,
@@ -15,6 +15,7 @@ interface OfflineFlowPushDialogProps {
     branchLabel: string;
     hasUncommittedChanges: boolean;
     pushing: boolean;
+    errorMessage?: string | null;
     onClose: () => void;
     onConfirmPush: () => void;
 }
@@ -25,6 +26,7 @@ export function OfflineFlowPushDialog({
     branchLabel,
     hasUncommittedChanges,
     pushing,
+    errorMessage = null,
     onClose,
     onConfirmPush,
 }: OfflineFlowPushDialogProps) {
@@ -37,7 +39,19 @@ export function OfflineFlowPushDialog({
                 }
             }}
         >
-            <DialogContent style={{ maxWidth: '460px' }} hideClose>
+            <DialogContent
+                style={{ maxWidth: '460px' }}
+                hideClose
+                onEscapeKeyDown={(event) => {
+                    if (pushing) event.preventDefault();
+                }}
+                onPointerDownOutside={(event) => {
+                    if (pushing) event.preventDefault();
+                }}
+                onInteractOutside={(event) => {
+                    if (pushing) event.preventDefault();
+                }}
+            >
                 <div className="dialog-toolbar">
                     <DialogHeader className="flex-1" style={{ padding: 0, borderBottom: 'none' }}>
                         <DialogTitle className="flex items-center gap-2">
@@ -60,15 +74,32 @@ export function OfflineFlowPushDialog({
                     </button>
                 </div>
 
-                {hasUncommittedChanges ? (
-                    <div className="dialog-body">
-                        <div className="offline-conflict-copy" role="alert">
-                            <AlertTriangle size={16} />
-                            <div>
-                                <strong>当前任务仍有未提交的工作区修改</strong>
-                                <p>本次推送仅发送已提交的历史版本，不会发送未提交改动；如需一起提交，请在“提交当前任务”中使用“提交并推送”。</p>
+                {hasUncommittedChanges || pushing || errorMessage ? (
+                    <div className="dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                        {pushing ? (
+                            <div className="offline-push-stage" role="status" style={{ marginTop: 0 }}>
+                                <LoaderCircle size={14} className="offline-spin" aria-hidden="true" />
+                                <span>正在推送到远端…</span>
                             </div>
-                        </div>
+                        ) : null}
+                        {errorMessage ? (
+                            <div className="offline-push-inline-error" role="alert" style={{ marginTop: 0 }}>
+                                <AlertCircle size={16} className="offline-push-inline-error-icon" aria-hidden="true" />
+                                <div className="offline-push-inline-error-copy">
+                                    <strong>推送失败</strong>
+                                    <p>{errorMessage}</p>
+                                </div>
+                            </div>
+                        ) : null}
+                        {hasUncommittedChanges ? (
+                            <div className="offline-conflict-copy" role="alert">
+                                <AlertTriangle size={16} />
+                                <div>
+                                    <strong>当前任务仍有未提交的工作区修改</strong>
+                                    <p>本次推送仅发送已提交的历史版本，不会发送未提交改动；如需一起提交，请在“提交当前任务”中使用“提交并推送”。</p>
+                                </div>
+                            </div>
+                        ) : null}
                     </div>
                 ) : null}
 
@@ -80,7 +111,7 @@ export function OfflineFlowPushDialog({
                         onClick={onClose}
                         disabled={pushing}
                     >
-                        取消
+                        {errorMessage && !pushing ? '关闭' : '取消'}
                     </Button>
                     <Button
                         type="button"
@@ -90,7 +121,7 @@ export function OfflineFlowPushDialog({
                         disabled={pushing}
                     >
                         {pushing ? <LoaderCircle size={14} className="offline-spin" aria-hidden="true" /> : null}
-                        <span>{pushing ? '推送中…' : '确认推送'}</span>
+                        <span>{pushing ? '推送中…' : errorMessage ? '重试推送' : '确认推送'}</span>
                     </Button>
                 </DialogFooter>
             </DialogContent>

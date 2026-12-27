@@ -259,10 +259,7 @@ export function OfflineWorkbenchDialogs({
                 flowCommitDirty={flowCommitDirty}
                 repoDraftDirty={isDirty}
                 repoDirty={!!repoStatus?.dirty}
-                onFlowCommitOpenChange={(open) => {
-                    publishWorkflow.setFlowCommitDialogOpen(open);
-                    if (!open) publishWorkflow.setCommitMessage('');
-                }}
+                onFlowCommitOpenChange={publishWorkflow.handleFlowCommitDialogOpenChange}
                 onRepoCommitOpenChange={(open) => {
                     publishWorkflow.setRepoCommitDialogOpen(open);
                     if (!open) publishWorkflow.setCommitMessage('');
@@ -271,6 +268,14 @@ export function OfflineWorkbenchDialogs({
                 onCommitFlow={(mode) => void publishWorkflow.handleFlowCommit(mode)}
                 onCommitAndPushFlow={(mode) => void publishWorkflow.handleFlowCommitAndPush(mode)}
                 onCommitRepo={(mode) => void publishWorkflow.handleRepoCommit(mode)}
+                flowCommitPhase={publishWorkflow.flowCommitPhase}
+                flowCommitError={publishWorkflow.flowCommitError}
+                flowCommitPushError={publishWorkflow.flowCommitPushError}
+                flowCommitRetryTarget={publishWorkflow.flowCommitRetryTarget}
+                flowPendingDeletions={publishWorkflow.flowPendingDeletions}
+                flowIncludePendingDeletions={publishWorkflow.flowIncludePendingDeletions}
+                onFlowIncludePendingDeletionsChange={publishWorkflow.setFlowIncludePendingDeletions}
+                onRetryFlowPush={() => void publishWorkflow.handleRetryFlowPush()}
             />
 
             <OfflineFlowPushDialog
@@ -279,13 +284,15 @@ export function OfflineWorkbenchDialogs({
                 branchLabel={branchLabel}
                 hasUncommittedChanges={isDirty || flowCommitDirty}
                 pushing={publishWorkflow.pushingFlow}
-                onClose={() => publishWorkflow.setFlowPushDialogOpen(false)}
+                errorMessage={publishWorkflow.flowPushDialogError}
+                onClose={() => publishWorkflow.handleFlowPushDialogOpenChange(false)}
                 onConfirmPush={() => void publishWorkflow.handleConfirmPushCurrentFlow()}
             />
 
             <OfflineRepositoryDialogs
                 pushDialogOpen={repositoryWorkflow.pushDialogOpen}
                 pushLoading={repositoryWorkflow.pushLoading}
+                pushError={repositoryWorkflow.pushError}
                 onPushDialogOpenChange={repositoryWorkflow.setPushDialogOpen}
                 onPush={() => void (async () => {
                     try {
