@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
-import { computeLogLevelCounts } from './executionPresentation';
+import { computeLogLevelCounts, isUserTaskId } from './executionPresentation';
 import {
     computeLogMatchIndices,
     type LogViewerHandle,
@@ -20,7 +20,7 @@ export function toLogViewerItems(
     return logs
         .map((entry, index) => {
             const normalizedTaskId = entry.taskId?.trim();
-            const displayTaskId = !normalizedTaskId || normalizedTaskId === 'flow_dag' ? '编排层' : normalizedTaskId;
+            const displayTaskId = !normalizedTaskId || !isUserTaskId(normalizedTaskId) ? '编排层' : normalizedTaskId;
             return {
                 timestamp: entry.timestamp ?? '',
                 level: entry.level ?? 'INFO',

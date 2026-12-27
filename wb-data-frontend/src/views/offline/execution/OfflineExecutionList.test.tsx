@@ -82,4 +82,25 @@ describe('OfflineExecutionList', () => {
         fireEvent.click(screen.getByRole('button', { name: '查看全部用户' }));
         expect(onClearFilter).toHaveBeenCalledTimes(1);
     });
+
+    it('renders error state with retry action when list is empty and listError is set', () => {
+        const onRefresh = vi.fn();
+        renderList({ executions: [], listError: '仅我查询失败', onRefresh });
+
+        expect(screen.getByText('列表加载失败')).toBeTruthy();
+        expect(screen.getByText('仅我查询失败')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: '重试' }));
+        expect(onRefresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders inline refresh error banner while keeping existing rows visible', () => {
+        const onRefresh = vi.fn();
+        renderList({ listError: '后台刷新超时', onRefresh });
+
+        expect(screen.getByText('debug-1')).toBeTruthy();
+        expect(screen.getByText('最新一次刷新失败')).toBeTruthy();
+        expect(screen.getByText('后台刷新超时')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: '重试' }));
+        expect(onRefresh).toHaveBeenCalledTimes(1);
+    });
 });

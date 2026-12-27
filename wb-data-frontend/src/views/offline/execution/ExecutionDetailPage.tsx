@@ -10,7 +10,7 @@ import {
 import { useAuthStore } from '../../../utils/auth';
 import { getErrorMessage } from '../../../utils/error';
 import { useDelayedBusy } from '../../../hooks/useDelayedBusy';
-import { isRunningStatus } from '../../../components/execution/executionPresentation';
+import { isActiveStatus } from '../../../components/execution/executionPresentation';
 import ExecutionTopBar from './ExecutionTopBar';
 import ExecutionNodeTabs from './ExecutionNodeTabs';
 import LogToolbar from './LogToolbar';
@@ -35,7 +35,14 @@ export default function ExecutionDetailPage() {
     const [selectedTaskId, setSelectedTaskId] = useState<string | null>(initialTaskId);
     const logViewerRef = useRef<LogViewerHandle>(null);
     const detailSeqRef = useRef(0);
+    const detailInFlightRef = useRef(false);
     const logSeqRef = useRef(0);
+    const logInFlightRef = useRef(false);
+    const prevLogPollRef = useRef<{ executionId: string | undefined; taskId: string | null; active: boolean }>({
+        executionId,
+        taskId: initialTaskId,
+        active: false,
+    });
 
     const {
         activeLevels,
@@ -64,31 +71,47 @@ export default function ExecutionDetailPage() {
         resetControls();
     }, [executionId, groupId, initialTaskId, resetControls]);
 
-    const fetchDetail = useCallback(async () => {
+    const fetchDetail = useCallback(async (silent = false) => {
         if (!groupId || !executionId) return;
+        if (silent && detailInFlightRef.current) return;
         const seq = (detailSeqRef.current += 1);
-        setDetailLoading(true);
-        setDetailError(null);
+        detailInFlightRef.current = true;
+        if (!silent) {
+            setDetailLoading(true);
+            setDetailError(null);
+        }
         try {
             const nextDetail = await getOfflineExecution(groupId, executionId);
             if (seq !== detailSeqRef.current) return;
             setDetail(nextDetail);
+            setDetailError(null);
         } catch (error) {
             if (seq !== detailSeqRef.current) return;
-            setDetailError(getErrorMessage(error, '暂时无法读取执行详情。'));
+            if (!silent) {
+                setDetailError(getErrorMessage(error, '暂时无法读取执行详情。'));
+            }
         } finally {
-            if (seq === detailSeqRef.current) setDetailLoading(false);
+            if (seq === detailSeqRef.current) {
+                detailInFlightRef.current = false;
+                setDetailLoading(false);
+            }
         }
     }, [executionId, groupId]);
 
     useEffect(() => {
-        void fetchDetail();
+        void fetchDetail(false);
+        return () => {
+            detailSeqRef.current += 1;
+            detailInFlightRef.current = false;
+        };
     }, [fetchDetail]);
 
     // Fetch logs (supports null = all logs including orchestration layer)
-    const fetchLogs = useCallback(async (taskId: string | null, silent = false) => {
+    const fetchLogs = useCallback(async (taskId: string | null, silent = false, force = false) => {
         if (!groupId || !executionId) return;
-        const seq = silent ? logSeqRef.current : (logSeqRef.current += 1);
+        if (silent && !force && logInFlightRef.current) return;
+        const seq = (logSeqRef.current += 1);
+        logInFlightRef.current = true;
         if (!silent) {
             setLogsLoading(true);
             setLogsError(null);
@@ -104,7 +127,10 @@ export default function ExecutionDetailPage() {
                 setLogsError(getErrorMessage(error, '暂时无法读取执行日志。'));
             }
         } finally {
-            if (!silent && seq === logSeqRef.current) setLogsLoading(false);
+            if (seq === logSeqRef.current) {
+                logInFlightRef.current = false;
+                setLogsLoading(false);
+            }
         }
     }, [executionId, groupId]);
 
@@ -112,14 +138,44 @@ export default function ExecutionDetailPage() {
         setLogs([]);
         setLogsError(null);
         void fetchLogs(selectedTaskId);
+        return () => {
+            logSeqRef.current += 1;
+            logInFlightRef.current = false;
+        };
     }, [fetchLogs, selectedTaskId]);
 
-    // Auto-refresh silently for running executions
+    const isDetailActive = Boolean(detail && isActiveStatus(detail.status));
+
+    // Poll execution detail while active
     useEffect(() => {
-        if (!detail || !isRunningStatus(detail.status)) return;
-        const timer = setInterval(() => { void fetchLogs(selectedTaskId, true); }, 3000);
+        if (!isDetailActive) return;
+        const timer = setInterval(() => {
+            void fetchDetail(true);
+        }, 3000);
         return () => clearInterval(timer);
-    }, [detail, fetchLogs, selectedTaskId]);
+    }, [fetchDetail, isDetailActive]);
+
+    // Auto-refresh logs silently while active and force a terminal fetch on completion
+    useEffect(() => {
+        const prev = prevLogPollRef.current;
+        prevLogPollRef.current = { executionId, taskId: selectedTaskId, active: isDetailActive };
+
+        if (
+            prev.executionId === executionId
+            && prev.taskId === selectedTaskId
+            && prev.active
+            && !isDetailActive
+        ) {
+            void fetchLogs(selectedTaskId, true, true);
+            return;
+        }
+
+        if (!isDetailActive) return;
+        const timer = setInterval(() => {
+            void fetchLogs(selectedTaskId, true);
+        }, 3000);
+        return () => clearInterval(timer);
+    }, [executionId, fetchLogs, isDetailActive, selectedTaskId]);
 
     const handleSelectTask = useCallback((taskId: string | null) => {
         if (taskId === selectedTaskId) return;
@@ -243,7 +299,7 @@ export default function ExecutionDetailPage() {
                         <>
                             <strong>暂无日志</strong>
                             <p>
-                                {isRunningStatus(detail.status)
+                                {isActiveStatus(detail.status)
                                     ? '执行进行中，日志生成后将自动刷新。'
                                     : '本次执行暂无可展示的日志记录。'}
                             </p>

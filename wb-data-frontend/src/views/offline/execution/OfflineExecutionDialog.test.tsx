@@ -187,6 +187,7 @@ describe('OfflineExecutionDialog', () => {
         const extLink = screen.getByRole('link', { name: '完整详情页' });
         expect(extLink.getAttribute('href')).toBe('/offline/executions/exec-1?taskId=sql_node_1');
         expect(extLink.getAttribute('target')).toBe('_blank');
+        expect(extLink.getAttribute('rel')).toBe('noopener noreferrer');
 
         fireEvent.click(screen.getByRole('button', { name: '返回执行详情' }));
         expect(screen.getByText('节点执行详情')).toBeTruthy();
@@ -221,21 +222,30 @@ describe('OfflineExecutionDialog', () => {
                 level: 'INFO',
                 message: 'dag finished',
             },
+            {
+                timestamp: '2026-09-13T04:48:08Z',
+                taskId: 'parallel_1',
+                level: 'INFO',
+                message: 'parallel finished',
+            },
         ]);
         renderDialog();
 
         const detailExtLink = screen.getByRole('link', { name: '完整详情页' });
         expect(detailExtLink.getAttribute('href')).toBe('/offline/executions/exec-1');
         expect(detailExtLink.getAttribute('target')).toBe('_blank');
+        expect(detailExtLink.getAttribute('rel')).toBe('noopener noreferrer');
 
         fireEvent.click(screen.getByRole('button', { name: '查看全部日志' }));
         await waitFor(() => expect(screen.getByText('transfer callback missing')).toBeTruthy());
 
         expect(getOfflineExecutionLogsMock).toHaveBeenCalledWith(4, 'exec-1', undefined);
         expect(document.querySelector('.log-viewer--no-task')).toBeNull();
-        expect(screen.getAllByText('编排层')).toHaveLength(2);
+        expect(screen.getAllByText('编排层')).toHaveLength(3);
         expect(screen.queryByText('flow_dag')).toBeNull();
+        expect(screen.queryByText('parallel_1')).toBeNull();
         expect(screen.getByRole('link', { name: '完整详情页' }).getAttribute('href')).toBe('/offline/executions/exec-1');
+        expect(screen.getByRole('link', { name: '完整详情页' }).getAttribute('rel')).toBe('noopener noreferrer');
     });
 
     it('switches scope inside log panel dropdown between all logs and business nodes', async () => {
@@ -426,5 +436,163 @@ describe('OfflineExecutionDialog', () => {
 
         fireEvent.click(screen.getByRole('button', { name: '重试' }));
         await waitFor(() => expect(screen.getByText('recovered')).toBeTruthy());
+    });
+
+    it('treats CREATED and QUEUED executions as active and fetches terminal logs when transitioning to FAILED', async () => {
+        for (const initialStatus of ['CREATED', 'QUEUED'] as const) {
+            getOfflineExecutionLogsMock
+                .mockResolvedValueOnce([])
+                .mockResolvedValueOnce([
+                    { timestamp: '2026-09-13T04:48:07Z', taskId: null, level: 'ERROR', message: `${initialStatus} fast fail` },
+                ]);
+
+            const { rerender, unmount } = renderDialog({
+                detail: { ...detail, status: initialStatus },
+            });
+
+            fireEvent.click(screen.getByRole('button', { name: '查看全部日志' }));
+            await waitFor(() => expect(screen.getByText('执行进行中，日志生成后将自动刷新。')).toBeTruthy());
+
+            rerender(
+                <TooltipProvider>
+                    <OfflineExecutionDialog
+                        open
+                        executions={[execution]}
+                        loading={false}
+                        detail={{ ...detail, status: 'FAILED' }}
+                        detailLoading={false}
+                        activeExecutionId="exec-1"
+                        actionPending={null}
+                        requestedByFilter={null}
+                        currentUserId={1}
+                        onOpenChange={vi.fn()}
+                        onRefresh={vi.fn()}
+                        onSelectExecution={vi.fn()}
+                        onStopAll={vi.fn()}
+                        onRequestedByFilterChange={vi.fn()}
+                    />
+                </TooltipProvider>,
+            );
+
+            await waitFor(() => expect(screen.getByText(`${initialStatus} fast fail`)).toBeTruthy());
+            expect(getOfflineExecutionLogsMock).toHaveBeenCalledTimes(2);
+            unmount();
+            vi.clearAllMocks();
+        }
+    });
+
+    it('keeps user filter accessible and shows sidebar retry for filtered list error and inline refresh error', () => {
+        const onRefresh = vi.fn();
+        const { unmount } = renderDialog({
+            executions: [],
+            detail: null,
+            activeExecutionId: null,
+            requestedByFilter: 1,
+            listError: '筛选报错',
+            onRefresh,
+        });
+
+        expect(screen.getByLabelText('按用户筛选')).toBeTruthy();
+        expect(screen.getByText('列表加载失败')).toBeTruthy();
+        expect(screen.getByText('筛选报错')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: '重试' }));
+        expect(onRefresh).toHaveBeenCalledTimes(1);
+        unmount();
+
+        const onRefreshInline = vi.fn();
+        renderDialog({
+            listError: '刷新报错',
+            onRefresh: onRefreshInline,
+        });
+
+        expect(screen.getByText('debug-1')).toBeTruthy();
+        expect(screen.getByText('最新一次刷新失败')).toBeTruthy();
+        expect(screen.getByText('刷新报错')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: '重试' }));
+        expect(onRefreshInline).toHaveBeenCalledTimes(1);
+    });
+
+    it('restores sidebar state on external activeExecutionId change according to prior state and viewport', async () => {
+        const makeProps = (overrides: Partial<ComponentProps<typeof OfflineExecutionDialog>> = {}) => (
+            <TooltipProvider>
+                <OfflineExecutionDialog
+                    open
+                    executions={[execution, { ...execution, executionId: 'exec-2', displayName: 'debug-2' }]}
+                    loading={false}
+                    detail={detail}
+                    detailLoading={false}
+                    activeExecutionId="exec-1"
+                    actionPending={null}
+                    requestedByFilter={null}
+                    currentUserId={1}
+                    onOpenChange={vi.fn()}
+                    onRefresh={vi.fn()}
+                    onSelectExecution={vi.fn()}
+                    onStopAll={vi.fn()}
+                    onRequestedByFilterChange={vi.fn()}
+                    {...overrides}
+                />
+            </TooltipProvider>
+        );
+
+        // Case 1: desktop, sidebar open before entering logs -> restored on external switch
+        const { rerender, unmount } = render(makeProps());
+        fireEvent.click(screen.getByRole('button', { name: '查看 sql_node_1 日志' }));
+        await waitFor(() => expect(screen.getByText('select 1 done')).toBeTruthy());
+        expect(screen.queryByText('共 2 条')).toBeNull();
+
+        rerender(makeProps({ activeExecutionId: 'exec-2', detail: { ...detail, executionId: 'exec-2' } }));
+        expect(screen.getByText('节点执行详情')).toBeTruthy();
+        expect(screen.getByText('共 2 条')).toBeTruthy();
+        unmount();
+
+        // Case 2: desktop, sidebar manually collapsed before entering logs -> remains collapsed
+        const collapsedView = render(makeProps());
+        fireEvent.click(screen.getByRole('button', { name: '收起执行历史' }));
+        fireEvent.click(screen.getByRole('button', { name: '查看 sql_node_1 日志' }));
+        await waitFor(() => expect(screen.getByText('select 1 done')).toBeTruthy());
+        collapsedView.rerender(makeProps({ activeExecutionId: 'exec-2', detail: { ...detail, executionId: 'exec-2' } }));
+        expect(screen.getByText('节点执行详情')).toBeTruthy();
+        expect(screen.queryByText('共 2 条')).toBeNull();
+        collapsedView.unmount();
+
+        // Case 3: narrow viewport -> remains collapsed
+        Object.defineProperty(window, 'innerWidth', {
+            configurable: true,
+            writable: true,
+            value: 900,
+        });
+        const narrowView = render(makeProps());
+        fireEvent.click(screen.getByRole('button', { name: '查看 sql_node_1 日志' }));
+        await waitFor(() => expect(screen.getByText('select 1 done')).toBeTruthy());
+        narrowView.rerender(makeProps({ activeExecutionId: 'exec-2', detail: { ...detail, executionId: 'exec-2' } }));
+        expect(screen.getByText('节点执行详情')).toBeTruthy();
+        expect(screen.queryByText('共 2 条')).toBeNull();
+    });
+
+    it('auto-collapses sidebar only when crossing below 1024px breakpoint', () => {
+        renderDialog();
+        expect(screen.getByText('共 1 条')).toBeTruthy();
+
+        // Cross from desktop (1440px) to narrow (900px) -> auto-collapses
+        Object.defineProperty(window, 'innerWidth', {
+            configurable: true,
+            writable: true,
+            value: 900,
+        });
+        fireEvent(window, new Event('resize'));
+        expect(screen.queryByText('共 1 条')).toBeNull();
+
+        // Open drawer while narrow, then resize inside narrow band (900px -> 760px) -> stays open
+        fireEvent.click(screen.getByRole('button', { name: '展开执行历史' }));
+        expect(screen.getByText('共 1 条')).toBeTruthy();
+
+        Object.defineProperty(window, 'innerWidth', {
+            configurable: true,
+            writable: true,
+            value: 760,
+        });
+        fireEvent(window, new Event('resize'));
+        expect(screen.getByText('共 1 条')).toBeTruthy();
     });
 });

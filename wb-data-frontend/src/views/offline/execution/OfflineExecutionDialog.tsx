@@ -34,6 +34,7 @@ import { useDelayedBusy } from '../../../hooks/useDelayedBusy';
 import {
     getExecutionPresentation,
     getExecutionStatusLabel,
+    isActiveStatus,
     isRunningStatus,
     isStoppable,
     isUserTaskId,
@@ -81,8 +82,10 @@ interface OfflineExecutionDialogProps {
 interface OfflineExecutionListProps {
     executions: OfflineExecutionListItem[];
     listBusy: boolean;
+    listError?: string | null;
     activeExecutionId: string | null;
     onSelectExecution: (executionId: string) => void;
+    onRefresh?: () => void;
     filteredEmpty?: boolean;
     onClearFilter?: () => void;
 }
@@ -90,22 +93,32 @@ interface OfflineExecutionListProps {
 export function OfflineExecutionList({
     executions,
     listBusy,
+    listError = null,
     activeExecutionId,
     onSelectExecution,
+    onRefresh,
     filteredEmpty = false,
     onClearFilter,
 }: OfflineExecutionListProps) {
     const shellState = listBusy && executions.length === 0
         ? 'loading'
-        : filteredEmpty && executions.length === 0
-            ? 'filtered-empty'
-            : 'ready';
+        : Boolean(listError) && executions.length === 0
+            ? 'error'
+            : filteredEmpty && executions.length === 0
+                ? 'filtered-empty'
+                : 'ready';
 
     return (
         <TooltipProvider delayDuration={150}>
             <ListShell
                 state={shellState}
                 isRefreshing={listBusy && executions.length > 0}
+                errorMessage={listError ?? undefined}
+                errorAction={onRefresh ? (
+                    <Button type="button" variant="outline" size="sm" onClick={onRefresh}>
+                        重试
+                    </Button>
+                ) : undefined}
                 className="offline-execution-list-shell"
                 filteredEmptyTitle="暂无匹配记录"
                 filteredEmptyDescription="当前用户筛选下没有执行记录。"
@@ -160,7 +173,7 @@ export function OfflineExecutionList({
                                                 {compactStart}
                                             </span>
                                         </TooltipTrigger>
-                                        <TooltipContent side="right">{fullStart}</TooltipContent>
+                                        <TooltipContent className="tooltip-content z-[2400]" side="right">{fullStart}</TooltipContent>
                                     </Tooltip>
                                     <span className="offline-execution-row-duration">
                                         {formatDurationMs(durationMs)}
@@ -242,7 +255,7 @@ export function OfflineExecutionTaskTable({ tasks, onOpenLogs }: OfflineExecutio
                     <TooltipTrigger asChild>
                         <strong className="offline-task-name" title={task.taskId}>{task.taskId}</strong>
                     </TooltipTrigger>
-                    <TooltipContent>{task.taskId}</TooltipContent>
+                    <TooltipContent className="tooltip-content z-[2400]">{task.taskId}</TooltipContent>
                 </Tooltip>
             ),
         },
@@ -263,7 +276,7 @@ export function OfflineExecutionTaskTable({ tasks, onOpenLogs }: OfflineExecutio
             key: 'executionTime',
             header: '执行时间',
             mono: true,
-            width: 156,
+            width: 176,
             cell: (task) => {
                 const timeInfo = formatTaskExecutionTime(task.startDate, task.endDate, task.status);
                 return (
@@ -271,7 +284,7 @@ export function OfflineExecutionTaskTable({ tasks, onOpenLogs }: OfflineExecutio
                         <TooltipTrigger asChild>
                             <span className="offline-task-time" title={timeInfo.tooltip}>{timeInfo.display}</span>
                         </TooltipTrigger>
-                        <TooltipContent>{timeInfo.tooltip}</TooltipContent>
+                        <TooltipContent className="tooltip-content z-[2400]">{timeInfo.tooltip}</TooltipContent>
                     </Tooltip>
                 );
             },
@@ -298,7 +311,7 @@ export function OfflineExecutionTaskTable({ tasks, onOpenLogs }: OfflineExecutio
             key: 'actions',
             header: '操作',
             align: 'right',
-            width: 104,
+            width: 110,
             cell: (task) => {
                 const isFailed = getExecutionPresentation(task.status).dotTone === 'failed';
                 return (
@@ -364,6 +377,7 @@ export function OfflineExecutionDialog({
     const [paramsExpanded, setParamsExpanded] = useState(false);
     const [copiedId, setCopiedId] = useState(false);
     const sidebarBeforeLogRef = useRef<boolean | null>(null);
+    const wasNarrowRef = useRef(typeof window !== 'undefined' ? window.innerWidth < NARROW_VIEWPORT_BREAKPOINT : false);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const listBusy = useDelayedBusy(loading);
@@ -393,10 +407,13 @@ export function OfflineExecutionDialog({
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
+        wasNarrowRef.current = window.innerWidth < NARROW_VIEWPORT_BREAKPOINT;
         const handleResize = () => {
             const narrow = window.innerWidth < NARROW_VIEWPORT_BREAKPOINT;
+            const crossedToNarrow = !wasNarrowRef.current && narrow;
+            wasNarrowRef.current = narrow;
             setIsNarrowViewport(narrow);
-            if (narrow) {
+            if (crossedToNarrow) {
                 setSidebarOpen(false);
             }
         };
@@ -413,12 +430,19 @@ export function OfflineExecutionDialog({
             return;
         }
         const narrow = typeof window !== 'undefined' && window.innerWidth < NARROW_VIEWPORT_BREAKPOINT;
+        wasNarrowRef.current = narrow;
         setIsNarrowViewport(narrow);
         setSidebarOpen(!narrow);
     }, [open]);
 
     useEffect(() => {
         setLogView(null);
+        if (sidebarBeforeLogRef.current !== null) {
+            const restore = sidebarBeforeLogRef.current;
+            sidebarBeforeLogRef.current = null;
+            const narrow = typeof window !== 'undefined' && window.innerWidth < NARROW_VIEWPORT_BREAKPOINT;
+            setSidebarOpen(narrow ? false : restore);
+        }
         setParamsExpanded(false);
         setCopiedId(false);
     }, [activeExecutionId]);
@@ -471,7 +495,7 @@ export function OfflineExecutionDialog({
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent
-                ref={(el) => { setDialogEl(el); }}
+                ref={setDialogEl}
                 className="offline-execution-dialog"
                 hideClose
                 aria-describedby={undefined}
@@ -589,8 +613,10 @@ export function OfflineExecutionDialog({
                                         <OfflineExecutionList
                                             executions={executions}
                                             listBusy={listBusy}
+                                            listError={listError}
                                             activeExecutionId={activeExecutionId}
                                             filteredEmpty={isFilteredEmpty}
+                                            onRefresh={onRefresh}
                                             onClearFilter={() => onRequestedByFilterChange(null)}
                                             onSelectExecution={handleSelectExecution}
                                         />
@@ -604,7 +630,7 @@ export function OfflineExecutionDialog({
                                         executionId={detail.executionId}
                                         taskId={logView.taskId}
                                         taskRuns={visibleTaskRuns}
-                                        running={isRunningStatus(detail.status)}
+                                        running={isActiveStatus(detail.status)}
                                         menuContainer={dialogEl}
                                         onBack={closeLogs}
                                         onSelectTask={(nextTaskId) => setLogView({ taskId: nextTaskId })}
@@ -663,7 +689,7 @@ export function OfflineExecutionDialog({
                                                             {detailTimeInfo?.display}
                                                         </span>
                                                     </TooltipTrigger>
-                                                    <TooltipContent>{detailTimeInfo?.tooltip}</TooltipContent>
+                                                    <TooltipContent className="tooltip-content z-[2400]">{detailTimeInfo?.tooltip}</TooltipContent>
                                                 </Tooltip>
                                                 <span className="meta-divider">|</span>
                                                 <span className="offline-branch-badge-tiny">{detail.branch ?? '—'}</span>

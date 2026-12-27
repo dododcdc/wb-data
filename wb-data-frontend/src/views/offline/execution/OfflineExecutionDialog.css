@@ -207,6 +207,20 @@
     padding: 16px 12px;
 }
 
+.offline-execution-list-shell .wb-list-inline-error {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 8px;
+    padding: 8px 10px;
+    font-size: 0.74rem;
+}
+
+.offline-execution-list-shell .wb-list-state.is-error {
+    margin: 8px;
+    border-radius: 8px;
+}
+
 /* ── 紧凑两行历史卡片 ── */
 
 .offline-execution-row {
@@ -610,6 +624,7 @@
 
 .wb-offline-params-grid,
 .wb-offline-task-grid {
+    min-width: 0;
     border: 1px solid var(--color-border);
     border-radius: 8px;
     background: var(--admin-list-board-bg, #fff);
@@ -636,7 +651,7 @@
 .wb-offline-params-grid .wb-list-table td,
 .wb-offline-task-grid .wb-list-table th,
 .wb-offline-task-grid .wb-list-table td {
-    padding: 7px 10px;
+    padding: 7px 8px;
     font-size: 0.77rem;
 }
 
@@ -664,6 +679,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-size: 0.72rem;
+    letter-spacing: -0.01em;
 }
 
 .offline-task-log-btn {
@@ -671,7 +688,7 @@
     align-items: center;
     gap: 4px;
     height: 26px;
-    padding: 0 9px;
+    padding: 0 7px;
     border: 1px solid var(--color-border);
     border-radius: 6px;
     background: var(--color-bg-primary);
@@ -916,6 +933,8 @@
 .offline-log-scope-trigger {
     display: inline-flex;
     align-items: center;
+    flex: 0 1 auto;
+    min-width: 0;
     gap: 6px;
     max-width: min(320px, 50vw);
     height: 26px;
@@ -929,6 +948,10 @@
     font-weight: 500;
     cursor: pointer;
     transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.offline-log-scope-trigger svg {
+    flex-shrink: 0;
 }
 
 .offline-log-scope-trigger:hover:not(:disabled) {
@@ -1131,10 +1154,21 @@
 }
 
 @media (max-width: 767px) {
+    .dialog-positioner:has(.offline-execution-dialog) {
+        padding: 8px;
+    }
+
     .dialog-content.offline-execution-dialog {
-        width: calc(100vw - 16px);
-        max-width: calc(100vw - 16px);
-        height: 90vh;
+        box-sizing: border-box;
+        width: min(100%, calc(100vw - 16px));
+        max-width: min(100%, calc(100vw - 16px));
+        height: min(90dvh, calc(100dvh - 16px));
+        max-height: calc(100dvh - 16px);
+    }
+
+    .dialog-toolbar.offline-dialog-toolbar {
+        padding: 8px 12px;
+        gap: 6px;
     }
 
     .offline-detail-body {

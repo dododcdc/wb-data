@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
@@ -64,13 +66,18 @@ describe('OfflineExecutionTaskTable', () => {
 
         const table = screen.getByRole('table', { name: '节点执行表' });
         expect(table.style.minWidth).toBe('600px');
-        expect(screen.getAllByRole('columnheader').map((th) => th.textContent)).toEqual([
+        const headers = screen.getAllByRole('columnheader');
+        expect(headers.map((th) => th.textContent)).toEqual([
             '节点',
             '状态',
             '执行时间',
             '耗时',
             '操作',
         ]);
+        expect(headers[1].style.width).toBe('96px');
+        expect(headers[2].style.width).toBe('176px');
+        expect(headers[3].style.width).toBe('76px');
+        expect(headers[4].style.width).toBe('110px');
         expect(screen.queryByText('进度')).toBeNull();
         expect(screen.getByText('04:48:06 → 04:48:09')).toBeTruthy();
         expect(screen.getByText('3s')).toBeTruthy();
@@ -118,5 +125,39 @@ describe('OfflineExecutionTaskTable', () => {
 
         expect(screen.getByText('执行中')).toBeTruthy();
         expect(screen.getByText('04:48:06 → 进行中')).toBeTruthy();
+    });
+});
+
+describe('OfflineExecutionDialog source and style contracts', () => {
+    const dialogSource = readFileSync(
+        resolve(process.cwd(), 'src/views/offline/execution/OfflineExecutionDialog.tsx'),
+        'utf8',
+    );
+    const dialogStyles = readFileSync(
+        resolve(process.cwd(), 'src/views/offline/execution/OfflineExecutionDialog.css'),
+        'utf8',
+    );
+
+    it('keeps every TooltipContent above the dialog overlay and uses stable ref={setDialogEl}', () => {
+        const tooltipTags = dialogSource.match(/<TooltipContent\b[^>]*>/g) ?? [];
+        expect(tooltipTags.length).toBe(4);
+        for (const tag of tooltipTags) {
+            expect(tag).toContain('className="tooltip-content z-[2400]"');
+        }
+        expect(dialogSource).toContain('ref={setDialogEl}');
+        expect(dialogSource).not.toContain('ref={(el) => { setDialogEl(el); }}');
+    });
+
+    it('keeps responsive padding, table spacing, and scope trigger overflow guards in CSS', () => {
+        expect(dialogStyles).toMatch(/\.offline-task-time\s*\{[^}]*font-size:\s*0\.72rem/s);
+        expect(dialogStyles).toMatch(/\.wb-offline-task-grid \.wb-list-table td\s*\{[^}]*padding:\s*7px 8px/s);
+        expect(dialogStyles).toMatch(/\.offline-task-log-btn\s*\{[^}]*padding:\s*0 7px/s);
+        expect(dialogStyles).toMatch(/\.offline-log-scope-trigger\s*\{[^}]*flex:\s*0 1 auto;[^}]*min-width:\s*0/s);
+        expect(dialogStyles).toMatch(
+            /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*?\.dialog-positioner:has\(\.offline-execution-dialog\)\s*\{[^}]*padding:\s*8px/s,
+        );
+        expect(dialogStyles).toMatch(
+            /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*?max-height:\s*calc\(100dvh - 16px\)/s,
+        );
     });
 });

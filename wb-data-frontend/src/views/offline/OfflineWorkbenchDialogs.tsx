@@ -141,7 +141,6 @@ export function OfflineWorkbenchDialogs({
                         onStopAll={() => void flowExecutionAndSchedule.stopAllExecutions()}
                         onRequestedByFilterChange={(requestedBy) => {
                             flowExecutionAndSchedule.setExecutionRequestedByFilter(requestedBy);
-                            void flowExecutionAndSchedule.refreshExecutions(flowExecutionAndSchedule.activeExecutionId, requestedBy);
                         }}
                     />
                 ) : null}

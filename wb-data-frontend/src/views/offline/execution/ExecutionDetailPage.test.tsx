@@ -1,8 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getOfflineExecution, getOfflineExecutionLogs } from '../../../api/offline';
+import {
+    getOfflineExecution,
+    getOfflineExecutionLogs,
+    type OfflineExecutionDetail,
+    type OfflineExecutionLogEntry,
+} from '../../../api/offline';
 import { useAuthStore } from '../../../utils/auth';
 import ExecutionDetailPage from './ExecutionDetailPage';
 
@@ -26,6 +31,23 @@ vi.mock('react-virtuoso', () => ({
 
 const getOfflineExecutionMock = vi.mocked(getOfflineExecution);
 const getOfflineExecutionLogsMock = vi.mocked(getOfflineExecutionLogs);
+
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+async function flushMicrotasks() {
+    await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+    });
+}
 
 function renderPage(initialEntry: string) {
     return render(
@@ -53,6 +75,7 @@ describe('ExecutionDetailPage', () => {
 
     afterEach(() => {
         cleanup();
+        vi.useRealTimers();
         vi.clearAllMocks();
     });
 
@@ -212,5 +235,90 @@ describe('ExecutionDetailPage', () => {
         await waitFor(() => expect(screen.getByText('日志读取失败')).toBeTruthy());
         fireEvent.click(screen.getByRole('button', { name: '重试' }));
         await waitFor(() => expect(screen.getByText('retry ok')).toBeTruthy());
+    });
+
+    it('polls active detail and logs without overlap, forces terminal log fetch, and stops polling', async () => {
+        vi.useFakeTimers();
+
+        const baseDetail: OfflineExecutionDetail = {
+            executionId: 'exec-live',
+            mode: 'DEBUG',
+            flowPath: '_flows/policy/demo/flow.yaml',
+            requestedBy: 1,
+            branch: 'main',
+            sourceRevision: 'rev1',
+            status: 'CREATED',
+            createdAt: '2026-09-13T04:48:06Z',
+            startDate: '2026-09-13T04:48:06Z',
+            endDate: null,
+            taskRuns: [],
+            parameterResolutionStatus: 'NONE',
+            parameters: [],
+        };
+
+        const detailPoll1 = deferred<OfflineExecutionDetail>();
+        const logPoll1 = deferred<OfflineExecutionLogEntry[]>();
+        const terminalLogs = deferred<OfflineExecutionLogEntry[]>();
+
+        getOfflineExecutionMock
+            .mockResolvedValueOnce(baseDetail)
+            .mockReturnValueOnce(detailPoll1.promise);
+        getOfflineExecutionLogsMock
+            .mockResolvedValueOnce([])
+            .mockReturnValueOnce(logPoll1.promise)
+            .mockReturnValueOnce(terminalLogs.promise);
+
+        renderPage('/offline/executions/exec-live');
+        await flushMicrotasks();
+
+        expect(screen.getByText('执行进行中，日志生成后将自动刷新。')).toBeTruthy();
+        expect(getOfflineExecutionMock).toHaveBeenCalledTimes(1);
+        expect(getOfflineExecutionLogsMock).toHaveBeenCalledTimes(1);
+
+        // First 3s tick starts silent detail and log polls
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(3000);
+        });
+        expect(getOfflineExecutionMock).toHaveBeenCalledTimes(2);
+        expect(getOfflineExecutionLogsMock).toHaveBeenCalledTimes(2);
+
+        // While both polls are in flight, next tick must not start overlapping requests
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(3000);
+        });
+        expect(getOfflineExecutionMock).toHaveBeenCalledTimes(2);
+        expect(getOfflineExecutionLogsMock).toHaveBeenCalledTimes(2);
+
+        // Detail resolves as FAILED while logPoll1 is still pending -> must force terminal log fetch
+        detailPoll1.resolve({
+            ...baseDetail,
+            status: 'FAILED',
+            endDate: '2026-09-13T04:48:07Z',
+        });
+        await flushMicrotasks();
+        expect(screen.getByText('失败')).toBeTruthy();
+        expect(getOfflineExecutionLogsMock).toHaveBeenCalledTimes(3);
+
+        // Terminal logs resolve first
+        terminalLogs.resolve([
+            { timestamp: '2026-09-13T04:48:07Z', taskId: null, level: 'ERROR', message: 'terminal detail error' },
+        ]);
+        await flushMicrotasks();
+        expect(screen.getByText('terminal detail error')).toBeTruthy();
+
+        // Stale in-flight poll resolves afterwards -> must not overwrite terminal log
+        logPoll1.resolve([
+            { timestamp: '2026-09-13T04:48:06Z', taskId: null, level: 'INFO', message: 'stale log line' },
+        ]);
+        await flushMicrotasks();
+        expect(screen.getByText('terminal detail error')).toBeTruthy();
+        expect(screen.queryByText('stale log line')).toBeNull();
+
+        // Polling must stop after terminal transition
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(9000);
+        });
+        expect(getOfflineExecutionMock).toHaveBeenCalledTimes(2);
+        expect(getOfflineExecutionLogsMock).toHaveBeenCalledTimes(3);
     });
 });

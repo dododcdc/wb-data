@@ -46,6 +46,8 @@ export function ExecutionTaskLogPanel({
     const [scopeOpen, setScopeOpen] = useState(false);
     const logViewerRef = useRef<LogViewerHandle>(null);
     const requestSeqRef = useRef(0);
+    const inFlightRef = useRef(false);
+    const prevPollStateRef = useRef({ executionId, taskId, running });
     const logsBusy = useDelayedBusy(logsLoading);
 
     const visibleTaskRuns = useMemo(
@@ -75,9 +77,11 @@ export function ExecutionTaskLogPanel({
         resetControls,
     } = useExecutionLogControls(logs, logViewerRef);
 
-    const fetchLogs = useCallback(async (silent = false) => {
+    const fetchLogs = useCallback(async (silent = false, force = false) => {
         if (!groupId) return;
-        const seq = silent ? requestSeqRef.current : (requestSeqRef.current += 1);
+        if (silent && !force && inFlightRef.current) return;
+        const seq = (requestSeqRef.current += 1);
+        inFlightRef.current = true;
         if (!silent) {
             setLogsLoading(true);
             setLogsError(null);
@@ -93,7 +97,10 @@ export function ExecutionTaskLogPanel({
                 setLogsError(getErrorMessage(error, '暂时无法读取执行日志。'));
             }
         } finally {
-            if (!silent && seq === requestSeqRef.current) setLogsLoading(false);
+            if (seq === requestSeqRef.current) {
+                inFlightRef.current = false;
+                setLogsLoading(false);
+            }
         }
     }, [executionId, groupId, taskId]);
 
@@ -102,14 +109,28 @@ export function ExecutionTaskLogPanel({
         setLogsError(null);
         resetControls();
         setLogsLoading(true);
-        void fetchLogs();
+        void fetchLogs(false);
+        return () => {
+            requestSeqRef.current += 1;
+            inFlightRef.current = false;
+        };
     }, [fetchLogs, resetControls]);
 
     useEffect(() => {
+        const prev = prevPollStateRef.current;
+        prevPollStateRef.current = { executionId, taskId, running };
+
+        if (prev.executionId === executionId && prev.taskId === taskId && prev.running && !running) {
+            void fetchLogs(true, true);
+            return;
+        }
+
         if (!running) return;
-        const timer = setInterval(() => { void fetchLogs(true); }, 3000);
+        const timer = setInterval(() => {
+            void fetchLogs(true);
+        }, 3000);
         return () => clearInterval(timer);
-    }, [fetchLogs, running]);
+    }, [executionId, fetchLogs, running, taskId]);
 
     const handleSelectScope = (nextTaskId: string | null) => {
         setScopeOpen(false);
