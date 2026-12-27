@@ -416,6 +416,7 @@ export function OfflineWorkbenchDialogs({
                     name: treeMutations.renameFlowName,
                     originalName: treeMutations.renameFlowOriginalName,
                     pending: treeMutations.renameFlowLoading,
+                    error: treeMutations.renameFlowError,
                     onOpenChange: treeMutations.setRenameFlowDialogOpen,
                     onNameChange: treeMutations.setRenameFlowName,
                     onSubmit: () => void treeMutations.handleRenameFlow(),

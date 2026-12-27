@@ -43,7 +43,7 @@ import './OfflineWorkbench.css';
 
 export default function OfflineWorkbench() {
     const navigate = useNavigate();
-    const [searchParams] = useSearchParams();
+    const [searchParams, setSearchParams] = useSearchParams();
     const currentGroup = useAuthStore((state) => state.currentGroup);
     const currentUser = useAuthStore((state) => state.userInfo);
     const permissions = useAuthStore((state) => state.permissions);
@@ -285,6 +285,16 @@ export default function OfflineWorkbench() {
         })();
     }, [flushDraftNow, isDirty, refreshWorkspace, repoWorkflow, resetAfterBranchSwitch]);
 
+    const handleFlowPathRenamed = useCallback((oldPath: string, newPath: string) => {
+        setSearchParams((prev) => {
+            if (prev.get('flowPath') !== oldPath && prev.get('flow') !== oldPath) return prev;
+            const next = new URLSearchParams(prev);
+            if (next.get('flowPath') === oldPath) next.set('flowPath', newPath);
+            if (next.get('flow') === oldPath) next.set('flow', newPath);
+            return next;
+        }, { replace: true });
+    }, [setSearchParams]);
+
     const treeMutations = useOfflineTreeMutations({
         groupId,
         currentUserId: currentUser?.id ?? null,
@@ -300,6 +310,8 @@ export default function OfflineWorkbench() {
         setDraftSession: flowEditing.setDraftSession,
         showFeedback,
         resolveTreeNode,
+        flushPendingDraftIfDirty: flowEditing.flushPendingDraftIfDirty,
+        onFlowPathRenamed: handleFlowPathRenamed,
     });
 
     const loadFlowOwners = useCallback(async () => {

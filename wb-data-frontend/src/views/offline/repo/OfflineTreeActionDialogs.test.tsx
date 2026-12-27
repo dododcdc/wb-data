@@ -3,6 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OfflineCrossGroupDependency, OfflineRepoTreeResponse } from '../../../api/offline';
 import { OfflineTreeActionDialogs } from './OfflineTreeActionDialogs';
+import {
+    FLOW_NAME_HELPER_TEXT,
+    FLOW_NAME_INVALID_MESSAGE,
+    FLOW_RENAME_NOTICE_TEXT,
+} from './flowNameValidation';
 
 vi.mock('../../../api/offline', async () => {
     const actual = await vi.importActual<typeof import('../../../api/offline')>('../../../api/offline');
@@ -253,6 +258,187 @@ describe('OfflineTreeActionDialogs', () => {
         const reopenedDialog = screen.getByRole('dialog', { name: '新建任务' });
         const reopenedInput = within(reopenedDialog).getByRole('combobox', { name: '运行时区' }) as HTMLInputElement;
         expect(reopenedInput.value).toBe('Asia/Shanghai');
+    });
+
+    it('shows the task name placeholder and helper text without an error', () => {
+        render(<OfflineTreeActionDialogs {...buildDialogProps()} />);
+        const dialog = screen.getByRole('dialog', { name: '新建任务' });
+
+        expect(within(dialog).getByPlaceholderText('例如：daily_user_stats')).toBeTruthy();
+        expect(within(dialog).getByText(FLOW_NAME_HELPER_TEXT)).toBeTruthy();
+        expect(within(dialog).queryByRole('alert')).toBeNull();
+    });
+
+    it('blocks an invalid task name inline and recovers once the name becomes valid', () => {
+        const onSubmit = vi.fn();
+        function Harness() {
+            const [name, setName] = useState('');
+            return (
+                <OfflineTreeActionDialogs
+                    {...buildDialogProps({ name, onNameChange: setName, onSubmit })}
+                />
+            );
+        }
+
+        render(<Harness />);
+        const dialog = screen.getByRole('dialog', { name: '新建任务' });
+        const input = within(dialog).getByRole('textbox', { name: '任务名称' }) as HTMLInputElement;
+        const submitBtn = within(dialog).getByRole('button', { name: '创建' }) as HTMLButtonElement;
+
+        fireEvent.change(input, { target: { value: '用户日汇总统计' } });
+        expect(within(dialog).getAllByRole('alert')).toHaveLength(1);
+        expect(within(dialog).getByRole('alert').textContent).toContain(FLOW_NAME_INVALID_MESSAGE);
+        expect(input.getAttribute('aria-invalid')).toBe('true');
+        expect(submitBtn.disabled).toBe(true);
+
+        fireEvent.submit(submitBtn.closest('form')!);
+        expect(onSubmit).not.toHaveBeenCalled();
+
+        fireEvent.change(input, { target: { value: 'daily_user_stats' } });
+        expect(within(dialog).queryByRole('alert')).toBeNull();
+        expect(input.getAttribute('aria-invalid')).toBeNull();
+        expect(submitBtn.disabled).toBe(false);
+
+        fireEvent.submit(submitBtn.closest('form')!);
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows a backend create error inline below the task name input', () => {
+        render(<OfflineTreeActionDialogs {...buildDialogProps({
+            name: 'daily_user_stats',
+            error: '任务名称已存在',
+        })} />);
+        const dialog = screen.getByRole('dialog', { name: '新建任务' });
+
+        const alerts = within(dialog).getAllByRole('alert');
+        expect(alerts).toHaveLength(1);
+        expect(alerts[0].textContent).toContain('任务名称已存在');
+
+        const input = within(dialog).getByRole('textbox', { name: '任务名称' }) as HTMLInputElement;
+        expect(input.getAttribute('aria-invalid')).toBe('true');
+        expect(input.value).toBe('daily_user_stats');
+
+        const field = input.closest('.offline-create-field')!;
+        expect(field.contains(alerts[0])).toBe(true);
+        expect(
+            field.compareDocumentPosition(alerts[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+    });
+
+    it('keeps the folder create banner and allows Chinese folder names', () => {
+        const props = buildDialogProps();
+        render(
+            <OfflineTreeActionDialogs
+                {...props}
+                createFlow={{ ...props.createFlow, open: false }}
+                createFolder={{ ...props.createFolder, open: true, name: '政策配置', error: '同名文件夹已存在' }}
+            />
+        );
+        const folderDialog = screen.getByRole('dialog', { name: '新建文件夹' });
+
+        const alerts = within(folderDialog).getAllByRole('alert');
+        expect(alerts).toHaveLength(1);
+        expect(alerts[0].textContent).toContain('同名文件夹已存在');
+
+        const submitBtn = within(folderDialog).getByRole('button', { name: '创建' }) as HTMLButtonElement;
+        expect(submitBtn.disabled).toBe(false);
+    });
+
+    it('validates the task rename inline and blocks submission until the name is valid', () => {
+        const onSubmit = vi.fn();
+        function Harness() {
+            const [name, setName] = useState('用户日汇总统计');
+            return (
+                <OfflineTreeActionDialogs
+                    {...buildDialogProps()}
+                    createFlow={{ ...buildDialogProps().createFlow, open: false }}
+                    renameFlow={{
+                        open: true,
+                        name,
+                        originalName: '用户日汇总统计',
+                        pending: false,
+                        onOpenChange: noop,
+                        onNameChange: setName,
+                        onSubmit,
+                    }}
+                />
+            );
+        }
+
+        render(<Harness />);
+        const dialog = screen.getByRole('dialog', { name: '重命名任务' });
+        const input = within(dialog).getByRole('textbox', { name: '任务名称' }) as HTMLInputElement;
+        const renameBtn = within(dialog).getByRole('button', { name: '重命名' }) as HTMLButtonElement;
+
+        expect(input.value).toBe('用户日汇总统计');
+        expect(within(dialog).getByText(FLOW_RENAME_NOTICE_TEXT)).toBeTruthy();
+        expect(within(dialog).getAllByRole('alert')).toHaveLength(1);
+        expect(within(dialog).getByRole('alert').textContent).toContain(FLOW_NAME_INVALID_MESSAGE);
+        expect(renameBtn.disabled).toBe(true);
+
+        fireEvent.submit(renameBtn.closest('form')!);
+        expect(onSubmit).not.toHaveBeenCalled();
+
+        fireEvent.change(input, { target: { value: 'daily_user_stats' } });
+        expect(within(dialog).queryByRole('alert')).toBeNull();
+        expect(input.getAttribute('aria-invalid')).toBeNull();
+        expect(renameBtn.disabled).toBe(false);
+
+        fireEvent.submit(renameBtn.closest('form')!);
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows the rename backend error inline and preserves the current name', () => {
+        const props = buildDialogProps();
+        render(
+            <OfflineTreeActionDialogs
+                {...props}
+                createFlow={{ ...props.createFlow, open: false }}
+                renameFlow={{
+                    open: true,
+                    name: 'daily_user_stats',
+                    originalName: 'daily_user_stats',
+                    pending: false,
+                    error: '重命名任务失败：目标目录已存在',
+                    onOpenChange: noop,
+                    onNameChange: noop,
+                    onSubmit: noop,
+                }}
+            />
+        );
+        const dialog = screen.getByRole('dialog', { name: '重命名任务' });
+
+        const alerts = within(dialog).getAllByRole('alert');
+        expect(alerts).toHaveLength(1);
+        expect(alerts[0].textContent).toContain('重命名任务失败：目标目录已存在');
+
+        const input = within(dialog).getByRole('textbox', { name: '任务名称' }) as HTMLInputElement;
+        expect(input.value).toBe('daily_user_stats');
+        expect(input.getAttribute('aria-invalid')).toBe('true');
+    });
+
+    it('does not apply task rename rules to folders', () => {
+        const props = buildDialogProps();
+        render(
+            <OfflineTreeActionDialogs
+                {...props}
+                createFlow={{ ...props.createFlow, open: false }}
+                renameFolder={{
+                    open: true,
+                    name: '政策配置',
+                    originalName: '政策配置',
+                    pending: false,
+                    onOpenChange: noop,
+                    onNameChange: noop,
+                    onSubmit: noop,
+                }}
+            />
+        );
+        const dialog = screen.getByRole('dialog', { name: '重命名文件夹' });
+
+        expect(within(dialog).queryByText(FLOW_RENAME_NOTICE_TEXT)).toBeNull();
+        const renameBtn = within(dialog).getByRole('button', { name: '重命名' }) as HTMLButtonElement;
+        expect(renameBtn.disabled).toBe(false);
     });
 
     it('clears directory search input via clear button', async () => {

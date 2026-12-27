@@ -1,7 +1,18 @@
 import { act, renderHook } from '@testing-library/react';
+import { AxiosError } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useOfflineTreeMutations } from './useOfflineTreeMutations';
 import type { FlowDraftSession } from '../draft/flowDraftController';
+import {
+    readRecoverySnapshot,
+    removeRecoverySnapshot,
+    writeRecoverySnapshot,
+    type RecoverySnapshot,
+} from '../draft/recoverySnapshotStore';
+import {
+    FLOW_NAME_INVALID_MESSAGE,
+    FLOW_NAME_TOO_LONG_MESSAGE,
+} from './flowNameValidation';
 import type { OfflineFlowDocument } from '../../../api/offline';
 
 vi.mock('../../../api/offline', async () => {
@@ -41,6 +52,23 @@ function makeSession(path = '_flows/jack/test/flow.yaml'): FlowDraftSession {
         selectedTaskIds: [],
         conflict: null,
     };
+}
+
+function makeRecoverySnapshot(path: string): RecoverySnapshot {
+    return {
+        document: makeDocument(path),
+        baseDocumentHash: 'hash',
+        baseDocumentUpdatedAt: 1,
+        selectedNodeId: null,
+        selectedTaskIds: [],
+        updatedAt: 1,
+    };
+}
+
+function makeBackendError(message: string) {
+    return Object.assign(new AxiosError('Request failed with status code 400'), {
+        response: { status: 400, data: { message } },
+    });
 }
 
 function renderTreeMutations(overrides: Partial<Parameters<typeof useOfflineTreeMutations>[0]> = {}) {
@@ -272,7 +300,212 @@ describe('useOfflineTreeMutations', () => {
 
         expect(offlineApi.moveOfflineFlow).toHaveBeenCalledWith(1, '_flows/jack/test11/flow.yaml', '_flows/jack/test11_new/flow.yaml');
         expect(params.setActiveFlowPath).toHaveBeenCalledWith('_flows/jack/test11_new/flow.yaml');
-        expect(params.openFlowDocument).toHaveBeenCalledWith('_flows/jack/test11_new/flow.yaml');
+        expect(params.openFlowDocument).toHaveBeenCalledWith('_flows/jack/test11_new/flow.yaml', {
+            preferRecoverySnapshot: false,
+            force: true,
+            canLeaveDirty: true,
+        });
+    });
+
+    it.each(['用户日汇总统计', '.bad', 'a'.repeat(101)])(
+        'rejects the invalid task name %s before creating anything',
+        async (invalidName) => {
+            const offlineApi = await import('../../../api/offline');
+            vi.mocked(offlineApi.saveOfflineFlowDocument).mockResolvedValue(makeDocument());
+            const { result } = renderTreeMutations();
+
+            act(() => {
+                result.current.openRootNewFlowDialog();
+                result.current.setNewFlowName(invalidName);
+            });
+            await act(async () => {
+                await result.current.handleCreateFlow();
+            });
+
+            expect(offlineApi.saveOfflineFlowDocument).not.toHaveBeenCalled();
+            expect(result.current.newFlowDialogOpen).toBe(true);
+            expect(result.current.newFlowError).toBe(
+                invalidName.length > 100 ? FLOW_NAME_TOO_LONG_MESSAGE : FLOW_NAME_INVALID_MESSAGE,
+            );
+
+            act(() => {
+                result.current.setNewFlowName('daily_user_stats');
+            });
+            expect(result.current.newFlowError).toBe('');
+
+            await act(async () => {
+                await result.current.handleCreateFlow();
+            });
+            expect(offlineApi.saveOfflineFlowDocument).toHaveBeenCalled();
+        },
+    );
+
+    it('keeps the create dialog open and shows the backend message when creating fails', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const backendMessage = '任务名称需以字母或数字开头，仅包含字母、数字、点、下划线和短横线';
+        vi.mocked(offlineApi.saveOfflineFlowDocument).mockRejectedValue(makeBackendError(backendMessage));
+        const { result } = renderTreeMutations();
+
+        act(() => {
+            result.current.openRootNewFlowDialog();
+            result.current.setNewFlowName('daily_user_stats');
+        });
+        await act(async () => {
+            await result.current.handleCreateFlow();
+        });
+
+        expect(result.current.newFlowDialogOpen).toBe(true);
+        expect(result.current.newFlowName).toBe('daily_user_stats');
+        expect(result.current.newFlowError).toBe(backendMessage);
+    });
+
+    it.each(['用户日汇总统计', '.bad', 'a'.repeat(101)])(
+        'rejects the invalid rename name %s before moving the flow',
+        async (invalidName) => {
+            const offlineApi = await import('../../../api/offline');
+            vi.mocked(offlineApi.moveOfflineFlow).mockResolvedValue(undefined as never);
+            const { result } = renderTreeMutations();
+
+            act(() => {
+                result.current.openRenameFlowDialogFromContext({
+                    id: 'flow-test11',
+                    name: 'test11',
+                    path: '_flows/jack/test11/flow.yaml',
+                    kind: 'FLOW',
+                    children: [],
+                    scheduleState: 'NONE',
+                    schedulePeriod: null,
+                    dependencyCount: 0,
+                });
+                result.current.setRenameFlowName(invalidName);
+            });
+            await act(async () => {
+                await result.current.handleRenameFlow();
+            });
+
+            expect(offlineApi.moveOfflineFlow).not.toHaveBeenCalled();
+            expect(result.current.renameFlowDialogOpen).toBe(true);
+            expect(result.current.renameFlowError).toBe(
+                invalidName.length > 100 ? FLOW_NAME_TOO_LONG_MESSAGE : FLOW_NAME_INVALID_MESSAGE,
+            );
+        },
+    );
+
+    it('keeps the rename dialog open and shows the backend message when renaming fails', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const backendMessage = '重命名任务失败：目标目录已存在';
+        vi.mocked(offlineApi.moveOfflineFlow).mockRejectedValue(makeBackendError(backendMessage));
+        const { result } = renderTreeMutations();
+
+        act(() => {
+            result.current.openRenameFlowDialogFromContext({
+                id: 'flow-test11',
+                name: 'test11',
+                path: '_flows/jack/test11/flow.yaml',
+                kind: 'FLOW',
+                children: [],
+                scheduleState: 'NONE',
+                schedulePeriod: null,
+                dependencyCount: 0,
+            });
+            result.current.setRenameFlowName('daily_user_stats');
+        });
+        await act(async () => {
+            await result.current.handleRenameFlow();
+        });
+
+        expect(result.current.renameFlowDialogOpen).toBe(true);
+        expect(result.current.renameFlowName).toBe('daily_user_stats');
+        expect(result.current.renameFlowError).toBe(backendMessage);
+    });
+
+    it('flushes the pending draft before moving the active flow and reopens it at the new path', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const oldPath = '_flows/jack/test11/flow.yaml';
+        const newPath = '_flows/jack/test11_new/flow.yaml';
+        const calls: string[] = [];
+        vi.mocked(offlineApi.moveOfflineFlow).mockImplementation(async () => {
+            calls.push('move');
+            return undefined as never;
+        });
+        const flushPendingDraftIfDirty = vi.fn(async () => {
+            calls.push('flush');
+            return true;
+        });
+        const onFlowPathRenamed = vi.fn();
+        const { result, params } = renderTreeMutations({
+            activeFlowPath: oldPath,
+            draftSession: makeSession(oldPath),
+            flushPendingDraftIfDirty,
+            onFlowPathRenamed,
+        });
+
+        writeRecoverySnapshot(1, oldPath, makeRecoverySnapshot(oldPath));
+        expect(readRecoverySnapshot(1, oldPath)).not.toBeNull();
+
+        act(() => {
+            result.current.openRenameFlowDialogFromContext({
+                id: 'flow-test11',
+                name: 'test11',
+                path: oldPath,
+                kind: 'FLOW',
+                children: [],
+                scheduleState: 'NONE',
+                schedulePeriod: null,
+                dependencyCount: 0,
+            });
+            result.current.setRenameFlowName('test11_new');
+        });
+        await act(async () => {
+            await result.current.handleRenameFlow();
+        });
+
+        expect(calls).toEqual(['flush', 'move']);
+        expect(params.setActiveFlowPath).toHaveBeenCalledWith(newPath);
+        expect(params.openFlowDocument).toHaveBeenCalledWith(newPath, {
+            preferRecoverySnapshot: false,
+            force: true,
+            canLeaveDirty: true,
+        });
+        expect(params.openFlowDocument).not.toHaveBeenCalledWith(oldPath, expect.anything());
+        expect(onFlowPathRenamed).toHaveBeenCalledWith(oldPath, newPath);
+        expect(readRecoverySnapshot(1, oldPath)).toBeNull();
+    });
+
+    it('migrates the recovery snapshot when renaming a flow that is not open', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const oldPath = '_flows/jack/other/flow.yaml';
+        const newPath = '_flows/jack/other_renamed/flow.yaml';
+        vi.mocked(offlineApi.moveOfflineFlow).mockResolvedValue(undefined as never);
+        const { result, params } = renderTreeMutations({
+            activeFlowPath: '_flows/jack/test/flow.yaml',
+            draftSession: makeSession('_flows/jack/test/flow.yaml'),
+        });
+
+        writeRecoverySnapshot(1, oldPath, makeRecoverySnapshot(oldPath));
+
+        act(() => {
+            result.current.openRenameFlowDialogFromContext({
+                id: 'flow-other',
+                name: 'other',
+                path: oldPath,
+                kind: 'FLOW',
+                children: [],
+                scheduleState: 'NONE',
+                schedulePeriod: null,
+                dependencyCount: 0,
+            });
+            result.current.setRenameFlowName('other_renamed');
+        });
+        await act(async () => {
+            await result.current.handleRenameFlow();
+        });
+
+        expect(offlineApi.moveOfflineFlow).toHaveBeenCalledWith(1, oldPath, newPath);
+        expect(readRecoverySnapshot(1, oldPath)).toBeNull();
+        expect(readRecoverySnapshot(1, newPath)).not.toBeNull();
+        expect(params.openFlowDocument).not.toHaveBeenCalled();
+        removeRecoverySnapshot(1, newPath);
     });
 
     it('renames a folder containing the active Flow and reopens the moved Flow', async () => {
