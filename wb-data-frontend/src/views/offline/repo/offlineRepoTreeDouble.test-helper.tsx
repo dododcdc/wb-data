@@ -21,7 +21,7 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
         return (
             <div
                 data-testid="repo-tree-double"
-                data-recent-flows={(props.recentFlowPaths ?? []).join(',')}
+                data-recent-flows={(props.recentFlowNodes ?? []).map((node) => node.path).join(',')}
                 data-revealed-flow={revealedFlowPath ?? ''}
                 data-server-search={String(Boolean(props.serverSearchActive))}
             >

@@ -61,6 +61,7 @@ function toStatusPillTone(dotTone: ReturnType<typeof getExecutionPresentation>['
 
 interface OfflineExecutionDialogProps {
     open: boolean;
+    taskName?: string | null;
     executions: OfflineExecutionListItem[];
     loading: boolean;
     listError?: string | null;
@@ -349,6 +350,7 @@ export function OfflineExecutionTaskTable({ tasks, onOpenLogs }: OfflineExecutio
 
 export function OfflineExecutionDialog({
     open,
+    taskName,
     executions,
     loading,
     listError = null,
@@ -491,6 +493,8 @@ export function OfflineExecutionDialog({
         ? formatTaskExecutionTime(detail.startDate ?? detail.createdAt, detail.endDate, detail.status)
         : null;
     const detailTone = detail ? getExecutionPresentation(detail.status).dotTone : 'neutral';
+    const normalizedTaskName = taskName?.trim() || null;
+    const dialogTitleText = normalizedTaskName ? `执行记录 · ${normalizedTaskName}` : '执行记录';
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -515,7 +519,12 @@ export function OfflineExecutionDialog({
                                     <span>历史({executions.length})</span>
                                 </button>
                             )}
-                            <DialogTitle className="offline-execution-dialog-title">执行记录</DialogTitle>
+                            <DialogTitle
+                                className="offline-execution-dialog-title min-w-0 truncate"
+                                title={normalizedTaskName ? dialogTitleText : undefined}
+                            >
+                                {dialogTitleText}
+                            </DialogTitle>
                         </div>
                         <div className="offline-execution-toolbar-right">
                             <Button type="button" variant="outline" size="sm" onClick={onRefresh}>
@@ -703,6 +712,7 @@ export function OfflineExecutionDialog({
                                                     size="icon-xs"
                                                     className="offline-copy-id-btn"
                                                     aria-label="复制执行 ID"
+                                                    title="复制执行 ID"
                                                     onClick={() => handleCopyExecutionId(detail.executionId)}
                                                 >
                                                     {copiedId ? <Check size={11} /> : <Copy size={11} />}

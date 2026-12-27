@@ -2235,7 +2235,18 @@ describe('OfflineWorkbench online mode', () => {
                         },
                     ],
                 },
-                recentFlowPaths: ['_flows/example/flow.yaml'],
+                recentFlowNodes: [
+                    {
+                        id: 'flow-1',
+                        kind: 'FLOW',
+                        name: 'Example Flow',
+                        path: '_flows/example/flow.yaml',
+                        children: [],
+                        scheduleState: 'NONE',
+                        schedulePeriod: null,
+                        dependencyCount: 0,
+                    },
+                ],
             })
             .mockResolvedValueOnce({
                 groupId: 1,
@@ -2267,7 +2278,7 @@ describe('OfflineWorkbench online mode', () => {
                         },
                     ],
                 },
-                recentFlowPaths: [],
+                recentFlowNodes: [],
             });
         vi.mocked(offlineApi.getOfflineFlowDocument).mockResolvedValue(makeFlowDocument());
         vi.mocked(offlineApi.saveOfflineFlowDocument).mockResolvedValue({

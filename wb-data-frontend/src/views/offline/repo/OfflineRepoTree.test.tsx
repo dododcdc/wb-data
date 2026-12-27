@@ -112,7 +112,10 @@ describe('OfflineRepoTree with the real Trees model', () => {
                 { ...node('FLOW', 'weekly'), scheduleState: 'DISABLED', schedulePeriod: 'WEEKLY' },
                 node('FLOW', 'plain'),
             ]),
-            recentFlowPaths: ['_flows/weekly/flow.yaml', '_flows/daily/flow.yaml'],
+            recentFlowNodes: [
+                { ...node('FLOW', 'weekly'), scheduleState: 'DISABLED', schedulePeriod: 'WEEKLY' },
+                { ...node('FLOW', 'daily'), scheduleState: 'ENABLED', schedulePeriod: 'DAILY' },
+            ],
             renderBadge: renderScheduleBadge,
         });
         const visibleRows = model.getVisibleRows(0, model.getVisibleCount() - 1);
@@ -154,7 +157,7 @@ describe('OfflineRepoTree with the real Trees model', () => {
     });
 
     it('only selects on single click and opens a flow on double click across both recent and business nodes', () => {
-        const view = mount({ recentFlowPaths: ['_flows/x/sub/leaf/flow.yaml'] });
+        const view = mount({ recentFlowNodes: [node('FLOW', 'x/sub/leaf')] });
         act(() => model.getItem('x/task')!.select());
         expect(view.props.onOpenFlow).not.toHaveBeenCalled();
 
@@ -171,14 +174,37 @@ describe('OfflineRepoTree with the real Trees model', () => {
         fireEvent.doubleClick(recentRow, { composed: true });
         expect(view.props.onOpenFlow).toHaveBeenCalledTimes(2);
         expect(view.props.onOpenFlow).toHaveBeenLastCalledWith('_flows/x/sub/leaf/flow.yaml');
-        view.rerender(<OfflineRepoTree {...view.props} recentFlowPaths={['_flows/x/sub/leaf/flow.yaml']} selectedTreePath="x/sub/leaf" />);
+        view.rerender(<OfflineRepoTree {...view.props} recentFlowNodes={[node('FLOW', 'x/sub/leaf')]} selectedTreePath="x/sub/leaf" />);
         expect(model.getSelectedPaths()).toEqual(['最近操作/leaf']);
         expect(directory('x/').isExpanded()).toBe(false);
     });
 
+    it('keeps a recent item selected when its business directory is not lazy-loaded yet', () => {
+        const collapsedRoot = node('ROOT', '', [node('DIRECTORY', 'x', [])]);
+        const view = mount({
+            root: collapsedRoot,
+            recentFlowNodes: [node('FLOW', 'x/unloaded')],
+        });
+        expect(model.getItem('x/unloaded')).toBeNull();
+        expect(model.getItem('最近操作/unloaded')).not.toBeNull();
+
+        const shadow = screen.getByTestId('file-tree').attachShadow({ mode: 'open' });
+        const recentRow = document.createElement('button');
+        recentRow.dataset.type = 'item';
+        recentRow.dataset.itemPath = '最近操作/unloaded';
+        shadow.append(recentRow);
+
+        act(() => model.getItem('最近操作/unloaded')!.select());
+        fireEvent.doubleClick(recentRow, { composed: true });
+        expect(view.props.onOpenFlow).toHaveBeenCalledWith('_flows/x/unloaded/flow.yaml');
+
+        view.rerender(<OfflineRepoTree {...view.props} selectedTreePath="x/unloaded" />);
+        expect(model.getSelectedPaths()).toEqual(['最近操作/unloaded']);
+    });
+
     it('reveals a nested flow by expanding ancestor business folders and selecting its canonical path', () => {
         const view = mount({
-            recentFlowPaths: ['_flows/x/sub/leaf/flow.yaml'],
+            recentFlowNodes: [node('FLOW', 'x/sub/leaf')],
             selectedTreePath: 'x/sub/leaf',
         });
         expect(directory('最近操作/').isExpanded()).toBe(true);
@@ -212,7 +238,7 @@ describe('OfflineRepoTree with the real Trees model', () => {
     });
 
     it('expands only 最近操作/ by default and resets business directories to collapsed when scope changes', () => {
-        const view = mount({ recentFlowPaths: ['_flows/x/task/flow.yaml'] });
+        const view = mount({ recentFlowNodes: [node('FLOW', 'x/task')] });
         expect(directory('最近操作/').isExpanded()).toBe(true);
         expect(directory('x/').isExpanded()).toBe(false);
         expect(directory('y/').isExpanded()).toBe(false);
@@ -221,7 +247,7 @@ describe('OfflineRepoTree with the real Trees model', () => {
             directory('最近操作/').collapse();
             directory('x/').expand();
         });
-        view.rerender(<OfflineRepoTree {...view.props} recentFlowPaths={['_flows/x/task/flow.yaml']} dataKey="4:feature" />);
+        view.rerender(<OfflineRepoTree {...view.props} recentFlowNodes={[node('FLOW', 'x/task')]} dataKey="4:feature" />);
         expect(directory('最近操作/').isExpanded()).toBe(true);
         expect(directory('x/').isExpanded()).toBe(false);
     });
@@ -270,7 +296,7 @@ describe('OfflineRepoTree with the real Trees model', () => {
     });
 
     it('checks current write permission, blocks dragging recent items, and only accepts single-node drags', () => {
-        const view = mount({ recentFlowPaths: ['_flows/x/task/flow.yaml'] });
+        const view = mount({ recentFlowNodes: [node('FLOW', 'x/task')] });
         const drag = dragOptions();
         expect(drag.canDrag!(['x/task'])).toBe(true);
         expect(drag.canDrag!(['最近操作/'])).toBe(false);

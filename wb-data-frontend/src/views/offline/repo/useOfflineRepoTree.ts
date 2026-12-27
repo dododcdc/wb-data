@@ -12,7 +12,7 @@ import {
     indexNodesByTreePath,
     mergeRepoTreeChildren,
     normalizeFolderApiPath,
-    prependRecentFlowPath,
+    prependRecentFlowNode,
     updateRepoTreeFlowStatus,
 } from './repoTreePaths';
 
@@ -79,10 +79,10 @@ export function useOfflineRepoTree({
         setRepoTree((current) => {
             if (!current || current.groupId !== groupId) return current;
             const root = updateRepoTreeFlowStatus(current.root, savedDocument);
-            const recentFlowPaths = prependRecentFlowPath(current.recentFlowPaths, savedDocument.path);
-            return root === current.root && recentFlowPaths === current.recentFlowPaths
+            const recentFlowNodes = prependRecentFlowNode(current.recentFlowNodes, savedDocument, root);
+            return root === current.root && recentFlowNodes === current.recentFlowNodes
                 ? current
-                : { ...current, root, recentFlowPaths };
+                : { ...current, root, recentFlowNodes };
         });
     }, [groupId, savedDocument]);
 
@@ -90,7 +90,7 @@ export function useOfflineRepoTree({
         targetGroupId: number,
         rootName: string,
         childrenByParent: Record<string, OfflineRepoTreeNode[]>,
-        recentFlowPaths?: string[],
+        recentFlowNodes?: OfflineRepoTreeNode[],
         replaceRoot = false,
     ) => {
         Object.keys(childrenByParent).forEach((dirPath) => {
@@ -101,11 +101,11 @@ export function useOfflineRepoTree({
                 ? current.root
                 : createEmptyRootNode(targetGroupId, rootName);
             const nextRoot = mergeRepoTreeChildren(baseRoot, childrenByParent);
-            const nextRecent = recentFlowPaths ?? current?.recentFlowPaths;
+            const nextRecent = recentFlowNodes ?? current?.recentFlowNodes;
             return {
                 groupId: targetGroupId,
                 root: nextRoot,
-                recentFlowPaths: nextRecent,
+                recentFlowNodes: nextRecent,
             };
         });
     }, []);
@@ -138,7 +138,7 @@ export function useOfflineRepoTree({
                     lazyPayload.groupId ?? groupId,
                     lazyPayload.rootName ?? snapshot.currentGroup?.name ?? '项目仓库',
                     lazyPayload.childrenByParent ?? { _flows: lazyPayload.children ?? [] },
-                    lazyPayload.recentFlowPaths,
+                    lazyPayload.recentFlowNodes,
                     true,
                 );
                 return;
@@ -277,24 +277,26 @@ export function useOfflineRepoTree({
             }
             const mergedByParent: Record<string, OfflineRepoTreeNode[]> = {};
             let rootName = snapshot.currentGroup?.name ?? '项目仓库';
-            let recentFlowPaths: string[] | undefined;
-            responses.forEach((res) => {
+            let recentFlowNodes: OfflineRepoTreeNode[] | undefined;
+            responses.forEach((res, index) => {
                 if (!res) return;
                 if (res.rootName) rootName = res.rootName;
-                if (res.recentFlowPaths) recentFlowPaths = res.recentFlowPaths;
+                if (index === 0 && (options?.includeRecent ?? true) && res.recentFlowNodes) {
+                    recentFlowNodes = res.recentFlowNodes;
+                }
                 Object.assign(
                     mergedByParent,
                     res.childrenByParent ?? { [normalizeFolderApiPath(res.parentPath)]: res.children ?? [] },
                 );
             });
-            applyChildrenPayload(groupId, rootName, mergedByParent, recentFlowPaths);
+            applyChildrenPayload(groupId, rootName, mergedByParent, recentFlowNodes);
         } catch (error) {
             if (isCurrent()) showError(error, '刷新目录失败', '');
         }
     }, [applyChildrenPayload, groupId, refreshRepoTree, showError]);
 
     const repoTreeNodeIndex = useMemo(
-        () => (repoTree ? indexNodesByTreePath(repoTree.root, repoTree.recentFlowPaths) : null),
+        () => (repoTree ? indexNodesByTreePath(repoTree.root, repoTree.recentFlowNodes) : null),
         [repoTree],
     );
 

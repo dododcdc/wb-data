@@ -24,19 +24,37 @@ export function getAncestorDirectoryTreePaths(treePath: string): string[] {
     return ancestors;
 }
 
-export function prependRecentFlowPath(
-    recentFlowPaths: readonly string[] | undefined,
-    flowPath: string,
-): string[] {
-    const current = recentFlowPaths ?? [];
+export function prependRecentFlowNode(
+    recentFlowNodes: readonly OfflineRepoTreeNode[] | undefined,
+    document: OfflineFlowDocument,
+    root: OfflineRepoTreeNode,
+): OfflineRepoTreeNode[] {
+    const current = recentFlowNodes ?? [];
+    const treePath = flowApiPathToTreePath(document.path);
+    const found = indexNodesByTreePath(root).get(treePath);
+    const nextNode = found ?? {
+        id: document.path,
+        kind: 'FLOW' as const,
+        name: treePath.slice(treePath.lastIndexOf('/') + 1),
+        path: document.path,
+        children: [],
+        scheduleState: document.schedule ? (document.schedule.enabled ? 'ENABLED' as const : 'DISABLED' as const) : 'NONE' as const,
+        schedulePeriod: document.schedule?.period ?? null,
+        dependencyCount: document.dependencyConfig?.dependencies.length ?? 0,
+        ownerUserId: document.ownerUserId,
+        ownerName: document.ownerName,
+        ownerUsername: document.ownerUsername,
+        ownerStatus: document.ownerStatus,
+        hasChildren: false,
+    };
     if (
-        current[0] === flowPath
+        current[0] === nextNode
         && current.length <= MAX_RECENT_FLOWS
-        && current.indexOf(flowPath, 1) === -1
+        && current.slice(1).every((item) => item.path !== document.path)
     ) {
-        return current as string[];
+        return current as OfflineRepoTreeNode[];
     }
-    return [flowPath, ...current.filter((item) => item !== flowPath)].slice(0, MAX_RECENT_FLOWS);
+    return [nextNode, ...current.filter((item) => item.path !== document.path)].slice(0, MAX_RECENT_FLOWS);
 }
 
 export function toTreePath(node: OfflineRepoTreeNode): string {
@@ -179,9 +197,25 @@ export function flattenRepoTreePaths(root: OfflineRepoTreeNode): string[] {
     return paths;
 }
 
+function appendRecentFlowNodes(
+    index: Map<string, OfflineRepoTreeNode>,
+    recentFlowNodes: readonly OfflineRepoTreeNode[] | undefined,
+): string[] {
+    const recentItemPaths: string[] = [];
+    (recentFlowNodes ?? []).slice(0, MAX_RECENT_FLOWS).forEach((node) => {
+        if (node.kind !== 'FLOW') return;
+        const recentTreePath = `${RECENT_FLOWS_DIR_PATH}${node.name}`;
+        if (!index.has(recentTreePath)) {
+            index.set(recentTreePath, node);
+            recentItemPaths.push(recentTreePath);
+        }
+    });
+    return recentItemPaths;
+}
+
 export function indexNodesByTreePath(
     root: OfflineRepoTreeNode,
-    recentFlowPaths?: readonly string[],
+    recentFlowNodes?: readonly OfflineRepoTreeNode[],
 ): Map<string, OfflineRepoTreeNode> {
     const index = new Map<string, OfflineRepoTreeNode>();
     const walk = (node: OfflineRepoTreeNode) => {
@@ -191,17 +225,7 @@ export function indexNodesByTreePath(
         });
     };
     walk(root);
-    if (recentFlowPaths && recentFlowPaths.length > 0) {
-        recentFlowPaths.slice(0, MAX_RECENT_FLOWS).forEach((apiPath) => {
-            const node = index.get(flowApiPathToTreePath(apiPath));
-            if (node?.kind === 'FLOW') {
-                const recentTreePath = `${RECENT_FLOWS_DIR_PATH}${node.name}`;
-                if (!index.has(recentTreePath)) {
-                    index.set(recentTreePath, node);
-                }
-            }
-        });
-    }
+    appendRecentFlowNodes(index, recentFlowNodes);
     return index;
 }
 
@@ -209,7 +233,7 @@ export function buildRepoTreeEntries(
     root: OfflineRepoTreeNode,
     options?: {
         directoriesOnly?: boolean;
-        recentFlowPaths?: readonly string[];
+        recentFlowNodes?: readonly OfflineRepoTreeNode[];
     },
 ): { paths: string[]; nodeIndex: Map<string, OfflineRepoTreeNode> } {
     const directoriesOnly = options?.directoriesOnly ?? false;
@@ -221,17 +245,7 @@ export function buildRepoTreeEntries(
         };
     }
     const nodeIndex = indexNodesByTreePath(root);
-    const recentItemPaths: string[] = [];
-    (options?.recentFlowPaths ?? []).slice(0, MAX_RECENT_FLOWS).forEach((apiPath) => {
-        const node = nodeIndex.get(flowApiPathToTreePath(apiPath));
-        if (node?.kind === 'FLOW') {
-            const recentTreePath = `${RECENT_FLOWS_DIR_PATH}${node.name}`;
-            if (!nodeIndex.has(recentTreePath)) {
-                nodeIndex.set(recentTreePath, node);
-                recentItemPaths.push(recentTreePath);
-            }
-        }
-    });
+    const recentItemPaths = appendRecentFlowNodes(nodeIndex, options?.recentFlowNodes);
     return {
         paths: recentItemPaths.length > 0
             ? [RECENT_FLOWS_DIR_PATH, ...recentItemPaths, ...allPaths]

@@ -474,21 +474,34 @@ class OfflineRepoTreeServiceTest {
         recentService.recordRecentFlow(7L, 1L, "_flows/root-task/flow.yaml");
 
         var initialTree = treeService.getRepoTree(1L, "root", 7L);
-        assertThat(initialTree.recentFlowPaths()).containsExactly(
-                "_flows/root-task/flow.yaml",
-                "_flows/dir/task-a/flow.yaml"
-        );
+        assertThat(initialTree.recentFlowNodes()).extracting(n -> n.path())
+                .containsExactly(
+                        "_flows/root-task/flow.yaml",
+                        "_flows/dir/task-a/flow.yaml"
+                );
+
+        var lazyChildren = treeService.listChildren(1L, "root", 7L, "_flows", null, false, true);
+        assertThat(lazyChildren.recentFlowNodes()).extracting(n -> n.path())
+                .containsExactly(
+                        "_flows/root-task/flow.yaml",
+                        "_flows/dir/task-a/flow.yaml"
+                );
+        assertThat(lazyChildren.recentFlowNodes().get(1).name()).isEqualTo("task-a");
+        assertThat(lazyChildren.recentFlowNodes().get(1).kind()).isEqualTo("FLOW");
+        assertThat(lazyChildren.childrenByParent()).doesNotContainKey("_flows/dir");
 
         treeService.moveFolder(1L, "_flows/dir", "_flows/renamed-dir");
         var movedTree = treeService.getRepoTree(1L, "root", 7L);
-        assertThat(movedTree.recentFlowPaths()).containsExactly(
-                "_flows/root-task/flow.yaml",
-                "_flows/renamed-dir/task-a/flow.yaml"
-        );
+        assertThat(movedTree.recentFlowNodes()).extracting(n -> n.path())
+                .containsExactly(
+                        "_flows/root-task/flow.yaml",
+                        "_flows/renamed-dir/task-a/flow.yaml"
+                );
 
         treeService.deleteFolder(1L, "_flows/renamed-dir");
         var afterDeleteTree = treeService.getRepoTree(1L, "root", 7L);
-        assertThat(afterDeleteTree.recentFlowPaths()).containsExactly("_flows/root-task/flow.yaml");
+        assertThat(afterDeleteTree.recentFlowNodes()).extracting(n -> n.path())
+                .containsExactly("_flows/root-task/flow.yaml");
     }
 
     @Test

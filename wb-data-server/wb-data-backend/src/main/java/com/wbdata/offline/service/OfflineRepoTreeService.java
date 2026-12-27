@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -29,7 +30,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 @Service
 public class OfflineRepoTreeService {
@@ -107,10 +107,13 @@ public class OfflineRepoTreeService {
         Map<Long, GroupOwnerInfo> ownerMap = resolveIndexedOwners(groupId, indexByPath.values());
         OfflineRepoTreeNodeResponse root = buildTreeFromIndexedEntries(
                 groupId, rootName, folders, indexByPath.values(), ownerMap);
-        List<String> recentFlowPaths = recentFlowService.listRecentFlowPaths(userId, groupId).stream()
-                .filter(path -> indexByPath.containsKey(OfflineFlowIndexService.normalizeFlowPath(path)))
+        List<OfflineRepoTreeNodeResponse> recentFlowNodes = recentFlowService.listRecentFlowPaths(userId, groupId).stream()
+                .map(OfflineFlowIndexService::normalizeFlowPath)
+                .map(indexByPath::get)
+                .filter(Objects::nonNull)
+                .map(flow -> flowNodeFromIndex(flow, ownerMap))
                 .toList();
-        return new OfflineRepoTreeResponse(groupId, root, recentFlowPaths);
+        return new OfflineRepoTreeResponse(groupId, root, recentFlowNodes);
     }
 
     private OfflineRepoTreeChildrenResponse listChildrenUnlocked(Long groupId,
@@ -128,7 +131,7 @@ public class OfflineRepoTreeService {
         }
 
         Map<String, List<OfflineRepoTreeNodeResponse>> childrenByParent = new LinkedHashMap<>();
-        List<String> recentFlowPaths = List.of();
+        List<OfflineRepoTreeNodeResponse> recentFlowNodes = List.of();
 
         Map<String, List<WbOfflineFolderIndex>> foldersByDir = new LinkedHashMap<>();
         Map<String, List<WbOfflineFlowIndex>> flowsByDir = new LinkedHashMap<>();
@@ -177,18 +180,27 @@ public class OfflineRepoTreeService {
         if (includeRecent && userId != null) {
             List<String> rawRecent = recentFlowService.listRecentFlowPaths(userId, groupId);
             if (!rawRecent.isEmpty()) {
-                Set<String> validRecent = offlineFlowIndexService.listFlowsByPathsPreIndexed(groupId, rawRecent).stream()
-                        .map(WbOfflineFlowIndex::getFlowPath)
-                        .collect(Collectors.toSet());
-                recentFlowPaths = rawRecent.stream()
-                        .filter(path -> validRecent.contains(OfflineFlowIndexService.normalizeFlowPath(path)))
+                Map<String, WbOfflineFlowIndex> flowByPath = new HashMap<>();
+                for (WbOfflineFlowIndex flow : offlineFlowIndexService.listFlowsByPathsPreIndexed(groupId, rawRecent)) {
+                    if (flow.getFlowPath() != null) {
+                        flowByPath.put(OfflineFlowIndexService.normalizeFlowPath(flow.getFlowPath()), flow);
+                    }
+                }
+                List<WbOfflineFlowIndex> orderedFlows = new ArrayList<>();
+                for (String path : rawRecent) {
+                    WbOfflineFlowIndex flow = flowByPath.get(OfflineFlowIndexService.normalizeFlowPath(path));
+                    if (flow != null) orderedFlows.add(flow);
+                }
+                Map<Long, GroupOwnerInfo> recentOwnerMap = resolveIndexedOwners(groupId, orderedFlows);
+                recentFlowNodes = orderedFlows.stream()
+                        .map(flow -> flowNodeFromIndex(flow, recentOwnerMap))
                         .toList();
             }
         }
 
         List<OfflineRepoTreeNodeResponse> directChildren = childrenByParent.getOrDefault(normalizedParent, List.of());
         return new OfflineRepoTreeChildrenResponse(
-                groupId, rootName, normalizedParent, directChildren, childrenByParent, recentFlowPaths);
+                groupId, rootName, normalizedParent, directChildren, childrenByParent, recentFlowNodes);
     }
 
     private OfflineRepoTreeSearchResponse searchTreeUnlocked(Long groupId,

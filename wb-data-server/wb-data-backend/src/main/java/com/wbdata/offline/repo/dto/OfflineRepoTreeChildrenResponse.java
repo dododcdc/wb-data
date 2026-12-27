@@ -12,11 +12,11 @@ public record OfflineRepoTreeChildrenResponse(
         String parentPath,
         List<OfflineRepoTreeNodeResponse> children,
         Map<String, List<OfflineRepoTreeNodeResponse>> childrenByParent,
-        List<String> recentFlowPaths
+        List<OfflineRepoTreeNodeResponse> recentFlowNodes
 ) {
     public OfflineRepoTreeChildrenResponse {
         children = children == null ? List.of() : List.copyOf(children);
         childrenByParent = childrenByParent == null ? Map.of() : Map.copyOf(childrenByParent);
-        recentFlowPaths = recentFlowPaths == null ? List.of() : List.copyOf(recentFlowPaths);
+        recentFlowNodes = recentFlowNodes == null ? List.of() : List.copyOf(recentFlowNodes);
     }
 }
