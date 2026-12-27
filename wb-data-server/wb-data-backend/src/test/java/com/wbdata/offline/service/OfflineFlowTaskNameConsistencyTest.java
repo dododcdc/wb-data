@@ -11,6 +11,7 @@ import com.wbdata.offline.config.OfflineProperties;
 import com.wbdata.offline.config.OfflineTransferProperties;
 import com.wbdata.offline.controller.OfflineFlowController;
 import com.wbdata.offline.dto.SaveOfflineFlowDocumentRequest;
+import com.wbdata.offline.dto.SaveOfflineFlowRequest;
 import com.wbdata.offline.execution.dto.DebugExecutionRequest;
 import com.wbdata.offline.kestra.KestraClient;
 import com.wbdata.offline.kestra.KestraExecutionSnapshot;
@@ -23,6 +24,8 @@ import com.wbdata.offline.transfer.service.TransferConfigFileService;
 import com.wbdata.offline.yaml.FlowYamlMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.MediaType;
@@ -42,11 +45,13 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -61,7 +66,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class OfflineFlowTaskNameConsistencyTest {
 
     private static final String NAME_RULE_MESSAGE =
-            "任务名称需以字母或数字开头，仅包含字母、数字、点、下划线和短横线，长度不超过 100 个字符";
+            "任务名称需以字母或数字开头，仅包含字母、数字、点、下划线和短横线";
+    private static final String TOO_LONG_MESSAGE = "任务名称长度不能超过 100 个字符";
+    private static final String CONSECUTIVE_DOTS_MESSAGE = "任务名称不能包含连续的点（..）";
     private static final String LEGACY_INVALID_ID_MESSAGE =
             "当前任务名称包含调度引擎不支持的字符，请将任务重命名为以字母或数字开头的英文标识后再执行";
     private static final String DUPLICATE_TASK_MESSAGE = "同名任务已存在，请更换任务名称";
@@ -72,27 +79,72 @@ class OfflineFlowTaskNameConsistencyTest {
     Path tempDir;
 
     @Test
-    void taskNameRuleIsKestraRegexPlus100MaxWithoutForbiddingDoubleDots() {
-        for (String valid : List.of("daily_user_stats", "A1", "a.b-c_1", "a.b", "a..b", "a".repeat(100))) {
+    void taskNameRuleMatchesKestraRegexHundredLimitConsecutiveDotsAndOrder() {
+        for (String valid : List.of("daily_user_stats", "A1", "a.b", "a.b-c_1", "a".repeat(100))) {
             assertThat(OfflineFlowNameRules.isValidTaskName(valid)).as(valid).isTrue();
+            assertThat(OfflineFlowNameRules.taskNameErrorMessage(valid)).as(valid).isNull();
         }
         for (String invalid : new String[]{
-                null, "", " ", "用户日汇总统计", "-abc", ".abc", "a b", "_abc", "a".repeat(101), "abc\n", " leading", "trailing "}) {
+                null, "", " ", "用户日汇总统计", "-abc", ".abc", "a b", "_abc", "a".repeat(101), "abc\n",
+                " leading", "trailing ", "a..b", "a..b..c"}) {
             assertThat(OfflineFlowNameRules.isValidTaskName(invalid)).as(String.valueOf(invalid)).isFalse();
         }
+        assertThat(OfflineFlowNameRules.taskNameErrorMessage("a".repeat(101))).isEqualTo(TOO_LONG_MESSAGE);
+        assertThat(OfflineFlowNameRules.taskNameErrorMessage("a".repeat(99) + ".."))
+                .as("101 chars containing .. must hit length branch first")
+                .isEqualTo(TOO_LONG_MESSAGE);
+        assertThat(OfflineFlowNameRules.taskNameErrorMessage("a".repeat(98) + ".."))
+                .as("100 chars containing .. must hit consecutive dots branch")
+                .isEqualTo(CONSECUTIVE_DOTS_MESSAGE);
+        assertThat(OfflineFlowNameRules.taskNameErrorMessage("a..b")).isEqualTo(CONSECUTIVE_DOTS_MESSAGE);
+        assertThat(OfflineFlowNameRules.taskNameErrorMessage("")).isEqualTo(NAME_RULE_MESSAGE);
+        assertThat(OfflineFlowNameRules.taskNameErrorMessage(" leading")).isEqualTo(NAME_RULE_MESSAGE);
+    }
+
+    static Stream<Arguments> invalidLeafNamesAndMessages() {
+        return Stream.of(
+                Arguments.of("用户日汇总统计", NAME_RULE_MESSAGE),
+                Arguments.of("-abc", NAME_RULE_MESSAGE),
+                Arguments.of(".abc", NAME_RULE_MESSAGE),
+                Arguments.of("a b", NAME_RULE_MESSAGE),
+                Arguments.of(" ", NAME_RULE_MESSAGE),
+                Arguments.of("_abc", NAME_RULE_MESSAGE),
+                Arguments.of("task$name", NAME_RULE_MESSAGE),
+                Arguments.of(" leading", NAME_RULE_MESSAGE),
+                Arguments.of("trailing ", NAME_RULE_MESSAGE),
+                Arguments.of("a..b", CONSECUTIVE_DOTS_MESSAGE),
+                Arguments.of("a..b..c", CONSECUTIVE_DOTS_MESSAGE),
+                Arguments.of("a".repeat(101), TOO_LONG_MESSAGE),
+                Arguments.of("a".repeat(99) + "..", TOO_LONG_MESSAGE)
+        );
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"用户日汇总统计", "-abc", ".abc", "a b", " ", "_abc", "task$name"})
-    void createInvalidNamesReturnsUnified400AndZeroDiskOrIndexWrites(String name) throws Exception {
+    @MethodSource("invalidLeafNamesAndMessages")
+    void createDocumentRejectsInvalidNamesWith400ExactMessageAndZeroDiskOrIndexWrites(
+            String name, String expectedMessage) throws Exception {
         Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
         Map<String, String> before = filesSnapshot();
 
         assertThatThrownBy(() -> fixture.saveDocument(name))
                 .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
                     assertThat(ex.getStatusCode().value()).isEqualTo(400);
-                    assertThat(ex.getReason()).isEqualTo(NAME_RULE_MESSAGE);
+                    assertThat(ex.getReason()).isEqualTo(expectedMessage);
                 });
+        assertThat(filesSnapshot()).isEqualTo(before);
+        assertThat(fixture.indexFixture.flows).isEmpty();
+
+        String body = new ObjectMapper().writeValueAsString(Map.of(
+                "path", "_flows/" + name + "/flow.yaml",
+                "documentHash", "", "documentUpdatedAt", 0,
+                "stages", List.of(), "edges", List.of(), "layout", Map.of(),
+                "runtimeTimezone", "Asia/Shanghai"));
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(expectedMessage));
 
         assertThat(filesSnapshot()).isEqualTo(before);
         assertThat(fixture.indexFixture.flows).isEmpty();
@@ -100,32 +152,153 @@ class OfflineFlowTaskNameConsistencyTest {
     }
 
     @Test
-    void createAndMoveRejectOverlong101WithUnifiedMessage() throws Exception {
+    void createDocumentAcceptsSingleDotAndHundredCharBoundaryNames() throws Exception {
         Fixture fixture = new Fixture(tempDir, true);
         MockMvc mvc = fixture.mvc();
-        String long101 = "a".repeat(101);
-        Map<String, String> before = filesSnapshot();
 
-        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"path\":\"_flows/" + long101 + "/flow.yaml\",\"stages\":[],\"edges\":[],\"layout\":{},\"runtimeTimezone\":\"Asia/Shanghai\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(400))
-                .andExpect(jsonPath("$.message").value(NAME_RULE_MESSAGE));
+        for (String valid : List.of("daily_user_stats", "A1", "a.b-c_1", "a.b", "a".repeat(100))) {
+            String body = new ObjectMapper().writeValueAsString(Map.of(
+                    "path", "_flows/" + valid + "/flow.yaml",
+                    "documentHash", "", "documentUpdatedAt", 0,
+                    "stages", List.of(), "edges", List.of(), "layout", Map.of(),
+                    "runtimeTimezone", "Asia/Shanghai"));
+            mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.flowId").value(valid));
+            Path yaml = fixture.properties.resolveRepoPath(1L).resolve("_flows/" + valid + "/flow.yaml");
+            assertThat(yaml).isRegularFile();
+            assertThat(Files.readString(yaml)).contains("id: " + valid);
+        }
+        assertThat(fixture.indexFixture.flows).hasSize(5)
+                .allSatisfy(row -> assertThat(row.getFlowId())
+                        .isIn("daily_user_stats", "A1", "a.b-c_1", "a.b", "a".repeat(100)));
+    }
 
+    @ParameterizedTest
+    @MethodSource("invalidLeafNamesAndMessages")
+    void moveFlowRejectsInvalidNewLeafNameWith400WithoutMovingFilesOrIndexWrites(
+            String newName, String expectedMessage) throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
         Path repo = fixture.properties.resolveRepoPath(1L);
-        writeFile(repo.resolve("_flows/existing_name/flow.yaml"), "id: existing_name\nnamespace: pg-1\ntasks: []\n");
-        before = filesSnapshot();
+        String sourceYaml = "id: old_name\nnamespace: pg-1\ntasks: []\n";
+        writeFile(repo.resolve("_flows/old_name/flow.yaml"), sourceYaml);
+        writeFile(repo.resolve("scripts/old_name/run.sh"), "echo 1\n");
+        new OfflineKestraFlowFileService(fixture.properties).syncFlowFile(repo, "_flows/old_name/flow.yaml");
+        fixture.indexFixture.indexService.onFlowSaved(
+                1L, "_flows/old_name/flow.yaml", sourceYaml, repo.resolve("_flows/old_name/flow.yaml"));
+
+        Map<String, String> before = filesSnapshot();
+        List<String> indexBefore = indexSnapshot(fixture);
+        clearInvocations(fixture.indexFixture.indexMapper);
+
+        assertThatThrownBy(() -> fixture.contentService.moveFlow(
+                1L, "_flows/old_name/flow.yaml", "_flows/" + newName + "/flow.yaml"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
+                    assertThat(ex.getStatusCode().value()).isEqualTo(400);
+                    assertThat(ex.getReason()).isEqualTo(expectedMessage);
+                });
+        assertThat(filesSnapshot()).isEqualTo(before);
+        assertThat(indexSnapshot(fixture)).isEqualTo(indexBefore);
 
         mvc.perform(post("/api/v1/groups/1/offline/flows/move")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"path\":\"_flows/existing_name/flow.yaml\",\"newPath\":\"_flows/" + long101 + "/flow.yaml\"}"))
+                        .content(new ObjectMapper().writeValueAsString(Map.of(
+                                "path", "_flows/old_name/flow.yaml",
+                                "newPath", "_flows/" + newName + "/flow.yaml"))))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400))
-                .andExpect(jsonPath("$.message").value(NAME_RULE_MESSAGE));
-
+                .andExpect(jsonPath("$.message").value(expectedMessage));
         assertThat(filesSnapshot()).isEqualTo(before);
+        assertThat(indexSnapshot(fixture)).isEqualTo(indexBefore);
+        verify(fixture.indexFixture.indexMapper, never())
+                .insert(any(com.wbdata.offline.entity.WbOfflineFlowIndex.class));
+        assertThat(repo.resolve("_flows/old_name/flow.yaml")).isRegularFile();
+    }
+
+    @Test
+    void consecutiveDotsOverHttpExactMessageLengthFirstAndSingleDotAllowed() throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
+
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"path":"_flows/a..b/flow.yaml","documentHash":"","documentUpdatedAt":0,
+                                 "stages":[],"edges":[],"layout":{},"runtimeTimezone":"Asia/Shanghai"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(CONSECUTIVE_DOTS_MESSAGE));
+        assertThat(fixture.properties.resolveRepoPath(1L)).doesNotExist();
         assertThat(fixture.indexFixture.flows).isEmpty();
+
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"path":"_flows/a.b/flow.yaml","documentHash":"","documentUpdatedAt":0,
+                                 "stages":[],"edges":[],"layout":{},"runtimeTimezone":"Asia/Shanghai"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.flowId").value("a.b"));
+
+        Path repo = fixture.properties.resolveRepoPath(1L);
+        Map<String, String> beforeFailedMoves = filesSnapshot();
+        List<String> indexBeforeFailedMoves = indexSnapshot(fixture);
+
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"path":"_flows/a.b/flow.yaml","newPath":"_flows/c..d/flow.yaml"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value("任务名称不能包含连续的点（..）"));
+
+        String overlongWithDots = "a".repeat(99) + "..";
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(new ObjectMapper().writeValueAsString(Map.of(
+                                "path", "_flows/" + overlongWithDots + "/flow.yaml",
+                                "documentHash", "", "documentUpdatedAt", 0,
+                                "stages", List.of(), "edges", List.of(), "layout", Map.of()))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(TOO_LONG_MESSAGE));
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(new ObjectMapper().writeValueAsString(Map.of(
+                                "path", "_flows/a.b/flow.yaml",
+                                "newPath", "_flows/" + overlongWithDots + "/flow.yaml"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(TOO_LONG_MESSAGE));
+
+        assertThat(filesSnapshot()).isEqualTo(beforeFailedMoves);
+        assertThat(indexSnapshot(fixture)).isEqualTo(indexBeforeFailedMoves);
+
+        // 单点 a.b 正常通过重命名
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"path":"_flows/a.b/flow.yaml","newPath":"_flows/a.b-c/flow.yaml"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.message").value("success"))
+                .andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()));
+        assertThat(Files.readString(repo.resolve("_flows/a.b-c/flow.yaml"))).contains("id: a.b-c");
+        assertThat(Files.readString(repo.resolve(".wb-data/kestra-flows/a.b-c.yaml"))).contains("id: a.b-c");
+
+        // 真正的路径穿越仍拒绝，不落盘到仓库外
+        Map<String, String> beforeTraversal = filesSnapshot();
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/a.b-c/flow.yaml\",\"newPath\":\"../escaped_flow/flow.yaml\"}"))
+                .andExpect(status().isBadRequest());
+        assertThat(filesSnapshot()).isEqualTo(beforeTraversal);
+        assertThat(tempDir.resolve("escaped_flow")).doesNotExist();
     }
 
     @Test
@@ -168,7 +341,7 @@ class OfflineFlowTaskNameConsistencyTest {
     }
 
     @Test
-    void blankTopLevelMovePathsAlsoReturnUnifiedMessageOverHttp() throws Exception {
+    void blankTopLevelMovePathsAlsoReturnNameRuleMessageOverHttp() throws Exception {
         Fixture fixture = new Fixture(tempDir, true);
         MockMvc mvc = fixture.mvc();
         for (String body : List.of(
@@ -178,39 +351,20 @@ class OfflineFlowTaskNameConsistencyTest {
             mvc.perform(post("/api/v1/groups/1/offline/flows/move")
                             .contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(400))
                     .andExpect(jsonPath("$.message").value(NAME_RULE_MESSAGE));
         }
-    }
-
-    @Test
-    void doubleDotNameAllowedOnCreateAndMoveWhileTraversalStillRejected() throws Exception {
-        Fixture fixture = new Fixture(tempDir, true);
-        MockMvc mvc = fixture.mvc();
-
-        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"path\":\"_flows/a..b/flow.yaml\",\"documentHash\":\"\",\"documentUpdatedAt\":0,\"stages\":[],\"edges\":[],\"layout\":{},\"runtimeTimezone\":\"Asia/Shanghai\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.flowId").value("a..b"));
-
-        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"path\":\"_flows/a..b/flow.yaml\",\"newPath\":\"_flows/c..d/flow.yaml\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
-
-        Path repo = fixture.properties.resolveRepoPath(1L);
-        assertThat(Files.readString(repo.resolve("_flows/c..d/flow.yaml"))).contains("id: c..d");
-        assertThat(Files.readString(repo.resolve(".wb-data/kestra-flows/c..d.yaml"))).contains("id: c..d");
-
-        // 真正的路径穿越仍拒绝，不落盘到仓库外
-        Map<String, String> before = filesSnapshot();
-        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"path\":\"_flows/c..d/flow.yaml\",\"newPath\":\"../escaped_flow/flow.yaml\"}"))
-                .andExpect(status().isBadRequest());
-        assertThat(filesSnapshot()).isEqualTo(before);
-        assertThat(tempDir.resolve("escaped_flow")).doesNotExist();
+        for (String blankTarget : new String[]{"", null, "   "}) {
+            assertThatThrownBy(() -> fixture.contentService.moveFlow(1L, "_flows/old/flow.yaml", blankTarget))
+                    .satisfies(ex -> {
+                        if (ex instanceof ResponseStatusException rse) {
+                            assertThat(rse.getStatusCode().value()).isEqualTo(400);
+                            assertThat(rse.getReason()).isEqualTo(NAME_RULE_MESSAGE);
+                        } else {
+                            assertThat(ex).isInstanceOf(IllegalArgumentException.class).hasMessage(NAME_RULE_MESSAGE);
+                        }
+                    });
+        }
     }
 
     @Test
@@ -223,7 +377,6 @@ class OfflineFlowTaskNameConsistencyTest {
                  "dependencyConfig":{"dependencies":[],"failurePolicy":"CONTINUE","crossGroupDependency":"DENY"}}
                 """;
 
-        // 第一次新建（与前端 handleCreateFlow 完全同形态） -> 200
         mvc.perform(put("/api/v1/groups/1/offline/flows/document")
                         .contentType(MediaType.APPLICATION_JSON).content(createJson))
                 .andExpect(status().isOk())
@@ -231,12 +384,9 @@ class OfflineFlowTaskNameConsistencyTest {
 
         Path repo = fixture.properties.resolveRepoPath(1L);
         Map<String, String> filesAfterFirstCreate = filesSnapshot();
-        List<String> indexAfterFirst = fixture.indexFixture.flows.stream()
-                .map(r -> r.getFlowPath() + "|" + r.getFlowId() + "|" + r.getFileMtimeMs() + "|" + r.getFileSize())
-                .toList();
-        org.mockito.Mockito.clearInvocations(fixture.indexFixture.indexMapper);
+        List<String> indexAfterFirst = indexSnapshot(fixture);
+        clearInvocations(fixture.indexFixture.indexMapper);
 
-        // 第二次同路径新建（前端新建表单仍发 documentHash=""） -> 409 中文冲突，目录/镜像/索引均不覆盖
         String secondCreateDifferentContent = """
                 {"path":"_flows/dup_task/flow.yaml","documentHash":"","documentUpdatedAt":0,
                  "stages":[{"stageId":"s1","nodes":[{"taskId":"n1","scriptContent":"echo should_not_write","kind":"SHELL","scriptPath":"scripts/dup_task/n1.sh"}]}],
@@ -254,13 +404,9 @@ class OfflineFlowTaskNameConsistencyTest {
                 .isEqualTo(Files.readString(repo.resolve("_flows/dup_task/flow.yaml")));
         assertThat(repo.resolve("scripts/dup_task/n1.sh")).doesNotExist();
         assertThat(fixture.indexFixture.flows).hasSize(1);
-        assertThat(fixture.indexFixture.flows.getFirst().getFlowId()).isEqualTo("dup_task");
-        assertThat(fixture.indexFixture.flows.stream()
-                .map(r -> r.getFlowPath() + "|" + r.getFlowId() + "|" + r.getFileMtimeMs() + "|" + r.getFileSize())
-                .toList()).isEqualTo(indexAfterFirst);
+        assertThat(indexSnapshot(fixture)).isEqualTo(indexAfterFirst);
         verifyNoInteractions(fixture.indexFixture.indexMapper);
 
-        // 正常保存（前端 buildSaveFlowDocumentRequest 形态：带真实非空 documentHash 与 documentUpdatedAt） -> 200
         String docJson = mvc.perform(get("/api/v1/groups/1/offline/flows/document")
                         .param("path", "_flows/dup_task/flow.yaml"))
                 .andExpect(status().isOk())
@@ -279,7 +425,6 @@ class OfflineFlowTaskNameConsistencyTest {
                                 """.formatted(hash1, ts1)))
                 .andExpect(status().isOk());
 
-        // 自动保存（刷新 hash 后再保存） -> 200；使用过期 hash 的普通保存仍走乐观锁 409
         String docJson2 = mvc.perform(get("/api/v1/groups/1/offline/flows/document")
                         .param("path", "_flows/dup_task/flow.yaml"))
                 .andExpect(status().isOk())
@@ -309,12 +454,11 @@ class OfflineFlowTaskNameConsistencyTest {
     }
 
     @Test
-    void rawYamlNewSaveCannotPersistMismatchedFlowIdWhileExistingUpdateStillAllowed() throws Exception {
+    void rawYamlNewSaveRejectsMismatchedOrInvalidFlowIdAndInvalidLeafWithoutDiskWrites() throws Exception {
         Fixture fixture = new Fixture(tempDir, true);
         MockMvc mvc = fixture.mvc();
         Map<String, String> before = filesSnapshot();
 
-        // 新建原始保存 id 与叶子名不一致 -> 400 中文提示，不落盘不写镜像
         mvc.perform(put("/api/v1/groups/1/offline/flows/content")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"path\":\"_flows/valid_leaf/flow.yaml\",\"content\":\"id: other_id\\nnamespace: pg-1\\ntasks: []\\n\",\"contentHash\":\"h1\",\"fileUpdatedAt\":0}"))
@@ -323,13 +467,29 @@ class OfflineFlowTaskNameConsistencyTest {
         assertThat(filesSnapshot()).isEqualTo(before);
         assertThat(fixture.indexFixture.flows).isEmpty();
 
-        // 新建 id 与叶子一致 -> 200，id 与名称一致
+        mvc.perform(put("/api/v1/groups/1/offline/flows/content")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/ok_name/flow.yaml\",\"content\":\"id: 中文id\\nnamespace: pg-1\\ntasks: []\\n\",\"contentHash\":\"h1\",\"fileUpdatedAt\":0}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(NAME_RULE_MESSAGE));
+        mvc.perform(put("/api/v1/groups/1/offline/flows/content")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/ok_name/flow.yaml\",\"content\":\"id: a..b\\nnamespace: pg-1\\ntasks: []\\n\",\"contentHash\":\"h1\",\"fileUpdatedAt\":0}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(CONSECUTIVE_DOTS_MESSAGE));
+        mvc.perform(put("/api/v1/groups/1/offline/flows/content")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/中文任务/flow.yaml\",\"content\":\"id: valid_id\\nnamespace: pg-1\\ntasks: []\\n\",\"contentHash\":\"h1\",\"fileUpdatedAt\":0}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(NAME_RULE_MESSAGE));
+        assertThat(filesSnapshot()).isEqualTo(before);
+        assertThat(fixture.indexFixture.flows).isEmpty();
+
         mvc.perform(put("/api/v1/groups/1/offline/flows/content")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"path\":\"_flows/valid_leaf/flow.yaml\",\"content\":\"id: valid_leaf\\nnamespace: pg-1\\ntasks: []\\n\",\"contentHash\":\"h1\",\"fileUpdatedAt\":0}"))
                 .andExpect(status().isOk());
 
-        // 已有文件更新（如排期/依赖内部走 saveFlowContent）不强制新文件规则，匹配乐观锁仍可保存
         Path flowFile = fixture.properties.resolveRepoPath(1L).resolve("_flows/valid_leaf/flow.yaml");
         var current = fixture.contentService.getFlowContent(1L, "_flows/valid_leaf/flow.yaml");
         mvc.perform(put("/api/v1/groups/1/offline/flows/content")
@@ -341,6 +501,41 @@ class OfflineFlowTaskNameConsistencyTest {
                                 "fileUpdatedAt", current.fileUpdatedAt()))))
                 .andExpect(status().isOk());
         assertThat(flowFile).isRegularFile();
+    }
+
+    @Test
+    void saveExistingLegacyInvalidIdYamlRejectedBeforeDiskMutation() throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
+        var saved = fixture.saveDocument("valid_before");
+        Path repo = fixture.properties.resolveRepoPath(1L);
+        Path flowFile = repo.resolve("_flows/valid_before/flow.yaml");
+        String originalContent = Files.readString(flowFile);
+        String legacyContent = originalContent.replaceFirst("id: valid_before", "id: 旧中文id");
+        Files.writeString(flowFile, legacyContent);
+        Map<String, String> before = filesSnapshot();
+        List<String> indexBefore = indexSnapshot(fixture);
+
+        assertThatThrownBy(() -> fixture.contentService.saveFlowContent(
+                new SaveOfflineFlowRequest(1L, "_flows/valid_before/flow.yaml", legacyContent, null, 0L)))
+                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
+                    assertThat(ex.getStatusCode().value()).isEqualTo(400);
+                    assertThat(ex.getReason()).isEqualTo(LEGACY_INVALID_ID_MESSAGE);
+                });
+        assertThat(filesSnapshot()).isEqualTo(before);
+
+        // 正常保存/自动保存（非空 documentHash）携带非法存量 id 也在落盘前拒绝
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"path":"_flows/valid_before/flow.yaml","documentHash":"nonempty-hash","documentUpdatedAt":1,
+                                 "stages":[],"edges":[],"layout":{},"runtimeTimezone":"Asia/Shanghai"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(LEGACY_INVALID_ID_MESSAGE));
+        assertThat(filesSnapshot()).isEqualTo(before);
+        assertThat(indexSnapshot(fixture)).isEqualTo(indexBefore);
+        assertThat(saved.flowId()).isEqualTo("valid_before");
     }
 
     @Test
@@ -356,11 +551,11 @@ class OfflineFlowTaskNameConsistencyTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"path\":\"_flows/source_task/flow.yaml\",\"newPath\":\"_flows/taken_task/flow.yaml\"}"))
                 .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(TARGET_CONFLICT_MESSAGE));
         assertThat(filesSnapshot()).isEqualTo(before);
         assertThat(TARGET_CONFLICT_MESSAGE).doesNotContain("scripts", "Kestra", "mirror", "transfers");
 
-        // 外部任务占用同名校验标识文件（镜像冲突分支）也返回纯中文冲突提示
         writeFile(repo.resolve("_flows/other/dest_task/flow.yaml"), "id: other_task\nnamespace: pg-1\ntasks: []\n");
         Map<String, String> beforeMirrorConflict = filesSnapshot();
         mvc.perform(post("/api/v1/groups/1/offline/flows/move")
@@ -374,18 +569,37 @@ class OfflineFlowTaskNameConsistencyTest {
     @Test
     void chineseParentFolderWithEnglishLeafSaveAndAutosaveSucceedWhileChineseLeafRejected() throws Exception {
         Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
         String parentCnPath = "_flows/中文目录/valid_task/flow.yaml";
-        SaveOfflineFlowDocumentRequest createReq = new SaveOfflineFlowDocumentRequest(
-                1L, parentCnPath, "", 0L,
-                List.of(), List.of(), Map.of(), null, null, null, "Asia/Shanghai", null, null);
-        var created = fixture.documentService.saveFlowDocument(createReq);
-        assertThat(created.flowId()).isEqualTo("valid_task");
+
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"" + parentCnPath + "\",\"documentHash\":\"\",\"documentUpdatedAt\":0,"
+                                + "\"stages\":[],\"edges\":[],\"layout\":{},\"runtimeTimezone\":\"Asia/Shanghai\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.flowId").value("valid_task"))
+                .andExpect(jsonPath("$.data.path").value(parentCnPath));
 
         var current = fixture.documentService.getFlowDocument(1L, parentCnPath);
-        var autosave = fixture.documentService.saveFlowDocument(new SaveOfflineFlowDocumentRequest(
-                1L, parentCnPath, current.documentHash(), current.documentUpdatedAt(),
-                List.of(), List.of(), Map.of(), null, null, null, "Asia/Shanghai", null, null));
-        assertThat(autosave.flowId()).isEqualTo("valid_task");
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(new ObjectMapper().writeValueAsString(Map.of(
+                                "path", parentCnPath,
+                                "documentHash", current.documentHash(),
+                                "documentUpdatedAt", current.documentUpdatedAt(),
+                                "stages", List.of(), "edges", List.of(), "layout", Map.of(),
+                                "runtimeTimezone", "Asia/Shanghai"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.flowId").value("valid_task"));
+
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/中文目录/中文新任务/flow.yaml\",\"documentHash\":\"\",\"documentUpdatedAt\":0,"
+                                + "\"stages\":[],\"edges\":[],\"layout\":{},\"runtimeTimezone\":\"Asia/Shanghai\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(NAME_RULE_MESSAGE));
 
         assertThatThrownBy(() -> fixture.contentService.moveFlow(1L, parentCnPath, "_flows/中文目录/中文叶子/flow.yaml"))
                 .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
@@ -393,12 +607,25 @@ class OfflineFlowTaskNameConsistencyTest {
                     assertThat(ex.getReason()).isEqualTo(NAME_RULE_MESSAGE);
                 });
         assertThat(fixture.properties.resolveRepoPath(1L).resolve(parentCnPath)).isRegularFile();
+        assertThat(fixture.properties.resolveRepoPath(1L).resolve("_flows/中文目录/中文叶子")).doesNotExist();
+        assertThat(fixture.properties.resolveRepoPath(1L).resolve("_flows/中文目录/中文新任务")).doesNotExist();
+
+        fixture.contentService.moveFlow(1L, parentCnPath, "_flows/中文目录/valid_task_2/flow.yaml");
+        Path repo = fixture.properties.resolveRepoPath(1L);
+        assertThat(Files.readString(repo.resolve("_flows/中文目录/valid_task_2/flow.yaml")))
+                .contains("id: valid_task_2");
+        assertThat(Files.readString(repo.resolve(".wb-data/kestra-flows/valid_task_2.yaml")))
+                .contains("id: valid_task_2");
+        assertThat(repo.resolve(".wb-data/kestra-flows/valid_task.yaml")).doesNotExist();
+        assertThat(fixture.documentService.getFlowDocument(1L, "_flows/中文目录/valid_task_2/flow.yaml").flowId())
+                .isEqualTo("valid_task_2");
     }
 
-    @Test
-    void legacyChineseFlowRenameRewritesBothYamlIdsAndPreservesEveryOtherByte() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"lf", "crlf"})
+    void legacyChineseFlowRenameRewritesBothYamlIdsAndPreservesEveryOtherByte(String lineEnding) throws Exception {
         Fixture fixture = new Fixture(tempDir, true);
-        String nl = "\r\n";
+        String nl = "crlf".equals(lineEnding) ? "\r\n" : "\n";
         String original = String.join(nl, List.of(
                 "# 顶部注释 😀 中文保留",
                 "---",
@@ -425,29 +652,57 @@ class OfflineFlowTaskNameConsistencyTest {
         new OfflineKestraFlowFileService(fixture.properties).syncFlowFile(repo, "_flows/旧中文名/flow.yaml");
         fixture.indexFixture.indexService.onFlowSaved(
                 1L, "_flows/旧中文名/flow.yaml", original, repo.resolve("_flows/旧中文名/flow.yaml"));
+        assertThat(fixture.indexFixture.flows).anySatisfy(row -> assertThat(row.getFlowId()).isEqualTo("旧中文名"));
 
         fixture.contentService.moveFlow(1L, "_flows/旧中文名/flow.yaml", "_flows/valid_task_1/flow.yaml");
 
         String expected = original.replace("id: '旧中文名'", "id: 'valid_task_1'")
                 .replace("scripts/旧中文名/", "scripts/valid_task_1/");
-        assertThat(Files.readString(repo.resolve("_flows/valid_task_1/flow.yaml"), StandardCharsets.UTF_8)).isEqualTo(expected);
+        Path newFlowFile = repo.resolve("_flows/valid_task_1/flow.yaml");
+        assertThat(Files.readString(newFlowFile, StandardCharsets.UTF_8)).isEqualTo(expected);
         assertThat(Files.readString(repo.resolve(".wb-data/kestra-flows/valid_task_1.yaml"), StandardCharsets.UTF_8))
                 .isEqualTo(expected);
         assertThat(repo.resolve(".wb-data/kestra-flows/旧中文名.yaml")).doesNotExist();
         assertThat(repo.resolve("_flows/旧中文名")).doesNotExist();
         assertThat(Files.readString(repo.resolve("_flows/valid_task_1/.layout.json")))
                 .isEqualTo("{\"node_1\": {\"x\": 1, \"y\": 2}}\n");
+        assertThat(Files.readString(repo.resolve("scripts/valid_task_1/node_1.sh")))
+                .isEqualTo("echo 'id: script内容不变'\n");
+
         assertThat(fixture.indexFixture.flows).hasSize(1).allSatisfy(row -> {
             assertThat(row.getFlowPath()).isEqualTo("_flows/valid_task_1/flow.yaml");
             assertThat(row.getFlowId()).isEqualTo("valid_task_1");
         });
+        assertThat(fixture.indexFixture.indexService.findByGroupAndFlowId(1L, "旧中文名")).isNull();
         assertThat(fixture.documentService.getFlowDocument(1L, "_flows/valid_task_1/flow.yaml").flowId())
                 .isEqualTo("valid_task_1");
+        assertThat(fixture.contentService.getFlowContent(1L, "_flows/valid_task_1/flow.yaml").content())
+                .isEqualTo(expected);
+    }
+
+    @Test
+    void renameWithDoubleQuotedIdAndNumericLikeNewNameStaysString() throws Exception {
+        Fixture fixture = new Fixture(tempDir, false);
+        Path repo = fixture.properties.resolveRepoPath(1L);
+        writeFile(repo.resolve("_flows/old_dir/flow.yaml"), "id: \"old-id\"\nnamespace: pg-1\ntasks: []\n");
+        fixture.contentService.moveFlow(1L, "_flows/old_dir/flow.yaml", "_flows/123/flow.yaml");
+        assertThat(Files.readString(repo.resolve("_flows/123/flow.yaml")))
+                .isEqualTo("id: \"123\"\nnamespace: pg-1\ntasks: []\n");
+
+        fixture.contentService.moveFlow(1L, "_flows/123/flow.yaml", "_flows/plain_id-1.x/flow.yaml");
+        assertThat(Files.readString(repo.resolve("_flows/plain_id-1.x/flow.yaml")))
+                .isEqualTo("id: \"plain_id-1.x\"\nnamespace: pg-1\ntasks: []\n");
+
+        writeFile(repo.resolve("_flows/old_plain/flow.yaml"), "id: old_plain\nnamespace: pg-1\ntasks: []\n");
+        fixture.contentService.moveFlow(1L, "_flows/old_plain/flow.yaml", "_flows/12345/flow.yaml");
+        String numericYaml = Files.readString(repo.resolve("_flows/12345/flow.yaml"));
+        assertThat(numericYaml).isEqualTo("id: '12345'\nnamespace: pg-1\ntasks: []\n");
+        assertThat(FlowYamlMapper.parse(numericYaml).requireId()).isEqualTo("12345");
     }
 
     @Test
     void legacyInvalidChineseIdBlockedBeforeKestraAndSelfRescuesAfterRename() throws Exception {
-        Fixture fixture = new Fixture(tempDir, false);
+        Fixture fixture = new Fixture(tempDir, true);
         Path repo = fixture.properties.resolveRepoPath(1L);
         String legacyYaml = """
                 id: 用户日汇总统计
@@ -465,6 +720,8 @@ class OfflineFlowTaskNameConsistencyTest {
         writeFile(repo.resolve("_flows/用户日汇总统计/flow.yaml"), legacyYaml);
         writeFile(repo.resolve("scripts/用户日汇总统计/node_1.sh"), "echo hello\n");
         new OfflineKestraFlowFileService(fixture.properties).syncFlowFile(repo, "_flows/用户日汇总统计/flow.yaml");
+        fixture.indexFixture.indexService.onFlowSaved(
+                1L, "_flows/用户日汇总统计/flow.yaml", legacyYaml, repo.resolve("_flows/用户日汇总统计/flow.yaml"));
 
         KestraClient kestraClient = mock(KestraClient.class);
         OfflineExecutionService executionService = executionService(fixture.properties, kestraClient);
@@ -481,8 +738,16 @@ class OfflineFlowTaskNameConsistencyTest {
         verifyNoKestraMutations(kestraClient);
 
         fixture.contentService.moveFlow(1L, "_flows/用户日汇总统计/flow.yaml", "_flows/valid_task_1/flow.yaml");
-        String movedYaml = Files.readString(repo.resolve("_flows/valid_task_1/flow.yaml"), StandardCharsets.UTF_8);
+
+        Path movedFile = repo.resolve("_flows/valid_task_1/flow.yaml");
+        String movedYaml = Files.readString(movedFile, StandardCharsets.UTF_8);
         assertThat(FlowYamlMapper.parseTree(movedYaml).get("id").asText()).isEqualTo("valid_task_1");
+        assertThat(Files.readString(repo.resolve(".wb-data/kestra-flows/valid_task_1.yaml"), StandardCharsets.UTF_8))
+                .contains("id: valid_task_1");
+        assertThat(fixture.indexFixture.flows).anySatisfy(row -> {
+            assertThat(row.getFlowId()).isEqualTo("valid_task_1");
+            assertThat(row.getFlowPath()).isEqualTo("_flows/valid_task_1/flow.yaml");
+        }).allSatisfy(row -> assertThat(row.getFlowId()).isEqualTo("valid_task_1"));
 
         KestraExecutionSnapshot execStub = new KestraExecutionSnapshot(
                 "exec-legacy-1", "ns", "valid_task_1", "RUNNING", null,
@@ -500,6 +765,56 @@ class OfflineFlowTaskNameConsistencyTest {
         assertThat(FlowYamlMapper.parseTree(payload.getValue()).get("id").asText()).isEqualTo("valid_task_1");
         assertThat(payload.getValue()).doesNotContain("用户日汇总统计");
         verify(kestraClient).createExecution(anyString(), org.mockito.ArgumentMatchers.eq("valid_task_1"));
+    }
+
+    @Test
+    void httpEndpointsReturn400WithExactChineseMessageAndMoveSuccessKeepsResultShape() throws Exception {
+        Fixture fixture = new Fixture(tempDir, true);
+        MockMvc mvc = fixture.mvc();
+
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"path":"_flows/用户日汇总统计/flow.yaml","documentHash":"","documentUpdatedAt":0,
+                                 "stages":[],"edges":[],"layout":{},"runtimeTimezone":"Asia/Shanghai"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(NAME_RULE_MESSAGE));
+        assertThat(fixture.properties.resolveRepoPath(1L)).doesNotExist();
+        assertThat(fixture.indexFixture.flows).isEmpty();
+
+        mvc.perform(put("/api/v1/groups/1/offline/flows/document")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"path":"_flows/daily_user_stats/flow.yaml","documentHash":"","documentUpdatedAt":0,
+                                 "stages":[],"edges":[],"layout":{},"runtimeTimezone":"Asia/Shanghai"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.flowId").value("daily_user_stats"));
+
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/daily_user_stats/flow.yaml\",\"newPath\":\"_flows/-bad/flow.yaml\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(NAME_RULE_MESSAGE));
+
+        mvc.perform(post("/api/v1/groups/1/offline/flows/move")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"path\":\"_flows/daily_user_stats/flow.yaml\",\"newPath\":\"_flows/A1/flow.yaml\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.message").value("success"))
+                .andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    private static List<String> indexSnapshot(Fixture fixture) {
+        return fixture.indexFixture.flows.stream()
+                .map(r -> r.getFlowPath() + "|" + r.getFlowId() + "|" + r.getFileMtimeMs() + "|" + r.getFileSize())
+                .sorted()
+                .toList();
     }
 
     private static void verifyNoKestraMutations(KestraClient kestraClient) {

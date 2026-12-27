@@ -90,8 +90,9 @@ public class OfflineFlowContentService {
         securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
         if (isNewFile) {
             String flowId = OfflineFlowNameRules.readTopLevelFlowId(request.content());
-            if (!OfflineFlowNameRules.isValidTaskName(flowId)) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, OfflineFlowNameRules.NAME_RULE_MESSAGE);
+            String flowIdError = OfflineFlowNameRules.taskNameErrorMessage(flowId);
+            if (flowIdError != null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, flowIdError);
             }
             if (!OfflineFlowNameRules.leafDirectoryName(flowPath).equals(flowId)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, OfflineFlowNameRules.ID_MISMATCH_MESSAGE);

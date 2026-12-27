@@ -17,14 +17,16 @@ import java.util.regex.Pattern;
 /**
  * 任务名称与内部调度标识（flow id）统一命名规则（方案甲）：
  * 正则与调度引擎一致（{@code ^[a-zA-Z0-9][a-zA-Z0-9._-]*$}），长度上限 100 字符；不 trim，直接判原始值。
- * 不额外禁 {@code a..b}（仅真正的 {@code .}/{@code ..} 路径段与穿越仍由路径段校验拒绝）；
- * 既有版本/单任务推送对路径子串 {@code ..} 的兼容限制见 OfflineFlowVersionService / GitCommandService，不在本规则层扩权修改。
+ * 同时禁连续点 {@code ..}（既有版本历史/单任务推送对路径子串 {@code ..} 判非法，见 OfflineFlowVersionService / GitCommandService，
+ * 在命名层拒绝可避免产出后续功能不可用的任务而不改动包 A 文件）。判定顺序：先长度、再连续点、最后字符正则。
  */
 final class OfflineFlowNameRules {
 
     static final int MAX_TASK_NAME_LENGTH = 100;
+    static final String TOO_LONG_MESSAGE = "任务名称长度不能超过 100 个字符";
+    static final String CONSECUTIVE_DOTS_MESSAGE = "任务名称不能包含连续的点（..）";
     static final String NAME_RULE_MESSAGE =
-            "任务名称需以字母或数字开头，仅包含字母、数字、点、下划线和短横线，长度不超过 100 个字符";
+            "任务名称需以字母或数字开头，仅包含字母、数字、点、下划线和短横线";
     static final String LEGACY_INVALID_ID_MESSAGE =
             "当前任务名称包含调度引擎不支持的字符，请将任务重命名为以字母或数字开头的英文标识后再执行";
     static final String ID_MISMATCH_MESSAGE = "任务标识需与任务名称一致";
@@ -38,15 +40,25 @@ final class OfflineFlowNameRules {
     }
 
     static boolean isValidTaskName(String name) {
-        return name != null
-                && !name.isEmpty()
-                && name.length() <= MAX_TASK_NAME_LENGTH
-                && TASK_NAME_PATTERN.matcher(name).matches();
+        return taskNameErrorMessage(name) == null;
+    }
+
+    static String taskNameErrorMessage(String name) {
+        if (name != null && name.length() > MAX_TASK_NAME_LENGTH) {
+            return TOO_LONG_MESSAGE;
+        }
+        if (name != null && name.contains("..")) {
+            return CONSECUTIVE_DOTS_MESSAGE;
+        }
+        if (name == null || !TASK_NAME_PATTERN.matcher(name).matches()) {
+            return NAME_RULE_MESSAGE;
+        }
+        return null;
     }
 
     /**
      * 在任何 Path 规范化（折叠 //、. 段）之前拦截空/空白叶子段，避免把父目录误认成任务叶子。
-     * 使用 IllegalArgumentException 与既有的 GlobalExceptionHandler 400 分支一致，message 为统一中文句。
+     * 返回 HTTP 400（IllegalArgumentException 或 ResponseStatusException 经 GlobalExceptionHandler 均为 400），message 为字符规则中文句。
      */
     static void assertRawTaskPathLeaf(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
@@ -90,14 +102,15 @@ final class OfflineFlowNameRules {
         assertTaskNameValid(leafDirectoryName(flowFile));
         String flowId = readTopLevelFlowId(yamlContent);
         if (!isValidTaskName(flowId)) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST, isNewFile ? NAME_RULE_MESSAGE : LEGACY_INVALID_ID_MESSAGE);
+            String message = isNewFile ? taskNameErrorMessage(flowId) : LEGACY_INVALID_ID_MESSAGE;
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
         }
     }
 
     private static void assertTaskNameValid(String name) {
-        if (!isValidTaskName(name)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, NAME_RULE_MESSAGE);
+        String error = taskNameErrorMessage(name);
+        if (error != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, error);
         }
     }
 
