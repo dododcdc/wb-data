@@ -60,6 +60,20 @@ function cloneDocument(document: OfflineFlowDocument): OfflineFlowDocument {
     };
 }
 
+function mergeRecoveryDocumentWithServerIdentity(
+    serverDocument: OfflineFlowDocument,
+    snapshotDocument: OfflineFlowDocument,
+): OfflineFlowDocument {
+    // 恢复稿只恢复用户可编辑内容；path/flowId/namespace/groupId 等身份以当前服务端文档为准。
+    return {
+        ...cloneDocument(snapshotDocument),
+        groupId: serverDocument.groupId,
+        path: serverDocument.path,
+        flowId: serverDocument.flowId,
+        namespace: serverDocument.namespace,
+    };
+}
+
 export function createFlowDraftSession(args: {
     path: string;
     serverDocument: OfflineFlowDocument;
@@ -74,7 +88,9 @@ export function createFlowDraftSession(args: {
     return {
         path,
         baseDocument: cloneDocument(serverDocument),
-        workingDraft: cloneDocument(matchingSnapshot ? snapshot.document : serverDocument),
+        workingDraft: matchingSnapshot
+            ? mergeRecoveryDocumentWithServerIdentity(serverDocument, snapshot.document)
+            : cloneDocument(serverDocument),
         selectedNodeId: matchingSnapshot ? snapshot.selectedNodeId : null,
         selectedTaskIds: matchingSnapshot ? [...snapshot.selectedTaskIds] : [],
         conflict:
@@ -118,7 +134,7 @@ export function flushNodeEditorDraft(
                 }
                 const nextNode = {
                     ...node,
-                    scriptContent: input.scriptContent,
+                    scriptContent: (node.scriptContent ?? '') === input.scriptContent ? node.scriptContent : input.scriptContent,
                     ...(input.dataSourceId !== undefined ? { dataSourceId: input.dataSourceId } : {}),
                     ...(input.dataSourceType !== undefined ? { dataSourceType: input.dataSourceType } : {}),
                     ...(input.transfer !== undefined ? { transfer: input.transfer } : {}),
@@ -181,7 +197,7 @@ export function resolveDraftConflict(
     return strategy === 'restore-local'
         ? {
               ...session,
-              workingDraft: cloneDocument(session.conflict.snapshot.document),
+              workingDraft: mergeRecoveryDocumentWithServerIdentity(session.baseDocument, session.conflict.snapshot.document),
               selectedNodeId: session.conflict.snapshot.selectedNodeId,
               selectedTaskIds: [...session.conflict.snapshot.selectedTaskIds],
               conflict: null,

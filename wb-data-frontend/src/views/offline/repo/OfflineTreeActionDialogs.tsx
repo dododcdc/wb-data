@@ -24,6 +24,7 @@ import { mergeRepoTreeChildren, normalizeFolderApiPath } from './repoTreePaths';
 import {
     FLOW_NAME_HELPER_TEXT,
     FLOW_RENAME_NOTICE_TEXT,
+    normalizeFlowParentRelativePath,
     validateFlowName,
 } from './flowNameValidation';
 import { OwnerSelect } from '../../../components/owner/OwnerSelect';
@@ -135,8 +136,9 @@ function useNameValidationState(isFlow: boolean, open: boolean, name: string) {
     }, [open]);
 
     const nameValidationError = isFlow ? validateFlowName(name) : null;
+    // 任务名称不做裁剪：只有空串算「未填写」，空白与首尾空格都属于非法值，需立即报错。
     const showNameValidationError = Boolean(
-        nameValidationError && (name.trim().length > 0 || nameTouched || submitAttempted),
+        nameValidationError && (name !== '' || nameTouched || submitAttempted),
     );
 
     return { setNameTouched, setSubmitAttempted, nameValidationError, showNameValidationError };
@@ -372,11 +374,11 @@ function CreateDialog({
     const inlineFieldError = isFlow
         ? (showNameValidationError ? nameValidationError : null) ?? (action.error || null)
         : null;
-    const cleanParentPath = action.parentPath.replace(/^_flows\/?/, '').replace(/\/+$/, '');
+    const cleanParentPath = normalizeFlowParentRelativePath(action.parentPath);
     const rootName = repoTree?.root.name ?? '根目录';
     const selectedPathLabel = cleanParentPath ? `已选：${cleanParentPath}` : `默认：${rootName}`;
-    const trimmedName = action.name.trim();
-    const previewSegments = [rootName, ...cleanParentPath.split('/').filter(Boolean), trimmedName];
+    const previewName = isFlow ? action.name : action.name.trim();
+    const previewSegments = [rootName, cleanParentPath, previewName].filter((segment) => segment !== '');
     const previewText = previewSegments.join(' / ');
 
     const ownerField = isFlow && action.onOwnerUserIdChange ? (
@@ -471,12 +473,16 @@ function CreateDialog({
                     onSubmit={(event) => {
                         event.preventDefault();
                         if (action.pending) return;
-                        if (isFlow && nameValidationError) {
-                            setSubmitAttempted(true);
-                            setNameTouched(true);
+                        if (isFlow) {
+                            if (nameValidationError) {
+                                setSubmitAttempted(true);
+                                setNameTouched(true);
+                                return;
+                            }
+                            if (action.name === '') return;
+                        } else if (!action.name.trim()) {
                             return;
                         }
-                        if (!action.name.trim()) return;
                         action.onSubmit();
                     }}
                 >
@@ -562,7 +568,7 @@ function CreateDialog({
                             ) : (
                                 <div style={{ padding: '12px', color: 'var(--color-text-secondary)', fontSize: '0.84rem' }}>加载目录树中...</div>
                             )}
-                            {trimmedName ? (
+                            {previewName ? (
                                 <div className="offline-create-path-preview" title={previewText}>
                                     <span className="offline-create-path-preview-label">生成路径：</span>
                                     <code>{previewText}</code>
@@ -576,7 +582,9 @@ function CreateDialog({
                             type="submit"
                             variant="default"
                             size="sm"
-                            disabled={!action.name.trim() || action.pending || Boolean(isFlow && nameValidationError)}
+                            disabled={isFlow
+                                ? (action.name === '' || action.pending || Boolean(nameValidationError))
+                                : (!action.name.trim() || action.pending)}
                         >
                             {action.pending ? <LoaderCircle size={14} className="offline-spin" /> : null}
                             {action.pending ? '创建中…' : '创建'}
@@ -605,8 +613,27 @@ function RenameDialog({ kind, action }: { kind: '任务' | '文件夹'; action: 
         : (action.error || null);
 
     return (
-        <Dialog open={action.open} onOpenChange={action.onOpenChange}>
-            <DialogContent className="offline-create-dialog" style={{ maxWidth: '420px' }}>
+        <Dialog
+            open={action.open}
+            onOpenChange={(open) => {
+                if (!open && action.pending) return;
+                action.onOpenChange(open);
+            }}
+        >
+            <DialogContent
+                className="offline-create-dialog"
+                style={{ maxWidth: '420px' }}
+                hideClose={action.pending}
+                onEscapeKeyDown={(event) => {
+                    if (action.pending) event.preventDefault();
+                }}
+                onPointerDownOutside={(event) => {
+                    if (action.pending) event.preventDefault();
+                }}
+                onInteractOutside={(event) => {
+                    if (action.pending) event.preventDefault();
+                }}
+            >
                 <DialogHeader>
                     <DialogTitle>重命名{kind}</DialogTitle>
                     <DialogDescription>将{kind === '任务' ? '' : '文件夹'}「{action.originalName}」重命名为：</DialogDescription>
@@ -616,12 +643,16 @@ function RenameDialog({ kind, action }: { kind: '任务' | '文件夹'; action: 
                     onSubmit={(event) => {
                         event.preventDefault();
                         if (action.pending) return;
-                        if (isFlow && nameValidationError) {
-                            setSubmitAttempted(true);
-                            setNameTouched(true);
+                        if (isFlow) {
+                            if (nameValidationError) {
+                                setSubmitAttempted(true);
+                                setNameTouched(true);
+                                return;
+                            }
+                            if (action.name === '') return;
+                        } else if (!action.name.trim()) {
                             return;
                         }
-                        if (!action.name.trim()) return;
                         action.onSubmit();
                     }}
                 >
@@ -659,7 +690,9 @@ function RenameDialog({ kind, action }: { kind: '任务' | '文件夹'; action: 
                             type="submit"
                             variant="default"
                             size="sm"
-                            disabled={!action.name.trim() || action.pending || Boolean(isFlow && nameValidationError)}
+                            disabled={isFlow
+                                ? (action.name === '' || action.pending || Boolean(nameValidationError))
+                                : (!action.name.trim() || action.pending)}
                         >
                             {action.pending ? <LoaderCircle size={14} className="offline-spin" /> : null}
                             {action.pending ? '重命名中…' : '重命名'}

@@ -162,11 +162,13 @@ describe('move recovery snapshots', () => {
 
         expect(readRecoverySnapshot(1, oldPath)).toBeNull();
         expect(listRecoverySnapshotPaths(1)).toEqual([newPath]);
+        expect(snapshot.baseDocumentHash).toBe('original-baseline');
         expect(readRecoverySnapshot(1, newPath)).toEqual({
             ...snapshot,
             document: {
                 ...snapshot.document,
                 path: newPath,
+                flowId: newPath.split('/').slice(-2)[0],
                 stages: snapshot.document.stages.map((stage, index) => ({
                     ...stage,
                     nodes: [{
@@ -240,6 +242,7 @@ describe('move recovery snapshots', () => {
                 document: {
                     ...snapshot.document,
                     path: newPaths[index],
+                    flowId: newPaths[index].split('/').slice(-2)[0],
                     stages: [{
                         ...snapshot.document.stages[0],
                         nodes: [{ ...snapshot.document.stages[0].nodes[0], scriptPath: newScriptPaths[index] }],

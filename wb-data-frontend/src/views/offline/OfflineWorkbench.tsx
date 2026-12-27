@@ -34,6 +34,7 @@ import {
     useOfflineWorkbenchGroupLifecycle,
     useOfflineWorkbenchNewFlowShortcut,
     useOfflineWorkbenchUrlRestore,
+    useRenamedFlowUrlSync,
 } from './OfflineWorkbenchLifecycle';
 import { OfflineWorkbenchMainPanel } from './OfflineWorkbenchMainPanel';
 import { OfflineWorkbenchSidebar } from './OfflineWorkbenchSidebar';
@@ -285,15 +286,11 @@ export default function OfflineWorkbench() {
         })();
     }, [flushDraftNow, isDirty, refreshWorkspace, repoWorkflow, resetAfterBranchSwitch]);
 
-    const handleFlowPathRenamed = useCallback((oldPath: string, newPath: string) => {
-        setSearchParams((prev) => {
-            if (prev.get('flowPath') !== oldPath && prev.get('flow') !== oldPath) return prev;
-            const next = new URLSearchParams(prev);
-            if (next.get('flowPath') === oldPath) next.set('flowPath', newPath);
-            if (next.get('flow') === oldPath) next.set('flow', newPath);
-            return next;
-        }, { replace: true });
-    }, [setSearchParams]);
+    const { handleFlowPathRenamed, consumedFlowPathRef } = useRenamedFlowUrlSync({
+        groupId,
+        searchParams,
+        setSearchParams,
+    });
 
     const treeMutations = useOfflineTreeMutations({
         groupId,
@@ -312,6 +309,8 @@ export default function OfflineWorkbench() {
         resolveTreeNode,
         flushPendingDraftIfDirty: flowEditing.flushPendingDraftIfDirty,
         onFlowPathRenamed: handleFlowPathRenamed,
+        getDraftRenameSnapshot: flowEditing.getDraftRenameSnapshot,
+        setDraftPersistencePaused: flowEditing.setDraftPersistencePaused,
     });
 
     const loadFlowOwners = useCallback(async () => {
@@ -423,7 +422,7 @@ export default function OfflineWorkbench() {
         resetBranchSwitchState,
         refreshWorkspace,
     });
-    useOfflineWorkbenchUrlRestore({ groupId, repoTree, searchParams, openFlowDocument });
+    useOfflineWorkbenchUrlRestore({ groupId, repoTree, searchParams, openFlowDocument, consumedFlowPathRef });
     useOfflineWorkbenchBeforeUnloadLeave({ groupId, draftSession, leaveCurrentFlow: flowEditing.leaveCurrentFlow });
     useOfflineWorkbenchNewFlowShortcut({
         newFlowDialogOpen: treeMutations.newFlowDialogOpen,
@@ -592,7 +591,8 @@ export default function OfflineWorkbench() {
                         onOpenOnlineNodeEditor={onlineMode.handleOpenOnlineNodeEditor}
                         flowDocument={flowDocument}
                         flowLoading={flowEditing.flowLoading}
-                        canWrite={canWriteOnBranch}
+                        canWrite={canWriteOnBranch && !treeMutations.renameFlowInProgress}
+                        canvasReadOnly={treeMutations.renameFlowInProgress}
                         canConfigureParameters={effectiveCanConfigureParameters}
                         timezone={flowDocument?.runtimeTimezone || flowDocument?.schedule?.timezone || defaultTimezone}
                         nodeCount={flowEditing.nodeCount}

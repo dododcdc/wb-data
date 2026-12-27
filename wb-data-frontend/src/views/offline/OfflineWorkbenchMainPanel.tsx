@@ -31,6 +31,7 @@ interface OfflineWorkbenchMainPanelProps {
     flowDocument: OfflineFlowDocument | null;
     flowLoading?: boolean;
     canWrite: boolean;
+    canvasReadOnly?: boolean;
     canConfigureParameters: boolean;
     timezone?: string | null;
     nodeCount: number;
@@ -118,6 +119,7 @@ export function OfflineWorkbenchMainPanel({
     flowDocument,
     flowLoading = false,
     canWrite,
+    canvasReadOnly = false,
     canConfigureParameters,
     timezone,
     nodeCount,
@@ -355,6 +357,7 @@ export function OfflineWorkbenchMainPanel({
 
                             <ReactFlowProvider key={activeFlowPath}>
                                 <FlowCanvas
+                                    readOnly={canvasReadOnly}
                                     flowDocument={flowDocument}
                                     selectedTaskIds={selectedTaskIds}
                                     activeNodeId={activeNodeId}

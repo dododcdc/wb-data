@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OfflineCrossGroupDependency, OfflineRepoTreeResponse } from '../../../api/offline';
 import { OfflineTreeActionDialogs } from './OfflineTreeActionDialogs';
 import {
+    FLOW_NAME_CONSECUTIVE_DOT_MESSAGE,
     FLOW_NAME_HELPER_TEXT,
     FLOW_NAME_INVALID_MESSAGE,
     FLOW_RENAME_NOTICE_TEXT,
@@ -456,5 +457,184 @@ describe('OfflineTreeActionDialogs', () => {
             expect(within(dialog).queryByRole('status')).toBeNull();
         });
         expect(within(dialog).getByRole('button', { name: '政策配置' })).toBeTruthy();
+    });
+
+    it('新建任务时首尾空格立即内联报错并禁用提交按钮', () => {
+        const onSubmit = vi.fn();
+        function Harness() {
+            const [name, setName] = useState('');
+            return (
+                <OfflineTreeActionDialogs
+                    {...buildDialogProps({ name, onNameChange: setName, onSubmit })}
+                />
+            );
+        }
+
+        render(<Harness />);
+        const dialog = screen.getByRole('dialog', { name: '新建任务' });
+        const input = within(dialog).getByRole('textbox', { name: '任务名称' }) as HTMLInputElement;
+        const submitBtn = within(dialog).getByRole('button', { name: '创建' }) as HTMLButtonElement;
+
+        expect(within(dialog).queryByRole('alert')).toBeNull();
+        expect(submitBtn.disabled).toBe(true);
+
+        fireEvent.change(input, { target: { value: ' abc ' } });
+        expect(within(dialog).getAllByRole('alert')).toHaveLength(1);
+        expect(within(dialog).getByRole('alert').textContent).toBe(FLOW_NAME_INVALID_MESSAGE);
+        expect(input.getAttribute('aria-invalid')).toBe('true');
+        expect(submitBtn.disabled).toBe(true);
+
+        fireEvent.submit(submitBtn.closest('form')!);
+        expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it('新建任务时名称包含连续的点立即内联报错并禁用提交按钮', () => {
+        const onSubmit = vi.fn();
+        function Harness() {
+            const [name, setName] = useState('');
+            return (
+                <OfflineTreeActionDialogs
+                    {...buildDialogProps({ name, onNameChange: setName, onSubmit })}
+                />
+            );
+        }
+
+        render(<Harness />);
+        const dialog = screen.getByRole('dialog', { name: '新建任务' });
+        const input = within(dialog).getByRole('textbox', { name: '任务名称' }) as HTMLInputElement;
+        const submitBtn = within(dialog).getByRole('button', { name: '创建' }) as HTMLButtonElement;
+
+        fireEvent.change(input, { target: { value: 'a..b' } });
+        expect(within(dialog).getAllByRole('alert')).toHaveLength(1);
+        expect(within(dialog).getByRole('alert').textContent).toBe(FLOW_NAME_CONSECUTIVE_DOT_MESSAGE);
+        expect(submitBtn.disabled).toBe(true);
+
+        fireEvent.submit(submitBtn.closest('form')!);
+        expect(onSubmit).not.toHaveBeenCalled();
+
+        fireEvent.change(input, { target: { value: 'a.b' } });
+        expect(within(dialog).queryByRole('alert')).toBeNull();
+        expect(submitBtn.disabled).toBe(false);
+
+        fireEvent.submit(submitBtn.closest('form')!);
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    it('新建任务时纯空格名称立即内联报错并禁用提交按钮', () => {
+        const onSubmit = vi.fn();
+        function Harness() {
+            const [name, setName] = useState('');
+            return (
+                <OfflineTreeActionDialogs
+                    {...buildDialogProps({ name, onNameChange: setName, onSubmit })}
+                />
+            );
+        }
+
+        render(<Harness />);
+        const dialog = screen.getByRole('dialog', { name: '新建任务' });
+        const input = within(dialog).getByRole('textbox', { name: '任务名称' }) as HTMLInputElement;
+        const submitBtn = within(dialog).getByRole('button', { name: '创建' }) as HTMLButtonElement;
+
+        fireEvent.change(input, { target: { value: ' ' } });
+        expect(within(dialog).getAllByRole('alert')).toHaveLength(1);
+        expect(within(dialog).getByRole('alert').textContent).toBe(FLOW_NAME_INVALID_MESSAGE);
+        expect(submitBtn.disabled).toBe(true);
+
+        fireEvent.submit(submitBtn.closest('form')!);
+        expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it('重命名任务时非法名称内联报错且提交与回车均被拦截', () => {
+        const onSubmit = vi.fn();
+        function Harness() {
+            const [name, setName] = useState('abc ');
+            return (
+                <OfflineTreeActionDialogs
+                    {...buildDialogProps()}
+                    createFlow={{ ...buildDialogProps().createFlow, open: false }}
+                    renameFlow={{
+                        open: true,
+                        name,
+                        originalName: 'daily_user_stats',
+                        pending: false,
+                        onOpenChange: noop,
+                        onNameChange: setName,
+                        onSubmit,
+                    }}
+                />
+            );
+        }
+
+        render(<Harness />);
+        const dialog = screen.getByRole('dialog', { name: '重命名任务' });
+        const input = within(dialog).getByRole('textbox', { name: '任务名称' }) as HTMLInputElement;
+        const renameBtn = within(dialog).getByRole('button', { name: '重命名' }) as HTMLButtonElement;
+
+        expect(within(dialog).getAllByRole('alert')).toHaveLength(1);
+        expect(within(dialog).getByRole('alert').textContent).toBe(FLOW_NAME_INVALID_MESSAGE);
+        expect(renameBtn.disabled).toBe(true);
+
+        fireEvent.submit(renameBtn.closest('form')!);
+        expect(onSubmit).not.toHaveBeenCalled();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(onSubmit).not.toHaveBeenCalled();
+
+        fireEvent.change(input, { target: { value: 'a..b' } });
+        expect(within(dialog).getAllByRole('alert')).toHaveLength(1);
+        expect(within(dialog).getByRole('alert').textContent).toBe(FLOW_NAME_CONSECUTIVE_DOT_MESSAGE);
+        expect(renameBtn.disabled).toBe(true);
+
+        fireEvent.submit(renameBtn.closest('form')!);
+        expect(onSubmit).not.toHaveBeenCalled();
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it('重命名进行中时隐藏关闭按钮并禁止 Esc 关闭弹窗', () => {
+        const onOpenChange = vi.fn();
+        const props = buildDialogProps();
+        render(
+            <OfflineTreeActionDialogs
+                {...props}
+                createFlow={{ ...props.createFlow, open: false }}
+                renameFlow={{
+                    open: true,
+                    name: 'daily_user_stats',
+                    originalName: 'daily_user_stats',
+                    pending: true,
+                    onOpenChange,
+                    onNameChange: noop,
+                    onSubmit: noop,
+                }}
+            />
+        );
+
+        const dialog = screen.getByRole('dialog', { name: '重命名任务' });
+        expect(within(dialog).queryByRole('button', { name: '关闭' })).toBeNull();
+        expect((within(dialog).getByRole('button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(true);
+        expect((within(dialog).getByRole('button', { name: '重命名中…' }) as HTMLButtonElement).disabled).toBe(true);
+
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(onOpenChange).not.toHaveBeenCalled();
+        expect(screen.getByRole('dialog', { name: '重命名任务' })).toBeTruthy();
+    });
+
+    it('新建任务预览路径保留同名前缀的相对目录', () => {
+        render(<OfflineTreeActionDialogs {...buildDialogProps({ parentPath: '_flows_backup/T', name: 't1' })} />);
+        const dialog = screen.getByRole('dialog', { name: '新建任务' });
+        const code = dialog.querySelector('.offline-create-path-preview code') as HTMLElement;
+
+        expect(code.textContent).toContain('_flows_backup/T');
+        expect(code.textContent).not.toContain('policy / _backup');
+    });
+
+    it('新建任务预览路径剥掉根目录段后展示相对目录', () => {
+        render(<OfflineTreeActionDialogs {...buildDialogProps({ parentPath: '_flows/模拟验收', name: 't1' })} />);
+        const dialog = screen.getByRole('dialog', { name: '新建任务' });
+        const code = dialog.querySelector('.offline-create-path-preview code') as HTMLElement;
+
+        expect(code.textContent).toContain('模拟验收');
+        expect(code.textContent).not.toContain('_flows/模拟验收');
     });
 });

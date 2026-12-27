@@ -6,6 +6,7 @@ import {
     forceOverwriteRebase,
     hasFlowDraftChanges,
     rebaseFlowDraftSession,
+    resolveDraftConflict,
     updateFlowParameterBindingDraft,
     updateFlowScheduleDraft,
     type FlowDraftSession,
@@ -25,6 +26,89 @@ function makeDocument(overrides?: Partial<FlowDraftSession['baseDocument']>) {
         ...overrides,
     };
 }
+
+describe('recovery identity merge after rename', () => {
+    const makeNodeStage = (scriptContent: string) => [{
+        stageId: 'main',
+        parallel: false,
+        nodes: [{ taskId: 'node_1', kind: 'SHELL' as const, scriptPath: 'scripts/old/node_1.sh', scriptContent }],
+    }];
+
+    it('createFlowDraftSession 匹配恢复快照时身份字段以当前服务端文档为准、只恢复可编辑内容', () => {
+        const serverDoc = makeDocument({
+            path: '_flows/new_leaf/flow.yaml',
+            flowId: 'new_leaf',
+            namespace: 'team.renamed_ns',
+            documentHash: 'server-hash-v2',
+            documentUpdatedAt: 200,
+            stages: makeNodeStage('select server'),
+        });
+        const snapshot = {
+            document: makeDocument({
+                path: '_flows/old_leaf/flow.yaml',
+                flowId: 'old_leaf',
+                namespace: 'team.old_ns',
+                documentHash: 'server-hash-v2',
+                documentUpdatedAt: 200,
+                stages: makeNodeStage('select local unsaved'),
+            }),
+            baseDocumentHash: serverDoc.documentHash,
+            baseDocumentUpdatedAt: serverDoc.documentUpdatedAt,
+            selectedNodeId: 'node_1',
+            selectedTaskIds: ['node_1'],
+            updatedAt: 210,
+        };
+
+        const session = createFlowDraftSession({ path: serverDoc.path, serverDocument: serverDoc, snapshot });
+
+        expect(session.conflict).toBeNull();
+        expect(session.workingDraft.path).toBe('_flows/new_leaf/flow.yaml');
+        expect(session.workingDraft.flowId).toBe('new_leaf');
+        expect(session.workingDraft.namespace).toBe('team.renamed_ns');
+        expect(session.workingDraft.stages[0].nodes[0].scriptContent).toBe('select local unsaved');
+        expect(session.baseDocument.documentHash).toBe('server-hash-v2');
+    });
+
+    it('改名后基线哈希变化不伪造无冲突，用户选择恢复本地稿时 flowId/path/namespace 取服务端新文档且保留编辑内容', () => {
+        const serverDoc = makeDocument({
+            path: '_flows/new_leaf/flow.yaml',
+            flowId: 'new_leaf',
+            namespace: 'team.renamed_ns',
+            documentHash: 'server-hash-after-rename',
+            documentUpdatedAt: 300,
+            stages: makeNodeStage('select server'),
+        });
+        const snapshot = {
+            document: makeDocument({
+                path: '_flows/旧中文名/flow.yaml',
+                flowId: '旧中文名',
+                namespace: 'team.old_ns',
+                documentHash: 'old-server-hash',
+                documentUpdatedAt: 100,
+                stages: makeNodeStage('select local edit'),
+            }),
+            baseDocumentHash: 'old-server-hash',
+            baseDocumentUpdatedAt: 100,
+            selectedNodeId: 'node_1',
+            selectedTaskIds: ['node_1'],
+            updatedAt: 250,
+        };
+
+        const opened = createFlowDraftSession({ path: serverDoc.path, serverDocument: serverDoc, snapshot });
+        expect(opened.conflict?.kind).toBe('stale-recovery');
+        expect(opened.workingDraft.flowId).toBe('new_leaf');
+
+        const restored = resolveDraftConflict(opened, 'restore-local');
+        expect(restored.conflict).toBeNull();
+        expect(restored.workingDraft.path).toBe('_flows/new_leaf/flow.yaml');
+        expect(restored.workingDraft.flowId).toBe('new_leaf');
+        expect(restored.workingDraft.namespace).toBe('team.renamed_ns');
+        expect(restored.workingDraft.groupId).toBe(serverDoc.groupId);
+        expect(restored.workingDraft.stages[0].nodes[0].scriptContent).toBe('select local edit');
+        expect(restored.baseDocument.flowId).toBe('new_leaf');
+        expect(hasFlowDraftChanges(restored)).toBe(true);
+    });
+});
 
 describe('dependency drafts', () => {
     it('stages, snapshots and restores dependency settings without mutating the base', () => {

@@ -119,6 +119,7 @@ export function moveRecoverySnapshot(groupId: number, oldPath: string, newPath: 
 
     const oldTaskDirectory = oldPath.match(/^_flows\/(.+)\/[^/]+$/)?.[1];
     const newTaskDirectory = newPath.match(/^_flows\/(.+)\/[^/]+$/)?.[1];
+    const newFlowId = newPath.split('/').filter(Boolean).slice(-2)[0];
     const oldScriptPrefix = oldTaskDirectory ? `scripts/${oldTaskDirectory}/` : null;
     const newScriptPrefix = newTaskDirectory ? `scripts/${newTaskDirectory}/` : null;
 
@@ -127,6 +128,7 @@ export function moveRecoverySnapshot(groupId: number, oldPath: string, newPath: 
         document: {
             ...snapshot.document,
             path: newPath,
+            flowId: newFlowId || snapshot.document.flowId,
             stages: snapshot.document.stages.map((stage) => ({
                 ...stage,
                 nodes: stage.nodes.map((node) => (

@@ -79,6 +79,16 @@ export interface OpenFlowDocumentOptions {
     force?: boolean;
     canLeaveDirty?: boolean;
     skipLeaveCurrent?: boolean;
+    canApply?: () => boolean;
+}
+
+export interface DraftRenameGuardSnapshot {
+    session: FlowDraftSession | null;
+    activeFlowPath: string | null;
+    isSaving: boolean;
+    hasSaveConflict: boolean;
+    hasIncompleteTransferDraft: boolean;
+    hasPendingDraftChanges: boolean;
 }
 
 interface SaveConflictState {
@@ -127,10 +137,16 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const [draftSaveState, setDraftSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
     const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
     const [draftSaveError, setDraftSaveError] = useState<string | null>(null);
+    const [draftPersistencePaused, setDraftPersistencePausedState] = useState(false);
     const currentGroupIdRef = useRef<number | null>(groupId);
     const groupActionVersionRef = useRef(0);
     const draftSessionRef = useRef<FlowDraftSession | null>(null);
     const activeFlowPathRef = useRef<string | null>(null);
+    const flowLoadSeqRef = useRef(0);
+    const draftPersistencePausedRef = useRef(false);
+    const savingFlowRef = useRef(false);
+    const saveConflictStateRef = useRef<SaveConflictState | null>(null);
+    saveConflictStateRef.current = saveConflictState;
     const canvasNodesRef = useRef<Node[]>([]);
     const canvasEdgesRef = useRef<Edge[]>([]);
 
@@ -291,6 +307,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const openFlowDocument = useCallback(async (pathValue: string, options?: OpenFlowDocumentOptions) => {
         if (!groupId) return false;
         const isCurrentGroupAction = captureGroupActionGuard(groupId);
+        const loadSeq = ++flowLoadSeqRef.current;
         const normalizedPath = pathValue.trim();
         let didApplyFlowDocument = false;
         if (!normalizedPath) {
@@ -298,9 +315,8 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         }
 
         const currentSession = draftSessionRef.current;
-        const isSwitchingFlow = Boolean(
-            !options?.skipLeaveCurrent && currentSession && currentSession.path !== normalizedPath,
-        );
+        const isSwitchingPath = Boolean(currentSession && currentSession.path !== normalizedPath);
+        const isSwitchingFlow = Boolean(isSwitchingPath && !options?.skipLeaveCurrent);
         if (isSwitchingFlow && currentSession) {
             if (!options?.force && !options?.canLeaveDirty && hasFlowDraftChanges(currentSession)) {
                 return false;
@@ -311,16 +327,17 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         setFlowLoading(true);
         try {
             const payload = await getOfflineFlowDocument(groupId, normalizedPath);
-            if (!isCurrentGroupAction()) return false;
+            if (!isCurrentGroupAction() || loadSeq !== flowLoadSeqRef.current || (options?.canApply && !options.canApply())) return false;
             applyFlowDocumentPayload(normalizedPath, payload, options);
             didApplyFlowDocument = true;
-            if (isSwitchingFlow) {
+            if (isSwitchingPath) {
                 resetExecutionAndSchedule?.();
             }
             void Promise.resolve(loadScheduleSnapshot(normalizedPath)).catch(() => undefined);
             return true;
         } catch (error) {
-            if (!isCurrentGroupAction()) return false;
+            if (!isCurrentGroupAction() || loadSeq !== flowLoadSeqRef.current) return false;
+            if (options?.canApply && !options.canApply()) return false;
             if (didApplyFlowDocument) {
                 return true;
             }
@@ -331,7 +348,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
             });
             return false;
         } finally {
-            if (isCurrentGroupAction()) {
+            if (isCurrentGroupAction() && loadSeq === flowLoadSeqRef.current) {
                 setFlowLoading(false);
             }
         }
@@ -346,12 +363,16 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     ]);
 
     const resetAfterBranchSwitch = useCallback(() => {
+        flowLoadSeqRef.current += 1;
         canvasNodesRef.current = [];
         canvasEdgesRef.current = [];
         setActiveFlowPath(null);
         setFlowLoading(false);
         setDraftSessionSync(null);
         resetNodeEditorState();
+        draftPersistencePausedRef.current = false;
+        setDraftPersistencePausedState(false);
+        savingFlowRef.current = false;
         setSavingFlow(false);
         setFlowCommitDirty(false);
         setFlowAhead(false);
@@ -470,6 +491,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     }, [setDraftSessionSync, showFeedback, syncCanvasRefsFromDocument]);
 
     const updateCanvasNodes = useCallback((nodes: Node[]) => {
+        if (draftPersistencePausedRef.current) return;
         const previousNodeIds = new Set(canvasNodesRef.current.map((node) => node.id));
         const nextNodeIds = new Set(nodes.map((node) => node.id));
         canvasNodesRef.current = nodes;
@@ -521,6 +543,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     }, [pendingNodeEditorDraftRef, resetNodeEditorState, setDraftSessionSync]);
 
     const updateCanvasEdges = useCallback((edges: Edge[]) => {
+        if (draftPersistencePausedRef.current) return;
         canvasEdgesRef.current = edges;
         let nextCanvasDocument: OfflineFlowDocument | null = null;
         setDraftSessionSync((current) => {
@@ -538,6 +561,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     }, [setDraftSessionSync]);
 
     const commitCanvasLayout = useCallback((nodes: Node[]) => {
+        if (draftPersistencePausedRef.current) return;
         canvasNodesRef.current = nodes;
         let nextCanvasDocument: OfflineFlowDocument | null = null;
         setDraftSessionSync((current) => {
@@ -616,6 +640,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     // 草稿持久化（自动保存与强制 flush 共用）：不做图校验与动作校验，草稿允许中间态；
     // 校验只发生在提交（commitCurrentFlow）与执行前。
     const persistDraft = useCallback(async (options?: { refreshRepo?: boolean; nodeOverride?: PendingNodeOverrideForSave }): Promise<boolean> => {
+        if (draftPersistencePausedRef.current) return false;
         if (!groupId || !activeFlowPath) return false;
         const prepared = prepareCurrentSessionForSave(options?.nodeOverride);
         if (!prepared) return false;
@@ -623,6 +648,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         const savingFlowPath = sessionForSave.path;
         const isCurrentGroupAction = captureGroupActionGuard(groupId);
 
+        savingFlowRef.current = true;
         setSavingFlow(true);
         setDraftSaveState('saving');
         try {
@@ -666,6 +692,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
             }
             return false;
         } finally {
+            savingFlowRef.current = false;
             if (isCurrentGroupAction() && activeFlowPathRef.current === savingFlowPath) {
                 setSavingFlow(false);
             }
@@ -694,18 +721,48 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         return persistDraft();
     }, [pendingNodeEditorDraftRef, persistDraft]);
 
+    const setDraftPersistencePaused = useCallback((paused: boolean) => {
+        draftPersistencePausedRef.current = paused;
+        setDraftPersistencePausedState(paused);
+    }, []);
+
+    const getDraftRenameSnapshot = useCallback((): DraftRenameGuardSnapshot => {
+        const session = draftSessionRef.current;
+        const pendingDraft = pendingNodeEditorDraftRef.current;
+        const nodeOverride = pendingDraft ? {
+            taskId: pendingDraft.taskId,
+            content: pendingDraft.scriptContent,
+            dataSourceId: pendingDraft.dataSourceId,
+            dataSourceType: pendingDraft.dataSourceType,
+            transfer: pendingDraft.transfer,
+            transferDraft: pendingDraft.transferDraft,
+            transferDraftValid: pendingDraft.transferDraftValid,
+            hiveConf: pendingDraft.hiveConf,
+        } : undefined;
+        return {
+            session,
+            activeFlowPath: draftSessionRef.current?.path ?? activeFlowPathRef.current,
+            isSaving: savingFlowRef.current,
+            hasSaveConflict: saveConflictStateRef.current !== null,
+            hasIncompleteTransferDraft: Boolean(
+                session && findFirstNodeWithInvalidTransferEditorDraft(session.workingDraft, nodeOverride),
+            ),
+            hasPendingDraftChanges: hasPendingNodeEditorDraftChanges(session, pendingDraft),
+        };
+    }, [pendingNodeEditorDraftRef]);
+
     // 自动保存：工作草稿内容变化后防抖 2s 静默持久化。
     // 节点编辑器打开时不自动保存（避免打字中 flush 打断输入）；保存冲突未裁决前暂停。
     const draftDirtyNow = isDirty;
     useEffect(() => {
-        if (!draftDirtyNow || saveConflictState || nodeEditorOpen) {
+        if (!draftDirtyNow || saveConflictState || nodeEditorOpen || draftPersistencePaused) {
             return;
         }
         const timer = setTimeout(() => {
             void persistDraft();
         }, 2000);
         return () => clearTimeout(timer);
-    }, [draftDirtyNow, workingDraftSignature, saveConflictState, nodeEditorOpen, persistDraft]);
+    }, [draftDirtyNow, workingDraftSignature, saveConflictState, nodeEditorOpen, draftPersistencePaused, persistDraft]);
 
     const commitCurrentFlow = useCallback(async (
         message: string,
@@ -891,6 +948,8 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         persistDraft,
         flushDraftNow,
         flushPendingDraftIfDirty,
+        getDraftRenameSnapshot,
+        setDraftPersistencePaused,
         validateDocumentForAction,
         commitCurrentFlow,
         closeSaveConflict,
