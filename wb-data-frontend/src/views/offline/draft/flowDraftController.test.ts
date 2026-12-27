@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     createFlowDraftSession,
+    sameFlowBusinessContent,
     buildRecoverySnapshotFromSession,
     updateFlowDependencyDraft,
     forceOverwriteRebase,
@@ -28,6 +29,21 @@ function makeDocument(overrides?: Partial<FlowDraftSession['baseDocument']>) {
 }
 
 describe('recovery identity merge after rename', () => {
+    it('仅迁移脚本目录和身份不算业务变化，脚本文件、SQL、时区、布局与依赖修改均算', () => {
+        const a = makeDocument({ path: '_flows/中文/old/flow.yaml', stages: [{ stageId: 's', parallel: false,
+            nodes: [{ taskId: 'q', kind: 'SQL', scriptContent: 'select 1', scriptPath: 'scripts/中文/old/sub/q.sql' }] }] });
+        const b = { ...structuredClone(a), path: '_flows/中文/new/flow.yaml', flowId: 'new', namespace: 'new', documentHash: 'new', documentUpdatedAt: 1 };
+        const q = b.stages[0].nodes[0];
+        q.scriptPath = 'scripts/中文/new/sub/q.sql';
+        expect(sameFlowBusinessContent(a, b)).toBe(true);
+        expect(sameFlowBusinessContent(a, { ...b, runtimeTimezone: 'UTC' })).toBe(false);
+        expect(sameFlowBusinessContent(a, { ...b, layout: { q: { x: 1, y: 2 } } })).toBe(false);
+        expect(sameFlowBusinessContent(a, { ...b, dependencyConfig: { dependencies: [], failurePolicy: 'CONTINUE', crossGroupDependency: 'DENY' } })).toBe(false);
+        q.scriptContent = 'select 2';
+        expect(sameFlowBusinessContent(a, b)).toBe(false);
+        q.scriptContent = 'select 1'; q.scriptPath = 'scripts/中文/new/q.sql';
+        expect(sameFlowBusinessContent(a, b)).toBe(false);
+    });
     const makeNodeStage = (scriptContent: string) => [{
         stageId: 'main',
         parallel: false,
@@ -130,7 +146,7 @@ describe('dependency drafts', () => {
         expect(restored.workingDraft.dependencyConfig).toEqual(next.workingDraft.dependencyConfig);
         snapshot.document.dependencyConfig!.dependencies[0].flowId = 'changed again';
         expect(restored.workingDraft.dependencyConfig?.dependencies[0].flowId).toBe('upstream');
-        expect(hasFlowDraftChanges(rebaseFlowDraftSession(next, next.workingDraft))).toBe(false);
+        expect(hasFlowDraftChanges(rebaseFlowDraftSession(next.workingDraft, next.workingDraft, next))).toBe(false);
     });
 
     it('ignores reference ordering but tracks each policy change', () => {
@@ -189,7 +205,22 @@ describe('forceOverwriteRebase', () => {
 });
 
 describe('rebaseFlowDraftSession', () => {
-    it('replaces base and working documents with the saved server response while preserving selection', () => {
+    it('同一节点逐字段吸收服务端规范化值，保留改过的数据源、Hive 参数、时区和选中状态', () => {
+        const sent = makeDocument({ runtimeTimezone: 'UTC', stages: [{ stageId: 'sql', parallel: false,
+            nodes: [{ kind: 'HIVE_SQL', taskId: 'q', dataSourceId: 1, hiveConf: { a: '1' }, scriptContent: 'v1' }] }] });
+        const server = structuredClone(sent);
+        server.stages[0].nodes[0].scriptContent = 'normalized';
+        const latest = createFlowDraftSession({ path: sent.path, serverDocument: sent, snapshot: null });
+        latest.selectedNodeId = 'q';
+        latest.workingDraft.runtimeTimezone = 'Asia/Shanghai';
+        Object.assign(latest.workingDraft.stages[0].nodes[0], { dataSourceId: 2, hiveConf: { b: '2' } });
+        const merged = rebaseFlowDraftSession(sent, server, latest);
+        expect(merged.workingDraft.stages[0].nodes[0]).toMatchObject({ scriptContent: 'normalized', dataSourceId: 2, hiveConf: { b: '2' } });
+        expect(merged.workingDraft.runtimeTimezone).toBe('Asia/Shanghai');
+        expect(merged.selectedNodeId).toBe('q');
+        expect(merged.baseDocument).toEqual(server);
+    });
+    it('refreshes server baseline while keeping the latest local stage structure and selection', () => {
         const session: FlowDraftSession = {
             path: '_flows/example.yml',
             baseDocument: makeDocument(),
@@ -219,11 +250,12 @@ describe('rebaseFlowDraftSession', () => {
             stages: [{ stageId: 'saved-stage', parallel: false, nodes: [] }],
         });
 
-        const next = rebaseFlowDraftSession(session, savedDocument);
+        const next = rebaseFlowDraftSession(session.workingDraft, savedDocument, session);
 
         expect(next.baseDocument.documentHash).toBe('saved-hash');
         expect(next.workingDraft.documentHash).toBe('saved-hash');
-        expect(next.workingDraft.stages).toEqual([{ stageId: 'saved-stage', parallel: false, nodes: [] }]);
+        expect(next.baseDocument.stages).toEqual(savedDocument.stages);
+        expect(next.workingDraft.stages).toEqual(session.workingDraft.stages);
         expect(next.selectedNodeId).toBe('node-1');
         expect(next.selectedTaskIds).toEqual(['node-1']);
         expect(next.conflict).toBeNull();

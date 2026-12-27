@@ -323,7 +323,7 @@ describe('P1⑤ 旧中文任务带稿改名自救闭环（真实 useFlowEditingS
         });
 
         expect(vi.mocked(moveOfflineFlow)).toHaveBeenCalledTimes(1);
-        expect(vi.mocked(moveOfflineFlow)).toHaveBeenCalledWith(1, oldPath, newPath);
+        expect(vi.mocked(moveOfflineFlow)).toHaveBeenCalledWith(1, oldPath, newPath, { branch: 'main' });
         expect(screen.queryByRole('dialog', { name: '重命名任务' })).toBeNull();
         expect(screen.getByTestId('active-path').textContent).toBe(newPath);
         expect(handleRef.current!.getSession()?.path).toBe(newPath);
@@ -468,7 +468,7 @@ describe('P1⑤ 旧中文任务带稿改名自救闭环（真实 useFlowEditingS
             await vi.advanceTimersByTimeAsync(2100);
             await flushMicrotasks(20);
         });
-        expect(vi.mocked(saveOfflineFlowDocument)).toHaveBeenLastCalledWith(expect.objectContaining({ path: newPath }));
+        expect(vi.mocked(saveOfflineFlowDocument)).toHaveBeenLastCalledWith(expect.objectContaining({ path: newPath }), { branch: 'main' });
         expect(handleRef.current!.getIsDirty()).toBe(false);
     });
 
@@ -550,8 +550,8 @@ describe('P1④ 切组后迟到结果不得污染新组会话/URL/快照且新�
             renamePromise = handleRef.current!.treeMutations.handleRenameFlow();
         });
         await act(async () => { await flushMicrotasks(15); });
-        expect(vi.mocked(moveOfflineFlow)).toHaveBeenCalledWith(1, pathA, pathB);
-        expect(vi.mocked(getOfflineFlowDocument)).toHaveBeenCalledWith(1, pathB);
+        expect(vi.mocked(moveOfflineFlow)).toHaveBeenCalledWith(1, pathA, pathB, { branch: 'main' });
+        expect(vi.mocked(getOfflineFlowDocument)).toHaveBeenCalledWith(1, pathB, { branch: 'main' });
 
         // 切换到组 2 并在组 2 打开同路径 A
         await act(async () => {
@@ -598,7 +598,7 @@ describe('P1④ 切组后迟到结果不得污染新组会话/URL/快照且新�
             await vi.advanceTimersByTimeAsync(2200);
             await flushMicrotasks(20);
         });
-        expect(vi.mocked(saveOfflineFlowDocument)).toHaveBeenCalledWith(expect.objectContaining({ groupId: 2, path: pathA }));
+        expect(vi.mocked(saveOfflineFlowDocument)).toHaveBeenCalledWith(expect.objectContaining({ groupId: 2, path: pathA }), { branch: 'main' });
     });
 });
 
@@ -657,7 +657,7 @@ describe('P2⑥ 重开失败提示不被树刷新错误覆盖 + 「被新请求�
             renamePromise = handleRef.current!.treeMutations.handleRenameFlow();
         });
         await act(async () => { await flushMicrotasks(15); });
-        expect(vi.mocked(getOfflineFlowDocument)).toHaveBeenCalledWith(1, pathB);
+        expect(vi.mocked(getOfflineFlowDocument)).toHaveBeenCalledWith(1, pathB, { branch: 'main' });
 
         // 用户发起打开 C（C 的 GET 仍在挂起，activeFlowPath 可能仍是 oldPath）
         let openCPromise!: Promise<boolean>;
@@ -665,7 +665,7 @@ describe('P2⑥ 重开失败提示不被树刷新错误覆盖 + 「被新请求�
             openCPromise = handleRef.current!.openFlow(pathC);
         });
         await act(async () => { await flushMicrotasks(10); });
-        expect(vi.mocked(getOfflineFlowDocument)).toHaveBeenCalledWith(1, pathC);
+        expect(vi.mocked(getOfflineFlowDocument)).toHaveBeenCalledWith(1, pathC, { branch: 'main' });
 
         // B 晚于 C 发起之后才 resolve 或 reject
         await act(async () => {

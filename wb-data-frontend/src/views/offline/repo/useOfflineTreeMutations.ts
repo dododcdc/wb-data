@@ -16,7 +16,7 @@ import { clearDeletedFolderDraftState } from '../draft/deletedFolderDraftState';
 import {
     buildRecoverySnapshotFromSession,
     hasFlowDraftChanges,
-    mergeLocalDraftOntoServerSession,
+    relocateFlowDocument,
     type FlowDraftSession,
 } from '../draft/flowDraftController';
 import {
@@ -26,7 +26,6 @@ import {
     removeFolderRecoverySnapshots,
     removeRecoverySnapshot,
     writeRecoverySnapshot,
-    type RecoverySnapshot,
 } from '../draft/recoverySnapshotStore';
 import type { DraftRenameGuardSnapshot, OpenFlowDocumentOptions } from '../draft/useFlowEditingSession';
 import { buildNewFlowDocumentPath, toFlowRelativeParent, validateFlowName } from './flowNameValidation';
@@ -53,19 +52,34 @@ interface UseOfflineTreeMutationsParams {
     getDraftRenameSnapshot?: () => DraftRenameGuardSnapshot;
     setDraftPersistencePaused?: (paused: boolean) => void;
     hasUnresolvedSaveConflict?: boolean;
-    hasIncompleteTransferDraft?: boolean;
     nodeEditorOpen?: boolean;
 }
 
 export const RENAME_SAVE_CONFLICT_BLOCK_MESSAGE = '当前任务存在未处理的保存冲突，请先处理后再重命名';
 export const RENAME_NODE_EDITOR_OPEN_MESSAGE = '请先关闭正在编辑的节点窗口后再重命名';
-export const RENAME_SNAPSHOT_WRITE_FAIL_MESSAGE = '本地草稿快照写入失败，为保护未保存内容已取消重命名';
+export const RENAME_SNAPSHOT_WRITE_FAIL_MESSAGE = '浏览器本地草稿备份失败（可能存储空间不足），为保护你的未保存修改已取消重命名';
 export const RENAME_REOPEN_FAIL_FEEDBACK_DURATION_MS = 60_000;
 export const RENAME_INFLIGHT_WAIT_TIMEOUT_MS = 8_000;
 
-const promiseWithResolversCtor = Promise as unknown as {
-    withResolvers(): { promise: Promise<void>; resolve: () => void };
-};
+type RenameOp = Readonly<{
+    seq: number;
+    groupId: number;
+    branch: string | null;
+    branchScope: string;
+    oldPath: string;
+    newPath: string;
+}>;
+
+async function waitForSave(inFlight: NonNullable<DraftRenameGuardSnapshot['inFlightSavePromise']>) {
+    const ctor = Promise as unknown as { withResolvers(): { promise: Promise<'timeout'>; resolve: (value: 'timeout') => void } };
+    const timeout = ctor.withResolvers();
+    const timer = window.setTimeout(() => timeout.resolve('timeout'), RENAME_INFLIGHT_WAIT_TIMEOUT_MS);
+    try {
+        return await Promise.race([inFlight, timeout.promise]);
+    } finally {
+        window.clearTimeout(timer);
+    }
+}
 
 function getFlowNameFromPath(path: string, fallbackName: string) {
     const parts = path.replace(/\\/g, '/').split('/').filter(Boolean);
@@ -101,12 +115,10 @@ export function useOfflineTreeMutations({
     setDraftSession,
     showFeedback,
     resolveTreeNode,
-    flushPendingDraftIfDirty,
     onFlowPathRenamed,
     getDraftRenameSnapshot,
     setDraftPersistencePaused,
     hasUnresolvedSaveConflict,
-    hasIncompleteTransferDraft,
     nodeEditorOpen = false,
 }: UseOfflineTreeMutationsParams) {
     const [newFlowDialogOpen, setNewFlowDialogOpen] = useState(false);
@@ -140,72 +152,36 @@ export function useOfflineTreeMutations({
     const [renameFlowOriginalName, setRenameFlowOriginalName] = useState('');
     const [renameFlowPath, setRenameFlowPath] = useState('');
     const [renameFlowLoading, setRenameFlowLoading] = useState(false);
-    const [renameFlowInProgress, setRenameFlowInProgress] = useState(false);
     const [renameFlowError, setRenameFlowError] = useState('');
     const renameOpSeqRef = useRef(0);
-    const renameOpRef = useRef<{ seq: number; groupId: number; generation: number; branch: string | null } | null>(null);
-    const renameInProgressRef = useRef(false);
-    const pausedBySeqRef = useRef<number | null>(null);
-    const mountedRef = useRef(true);
-    const latestRenameDepsRef = useRef({
-        activeFlowPath,
-        draftSession,
-        flushPendingDraftIfDirty,
-        onFlowPathRenamed,
-        getDraftRenameSnapshot,
-        setDraftPersistencePaused,
-        hasUnresolvedSaveConflict,
-        hasIncompleteTransferDraft,
-        nodeEditorOpen,
-        setActiveFlowPath,
-        setDraftSession,
-    });
-    latestRenameDepsRef.current = {
-        activeFlowPath,
-        draftSession,
-        flushPendingDraftIfDirty,
-        onFlowPathRenamed,
-        getDraftRenameSnapshot,
-        setDraftPersistencePaused,
-        hasUnresolvedSaveConflict,
-        hasIncompleteTransferDraft,
-        nodeEditorOpen,
-        setActiveFlowPath,
-        setDraftSession,
+    const activeRenameOpRef = useRef<RenameOp | null>(null);
+    const pausedByOpRef = useRef<RenameOp | null>(null);
+    const readDraft = (): DraftRenameGuardSnapshot => getDraftRenameSnapshot?.() ?? {
+        session: draftSession, activeFlowPath, nodeEditorOpen, isSaving: false, savingCount: 0,
+        hasSaveConflict: !!hasUnresolvedSaveConflict, inFlightSavePromise: null,
     };
-    const renameHandledGroupRef = useRef(groupId);
+    const renameDeps = useRef({ readDraft, setDraftPersistencePaused, onFlowPathRenamed });
+    renameDeps.current = { readDraft, setDraftPersistencePaused, onFlowPathRenamed };
+    const scope = getDraftRenameSnapshot?.().scope;
 
     const setRenameFlowDialogOpen = useCallback((open: boolean) => {
-        if (!open && renameInProgressRef.current) return;
+        if (!open && activeRenameOpRef.current) return;
         setRenameFlowDialogOpenState(open);
     }, []);
 
     useEffect(() => {
-        mountedRef.current = true;
-        return () => {
-            mountedRef.current = false;
-            renameOpSeqRef.current += 1;
-            renameInProgressRef.current = false;
-            if (pausedBySeqRef.current !== null) {
-                pausedBySeqRef.current = null;
-                latestRenameDepsRef.current.setDraftPersistencePaused?.(false);
-            }
-        };
-    }, []);
-
-    useEffect(() => {
-        if (renameHandledGroupRef.current === groupId) return;
-        renameHandledGroupRef.current = groupId;
-        // 切组/切环境：立即作废旧改名序号并释放持久化暂停锁，防止残留锁卡死新组自动保存
-        renameOpSeqRef.current += 1;
-        pausedBySeqRef.current = null;
-        latestRenameDepsRef.current.setDraftPersistencePaused?.(false);
-        renameInProgressRef.current = false;
         setRenameFlowLoading(false);
-        setRenameFlowInProgress(false);
         setRenameFlowDialogOpenState(false);
         setRenameFlowError('');
-    }, [groupId]);
+        return () => {
+            const op = activeRenameOpRef.current;
+            activeRenameOpRef.current = null;
+            if (op && pausedByOpRef.current === op) {
+                pausedByOpRef.current = null;
+                renameDeps.current.setDraftPersistencePaused?.(false);
+            }
+        };
+    }, [groupId, scope]);
     const [renameFolderDialogOpen, setRenameFolderDialogOpen] = useState(false);
     const [renameFolderName, setRenameFolderName] = useState('');
     const [renameFolderOriginalName, setRenameFolderOriginalName] = useState('');
@@ -391,261 +367,126 @@ export function useOfflineTreeMutations({
     }, [activeFlowPath, deleteFlowPath, groupId, onTreeStructureChanged, refreshDirectories, refreshRepoTree, setActiveFlowPath, setDraftSession, showFeedback]);
 
     const handleRenameFlow = useCallback(async () => {
-        if (renameInProgressRef.current) return;
-        const newName = renameFlowName;
-        const nameError = validateFlowName(newName);
-        if (nameError) {
-            setRenameFlowError(nameError);
-            return;
-        }
-        if (!groupId || !renameFlowPath) return;
+        if (activeRenameOpRef.current || !groupId || !renameFlowPath) return;
+        const nameError = validateFlowName(renameFlowName);
+        if (nameError) return setRenameFlowError(nameError);
         const oldPath = renameFlowPath;
-        const newPath = buildRenamedFlowPath(oldPath, newName);
+        const newPath = buildRenamedFlowPath(oldPath, renameFlowName);
         if (oldPath === newPath) {
-            // 同名直接无操作成功：不暂停、不等待、不 move、不重开、不清快照。
             setRenameFlowError('');
             setRenameFlowDialogOpenState(false);
             return;
         }
-
-        const opGroupId = groupId;
-        const opGeneration = currentRef.current.generation;
-        const opBranch = getActiveOfflineBranchForRequest(opGroupId);
-        const branchScope = opBranch ?? 'main';
-        const originalName = renameFlowOriginalName;
-
-        const readLiveSnap = (): DraftRenameGuardSnapshot => {
-            const deps = latestRenameDepsRef.current;
-            if (deps.getDraftRenameSnapshot) return deps.getDraftRenameSnapshot();
-            return {
-                session: deps.draftSession,
-                activeFlowPath: deps.activeFlowPath,
-                isSaving: false,
-                hasSaveConflict: Boolean(deps.hasUnresolvedSaveConflict),
-                hasIncompleteTransferDraft: Boolean(deps.hasIncompleteTransferDraft),
-                hasPendingDraftChanges: false,
-                nodeEditorOpen: deps.nodeEditorOpen,
-                inFlightSavePromise: null,
-                savingCount: 0,
-            };
-        };
-
-        // 前置守卫只拦真正危险的情况：服务端版本保存冲突、节点编辑器窗口正打开。
-        // 普通脏草稿、stale-recovery 本地稿、未完成 transferDraft 都通过本地快照随身带走自救。
-        const startSnap = readLiveSnap();
-        const touchesOpenSession = startSnap.session?.path === oldPath || startSnap.activeFlowPath === oldPath;
-        if (touchesOpenSession && startSnap.hasSaveConflict) {
-            setRenameFlowError(RENAME_SAVE_CONFLICT_BLOCK_MESSAGE);
-            return;
+        const read = () => renameDeps.current.readDraft();
+        const start = read();
+        const active = start.session?.path === oldPath || start.activeFlowPath === oldPath;
+        if (start.session?.conflict) {
+            return setRenameFlowError('当前任务有未裁决的冲突草稿，请先选择「继续恢复稿」或「加载最新内容」处理后再重命名');
         }
-        if (touchesOpenSession && startSnap.nodeEditorOpen) {
-            setRenameFlowError(RENAME_NODE_EDITOR_OPEN_MESSAGE);
-            return;
-        }
+        if (start.hasSaveConflict) return setRenameFlowError(RENAME_SAVE_CONFLICT_BLOCK_MESSAGE);
+        if (active && start.nodeEditorOpen) return setRenameFlowError(RENAME_NODE_EDITOR_OPEN_MESSAGE);
 
-        const seq = ++renameOpSeqRef.current;
-        renameOpRef.current = { seq, groupId: opGroupId, generation: opGeneration, branch: opBranch };
-        renameInProgressRef.current = true;
+        const branch = getActiveOfflineBranchForRequest(groupId);
+        const branchScope = branch ?? 'main';
+        if (active && start.branch && start.branch !== branchScope) return setRenameFlowError('任务分支已切换，请重新打开任务');
+        const op: RenameOp = { seq: ++renameOpSeqRef.current, groupId, branch, branchScope, oldPath, newPath };
+        const owns = () => activeRenameOpRef.current === op && read().scope === start.scope
+            && getActiveOfflineBranchForRequest(groupId) === branch;
+        activeRenameOpRef.current = op;
         setRenameFlowLoading(true);
-        setRenameFlowInProgress(true);
         setRenameFlowError('');
-
-        const isSeqActive = () => mountedRef.current
-            && renameOpSeqRef.current === seq
-            && renameOpRef.current?.seq === seq;
-        const canContinue = () => isSeqActive()
-            && currentRef.current.groupId === opGroupId
-            && currentRef.current.generation === opGeneration
-            && getActiveOfflineBranchForRequest(opGroupId) === opBranch;
-
         try {
-            // 1. 立即暂停自动保存与持久化写入（不往旧路径发任何新 PUT）。
-            pausedBySeqRef.current = seq;
-            latestRenameDepsRef.current.setDraftPersistencePaused?.(true);
-
-            // 2. 只等待「已在途」的保存 Promise settle（失败也不中止），带超时保护。
-            const inFlight = readLiveSnap().inFlightSavePromise;
-            if (inFlight) {
-                const timeoutDeferred = promiseWithResolversCtor.withResolvers();
-                const timeoutId = window.setTimeout(timeoutDeferred.resolve, RENAME_INFLIGHT_WAIT_TIMEOUT_MS);
-                try {
-                    await Promise.race([
-                        inFlight.then(() => undefined, () => undefined),
-                        timeoutDeferred.promise,
-                    ]);
-                } finally {
-                    window.clearTimeout(timeoutId);
+            pausedByOpRef.current = op;
+            renameDeps.current.setDraftPersistencePaused?.(true);
+            if (start.inFlightSavePromise) {
+                const outcome = await waitForSave(start.inFlightSavePromise);
+                if (!owns() || start.epoch !== read().epoch) return;
+                if (outcome === 'timeout') return setRenameFlowError('上一次保存请求长时间未返回，为避免与重命名冲突已取消本次操作，请稍后重试');
+                if (outcome === 'conflict' || read().hasSaveConflict || read().session?.conflict) {
+                    return setRenameFlowError('任务在保存时遇到版本冲突，请先处理冲突后再重命名');
                 }
             }
-            if (!canContinue()) return;
-
-            // 在途保存若引发未裁决 409 版本冲突则仍拒绝；中文名 400 失败不会置 hasSaveConflict，继续自救。
-            if (touchesOpenSession && readLiveSnap().hasSaveConflict) {
-                setRenameFlowError(RENAME_SAVE_CONFLICT_BLOCK_MESSAGE);
-                return;
+            const before = read();
+            const session = before.session?.path === oldPath && before.session.baseDocument.groupId === groupId ? before.session : null;
+            const backup = session ? buildRecoverySnapshotFromSession(session, Date.now()) : readRecoverySnapshot(groupId, oldPath, branchScope);
+            if (session && backup && !writeRecoverySnapshot(groupId, oldPath, backup, branchScope)) {
+                return setRenameFlowError(RENAME_SNAPSHOT_WRITE_FAIL_MESSAGE);
             }
-
-            // 3. move 前先把最新 workingDraft（含未保存 SQL/节点/layout/transferDraft）写入本地恢复快照并读回校验。
-            let preMoveSnapshot: RecoverySnapshot | null = null;
-            let snapshotHadUnsaved = false;
-            const beforeSnapshotSnap = readLiveSnap();
-            const currentSession = beforeSnapshotSnap.session;
-            if (currentSession && currentSession.path === oldPath && currentSession.baseDocument.groupId === opGroupId) {
-                snapshotHadUnsaved = hasFlowDraftChanges(currentSession);
-                const localSnapshot = buildRecoverySnapshotFromSession(currentSession, Date.now());
-                writeRecoverySnapshot(opGroupId, oldPath, localSnapshot, branchScope);
-                preMoveSnapshot = readRecoverySnapshot(opGroupId, oldPath, branchScope);
-                if (!preMoveSnapshot) {
-                    setRenameFlowError(RENAME_SNAPSHOT_WRITE_FAIL_MESSAGE);
-                    return;
-                }
-            }
-
-            if (!canContinue()) return;
-
-            // 4. 执行服务端 move（独立 try/catch，失败只报移动失败、不进入后处理）。
+            const candidate = backup && (!session || hasFlowDraftChanges(session))
+                ? { ...backup, document: relocateFlowDocument(backup.document, newPath), requiresConfirmation: true }
+                : null;
             try {
-                await moveOfflineFlow(opGroupId, oldPath, newPath);
+                await moveOfflineFlow(groupId, oldPath, newPath, { branch: branchScope });
             } catch (error) {
-                if (canContinue()) {
-                    const detail = getErrorMessage(error, '');
-                    setRenameFlowError(detail || '重命名任务失败');
-                    showFeedback({ tone: 'error', title: '重命名任务失败', detail });
-                }
+                if (!owns()) return;
+                const detail = getErrorMessage(error, '重命名任务失败');
+                setRenameFlowError(detail);
+                showFeedback({ tone: 'error', title: '重命名任务失败', detail });
                 return;
             }
-
-            // 5. move 成功后的独立后处理段（自身捕获异常，绝不重发 move 或回「移动失败」分支）。
-            let resultFeedback: FeedbackPayload = {
-                tone: 'success',
-                title: '任务已重命名',
-                detail: `${originalName} → ${newName}`,
-            };
-            let resultFeedbackDuration: number | undefined;
-            try {
-                if (!canContinue()) return;
-
-                setRenameFlowDialogOpenState(false);
-                setRenameFlowError('');
-
-                const beforeOpenSnap = readLiveSnap();
-                const activeStillOld = beforeOpenSnap.activeFlowPath === oldPath
-                    && (!beforeOpenSnap.session || beforeOpenSnap.session.baseDocument.groupId === opGroupId);
-
-                if (activeStillOld) {
-                    let supersededByNewer = false;
-                    let opened = false;
-                    try {
-                        opened = await openFlowDocument(newPath, {
-                            preferRecoverySnapshot: false,
-                            force: true,
-                            canLeaveDirty: true,
-                            skipLeaveCurrent: true,
-                            onSuperseded: () => { supersededByNewer = true; },
-                            canApply: () => {
-                                const ok = canContinue() && readLiveSnap().activeFlowPath === oldPath;
-                                if (!ok && canContinue()) supersededByNewer = true;
-                                return ok;
-                            },
-                        });
-                    } catch {
-                        opened = false;
+            if (!owns()) return;
+            setRenameFlowDialogOpenState(false);
+            if (session) before.markMovedAway?.();
+            // 先建立 B 可发现的恢复入口，再等网络。此时从未见过 B 的 hash。
+            const copied = !candidate || writeRecoverySnapshot(groupId, newPath, candidate, branchScope);
+            let protectedCopy = copied;
+            let feedback: FeedbackPayload = { tone: 'success', title: '任务已重命名', detail: renameFlowOriginalName + ' → ' + renameFlowName };
+            const stillOld = () => read().epoch === before.epoch && read().activeFlowPath === oldPath;
+            let superseded = false;
+            if (session && stillOld()) {
+                const opened = await openFlowDocument(newPath, {
+                    branch: branchScope, preferRecoverySnapshot: false, force: true, skipLeaveCurrent: true,
+                    rename: { base: session.baseDocument, candidate },
+                    canApply: () => owns() && stillOld(),
+                    onSuperseded: () => { superseded = true; },
+                }).catch(() => false);
+                if (!owns()) return;
+                const next = read().session;
+                if (opened && !superseded && next?.path === newPath) {
+                    if (next.conflict) {
+                        feedback = { tone: 'info', title: '任务重命名期间远端内容有其他更新', detail: '请在画布选择继续恢复稿（将覆盖远端）或加载最新内容' };
+                    } else if (hasFlowDraftChanges(next)) {
+                        protectedCopy = copied && writeRecoverySnapshot(groupId, newPath, buildRecoverySnapshotFromSession(next, Date.now()), branchScope);
+                    } else if (copied) {
+                        removeRecoverySnapshot(groupId, newPath, branchScope);
                     }
-                    if (!canContinue()) return;
-
-                    const afterOpenSnap = readLiveSnap();
-                    const sessionTakenOver = opened === true
-                        && !supersededByNewer
-                        && afterOpenSnap.session?.path === newPath;
-
-                    if (sessionTakenOver) {
-                        // 仅当本地草稿相对旧基线确有未保存修改时才叠加；干净草稿保持服务端新文档 dirty=false。
-                        if (preMoveSnapshot && snapshotHadUnsaved) {
-                            latestRenameDepsRef.current.setDraftSession((current) => (
-                                current && current.path === newPath && current.baseDocument.groupId === opGroupId
-                                    ? mergeLocalDraftOntoServerSession(current, preMoveSnapshot.document)
-                                    : current
-                            ));
-                            const mergedSession = readLiveSnap().session;
-                            if (mergedSession && mergedSession.path === newPath && hasFlowDraftChanges(mergedSession)) {
-                                writeRecoverySnapshot(
-                                    opGroupId,
-                                    newPath,
-                                    buildRecoverySnapshotFromSession(mergedSession, Date.now()),
-                                    branchScope,
-                                );
-                            }
-                        }
-                        // 新会话确认接管后才清理旧路径恢复键
-                        removeRecoverySnapshot(opGroupId, oldPath, branchScope);
-                        latestRenameDepsRef.current.onFlowPathRenamed?.(oldPath, newPath);
-                    } else if (supersededByNewer || afterOpenSnap.activeFlowPath !== oldPath) {
-                        // 被更新的打开请求（如用户点了 C）取代或用户已切走：绝不清会话、不备份当前会话、不发重开失败提示。
-                        if (preMoveSnapshot) {
-                            writeRecoverySnapshot(opGroupId, oldPath, preMoveSnapshot, branchScope);
-                        }
-                        moveRecoverySnapshot(opGroupId, oldPath, newPath, branchScope);
-                        if (!supersededByNewer) {
-                            latestRenameDepsRef.current.onFlowPathRenamed?.(oldPath, newPath);
-                        }
-                    } else {
-                        // 确实因 GET 失败且当前操作仍有效：保留旧快照/可恢复副本，清死路径画布指针，给持久失败提示。
-                        if (!readRecoverySnapshot(opGroupId, oldPath, branchScope) && preMoveSnapshot) {
-                            writeRecoverySnapshot(opGroupId, oldPath, preMoveSnapshot, branchScope);
-                        }
-                        latestRenameDepsRef.current.setDraftSession(null);
-                        latestRenameDepsRef.current.setActiveFlowPath(null);
-                        latestRenameDepsRef.current.onFlowPathRenamed?.(oldPath, newPath);
-                        resultFeedback = {
-                            tone: 'error',
-                            title: `任务已重命名为 ${newName}，但画布重新打开失败，请点击左侧新任务重试打开`,
-                            detail: '',
-                        };
-                        resultFeedbackDuration = RENAME_REOPEN_FAIL_FEEDBACK_DURATION_MS;
-                    }
-                } else {
-                    // 非激活任务改名不抢当前画布 C，迁移本地恢复快照到 newPath。
-                    moveRecoverySnapshot(opGroupId, oldPath, newPath, branchScope);
-                    latestRenameDepsRef.current.onFlowPathRenamed?.(oldPath, newPath);
+                    if (protectedCopy) removeRecoverySnapshot(groupId, oldPath, branchScope);
+                } else if (!superseded && stillOld()) {
+                    setDraftSession(null);
+                    setActiveFlowPath(null);
+                    feedback = { tone: 'error', title: '任务已重命名为 ' + renameFlowName + '，但画布重新打开失败，请点击左侧新任务重试打开',
+                        detail: candidate ? '打开后请按页面提示恢复本地未保存修改' : '' };
                 }
-            } catch {
-                // 后处理自身异常不回到移动失败分支。
+            } else if (copied && backup && !session) {
+                removeRecoverySnapshot(groupId, oldPath, branchScope);
             }
-
-            // 目录/状态刷新放在结果提示之前并传 silent，确保最终单槽提示一定是重命名的主结果。
+            if (!protectedCopy) {
+                feedback = { tone: 'error', title: '任务已重命名，但新路径草稿备份失败', detail: '未保存的草稿仍保存在浏览器原路径恢复键中，请勿清除本地数据' };
+            }
+            if (!superseded) renameDeps.current.onFlowPathRenamed?.(oldPath, newPath);
             try {
                 if (refreshDirectories) {
                     await refreshDirectories([getParentFolderApiPath(oldPath), getParentFolderApiPath(newPath)], {
-                        revealPath: readLiveSnap().activeFlowPath === newPath ? newPath : undefined,
-                        silent: true,
+                        revealPath: read().activeFlowPath === newPath ? newPath : undefined, silent: true,
                     });
-                } else {
-                    await refreshRepoTree();
-                }
+                } else await refreshRepoTree();
             } catch {
-                // 忽略刷新异常，统一由下方主结果提示呈现。
+                // 目录刷新失败不能覆盖已完成的改名结果。
             }
-
-            if (resultFeedbackDuration !== undefined) {
-                showFeedback(resultFeedback, resultFeedbackDuration);
-            } else {
-                showFeedback(resultFeedback);
-            }
+            if (!owns()) return;
+            if (feedback.tone === 'success') showFeedback(feedback);
+            else showFeedback(feedback, RENAME_REOPEN_FAIL_FEEDBACK_DURATION_MS);
         } finally {
-            if (pausedBySeqRef.current === seq) {
-                pausedBySeqRef.current = null;
-                latestRenameDepsRef.current.setDraftPersistencePaused?.(false);
+            if (pausedByOpRef.current === op) {
+                pausedByOpRef.current = null;
+                renameDeps.current.setDraftPersistencePaused?.(false);
             }
-            if (renameOpRef.current?.seq === seq) {
-                renameOpRef.current = null;
-            }
-            if (mountedRef.current) {
-                renameInProgressRef.current = false;
+            if (activeRenameOpRef.current === op) {
+                activeRenameOpRef.current = null;
                 setRenameFlowLoading(false);
-                setRenameFlowInProgress(false);
             }
         }
-    }, [groupId, openFlowDocument, refreshDirectories, refreshRepoTree, renameFlowName, renameFlowOriginalName, renameFlowPath, showFeedback]);
+    }, [groupId, openFlowDocument, refreshDirectories, refreshRepoTree, renameFlowName, renameFlowOriginalName, renameFlowPath, setActiveFlowPath, setDraftSession, showFeedback]);
 
     const handleDeleteFolder = useCallback(async () => {
         if (!groupId || !deleteFolderPath) return;
@@ -932,7 +773,7 @@ export function useOfflineTreeMutations({
         renameFlowOriginalName,
         renameFlowPath,
         renameFlowLoading,
-        renameFlowInProgress,
+        renameFlowInProgress: renameFlowLoading,
         renameFlowError,
         renameFolderDialogOpen,
         setRenameFolderDialogOpen,

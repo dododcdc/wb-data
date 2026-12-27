@@ -110,7 +110,7 @@ export function OfflineWorkbenchDialogs({
     return (
         <>
             <SaveConflictDialog
-                open={flowEditing.saveConflictState !== null}
+                open={!!flowEditing.saveConflictState && !flowEditing.saveConflictState.deferred && !treeMutations.renameFlowDialogOpen}
                 pending={flowEditing.isSaveConflictPending}
                 onOpenChange={(open) => {
                     if (!open) flowEditing.closeSaveConflict();

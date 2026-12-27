@@ -220,11 +220,14 @@ export interface RollbackOfflineFlowResponse {
     nodeIssues: Record<string, string>;
 }
 
-export const getOfflineFlowDocument = (groupId: number, path: string) => {
-    const params = new URLSearchParams({
-        path,
-    });
-    return request.get<unknown, OfflineFlowDocument>(`${offlinePath(groupId, '/flows/document')}?${params.toString()}`);
+type FlowRequestOptions = { branch?: string };
+
+export const getOfflineFlowDocument = (groupId: number, path: string, options?: FlowRequestOptions) => {
+    const params = new URLSearchParams({ path });
+    const url = `${offlinePath(groupId, '/flows/document')}?${params.toString()}`;
+    return options?.branch
+        ? request.get<unknown, OfflineFlowDocument>(url, { headers: { 'X-Offline-Branch': options.branch } })
+        : request.get<unknown, OfflineFlowDocument>(url);
 };
 
 export const getOfflineFlowVersions = (
@@ -254,10 +257,11 @@ export const getOfflineFlowSnapshot = (groupId: number, path: string, rev: strin
     );
 };
 
-export const saveOfflineFlowDocument = (payload: SaveOfflineFlowDocumentRequest) => {
+export const saveOfflineFlowDocument = (payload: SaveOfflineFlowDocumentRequest, options?: FlowRequestOptions) => {
     return request.put<unknown, OfflineFlowDocument>(offlinePath(payload.groupId, '/flows/document'), omitGroupId(payload), {
         headers: {
             'Content-Type': 'application/json',
+            ...(options?.branch && { 'X-Offline-Branch': options.branch }),
         },
     });
 };
@@ -281,9 +285,9 @@ export const deleteOfflineFlow = (groupId: number, path: string) => {
     });
 };
 
-export const moveOfflineFlow = (groupId: number, path: string, newPath: string) => {
+export const moveOfflineFlow = (groupId: number, path: string, newPath: string, options?: FlowRequestOptions) => {
     return request.post(offlinePath(groupId, '/flows/move'), { path, newPath }, {
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(options?.branch && { 'X-Offline-Branch': options.branch }) },
     });
 };
 

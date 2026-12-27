@@ -61,7 +61,7 @@ describe('writeRecoverySnapshot', () => {
             throw new DOMException('QuotaExceededError', 'QuotaExceededError');
         });
 
-        expect(() => writeRecoverySnapshot(1, 'test/flow.yml', makeSnapshot())).not.toThrow();
+        expect(writeRecoverySnapshot(1, 'test/flow.yml', makeSnapshot())).toBe(false);
     });
 
     it('logs a console.warn when localStorage.setItem throws', () => {
@@ -77,6 +77,14 @@ describe('writeRecoverySnapshot', () => {
         );
     });
 
+    it('requires exact readback and keeps source when destination silently drops the write', () => {
+        const snapshot = makeSnapshot();
+        expect(writeRecoverySnapshot(1, 'a', snapshot)).toBe(true);
+        mockStorage.setItem.mockImplementation(() => {});
+        expect(writeRecoverySnapshot(1, 'a', { ...snapshot, updatedAt: 3 })).toBe(false);
+        moveRecoverySnapshot(1, 'a', 'b');
+        expect(readRecoverySnapshot(1, 'a')).toEqual(snapshot);
+    });
     it('still writes when localStorage works normally', () => {
         writeRecoverySnapshot(1, 'test/flow.yml', makeSnapshot());
 

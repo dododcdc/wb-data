@@ -209,7 +209,7 @@ export default function OfflineWorkbench() {
         isDirty,
         activeRollbackIssues: versionWorkflow.activeRollbackIssues,
         validateDocumentForAction: flowEditing.validateDocumentForAction,
-        flushDraftNow,
+        flushDraftForCommit: flowEditing.flushDraftForCommit,
         commitCurrentFlow: flowEditing.commitCurrentFlow,
         commitRepository: repoWorkflow.commitRepo,
         refreshRemoteStatus,
@@ -313,6 +313,8 @@ export default function OfflineWorkbench() {
         getDraftRenameSnapshot: flowEditing.getDraftRenameSnapshot,
         setDraftPersistencePaused: flowEditing.setDraftPersistencePaused,
     });
+
+    const draftReadOnly = treeMutations.renameFlowInProgress || flowEditing.draftPersistencePaused || !!flowEditing.staleDraft;
 
     const loadFlowOwners = useCallback(async () => {
         if (!groupId || typeof getOfflineFlowOwners !== 'function') {
@@ -592,8 +594,10 @@ export default function OfflineWorkbench() {
                         onOpenOnlineNodeEditor={onlineMode.handleOpenOnlineNodeEditor}
                         flowDocument={flowDocument}
                         flowLoading={flowEditing.flowLoading}
-                        canWrite={canWriteOnBranch && !treeMutations.renameFlowInProgress}
-                        canvasReadOnly={treeMutations.renameFlowInProgress}
+                        canWrite={canWriteOnBranch && !draftReadOnly}
+                        canvasReadOnly={draftReadOnly}
+                        onReviewConflict={flowEditing.saveConflictState?.deferred ? flowEditing.reopenSaveConflict : undefined}
+                        incompleteDraft={flowEditing.incompleteDraft}
                         canConfigureParameters={effectiveCanConfigureParameters}
                         timezone={flowDocument?.runtimeTimezone || flowDocument?.schedule?.timezone || defaultTimezone}
                         nodeCount={flowEditing.nodeCount}
@@ -656,7 +660,7 @@ export default function OfflineWorkbench() {
                 groupId={groupId}
                 repoTree={repoTree}
                 currentUserId={currentUser?.id ?? null}
-                canWrite={canWriteOnBranch && !treeMutations.renameFlowInProgress}
+                canWrite={canWriteOnBranch && !draftReadOnly}
                 canManageOthersOwnership={canManageOthersOwnership}
                 onOpenTransferFlowOwner={handleOpenSingleFlowTransfer}
                 defaultTimezone={defaultTimezone}

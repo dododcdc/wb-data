@@ -45,6 +45,8 @@ interface OfflineWorkbenchMainPanelProps {
     committing: boolean;
     pushingFlow?: boolean;
     staleDraft: boolean;
+    incompleteDraft?: boolean;
+    onReviewConflict?: () => void;
     draftSaveState: 'idle' | 'saving' | 'saved' | 'error';
     draftSavedAt: number | null;
     draftSaveError: string | null;
@@ -133,6 +135,8 @@ export function OfflineWorkbenchMainPanel({
     committing,
     pushingFlow = false,
     staleDraft,
+    incompleteDraft,
+    onReviewConflict,
     draftSaveState,
     draftSavedAt,
     draftSaveError,
@@ -210,6 +214,7 @@ export function OfflineWorkbenchMainPanel({
                 nodeCount={isOnlineMode ? 0 : nodeCount}
                 selectedNodeCount={isOnlineMode ? 0 : selectedTaskIds.length}
                 dirty={dirty}
+                incompleteDraft={incompleteDraft}
                 commitDirty={commitDirty}
                 flowAhead={flowAhead}
                 committing={committing}
@@ -335,13 +340,19 @@ export function OfflineWorkbenchMainPanel({
                         )
                     ) : (
                         <>
+                            {onReviewConflict && (
+                                <div className="offline-conflict-banner" role="alert">
+                                    保存冲突尚未处理，已暂停自动保存
+                                    <Button type="button" size="sm" onClick={onReviewConflict}>处理保存冲突</Button>
+                                </div>
+                            )}
                             {staleDraft ? (
                                 <div className="offline-conflict-banner" role="alert">
                                     <div className="offline-conflict-copy">
                                         <AlertTriangle size={15} className="offline-conflict-icon" />
                                         <div className="offline-conflict-message">
                                             <strong>发现未保存的本地恢复稿</strong>
-                                            <p>当前文件也有更新。你可以继续恢复稿，或加载仓库最新内容。</p>
+                                            <p>恢复后将自动覆盖远端；加载最新内容将丢弃本地稿。</p>
                                         </div>
                                     </div>
                                     <div className="offline-conflict-actions">

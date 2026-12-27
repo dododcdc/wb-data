@@ -80,7 +80,7 @@ export function prepareFlowSessionForSave(args: {
 
 export function buildSaveFlowDocumentRequest(
     groupId: number,
-    session: FlowDraftSession,
+    session: Pick<FlowDraftSession, 'path' | 'workingDraft' | 'baseDocument'>,
 ): SaveOfflineFlowDocumentRequest {
     const draftDocument = session.workingDraft;
     const bindingRequests = buildParameterBindingRequests(

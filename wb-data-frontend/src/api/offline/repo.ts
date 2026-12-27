@@ -168,10 +168,11 @@ export const commitOfflineCurrentFlow = (groupId: number, flowPath: string, mess
     );
 };
 
-export const getOfflineFlowCommitStatus = (groupId: number, flowPath: string) => {
-    return request.get<unknown, OfflineFlowCommitStatus>(
-        `${offlinePath(groupId, '/repo/commit/flow/status')}?path=${encodeURIComponent(flowPath)}`
-    );
+export const getOfflineFlowCommitStatus = (groupId: number, flowPath: string, options?: { branch?: string }) => {
+    const url = `${offlinePath(groupId, '/repo/commit/flow/status')}?path=${encodeURIComponent(flowPath)}`;
+    return options?.branch
+        ? request.get<unknown, OfflineFlowCommitStatus>(url, { headers: { 'X-Offline-Branch': options.branch } })
+        : request.get<unknown, OfflineFlowCommitStatus>(url);
 };
 
 export const commitOfflineRepo = (groupId: number, message: string) => {

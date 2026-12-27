@@ -30,6 +30,7 @@ export function buildFlowDocumentSignature(document: OfflineFlowDocument | null)
     if (!document) return '';
 
     return JSON.stringify({
+        runtimeTimezone: document.runtimeTimezone ?? null,
         stages: document.stages.map((stage) => ({
             stageId: stage.stageId,
             parallel: stage.parallel,

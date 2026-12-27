@@ -298,7 +298,7 @@ describe('P0① 改名等待新路径期间开发态画布编辑/暂存源头守
             await flushMicrotasks(20);
         });
         expect(vi.mocked(moveOfflineFlow)).toHaveBeenCalledTimes(1);
-        expect(vi.mocked(getOfflineFlowDocument)).toHaveBeenCalledWith(1, B_PATH);
+        expect(vi.mocked(getOfflineFlowDocument)).toHaveBeenCalledWith(1, B_PATH, { branch: 'main' });
         expect(apiRef.current!.getNodeEditorOpen()).toBe(false);
 
         // 1. DOM 双击开发态节点与直接调用 ReactFlow onNodeDoubleClick 都打不开可写编辑器

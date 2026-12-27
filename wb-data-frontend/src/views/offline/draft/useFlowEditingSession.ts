@@ -22,6 +22,7 @@ import {
 } from '../../../api/offline';
 import type { FeedbackPayload } from '../../../hooks/useOperationFeedback';
 import { getErrorMessage } from '../../../utils/error';
+import { getActiveOfflineBranchForRequest } from '../../../utils/offlineBranchStore';
 import {
     addFlowNode,
     applyFlowCanvasEdges,
@@ -42,6 +43,7 @@ import {
     rebaseFlowDraftSession,
     replaceFlowDraftWorkingDocument,
     resolveDraftConflict,
+    sameFlowBusinessContent,
     type FlowDraftSession,
 } from './flowDraftController';
 import {
@@ -53,6 +55,7 @@ import {
     readRecoverySnapshot,
     removeRecoverySnapshot,
     writeRecoverySnapshot,
+    type RecoverySnapshot,
 } from './recoverySnapshotStore';
 import {
     buildSaveFlowDocumentRequest,
@@ -67,7 +70,7 @@ import type { TransferConfig } from '../transfer/transferTypes';
 
 const EMPTY_SELECTED_TASK_IDS: string[] = [];
 
-function computePutPayloadSignature(groupId: number, session: FlowDraftSession): string | null {
+function computePutPayloadSignature(groupId: number, session: Pick<FlowDraftSession, 'path' | 'workingDraft' | 'baseDocument'>): string | null {
     try {
         return JSON.stringify(
             buildSaveFlowDocumentRequest(groupId, session),
@@ -81,7 +84,7 @@ function computePutPayloadSignature(groupId: number, session: FlowDraftSession):
 export interface UseFlowEditingSessionParams {
     groupId: number | null;
     loadScheduleSnapshot: (path: string) => Promise<void>;
-    showFeedback: (payload: FeedbackPayload) => void;
+    showFeedback: (payload: FeedbackPayload, durationMs?: number) => void;
     refreshRepoStatus: () => Promise<void>;
     resetExecutionAndSchedule?: () => void;
 }
@@ -93,6 +96,22 @@ export interface OpenFlowDocumentOptions {
     skipLeaveCurrent?: boolean;
     canApply?: () => boolean;
     onSuperseded?: () => void;
+    branch?: string;
+    rename?: { base: OfflineFlowDocument; candidate: RecoverySnapshot | null };
+}
+
+type SaveOutcome = 'saved' | 'conflict' | 'failed' | 'cancelled';
+interface SaveTask {
+    readonly taskId: number;
+    readonly epoch: number;
+    readonly groupId: number;
+    readonly branch: string;
+    readonly path: string;
+}
+interface SaveOptions {
+    refreshRepo?: boolean;
+    nodeOverride?: PendingNodeOverrideForSave;
+    overwrite?: boolean;
 }
 
 export interface DraftRenameGuardSnapshot {
@@ -100,16 +119,18 @@ export interface DraftRenameGuardSnapshot {
     activeFlowPath: string | null;
     isSaving: boolean;
     hasSaveConflict: boolean;
-    hasIncompleteTransferDraft: boolean;
-    hasPendingDraftChanges: boolean;
     nodeEditorOpen: boolean;
-    inFlightSavePromise: Promise<unknown> | null;
+    inFlightSavePromise: Promise<SaveOutcome> | null;
+    epoch?: number;
+    scope?: object;
+    branch?: string;
+    markMovedAway?: () => void;
     savingCount: number;
 }
 
 interface SaveConflictState {
     path: string;
-    pendingSession: FlowDraftSession;
+    deferred?: boolean;
 }
 
 function buildCanvasNodesFromFlowDocument(document: OfflineFlowDocument): Node[] {
@@ -154,50 +175,63 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
     const [draftSaveError, setDraftSaveError] = useState<string | null>(null);
     const [draftPersistencePaused, setDraftPersistencePausedState] = useState(false);
-    const currentGroupIdRef = useRef<number | null>(groupId);
-    const groupActionVersionRef = useRef(0);
+    const currentGroupIdRef = useRef(groupId);
+    const sessionEpochRef = useRef(1);
+    const scopeRef = useRef({});
+    const sessionBranchRef = useRef('main');
     const draftSessionRef = useRef<FlowDraftSession | null>(null);
-    const activeFlowPathRef = useRef<string | null>(null);
     const flowLoadSeqRef = useRef(0);
     const draftPersistencePausedRef = useRef(false);
-    const savingFlowRef = useRef(false);
-    const savingCountRef = useRef(0);
-    const savingGroupTokenRef = useRef(0);
-    const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
-    const saveChainBusyRef = useRef(false);
+    const movedAwayPathsRef = useRef(new Set<string>());
+    const saveTaskSeqRef = useRef(0);
+    const inFlightCountByEpochRef = useRef(new Map<number, number>());
+    const inFlightSavePromiseRef = useRef<Promise<SaveOutcome> | null>(null);
     const lastCompletedPayloadSignatureRef = useRef<string | null>(null);
-    const inFlightSavePromiseRef = useRef<Promise<unknown> | null>(null);
-    const saveConflictStateRef = useRef<SaveConflictState | null>(null);
-    saveConflictStateRef.current = saveConflictState;
+    const saveConflictRef = useRef<SaveConflictState | null>(null);
     const canvasNodesRef = useRef<Node[]>([]);
     const canvasEdgesRef = useRef<Edge[]>([]);
+
+    const setConflict = useCallback((conflict: SaveConflictState | null) => {
+        saveConflictRef.current = conflict;
+        setSaveConflictState(conflict);
+    }, []);
+
+    const advanceEpoch = useCallback(() => {
+        sessionEpochRef.current += 1;
+        inFlightSavePromiseRef.current = null;
+        lastCompletedPayloadSignatureRef.current = null;
+        setSavingFlow(false);
+        setConflict(null);
+        setSaveConflictPending(false);
+    }, [setConflict]);
+
+    const isMovedAway = useCallback((session: FlowDraftSession | null) => Boolean(session && movedAwayPathsRef.current.has(
+        JSON.stringify([session.baseDocument.groupId, sessionBranchRef.current, session.path]),
+    )), []);
+
+    const setDraftPersistencePaused = useCallback((paused: boolean) => {
+        // 改名锁可释放，但尚未切走的旧画布不能恢复编辑或保存。
+        draftPersistencePausedRef.current = paused || isMovedAway(draftSessionRef.current);
+        setDraftPersistencePausedState(draftPersistencePausedRef.current);
+    }, [isMovedAway]);
 
     const setDraftSessionSync = useCallback((nextValue: SetStateAction<FlowDraftSession | null>) => {
         const nextSession = typeof nextValue === 'function'
             ? (nextValue as (current: FlowDraftSession | null) => FlowDraftSession | null)(draftSessionRef.current)
             : nextValue;
+        if (!nextSession && draftSessionRef.current) {
+            advanceEpoch();
+            movedAwayPathsRef.current.clear();
+        }
         draftSessionRef.current = nextSession;
         setDraftSession(nextSession);
         return nextSession;
+    }, [advanceEpoch]);
+
+    useEffect(() => () => {
+        sessionEpochRef.current += 1;
+        flowLoadSeqRef.current += 1;
     }, []);
-
-    if (currentGroupIdRef.current !== groupId) {
-        currentGroupIdRef.current = groupId;
-        groupActionVersionRef.current += 1;
-        savingGroupTokenRef.current += 1;
-        savingCountRef.current = 0;
-        saveChainBusyRef.current = false;
-        saveChainRef.current = Promise.resolve();
-        lastCompletedPayloadSignatureRef.current = null;
-        inFlightSavePromiseRef.current = null;
-    }
-
-    useEffect(() => {
-        draftPersistencePausedRef.current = false;
-        setDraftPersistencePausedState(false);
-        savingFlowRef.current = false;
-        setSavingFlow(false);
-    }, [groupId]);
 
     const flowDocument = draftSession?.workingDraft ?? null;
     const activeNodeId = draftSession?.selectedNodeId ?? null;
@@ -208,28 +242,10 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         [activeNodeId, flowDocument],
     );
     const nodeCount = useMemo(() => flattenFlowDocumentNodes(flowDocument).length, [flowDocument]);
-    const workingDraftSignature = useMemo(
-        () => (draftSession ? buildFlowDocumentSignature(draftSession.workingDraft) : null),
-        [draftSession?.workingDraft],
-    );
-    const baseDraftSignature = useMemo(
-        () => (draftSession ? buildFlowDocumentSignature(draftSession.baseDocument) : null),
-        [draftSession?.baseDocument],
-    );
+    const baseDocument = draftSession?.baseDocument ?? null;
+    const workingDraftSignature = useMemo(() => buildFlowDocumentSignature(flowDocument), [flowDocument]);
+    const baseDraftSignature = useMemo(() => buildFlowDocumentSignature(baseDocument), [baseDocument]);
     const isDirty = draftSession !== null && workingDraftSignature !== baseDraftSignature;
-
-    useEffect(() => {
-        draftSessionRef.current = draftSession;
-    }, [draftSession]);
-
-    useEffect(() => {
-        activeFlowPathRef.current = activeFlowPath;
-    }, [activeFlowPath]);
-
-    const captureGroupActionGuard = useCallback((expectedGroupId: number | null) => {
-        const version = groupActionVersionRef.current;
-        return () => currentGroupIdRef.current === expectedGroupId && groupActionVersionRef.current === version;
-    }, []);
 
     const setSelectedNodeId = useCallback((nextSelectedNodeId: string | null) => {
         setDraftSessionSync((current) => current ? { ...current, selectedNodeId: nextSelectedNodeId } : current);
@@ -266,7 +282,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     });
 
     const openNodeEditor = useCallback((taskId: string) => {
-        if (draftPersistencePausedRef.current) return;
+        if (draftPersistencePausedRef.current || draftSessionRef.current?.conflict) return;
         openNodeEditorFromController(taskId);
     }, [openNodeEditorFromController]);
 
@@ -302,60 +318,58 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const applyFlowDocumentPayload = useCallback((
         path: string,
         payload: OfflineFlowDocument,
-        options?: { preferRecoverySnapshot?: boolean },
+        options?: OpenFlowDocumentOptions,
     ) => {
-        const preferRecovery = options?.preferRecoverySnapshot ?? true;
-        if (!preferRecovery) {
-            cancelNodeEditorDraftFlush();
-            resetNodeEditorState();
-            if (groupId) {
-                removeRecoverySnapshot(groupId, path);
+        if (!groupId) return;
+        const branch = options?.branch ?? sessionBranchRef.current;
+        const rename = options?.rename;
+        let snapshot: RecoverySnapshot | null;
+        if (rename) {
+            // 接管与恢复是同一次状态更新。不同基线保留旧版本号，必须由用户裁决。
+            snapshot = rename.candidate;
+            if (snapshot && sameFlowBusinessContent(rename.base, payload)) {
+                snapshot = { ...snapshot, requiresConfirmation: false, baseDocumentHash: payload.documentHash,
+                    baseDocumentUpdatedAt: payload.documentUpdatedAt };
             }
-            setSaveConflictState((current) => (current && current.path === path ? null : current));
+        } else if (options?.preferRecoverySnapshot === false) {
+            removeRecoverySnapshot(groupId, path, branch);
+            snapshot = null;
+        } else {
+            snapshot = readRecoverySnapshot(groupId, path, branch);
         }
-        const snapshot = groupId && preferRecovery
-            ? readRecoverySnapshot(groupId, path)
-            : null;
-        const nextSession = createFlowDraftSession({
-            path,
-            serverDocument: payload,
-            snapshot,
-        });
-        clearPendingNodeEditorDraft();
+        const nextSession = createFlowDraftSession({ path, serverDocument: payload, snapshot });
+        const leavingMovedPath = isMovedAway(draftSessionRef.current);
+        advanceEpoch();
+        sessionBranchRef.current = branch;
+        resetNodeEditorState();
         syncCanvasRefsFromDocument(nextSession.workingDraft);
         setActiveFlowPath(path);
         setDraftSessionSync(nextSession);
+        if (!isMovedAway(nextSession)) {
+            movedAwayPathsRef.current.clear();
+            if (leavingMovedPath) setDraftPersistencePaused(false);
+        }
         setDraftSaveState('idle');
         setDraftSavedAt(null);
         setDraftSaveError(null);
-    }, [
-        cancelNodeEditorDraftFlush,
-        clearPendingNodeEditorDraft,
-        groupId,
-        resetNodeEditorState,
-        setDraftSessionSync,
-        syncCanvasRefsFromDocument,
-    ]);
+    }, [advanceEpoch, groupId, isMovedAway, resetNodeEditorState, setDraftPersistencePaused, setDraftSessionSync, syncCanvasRefsFromDocument]);
 
     const leaveCurrentFlow = useCallback((
         session?: FlowDraftSession | null,
         groupOverride: number | null = groupId,
     ) => {
         const sessionToLeave = session === undefined ? draftSessionRef.current : session;
-        if (!groupOverride || !sessionToLeave) return null;
+        if (!groupOverride || !sessionToLeave || isMovedAway(sessionToLeave)) return null;
         cancelNodeEditorDraftFlush();
         const result = prepareSessionForLeave(sessionToLeave, pendingNodeEditorDraftRef.current, Date.now());
         setDraftSessionSync(result.nextSession);
         clearPendingNodeEditorDraft();
-        if (result.snapshot) {
-            writeRecoverySnapshot(groupOverride, sessionToLeave.path, result.snapshot);
-        } else if (sessionToLeave.conflict) {
-            writeRecoverySnapshot(groupOverride, sessionToLeave.path, sessionToLeave.conflict.snapshot);
-        } else {
-            removeRecoverySnapshot(groupOverride, sessionToLeave.path);
+        if (!sessionToLeave.conflict) {
+            if (result.snapshot) writeRecoverySnapshot(groupOverride, sessionToLeave.path, result.snapshot, sessionBranchRef.current);
+            else removeRecoverySnapshot(groupOverride, sessionToLeave.path, sessionBranchRef.current);
         }
         return result;
-    }, [cancelNodeEditorDraftFlush, clearPendingNodeEditorDraft, groupId, pendingNodeEditorDraftRef, setDraftSessionSync]);
+    }, [cancelNodeEditorDraftFlush, clearPendingNodeEditorDraft, groupId, isMovedAway, pendingNodeEditorDraftRef, setDraftSessionSync]);
 
     const discardCurrentFlowDraft = useCallback((groupOverride: number | null = groupId) => {
         const sessionToDiscard = draftSessionRef.current;
@@ -364,7 +378,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         const result = prepareSessionForLeave(sessionToDiscard, pendingNodeEditorDraftRef.current, Date.now());
         setDraftSessionSync(result.nextSession);
         clearPendingNodeEditorDraft();
-        removeRecoverySnapshot(groupOverride, sessionToDiscard.path);
+        removeRecoverySnapshot(groupOverride, sessionToDiscard.path, sessionBranchRef.current);
         return result;
     }, [cancelNodeEditorDraftFlush, clearPendingNodeEditorDraft, groupId, pendingNodeEditorDraftRef, setDraftSessionSync]);
 
@@ -378,122 +392,81 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         // 纯同步前置拒绝判断必须在分配 flowLoadSeq 与改 loading/会话之前完成
         const currentSession = draftSessionRef.current;
         const isSwitchingPath = Boolean(currentSession && currentSession.path !== normalizedPath);
-        const isSwitchingFlow = Boolean(isSwitchingPath && !options?.skipLeaveCurrent);
+        const isSwitchingFlow = Boolean(isSwitchingPath && !options?.skipLeaveCurrent && !isMovedAway(currentSession));
         if (isSwitchingFlow && currentSession && !options?.force && !options?.canLeaveDirty && hasFlowDraftChanges(currentSession)) {
             return false;
         }
 
-        const isCurrentGroupAction = captureGroupActionGuard(groupId);
-        const loadSeq = ++flowLoadSeqRef.current;
-        let didApplyFlowDocument = false;
-
-        if (isSwitchingFlow && currentSession) {
-            leaveCurrentFlow(currentSession);
-        }
-
+        const load = {
+            seq: ++flowLoadSeqRef.current, epoch: sessionEpochRef.current, groupId, path: normalizedPath,
+            branch: options?.branch ?? getActiveOfflineBranchForRequest(groupId) ?? 'main',
+        };
+        const canApply = () => {
+            if (load.seq !== flowLoadSeqRef.current || load.epoch !== sessionEpochRef.current || load.groupId !== currentGroupIdRef.current) {
+                options?.onSuperseded?.();
+                return false;
+            }
+            return options?.canApply?.() ?? true;
+        };
+        if (isSwitchingFlow && currentSession) leaveCurrentFlow(currentSession);
         setFlowLoading(true);
         try {
-            const payload = await getOfflineFlowDocument(groupId, normalizedPath);
-            if (!isCurrentGroupAction()) return false;
-            if (loadSeq !== flowLoadSeqRef.current) {
-                options?.onSuperseded?.();
-                return false;
-            }
-            if (options?.canApply && !options.canApply()) return false;
-            applyFlowDocumentPayload(normalizedPath, payload, options);
-            lastCompletedPayloadSignatureRef.current = null;
-            didApplyFlowDocument = true;
-            if (isSwitchingPath) {
-                resetExecutionAndSchedule?.();
-            }
-            void Promise.resolve(loadScheduleSnapshot(normalizedPath)).catch(() => undefined);
+            const payload = await getOfflineFlowDocument(load.groupId, load.path, { branch: load.branch });
+            if (!canApply()) return false;
+            applyFlowDocumentPayload(load.path, payload, { ...options, branch: load.branch });
+            if (isSwitchingPath) resetExecutionAndSchedule?.();
+            void Promise.resolve().then(() => loadScheduleSnapshot(load.path)).catch(() => undefined);
             return true;
         } catch (error) {
-            if (!isCurrentGroupAction()) return false;
-            if (loadSeq !== flowLoadSeqRef.current) {
-                options?.onSuperseded?.();
-                return false;
-            }
-            if (options?.canApply && !options.canApply()) return false;
-            if (didApplyFlowDocument) {
-                return true;
-            }
-            showFeedback({
-                tone: 'error',
-                title: '任务打开失败',
-                detail: getErrorMessage(error, ''),
-            });
+            if (!canApply()) return false;
+            showFeedback({ tone: 'error', title: '任务打开失败', detail: getErrorMessage(error, '') });
             return false;
         } finally {
-            if (isCurrentGroupAction() && loadSeq === flowLoadSeqRef.current) {
-                setFlowLoading(false);
-            }
+            if (load.seq === flowLoadSeqRef.current) setFlowLoading(false);
         }
-    }, [
-        applyFlowDocumentPayload,
-        captureGroupActionGuard,
-        groupId,
-        leaveCurrentFlow,
-        loadScheduleSnapshot,
-        resetExecutionAndSchedule,
-        showFeedback,
-    ]);
+    }, [applyFlowDocumentPayload, groupId, isMovedAway, leaveCurrentFlow, loadScheduleSnapshot, resetExecutionAndSchedule, showFeedback]);
 
     const resetAfterBranchSwitch = useCallback(() => {
+        scopeRef.current = {};
         flowLoadSeqRef.current += 1;
+        advanceEpoch();
+        draftSessionRef.current = null;
+        setDraftSession(null);
+        movedAwayPathsRef.current.clear();
+        setDraftPersistencePaused(false);
         canvasNodesRef.current = [];
         canvasEdgesRef.current = [];
         setActiveFlowPath(null);
         setFlowLoading(false);
-        setDraftSessionSync(null);
         resetNodeEditorState();
-        draftPersistencePausedRef.current = false;
-        setDraftPersistencePausedState(false);
-        savingGroupTokenRef.current += 1;
-        savingCountRef.current = 0;
-        saveChainBusyRef.current = false;
-        saveChainRef.current = Promise.resolve();
-        lastCompletedPayloadSignatureRef.current = null;
-        inFlightSavePromiseRef.current = null;
-        savingFlowRef.current = false;
-        setSavingFlow(false);
         setFlowCommitDirty(false);
         setFlowAhead(false);
-        setSaveConflictState(null);
-        setSaveConflictPending(false);
         setDraftSaveState('idle');
         setDraftSavedAt(null);
         setDraftSaveError(null);
         resetExecutionAndSchedule?.();
-    }, [
-        resetExecutionAndSchedule,
-        resetNodeEditorState,
-        setDraftSessionSync,
-    ]);
+    }, [advanceEpoch, resetExecutionAndSchedule, resetNodeEditorState, setDraftPersistencePaused]);
+
+    useEffect(() => {
+        if (currentGroupIdRef.current === groupId) return;
+        leaveCurrentFlow(undefined, currentGroupIdRef.current);
+        currentGroupIdRef.current = groupId;
+        resetAfterBranchSwitch();
+    }, [groupId, leaveCurrentFlow, resetAfterBranchSwitch]);
 
     const refreshCurrentFlowCommitStatus = useCallback(async () => {
-        if (!groupId || !activeFlowPath) {
-            setFlowCommitDirty(false);
-            setFlowAhead(false);
-            return;
-        }
-        const requestedGroupId = groupId;
-        const requestedFlowPath = activeFlowPath;
+        if (!groupId || !activeFlowPath || draftSessionRef.current?.baseDocument.groupId !== groupId) return;
+        const epoch = sessionEpochRef.current;
         try {
-            const result = await getOfflineFlowCommitStatus(requestedGroupId, requestedFlowPath);
-            if (
-                result.groupId === requestedGroupId
-                && requestedGroupId === currentGroupIdRef.current
-                && result.flowPath === activeFlowPathRef.current
-            ) {
+            const result = await getOfflineFlowCommitStatus(groupId, activeFlowPath, { branch: sessionBranchRef.current });
+            if (epoch === sessionEpochRef.current && result.groupId === groupId && result.flowPath === activeFlowPath) {
                 setFlowCommitDirty(result.dirty);
                 setFlowAhead(Boolean(result.ahead));
             }
         } catch {
-            if (requestedGroupId === currentGroupIdRef.current && requestedFlowPath === activeFlowPathRef.current) {
-                setFlowCommitDirty(false);
-                setFlowAhead(false);
-            }
+            if (epoch !== sessionEpochRef.current) return;
+            setFlowCommitDirty(false);
+            setFlowAhead(false);
         }
     }, [activeFlowPath, groupId]);
 
@@ -502,6 +475,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     }, [refreshCurrentFlowCommitStatus]);
 
     const renameNode = useCallback((oldId: string, newId: string) => {
+        if (draftPersistencePausedRef.current) return;
         let failureReason: RenameFlowNodeFailureReason | null = null;
         let nextDocument: OfflineFlowDocument | null = null;
         flushSync(() => {
@@ -539,6 +513,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     }, [setDraftSessionSync, showFeedback, syncCanvasRefsFromDocument]);
 
     const addNode = useCallback((kind: OfflineFlowNodeKind, position: NodePosition) => {
+        if (draftPersistencePausedRef.current) return;
         let failureReason: 'max-nodes' | null = null;
         let nextDocument: OfflineFlowDocument | null = null;
         flushSync(() => {
@@ -713,165 +688,112 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         return true;
     }, [showFeedback]);
 
-    const persistFlowSession = useCallback(async (sessionForSave: FlowDraftSession) => {
-        if (!groupId) {
-            throw new Error('Missing groupId');
+    const currentFor = useCallback((task: SaveTask) => {
+        const current = draftSessionRef.current;
+        return task.epoch === sessionEpochRef.current && task.groupId === currentGroupIdRef.current
+            && task.branch === sessionBranchRef.current && current?.path === task.path
+            && current.baseDocument.groupId === task.groupId && !isMovedAway(current) ? current : null;
+    }, [isMovedAway]);
+
+    // 普通、自动、冲突覆盖保存共用一次发送与收尾。只有同一代的队列项可以重新取最新草稿。
+    const persistDraftNow = useCallback(async (task: SaveTask, options: SaveOptions, queued: boolean): Promise<SaveOutcome> => {
+        const { groupId, branch, path } = task;
+        const current = currentFor(task);
+        if (!current || current.conflict || draftPersistencePausedRef.current) return 'cancelled';
+        if (saveConflictRef.current && !options.overwrite) return 'conflict';
+        if (queued && !options.overwrite && !options.nodeOverride && !hasFlowDraftChanges(current)
+            && !hasPendingNodeEditorDraftChanges(current, pendingNodeEditorDraftRef.current)) return 'saved';
+
+        const latest = options.overwrite ? await getOfflineFlowDocument(groupId, path, { branch }) : null;
+        if (options.overwrite && (!currentFor(task) || draftPersistencePausedRef.current)) return 'cancelled';
+        const prepared = prepareCurrentSessionForSave(options.nodeOverride);
+        if (!prepared) return 'cancelled';
+        const session = latest ? forceOverwriteRebase(prepared.sessionForSave, latest) : prepared.sessionForSave;
+        // 覆盖未成功前不把最新 hash 发布为本地基线，否则网络错误后会变成静默覆盖。
+        setDraftSessionSync(prepared.sessionForSave);
+        const sentDraft = structuredClone(session.workingDraft);
+        const request = buildSaveFlowDocumentRequest(groupId, session);
+        const response = await saveOfflineFlowDocument(request, { branch });
+        const active = currentFor(task);
+        if (!active) return 'cancelled';
+        const pending = pendingNodeEditorDraftRef.current;
+        const merged = rebaseFlowDraftSession(sentDraft, response, pending ? flushNodeEditorDraft(active, pending) : active);
+        setDraftSessionSync(merged);
+        setConflict(null);
+        if (hasFlowDraftChanges(merged)) {
+            lastCompletedPayloadSignatureRef.current = computePutPayloadSignature(groupId, session);
+            writeRecoverySnapshot(groupId, path, buildRecoverySnapshotFromSession(merged, Date.now()), branch);
+        } else {
+            lastCompletedPayloadSignatureRef.current = null;
+            removeRecoverySnapshot(groupId, path, branch);
         }
-        return saveOfflineFlowDocument(buildSaveFlowDocumentRequest(groupId, sessionForSave));
-    }, [groupId]);
+        setDraftSaveState('saved');
+        setDraftSavedAt(Date.now());
+        setDraftSaveError(null);
+        await Promise.all([refreshCurrentFlowCommitStatus(), options.refreshRepo ? refreshRepoStatus() : undefined]);
+        return currentFor(task) ? 'saved' : 'cancelled';
+    }, [currentFor, pendingNodeEditorDraftRef, prepareCurrentSessionForSave, refreshCurrentFlowCommitStatus,
+        refreshRepoStatus, setConflict, setDraftSessionSync]);
 
-    // 草稿持久化（自动保存与强制 flush 共用）：不做图校验与动作校验，草稿允许中间态；
-    // 校验只发生在提交（commitCurrentFlow）与执行前。
-    const persistDraftNow = useCallback(async (
-        targetGroupId: number,
-        options?: { refreshRepo?: boolean; nodeOverride?: PendingNodeOverrideForSave },
-        skipIfClean = false,
-    ): Promise<boolean> => {
-        // 排队等待前一个保存的任务，轮到执行时基于最新 ref 重算 dirty，已被前一笔保存干净的不再发重复 PUT
-        if (draftPersistencePausedRef.current || currentGroupIdRef.current !== targetGroupId) return false;
-        if (skipIfClean) {
-            const latest = draftSessionRef.current;
-            const hasUnsavedNow = latest ? hasFlowDraftChanges(latest) : false;
-            const pendingUnsaved = hasPendingNodeEditorDraftChanges(latest, pendingNodeEditorDraftRef.current);
-            if (!options?.nodeOverride && !hasUnsavedNow && !pendingUnsaved) return true;
+    const persistDraft = useCallback((options: SaveOptions = {}): Promise<boolean> => {
+        const current = draftSessionRef.current;
+        if (isMovedAway(current)) {
+            showFeedback({ tone: 'info', title: '该任务已重命名到新路径，请点击新任务打开后再保存', detail: '' });
+            return Promise.resolve(false);
         }
-        const prepared = prepareCurrentSessionForSave(options?.nodeOverride);
-        if (!prepared) return false;
-        const sessionForSave = prepared.sessionForSave;
-        const savingFlowPath = sessionForSave.path;
-        const isCurrentGroupAction = captureGroupActionGuard(targetGroupId);
-
-        setDraftSaveState('saving');
-        const sentPayloadSignature = computePutPayloadSignature(targetGroupId, sessionForSave);
-        try {
-            setDraftSessionSync(sessionForSave);
-
-            const response = await persistFlowSession(sessionForSave);
-            if (!isCurrentGroupAction() || currentGroupIdRef.current !== targetGroupId) return false;
-            lastCompletedPayloadSignatureRef.current = sentPayloadSignature;
-
-            // 用 rebase 时刻的最新 ref 合并：保留本地未落盘 transferDraft 与 PUT 期间的新修改，基线始终是服务端文档
-            let rebasedSession: FlowDraftSession | null = null;
-            setDraftSessionSync((current) => {
-                if (!current || current.path !== savingFlowPath || current.baseDocument.groupId !== targetGroupId) {
-                    return current;
-                }
-                const nextSession = rebaseFlowDraftSession(sessionForSave, response, { latestSession: current });
-                rebasedSession = nextSession;
-                return nextSession;
-            });
-
-            const pendingNow = pendingNodeEditorDraftRef.current;
-            if (rebasedSession && pendingNow && hasPendingNodeEditorDraftChanges(rebasedSession, pendingNow)) {
-                const mergedWithPending = flushNodeEditorDraft(rebasedSession, pendingNow);
-                rebasedSession = mergedWithPending;
-                setDraftSessionSync(mergedWithPending);
-            }
-
-            if (activeFlowPathRef.current === savingFlowPath) {
-                if (
-                    rebasedSession
-                    && (hasFlowDraftChanges(rebasedSession)
-                        || hasPendingNodeEditorDraftChanges(rebasedSession, pendingNodeEditorDraftRef.current))
-                ) {
-                    writeRecoverySnapshot(
-                        targetGroupId,
-                        savingFlowPath,
-                        buildRecoverySnapshotFromSession(rebasedSession, Date.now()),
-                    );
-                } else {
-                    removeRecoverySnapshot(targetGroupId, savingFlowPath);
-                }
-                await Promise.all([
-                    refreshCurrentFlowCommitStatus(),
-                    options?.refreshRepo ? refreshRepoStatus() : Promise.resolve(),
-                ]);
-                if (isCurrentGroupAction() && activeFlowPathRef.current === savingFlowPath) {
-                    setDraftSaveState('saved');
-                    setDraftSavedAt(Date.now());
-                    setDraftSaveError(null);
-                }
-            }
-            return true;
-        } catch (error) {
-            if (!isCurrentGroupAction()) return false;
-
-            if (isSaveConflictError(error)) {
-                writeRecoverySnapshot(targetGroupId, sessionForSave.path, buildRecoverySnapshotFromSession(sessionForSave, Date.now()));
-                if (activeFlowPathRef.current === savingFlowPath) {
-                    setSaveConflictState({
-                        path: sessionForSave.path,
-                        pendingSession: sessionForSave,
-                    });
-                    // 冲突弹窗期间暂停自动保存，待用户裁决后恢复
-                    setDraftSaveState('idle');
-                }
-                return false;
-            }
-            if (activeFlowPathRef.current === savingFlowPath) {
-                setDraftSaveState('error');
-                setDraftSaveError(getErrorMessage(error, ''));
-            }
-            return false;
-        }
-    }, [
-        captureGroupActionGuard,
-        pendingNodeEditorDraftRef,
-        persistFlowSession,
-        prepareCurrentSessionForSave,
-        refreshCurrentFlowCommitStatus,
-        refreshRepoStatus,
-        setDraftSessionSync,
-    ]);
-
-    const persistDraft = useCallback((options?: { refreshRepo?: boolean; nodeOverride?: PendingNodeOverrideForSave }): Promise<boolean> => {
-        if (draftPersistencePausedRef.current) return Promise.resolve(false);
-        if (!groupId || !activeFlowPath) return Promise.resolve(false);
-
-        const targetGroupId = groupId;
-        const token = savingGroupTokenRef.current;
-        // 计数覆盖排队中 + 执行中的全部保存任务：前一笔完成但后续未 settle 时 isSaving 仍为 true
-        savingCountRef.current += 1;
-        savingFlowRef.current = true;
+        if (!groupId || !current || current.path !== activeFlowPath || current.conflict || draftPersistencePausedRef.current
+            || (saveConflictRef.current && !options.overwrite)) return Promise.resolve(false);
+        const task: SaveTask = { taskId: ++saveTaskSeqRef.current, epoch: sessionEpochRef.current,
+            groupId, path: current.path, branch: sessionBranchRef.current };
+        const counts = inFlightCountByEpochRef.current;
+        counts.set(task.epoch, (counts.get(task.epoch) ?? 0) + 1);
         setSavingFlow(true);
         setDraftSaveState('saving');
-
-        const runNext = async (skipIfClean: boolean): Promise<boolean> => {
-            if (savingGroupTokenRef.current !== token || draftPersistencePausedRef.current) return false;
-            return persistDraftNow(targetGroupId, options, skipIfClean);
-        };
-        let task: Promise<boolean>;
-        if (!saveChainBusyRef.current) {
-            // 空闲时立即同步启动（保持显式保存的既有调用时序，首个 PUT 同步发出）
-            saveChainBusyRef.current = true;
-            task = runNext(false);
-        } else {
-            task = saveChainRef.current.then(() => runNext(true));
-        }
-        const wrapped = task.catch((error: unknown) => {
-            if (savingGroupTokenRef.current === token) {
-                setDraftSaveState('error');
-                setDraftSaveError(getErrorMessage(error, ''));
+        const previous = inFlightSavePromiseRef.current;
+        const run = previous
+            ? previous.then(outcome => outcome === 'conflict' ? outcome : persistDraftNow(task, options, true))
+            : persistDraftNow(task, options, false);
+        const settled = run.catch((error: unknown): SaveOutcome => {
+            const active = currentFor(task);
+            if (!active) return 'cancelled';
+            if (isSaveConflictError(error)) {
+                setConflict({ path: task.path });
+                setDraftSaveState('idle');
+                const pending = pendingNodeEditorDraftRef.current;
+                const local = pending ? flushNodeEditorDraft(active, pending) : active;
+                writeRecoverySnapshot(groupId, task.path, buildRecoverySnapshotFromSession(local, Date.now()), task.branch);
+                return 'conflict';
             }
-            return false;
+            setDraftSaveState('error');
+            setDraftSaveError(getErrorMessage(error, ''));
+            return 'failed';
         }).finally(() => {
-            if (savingGroupTokenRef.current === token) {
-                savingCountRef.current = Math.max(0, savingCountRef.current - 1);
-                if (savingCountRef.current === 0) {
-                    saveChainBusyRef.current = false;
-                    saveChainRef.current = Promise.resolve();
-                    inFlightSavePromiseRef.current = null;
-                    savingFlowRef.current = false;
-                    setSavingFlow(false);
-                }
+            const remaining = counts.get(task.epoch)! - 1;
+            if (remaining) counts.set(task.epoch, remaining);
+            else counts.delete(task.epoch);
+            if (task.epoch === sessionEpochRef.current && !remaining) {
+                inFlightSavePromiseRef.current = null;
+                setSavingFlow(false);
             }
         });
-        saveChainRef.current = wrapped.then(() => undefined, () => undefined);
-        inFlightSavePromiseRef.current = saveChainRef.current;
-        return wrapped;
-    }, [activeFlowPath, groupId, persistDraftNow]);
+        inFlightSavePromiseRef.current = settled;
+        return settled.then(outcome => outcome === 'saved' && !!currentFor(task));
+    }, [activeFlowPath, currentFor, groupId, isMovedAway, pendingNodeEditorDraftRef, persistDraftNow, setConflict, showFeedback]);
 
-    const flushDraftNow = useCallback(async (): Promise<boolean> => persistDraft(), [persistDraft]);
+    const flushDraftNow = useCallback(() => persistDraft(), [persistDraft]);
+
+    const flushDraftForCommit = useCallback(async () => {
+        const epoch = sessionEpochRef.current;
+        if (!await persistDraft() || epoch !== sessionEpochRef.current) return false;
+        const current = draftSessionRef.current;
+        if (!current || hasFlowDraftChanges(current) || hasPendingNodeEditorDraftChanges(current, pendingNodeEditorDraftRef.current)) {
+            showFeedback({ tone: 'error', title: '已取消本次提交',
+                detail: '当前任务还有未保存成功的修改（如未填写完整的字段映射），为避免提交不完整内容已取消本次提交；请补全配置后再保存提交，或选择「仅提交已保存内容」',
+            }, 60_000);
+            return false;
+        }
+        return true;
+    }, [pendingNodeEditorDraftRef, persistDraft, showFeedback]);
 
     const flushPendingDraftIfDirty = useCallback(async (): Promise<boolean> => {
         const currentSession = draftSessionRef.current;
@@ -884,58 +806,40 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         return persistDraft();
     }, [pendingNodeEditorDraftRef, persistDraft]);
 
-    const setDraftPersistencePaused = useCallback((paused: boolean) => {
-        draftPersistencePausedRef.current = paused;
-        setDraftPersistencePausedState(paused);
-    }, []);
-
     const getDraftRenameSnapshot = useCallback((): DraftRenameGuardSnapshot => {
         const session = draftSessionRef.current;
-        const pendingDraft = pendingNodeEditorDraftRef.current;
-        const nodeOverride = pendingDraft ? {
-            taskId: pendingDraft.taskId,
-            content: pendingDraft.scriptContent,
-            dataSourceId: pendingDraft.dataSourceId,
-            dataSourceType: pendingDraft.dataSourceType,
-            transfer: pendingDraft.transfer,
-            transferDraft: pendingDraft.transferDraft,
-            transferDraftValid: pendingDraft.transferDraftValid,
-            hiveConf: pendingDraft.hiveConf,
-        } : undefined;
+        const epoch = sessionEpochRef.current;
+        const branch = sessionBranchRef.current;
+        const savingCount = inFlightCountByEpochRef.current.get(epoch) ?? 0;
+        const scope = scopeRef.current;
         return {
-            session,
-            activeFlowPath: draftSessionRef.current?.path ?? activeFlowPathRef.current,
-            isSaving: savingFlowRef.current,
-            hasSaveConflict: saveConflictStateRef.current !== null,
-            hasIncompleteTransferDraft: Boolean(
-                session && findFirstNodeWithInvalidTransferEditorDraft(session.workingDraft, nodeOverride),
-            ),
-            hasPendingDraftChanges: hasPendingNodeEditorDraftChanges(session, pendingDraft),
+            session, epoch, branch, savingCount, scope,
+            activeFlowPath: session?.path ?? null,
+            isSaving: savingCount > 0,
+            hasSaveConflict: saveConflictRef.current !== null,
             nodeEditorOpen: nodeEditorOpenRef.current,
             inFlightSavePromise: inFlightSavePromiseRef.current,
-            savingCount: savingCountRef.current,
+            markMovedAway: () => {
+                if (session && scopeRef.current === scope) {
+                    movedAwayPathsRef.current.add(JSON.stringify([session.baseDocument.groupId, branch, session.path]));
+                }
+            },
         };
-    }, [pendingNodeEditorDraftRef]);
+    }, []);
 
-    // 自动保存：工作草稿内容变化后防抖 2s 静默持久化。
-    // 节点编辑器打开时不自动保存（避免打字中 flush 打断输入）；保存冲突未裁决前暂停；
-    // 最近一次 PUT 已成功发送过相同载荷但本地仍保留未落盘 transferDraft 时，不再每 2s 空转重发。
-    const draftDirtyNow = isDirty;
-    const persistableSignature = draftSession && groupId
-        ? computePutPayloadSignature(groupId, draftSession)
-        : null;
+    const persistableSignature = useMemo(() => groupId && activeFlowPath && flowDocument && baseDocument && isDirty
+        ? computePutPayloadSignature(groupId, { path: activeFlowPath, workingDraft: flowDocument, baseDocument }) : null,
+    [groupId, activeFlowPath, flowDocument, baseDocument, isDirty]);
+    const incompleteDraft = isDirty && persistableSignature !== null && persistableSignature === lastCompletedPayloadSignatureRef.current;
     useEffect(() => {
-        if (!draftDirtyNow || saveConflictState || nodeEditorOpen || draftPersistencePaused) {
-            return;
-        }
-        if (persistableSignature !== null && persistableSignature === lastCompletedPayloadSignatureRef.current) {
-            return;
-        }
+        if (!isDirty || incompleteDraft || saveConflictState || staleDraft || nodeEditorOpen || draftPersistencePaused
+            || isMovedAway(draftSessionRef.current)) return;
+        const epoch = sessionEpochRef.current;
         const timer = setTimeout(() => {
-            void persistDraft();
+            if (epoch === sessionEpochRef.current && !isMovedAway(draftSessionRef.current)) void persistDraft();
         }, 2000);
         return () => clearTimeout(timer);
-    }, [draftDirtyNow, persistableSignature, workingDraftSignature, saveConflictState, nodeEditorOpen, draftPersistencePaused, persistDraft]);
+    }, [isDirty, incompleteDraft, workingDraftSignature, saveConflictState, staleDraft, nodeEditorOpen, draftPersistencePaused, isMovedAway, persistDraft]);
 
     const commitCurrentFlow = useCallback(async (
         message: string,
@@ -944,6 +848,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         if (!groupId || !activeFlowPath) return false;
         try {
             const currentSession = draftSessionRef.current;
+            if (!currentSession || currentSession.conflict || saveConflictRef.current || draftPersistencePausedRef.current || isMovedAway(currentSession)) return false;
             const pendingDraft = pendingNodeEditorDraftRef.current;
             const pendingDraftChanged = hasPendingNodeEditorDraftChanges(currentSession, pendingDraft);
             // 提交前校验数据源/Transfer 完整性（不校验连通性）
@@ -955,7 +860,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
                 && currentSession
                 && (hasFlowDraftChanges(currentSession) || pendingDraftChanged)
             ) {
-                const saved = await persistDraft({ refreshRepo: false });
+                const saved = await flushDraftForCommit();
                 if (!saved) return false;
             }
             const result = await commitOfflineCurrentFlow(groupId, activeFlowPath, message);
@@ -972,7 +877,8 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         activeFlowPath,
         groupId,
         pendingNodeEditorDraftRef,
-        persistDraft,
+        flushDraftForCommit,
+        isMovedAway,
         refreshCurrentFlowCommitStatus,
         refreshRepoStatus,
         showFeedback,
@@ -981,17 +887,19 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
 
     const restoreStaleDraft = useCallback(() => {
         if (!draftSessionRef.current?.conflict) return;
-        setDraftSessionSync((current) => current ? resolveDraftConflict(current, 'restore-local') : current);
+        const restored = resolveDraftConflict(draftSessionRef.current, 'restore-local');
+        syncCanvasRefsFromDocument(restored.workingDraft);
+        setDraftSessionSync(restored);
         showFeedback({
             tone: 'info',
             title: '已恢复旧草稿',
             detail: '',
         });
-    }, [setDraftSessionSync, showFeedback]);
+    }, [setDraftSessionSync, showFeedback, syncCanvasRefsFromDocument]);
 
     const discardStaleDraft = useCallback(() => {
         if (!groupId || !activeFlowPath) return;
-        removeRecoverySnapshot(groupId, activeFlowPath);
+        removeRecoverySnapshot(groupId, activeFlowPath, sessionBranchRef.current);
         setDraftSessionSync((current) => current ? resolveDraftConflict(current, 'load-server') : current);
         showFeedback({
             tone: 'info',
@@ -1001,81 +909,40 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     }, [activeFlowPath, groupId, setDraftSessionSync, showFeedback]);
 
     const closeSaveConflict = useCallback(() => {
-        if (saveConflictPending) return;
-        setSaveConflictState(null);
-    }, [saveConflictPending]);
+        if (!saveConflictPending && saveConflictRef.current) setConflict({ ...saveConflictRef.current, deferred: true });
+    }, [saveConflictPending, setConflict]);
 
     const discardSaveConflict = useCallback(async () => {
-        if (!groupId || !saveConflictState) return;
-        const isCurrentGroupAction = captureGroupActionGuard(groupId);
+        if (!saveConflictRef.current || saveConflictPending) return;
+        const epoch = sessionEpochRef.current;
         setSaveConflictPending(true);
         try {
-            const reloaded = await openFlowDocument(saveConflictState.path, { preferRecoverySnapshot: false });
-            if (!isCurrentGroupAction()) return;
-            if (!reloaded) return;
-            removeRecoverySnapshot(groupId, saveConflictState.path);
-            setSaveConflictState(null);
+            await openFlowDocument(saveConflictRef.current.path, { preferRecoverySnapshot: false, branch: sessionBranchRef.current });
         } finally {
-            if (isCurrentGroupAction()) {
-                setSaveConflictPending(false);
-            }
+            if (epoch === sessionEpochRef.current) setSaveConflictPending(false);
         }
-    }, [captureGroupActionGuard, groupId, openFlowDocument, saveConflictState]);
+    }, [openFlowDocument, saveConflictPending]);
 
     const overwriteSaveConflict = useCallback(async () => {
-        if (!groupId || !saveConflictState) return;
-        const isCurrentGroupAction = captureGroupActionGuard(groupId);
+        if (!saveConflictRef.current || saveConflictPending) return;
+        const epoch = sessionEpochRef.current;
         setSaveConflictPending(true);
         try {
-            const latest = await getOfflineFlowDocument(groupId, saveConflictState.path);
-            if (!isCurrentGroupAction()) return;
-            const rebasedSession = forceOverwriteRebase(saveConflictState.pendingSession, latest);
-            writeRecoverySnapshot(groupId, rebasedSession.path, buildRecoverySnapshotFromSession(rebasedSession, Date.now()));
-            setSaveConflictState({
-                path: rebasedSession.path,
-                pendingSession: rebasedSession,
-            });
-            setDraftSessionSync(rebasedSession);
-            const response = await persistFlowSession(rebasedSession);
-            if (!isCurrentGroupAction()) return;
-            setDraftSessionSync(rebaseFlowDraftSession(rebasedSession, response));
-            removeRecoverySnapshot(groupId, rebasedSession.path);
-            setSaveConflictState(null);
-            await Promise.all([refreshRepoStatus(), refreshCurrentFlowCommitStatus()]);
-            if (!isCurrentGroupAction()) return;
-            showFeedback({
-                tone: 'success',
-                title: '任务已保存',
-                detail: '',
-            });
-        } catch (error) {
-            if (!isCurrentGroupAction()) return;
-            const detail = isSaveConflictError(error)
-                ? '服务器版本再次变化，请确认后重试'
-                : getErrorMessage(error, '');
-            showFeedback({
-                tone: 'error',
-                title: '覆盖保存失败',
-                detail,
-            });
+            const saved = await persistDraft({ overwrite: true, refreshRepo: true });
+            if (epoch !== sessionEpochRef.current) return;
+            showFeedback(saved ? { tone: 'success', title: '任务已保存', detail: '' }
+                : { tone: 'error', title: '覆盖保存失败', detail: '请确认服务器版本后重试' });
         } finally {
-            if (isCurrentGroupAction()) {
-                setSaveConflictPending(false);
-            }
+            if (epoch === sessionEpochRef.current) setSaveConflictPending(false);
         }
-    }, [
-        captureGroupActionGuard,
-        groupId,
-        persistFlowSession,
-        refreshCurrentFlowCommitStatus,
-        refreshRepoStatus,
-        saveConflictState,
-        setDraftSessionSync,
-        showFeedback,
-    ]);
+    }, [persistDraft, saveConflictPending, showFeedback]);
 
     return {
         activeFlowPath,
+        sessionBranch: draftSession ? sessionBranchRef.current : null,
+        incompleteDraft,
+        flushDraftForCommit,
+        reopenSaveConflict: () => { if (saveConflictRef.current) setConflict({ path: saveConflictRef.current.path }); },
         setActiveFlowPath,
         flowLoading,
         draftSession,

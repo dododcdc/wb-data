@@ -173,7 +173,7 @@ describe('useFlowEditingSession', () => {
                     ],
                 }),
             ],
-        }));
+        }), { branch: 'main' });
     });
 
     it('stores conflict state when save returns 409 and overwrites from the latest server document', async () => {
@@ -248,7 +248,7 @@ describe('useFlowEditingSession', () => {
                     ],
                 }),
             ],
-        }));
+        }), { branch: 'main' });
         expect(result.current.saveConflictState).toBeNull();
     });
 
@@ -456,6 +456,7 @@ describe('useFlowEditingSession', () => {
                     ],
                 }),
             }),
+            'main',
         );
     });
 
@@ -474,7 +475,7 @@ describe('useFlowEditingSession', () => {
         });
 
         expect(writeRecoverySnapshot).not.toHaveBeenCalled();
-        expect(removeRecoverySnapshot).toHaveBeenCalledWith(1, '_flows/jack/demo/flow.yaml');
+        expect(removeRecoverySnapshot).toHaveBeenCalledWith(1, '_flows/jack/demo/flow.yaml', 'main');
     });
 
     it('resets execution and schedule state when opening a different Flow', async () => {
@@ -658,6 +659,7 @@ describe('useFlowEditingSession', () => {
                     ],
                 }),
             }),
+            'main',
         );
     });
 
@@ -1012,6 +1014,7 @@ describe('useFlowEditingSession', () => {
                     edges: [],
                 }),
             }),
+            'main',
         );
     });
 

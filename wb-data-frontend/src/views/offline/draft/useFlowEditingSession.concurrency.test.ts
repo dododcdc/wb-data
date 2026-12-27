@@ -257,7 +257,7 @@ describe('P0② rebase 保留本地未落盘 transferDraft（deferred PUT）', (
             conflict: null,
         };
         const responseDoc = makeTransferDoc(path, baseTransfer, { documentHash: 'hash-new', documentUpdatedAt: 99 });
-        const rebased = rebaseFlowDraftSession(baseSession, responseDoc, { latestSession: baseSession });
+        const rebased = rebaseFlowDraftSession(baseSession.workingDraft, responseDoc, baseSession);
         expect(rebased.baseDocument.documentHash).toBe('hash-new');
         expect(rebased.baseDocument.stages[0].nodes[0].transferDraft).toBeUndefined();
         expect(rebased.workingDraft.stages[0].nodes[0].transferDraft).toEqual(halfDraft);
@@ -422,7 +422,7 @@ describe('五 openFlowDocument 序号分配（前置同步拒绝不得作废在�
             openAPromise = result.current.openFlowDocument(pathA, { force: true });
         });
         await act(async () => { await flushMicrotasks(); });
-        expect(vi.mocked(getOfflineFlowDocument)).toHaveBeenCalledWith(1, pathA);
+        expect(vi.mocked(getOfflineFlowDocument)).toHaveBeenCalledWith(1, pathA, { branch: 'main' });
         expect(result.current.flowLoading).toBe(true);
 
         let rejectedB = true;
@@ -430,7 +430,7 @@ describe('五 openFlowDocument 序号分配（前置同步拒绝不得作废在�
             rejectedB = await result.current.openFlowDocument(pathB);
         });
         expect(rejectedB).toBe(false);
-        expect(vi.mocked(getOfflineFlowDocument)).not.toHaveBeenCalledWith(1, pathB);
+        expect(vi.mocked(getOfflineFlowDocument)).not.toHaveBeenCalledWith(1, pathB, expect.anything());
         expect(result.current.flowLoading).toBe(true);
 
         await act(async () => {

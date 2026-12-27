@@ -16,7 +16,7 @@ interface UseOfflinePublishWorkflowParams {
     isDirty: boolean;
     activeRollbackIssues: Record<string, string>;
     validateDocumentForAction: () => boolean;
-    flushDraftNow: () => Promise<boolean>;
+    flushDraftForCommit: () => Promise<boolean>;
     commitCurrentFlow: (message: string, mode: CommitMode) => Promise<boolean>;
     commitRepository: (message: string, options?: CommitRepoOptions) => Promise<boolean>;
     refreshRemoteStatus: () => Promise<void>;
@@ -36,7 +36,7 @@ export function useOfflinePublishWorkflow({
     isDirty,
     activeRollbackIssues,
     validateDocumentForAction,
-    flushDraftNow,
+    flushDraftForCommit,
     commitCurrentFlow,
     commitRepository,
     refreshRemoteStatus,
@@ -153,7 +153,7 @@ export function useOfflinePublishWorkflow({
         try {
             const committed = await commitRepository(commitMessage, {
                 saveCurrentFlowBeforeCommit: mode === 'save-and-commit' && activeFlowPath && isDirty
-                    ? () => flushDraftNow()
+                    ? flushDraftForCommit
                     : undefined,
                 afterCommit: refreshFlowCommitStatus,
             });
@@ -164,7 +164,7 @@ export function useOfflinePublishWorkflow({
         } finally {
             setCommitting(false);
         }
-    }, [groupId, activeFlowPath, commitMessage, isDirty, flushDraftNow, commitRepository, refreshFlowCommitStatus]);
+    }, [groupId, activeFlowPath, commitMessage, isDirty, flushDraftForCommit, commitRepository, refreshFlowCommitStatus]);
 
     const handleOpenFlowCommitDialog = useCallback(() => {
         if (!groupId || !activeFlowPath || !flowDocument) return;

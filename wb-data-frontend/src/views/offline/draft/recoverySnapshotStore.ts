@@ -1,5 +1,6 @@
 import type { OfflineFlowDocument } from '../../../api/offline';
 import { getActiveOfflineBranchForRequest } from '../../../utils/offlineBranchStore';
+import { relocateFlowDocument } from './flowDraftController';
 
 export interface RecoverySnapshot {
     document: OfflineFlowDocument;
@@ -8,6 +9,7 @@ export interface RecoverySnapshot {
     selectedNodeId: string | null;
     selectedTaskIds: string[];
     updatedAt: number;
+    requiresConfirmation?: boolean;
 }
 
 interface StorageLike {
@@ -92,14 +94,16 @@ export function readRecoverySnapshot(groupId: number, path: string, branch?: str
     return readRawRecoverySnapshot(groupId, path, branch);
 }
 
-export function writeRecoverySnapshot(groupId: number, path: string, snapshot: RecoverySnapshot, branch?: string | null) {
-    const storage = getStorage();
+export function writeRecoverySnapshot(groupId: number, path: string, snapshot: RecoverySnapshot, branch?: string | null): boolean {
     try {
-        storage.setItem(buildRecoverySnapshotKey(groupId, path, branch), JSON.stringify(snapshot));
+        const storage = getStorage();
+        const key = buildRecoverySnapshotKey(groupId, path, branch);
+        const raw = JSON.stringify(snapshot);
+        storage.setItem(key, raw);
+        return storage.getItem(key) === raw;
     } catch (error) {
-        // Silently degrade on QuotaExceededError or other write failures to prevent
-        // core flows (leaveCurrentFlow, unmount) from crashing.
         console.warn('[recovery-snapshot] write failed', error);
+        return false;
     }
 }
 
@@ -117,29 +121,11 @@ export function moveRecoverySnapshot(groupId: number, oldPath: string, newPath: 
         return;
     }
 
-    const oldTaskDirectory = oldPath.match(/^_flows\/(.+)\/[^/]+$/)?.[1];
-    const newTaskDirectory = newPath.match(/^_flows\/(.+)\/[^/]+$/)?.[1];
-    const newFlowId = newPath.split('/').filter(Boolean).slice(-2)[0];
-    const oldScriptPrefix = oldTaskDirectory ? `scripts/${oldTaskDirectory}/` : null;
-    const newScriptPrefix = newTaskDirectory ? `scripts/${newTaskDirectory}/` : null;
-
-    writeRecoverySnapshot(groupId, newPath, {
+    const copied = writeRecoverySnapshot(groupId, newPath, {
         ...snapshot,
-        document: {
-            ...snapshot.document,
-            path: newPath,
-            flowId: newFlowId || snapshot.document.flowId,
-            stages: snapshot.document.stages.map((stage) => ({
-                ...stage,
-                nodes: stage.nodes.map((node) => (
-                    oldScriptPrefix && newScriptPrefix && node.scriptPath?.startsWith(oldScriptPrefix)
-                        ? { ...node, scriptPath: `${newScriptPrefix}${node.scriptPath.slice(oldScriptPrefix.length)}` }
-                        : node
-                )),
-            })),
-        },
+        document: relocateFlowDocument(snapshot.document, newPath),
     }, branch);
-    removeRecoverySnapshot(groupId, oldPath, branch);
+    if (copied) removeRecoverySnapshot(groupId, oldPath, branch);
 }
 
 export function listRecoverySnapshotPaths(groupId: number, branch?: string | null) {

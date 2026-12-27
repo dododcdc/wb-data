@@ -337,7 +337,7 @@ describe('重命名会话集成（真实 useFlowEditingSession + 真实快照存
             await handle.current!.treeMutations.handleRenameFlow();
         });
 
-        expect(vi.mocked(moveOfflineFlow).mock.calls).toEqual([[1, oldPath, newPath]]);
+        expect(vi.mocked(moveOfflineFlow).mock.calls).toEqual([[1, oldPath, newPath, { branch: 'main' }]]);
         expect(screen.getByTestId('active-path').textContent).toBe(newPath);
         expect(handle.current!.getSession()?.path).toBe(newPath);
         expect(handle.current!.getFlowDoc()?.flowId).toBe('b');
@@ -498,7 +498,7 @@ describe('重命名会话集成（真实 useFlowEditingSession + 真实快照存
             await handle.current!.treeMutations.handleRenameFlow();
         });
 
-        expect(vi.mocked(moveOfflineFlow).mock.calls).toEqual([[1, oldPath, newPath]]);
+        expect(vi.mocked(moveOfflineFlow).mock.calls).toEqual([[1, oldPath, newPath, { branch: 'main' }]]);
         expect(vi.mocked(getOfflineFlowDocument).mock.calls.filter(([, p]) => p === newPath)).toHaveLength(1);
         const keptSnapshot = readRecoverySnapshot(1, oldPath);
         expect(keptSnapshot).not.toBeNull();

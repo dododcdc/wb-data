@@ -71,6 +71,8 @@ function mergeRecoveryDocumentWithServerIdentity(
         path: serverDocument.path,
         flowId: serverDocument.flowId,
         namespace: serverDocument.namespace,
+        documentHash: serverDocument.documentHash,
+        documentUpdatedAt: serverDocument.documentUpdatedAt,
     };
 }
 
@@ -82,6 +84,7 @@ export function createFlowDraftSession(args: {
     const { path, serverDocument, snapshot } = args;
     const matchingSnapshot =
         snapshot &&
+        !snapshot.requiresConfirmation &&
         snapshot.baseDocumentHash === serverDocument.documentHash &&
         snapshot.baseDocumentUpdatedAt === serverDocument.documentUpdatedAt;
 
@@ -225,97 +228,82 @@ export function forceOverwriteRebase(
     };
 }
 
-export function rebaseFlowDraftSession(
-    session: FlowDraftSession,
-    serverDocument: OfflineFlowDocument,
-    options?: { latestSession?: FlowDraftSession | null },
-): FlowDraftSession {
-    const nextDocument = cloneDocument(serverDocument);
-    const nextWorking = cloneDocument(serverDocument);
-    const latest = options?.latestSession;
-    if (latest && latest.path === session.path) {
-        const local = latest.workingDraft;
-        const sent = session.workingDraft;
-        // PUT 发出后用户又改动的顶层可编辑字段保留到工作稿（基线保持服务端文档不变）
-        const topFields = ['layout', 'edges', 'schedule', 'dependencyConfig', 'parameterBinding', 'runtimeTimezone'] as const;
-        for (const field of topFields) {
-            if (JSON.stringify(local[field]) !== JSON.stringify(sent[field])) {
-                Object.assign(nextWorking, { [field]: structuredClone(local[field]) });
-            }
-        }
-        for (const stage of nextWorking.stages) {
-            for (const nextNode of stage.nodes) {
-                const localNode = local.stages.flatMap((s) => s.nodes).find((n) => n.taskId === nextNode.taskId);
-                const sentNode = sent.stages.flatMap((s) => s.nodes).find((n) => n.taskId === nextNode.taskId);
-                if (!localNode) continue;
-                // 本地未落盘的 transferDraft（未完成或与已发送 transfer 不一致）不被服务端旧 transfer 抹掉
-                if (
-                    localNode.transferDraft !== undefined
-                    && (localNode.transferDraftValid === false
-                        || JSON.stringify(localNode.transferDraft) !== JSON.stringify(sentNode?.transfer ?? null))
-                ) {
-                    nextNode.transferDraft = structuredClone(localNode.transferDraft);
-                    nextNode.transferDraftValid = localNode.transferDraftValid;
-                }
-                if ((localNode.scriptContent ?? '') !== (sentNode?.scriptContent ?? '')) {
-                    nextNode.scriptContent = localNode.scriptContent;
-                }
-                if (JSON.stringify(localNode.transfer ?? null) !== JSON.stringify(sentNode?.transfer ?? null)) {
-                    nextNode.transfer = localNode.transfer ? structuredClone(localNode.transfer) : undefined;
-                }
-                if (localNode.dataSourceId !== sentNode?.dataSourceId) nextNode.dataSourceId = localNode.dataSourceId;
-                if (localNode.dataSourceType !== sentNode?.dataSourceType) nextNode.dataSourceType = localNode.dataSourceType;
-                if (JSON.stringify(localNode.hiveConf ?? null) !== JSON.stringify(sentNode?.hiveConf ?? null)) {
-                    nextNode.hiveConf = localNode.hiveConf ? structuredClone(localNode.hiveConf) : undefined;
-                }
-            }
-        }
-    }
-    return {
-        ...session,
-        baseDocument: nextDocument,
-        workingDraft: nextWorking,
-        selectedNodeId: session.selectedNodeId,
-        selectedTaskIds: [...session.selectedTaskIds],
-        conflict: null,
-    };
+// 文档字段是 JSON 值。对象键顺序不代表编辑，数组顺序（特别是 stage / 节点）有意义。
+function equalField(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(key =>
+        Object.prototype.hasOwnProperty.call(b, key) && equalField(Reflect.get(a, key), Reflect.get(b, key)));
 }
 
-/**
- * 改名自救：把本地未保存快照里的可编辑内容叠加到刚拉取的新服务端会话工作稿上。
- * 身份、命名空间、基线与脚本路径以服务端新文档为准，避免旧目录 scriptPath 被写回新任务。
- */
-export function mergeLocalDraftOntoServerSession(
-    session: FlowDraftSession,
-    localDraftDocument: OfflineFlowDocument,
-): FlowDraftSession {
-    const base = cloneDocument(session.baseDocument);
-    const local = cloneDocument(localDraftDocument);
-    const serverScriptPathByTaskId = new Map<string, string | undefined>();
-    for (const stage of base.stages) {
-        for (const node of stage.nodes) {
-            serverScriptPathByTaskId.set(node.taskId, node.scriptPath);
-        }
-    }
-    const workingDraft: OfflineFlowDocument = {
-        ...local,
-        groupId: base.groupId,
-        path: base.path,
-        flowId: base.flowId,
-        namespace: base.namespace,
-        documentHash: base.documentHash,
-        documentUpdatedAt: base.documentUpdatedAt,
-        stages: local.stages.map((stage) => ({
+const editableFields = ['layout', 'edges', 'schedule', 'dependencyConfig', 'parameterBinding', 'runtimeTimezone'] as const;
+
+export function relocateFlowDocument(document: OfflineFlowDocument, path: string): OfflineFlowDocument {
+    const oldDir = document.path.match(/^_flows\/(.+)\/[^/]+$/)?.[1];
+    const newDir = path.match(/^_flows\/(.+)\/[^/]+$/)?.[1];
+    const prefix = `scripts/${oldDir}/`;
+    const transferPrefix = `transfers/${oldDir?.split('/').pop()}/`;
+    const flowId = newDir?.split('/').pop() || document.flowId;
+    return {
+        ...document,
+        path,
+        flowId,
+        stages: document.stages.map(stage => ({
             ...stage,
-            nodes: stage.nodes.map((node) => {
-                const serverScriptPath = serverScriptPathByTaskId.get(node.taskId);
-                return serverScriptPath !== undefined ? { ...node, scriptPath: serverScriptPath } : { ...node };
+            nodes: stage.nodes.map(node => {
+                if (!oldDir || !newDir || !node.scriptPath) return node;
+                if (node.scriptPath.startsWith(prefix)) {
+                    return { ...node, scriptPath: 'scripts/' + newDir + '/' + node.scriptPath.slice(prefix.length) };
+                }
+                if (node.kind === 'TRANSFER' && node.scriptPath.startsWith(transferPrefix)) {
+                    return { ...node, scriptPath: 'transfers/' + flowId + '/' + node.scriptPath.slice(transferPrefix.length) };
+                }
+                return node;
             }),
         })),
     };
+}
+
+export function sameFlowBusinessContent(before: OfflineFlowDocument, after: OfflineFlowDocument) {
+    const moved = relocateFlowDocument(before, after.path);
+    return equalField(moved.stages, after.stages)
+        && editableFields.every(key => equalField(before[key] ?? null, after[key] ?? null));
+}
+
+// 基线只认回包。工作稿保留最新拓扑，按 taskId 吸收发出后用户没再改过的字段。
+export function rebaseFlowDraftSession(
+    sent: OfflineFlowDocument,
+    server: OfflineFlowDocument,
+    latest: FlowDraftSession,
+): FlowDraftSession {
+    const workingDraft = structuredClone({ ...server, stages: latest.workingDraft.stages });
+    const sentNodes = new Map(sent.stages.flatMap(s => s.nodes).map(n => [n.taskId, n]));
+    const savedNodes = new Map(server.stages.flatMap(s => s.nodes).map(n => [n.taskId, n]));
+    for (const stage of workingDraft.stages) {
+        for (const node of stage.nodes) {
+            const previous = sentNodes.get(node.taskId);
+            const saved = savedNodes.get(node.taskId);
+            if (!previous || !saved) continue;
+            const keepDraft = node.transferDraftValid === false || (node.transferDraft !== undefined
+                && !equalField(node.transferDraft, previous.transfer));
+            for (const key of new Set([...Object.keys(previous), ...Object.keys(saved)])) {
+                if (keepDraft && (key === 'transferDraft' || key === 'transferDraftValid')) continue;
+                if (!equalField(Reflect.get(node, key), Reflect.get(previous, key))) continue;
+                if (Object.prototype.hasOwnProperty.call(saved, key)) Reflect.set(node, key, structuredClone(Reflect.get(saved, key)));
+                else Reflect.deleteProperty(node, key);
+            }
+        }
+    }
+    for (const key of editableFields) {
+        if (!equalField(latest.workingDraft[key], sent[key])) {
+            Object.assign(workingDraft, { [key]: structuredClone(latest.workingDraft[key]) });
+        }
+    }
     return {
-        ...session,
-        baseDocument: base,
+        ...latest,
+        baseDocument: structuredClone(server),
         workingDraft,
         conflict: null,
     };
