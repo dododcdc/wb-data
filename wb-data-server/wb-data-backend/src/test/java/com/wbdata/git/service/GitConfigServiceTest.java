@@ -61,6 +61,36 @@ class GitConfigServiceTest {
     }
 
     @Test
+    void loadConfig_doesNotDoubleDecryptSharedMapperEntityAcrossRepeatedReads() {
+        WbGitConfigMapper mapper = Mockito.mock(WbGitConfigMapper.class);
+        SecretCryptoService cryptoService = new SecretCryptoService("unit-test-secret-key", "legacy-unit-key");
+        GitConfigService service = new GitConfigService(mapper, null, null, cryptoService);
+
+        String plaintextToken = "a6ec" + "1234567890".repeat(2) + "abcdefghijklmnop";
+        String ciphertext = cryptoService.encrypt(plaintextToken);
+        WbGitConfig sharedMapperRow = new WbGitConfig();
+        sharedMapperRow.setId(4L);
+        sharedMapperRow.setProjectGroupId(7L);
+        sharedMapperRow.setProvider("codeberg");
+        sharedMapperRow.setUsername("giao");
+        sharedMapperRow.setToken(ciphertext);
+        sharedMapperRow.setBaseUrl("https://codeberg.org");
+        when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(sharedMapperRow);
+
+        WbGitConfig first = service.requireDecryptedConfig(7L);
+        WbGitConfig second = service.getDecryptedConfigIfConfigured(7L);
+        WbGitConfig third = service.requireDecryptedConfig(7L);
+
+        assertThat(first.getToken()).isEqualTo(plaintextToken);
+        assertThat(second.getToken()).isEqualTo(plaintextToken);
+        assertThat(third.getToken()).isEqualTo(plaintextToken);
+        assertThat(second.getId()).isEqualTo(4L);
+        assertThat(second.getUsername()).isEqualTo("giao");
+        assertThat(second.getBaseUrl()).isEqualTo("https://codeberg.org");
+        assertThat(sharedMapperRow.getToken()).isEqualTo(ciphertext);
+    }
+
+    @Test
     void loadConfig_supportsLegacyBase64AndLegacyXorTokens() throws Exception {
         String token = "github_pat_" + "Z".repeat(82);
 

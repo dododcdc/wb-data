@@ -159,11 +159,21 @@ public class GitConfigService {
     }
 
     private WbGitConfig loadConfig(Long groupId) {
-        WbGitConfig config = gitConfigMapper.selectOne(new LambdaQueryWrapper<WbGitConfig>()
+        WbGitConfig stored = gitConfigMapper.selectOne(new LambdaQueryWrapper<WbGitConfig>()
                 .eq(WbGitConfig::getProjectGroupId, groupId));
-        if (config != null && config.getToken() != null) {
-            config.setToken(secretCryptoService.decryptGitToken(config.getToken()));
+        if (stored == null) {
+            return null;
         }
+        // 同一 SqlSession（含一级缓存）内可能多次读取同一实体，原地改 token 会导致二次解密
+        WbGitConfig config = new WbGitConfig();
+        config.setId(stored.getId());
+        config.setProjectGroupId(stored.getProjectGroupId());
+        config.setProvider(stored.getProvider());
+        config.setUsername(stored.getUsername());
+        config.setBaseUrl(stored.getBaseUrl());
+        config.setUpdatedBy(stored.getUpdatedBy());
+        config.setUpdatedAt(stored.getUpdatedAt());
+        config.setToken(stored.getToken() != null ? secretCryptoService.decryptGitToken(stored.getToken()) : null);
         return config;
     }
 
