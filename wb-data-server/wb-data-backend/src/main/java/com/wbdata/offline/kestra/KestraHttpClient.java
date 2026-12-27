@@ -178,6 +178,31 @@ public class KestraHttpClient implements KestraClient {
     }
 
     @Override
+    public String getNamespaceKv(String namespace, String key) {
+        ensureCredentialsConfigured();
+        HttpResponse<byte[]> response = send(
+                "GET",
+                "/api/v1/" + properties.getTenant() + "/namespaces/" + encode(namespace) + "/kv/" + encode(key),
+                null,
+                null,
+                "application/json"
+        );
+        if (response.statusCode() == 404) {
+            return null;
+        }
+        if (!isSuccessful(response.statusCode())) {
+            throw toKestraException(response, "读取命名空间环境变量失败");
+        }
+        try {
+            JsonNode root = objectMapper.readTree(response.body());
+            JsonNode value = root == null ? null : root.get("value");
+            return value != null && !value.isNull() ? value.asText() : null;
+        } catch (IOException ex) {
+            throw new IllegalStateException("解析命名空间环境变量响应失败", ex);
+        }
+    }
+
+    @Override
     public void deleteNamespaceKv(String namespace, String key) {
         if (key == null || key.isBlank()) {
             return;

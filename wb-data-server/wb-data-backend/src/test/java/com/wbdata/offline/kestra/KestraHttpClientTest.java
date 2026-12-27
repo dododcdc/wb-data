@@ -796,4 +796,25 @@ class KestraHttpClientTest {
         assertThat(new String(readBody(requestCaptor.getAllValues().get(1)),
                 java.nio.charset.StandardCharsets.UTF_8)).isEqualTo("dev:v2 测试");
     }
+
+    @Test
+    void getNamespaceKvReadsValueAndReturnsNullOn404() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        ArgumentCaptor<HttpRequest> requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        when(httpClient.send(requestCaptor.capture(), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(200, "{\"type\":\"STRING\",\"value\":\"dev:v2 测试\",\"revision\":3}"))
+                .thenReturn(response(404, "{\"message\":\"Not Found\"}"))
+                .thenReturn(response(500, "{\"message\":\"boom\"}"));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThat(client.getNamespaceKv("g4-dev", "wbdata_env")).isEqualTo("dev:v2 测试");
+        assertThat(client.getNamespaceKv("g4-dev", "wbdata_env")).isNull();
+        assertThatThrownBy(() -> client.getNamespaceKv("g4-dev", "wbdata_env"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+
+        HttpRequest first = requestCaptor.getAllValues().get(0);
+        assertThat(first.method()).isEqualTo("GET");
+        assertThat(first.uri()).isEqualTo(URI.create("http://localhost:8090/api/v1/main/namespaces/g4-dev/kv/wbdata_env"));
+        assertThat(first.headers().firstValue("Accept")).hasValue("application/json");
+    }
 }

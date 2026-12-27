@@ -511,6 +511,8 @@ class GitSyncConfigServiceTest {
         when(mapper.selectById(10L)).thenReturn(config);
         when(mapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
         when(gitConfigService.requireDecryptedConfig(4L)).thenReturn(gitConfig(99L));
+        String namespace = GitSyncFlowSourceBuilder.buildKestraNamespace(4L, "feature/policy-review");
+        when(kestraClient.getNamespaceKv(namespace, "wbdata_env")).thenReturn("dev");
         when(mapper.updateById(any(WbGitSyncConfig.class))).thenThrow(new RuntimeException("db update failed"));
 
         assertThatThrownBy(() -> service.updateEnv(4L, 10L, "staging", false))
@@ -522,12 +524,173 @@ class GitSyncConfigServiceTest {
         assertThat(sources.getAllValues().get(0)).contains("value: \"staging\"");
         assertThat(sources.getAllValues().get(1)).contains("value: \"dev\"");
 
-        String namespace = GitSyncFlowSourceBuilder.buildKestraNamespace(4L, "feature/policy-review");
         ArgumentCaptor<String> kvValues = ArgumentCaptor.forClass(String.class);
         verify(kestraClient, Mockito.times(2)).putNamespaceKv(org.mockito.ArgumentMatchers.eq(namespace),
                 org.mockito.ArgumentMatchers.eq("wbdata_env"), kvValues.capture());
         assertThat(kvValues.getAllValues()).containsExactly("staging", "dev");
         verify(mapper).updateById(any(WbGitSyncConfig.class));
+    }
+
+    @Test
+    void create_removesSeededEnvKvWhenDbInsertFailsAndNoPriorKv() {
+        WbGitSyncConfigMapper mapper = Mockito.mock(WbGitSyncConfigMapper.class);
+        GitConfigService gitConfigService = Mockito.mock(GitConfigService.class);
+        GitCommandService gitCommandService = Mockito.mock(GitCommandService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        GitSyncConfigService service = service(mapper, gitConfigService, gitCommandService, kestraClient);
+
+        when(gitConfigService.requireDecryptedConfig(4L)).thenReturn(gitConfig(99L));
+        when(gitCommandService.listRemoteBranchNames(4L)).thenReturn(List.of("feature/new-sync"));
+        when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+        when(mapper.insert(any(WbGitSyncConfig.class))).thenThrow(new RuntimeException("db insert failed"));
+
+        assertThatThrownBy(() -> service.create(4L, "feature/new-sync", "dev", false))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("db insert failed");
+
+        String namespace = GitSyncFlowSourceBuilder.buildKestraNamespace(4L, "feature/new-sync");
+        String syncFlowId = GitSyncFlowSourceBuilder.buildSyncFlowId(4L, "feature/new-sync");
+        verify(kestraClient).deleteFlow(GitSyncFlowSourceBuilder.SYSTEM_NAMESPACE, syncFlowId);
+        verify(kestraClient).deleteNamespaceKv(namespace, "wbdata_env");
+    }
+
+    @Test
+    void create_restoresPriorEnvKvWhenDbInsertFailsWithPriorKv() {
+        WbGitSyncConfigMapper mapper = Mockito.mock(WbGitSyncConfigMapper.class);
+        GitConfigService gitConfigService = Mockito.mock(GitConfigService.class);
+        GitCommandService gitCommandService = Mockito.mock(GitCommandService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        GitSyncConfigService service = service(mapper, gitConfigService, gitCommandService, kestraClient);
+
+        String namespace = GitSyncFlowSourceBuilder.buildKestraNamespace(4L, "feature/new-sync");
+        when(gitConfigService.requireDecryptedConfig(4L)).thenReturn(gitConfig(99L));
+        when(gitCommandService.listRemoteBranchNames(4L)).thenReturn(List.of("feature/new-sync"));
+        when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+        when(kestraClient.getNamespaceKv(namespace, "wbdata_env")).thenReturn("previous-env");
+        when(mapper.insert(any(WbGitSyncConfig.class))).thenThrow(new RuntimeException("db insert failed"));
+
+        assertThatThrownBy(() -> service.create(4L, "feature/new-sync", "dev", false))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("db insert failed");
+
+        ArgumentCaptor<String> kvValues = ArgumentCaptor.forClass(String.class);
+        verify(kestraClient, Mockito.times(2)).putNamespaceKv(
+                org.mockito.ArgumentMatchers.eq(namespace),
+                org.mockito.ArgumentMatchers.eq("wbdata_env"), kvValues.capture());
+        assertThat(kvValues.getAllValues()).containsExactly("dev", "previous-env");
+        verify(kestraClient, never()).deleteNamespaceKv(namespace, "wbdata_env");
+    }
+
+    @Test
+    void setEnabled_restoresActualPriorKvValueWhenDisabledConfigHadDifferentKvAndEnableFails() {
+        WbGitSyncConfigMapper mapper = Mockito.mock(WbGitSyncConfigMapper.class);
+        GitConfigService gitConfigService = Mockito.mock(GitConfigService.class);
+        GitCommandService gitCommandService = Mockito.mock(GitCommandService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        GitSyncConfigService service = service(mapper, gitConfigService, gitCommandService, kestraClient);
+
+        WbGitSyncConfig config = existing("feature/policy-review");
+        config.setEnabled(false);
+        config.setEnvCode("staging");
+        when(mapper.selectById(10L)).thenReturn(config);
+        when(mapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+        when(gitConfigService.requireDecryptedConfig(4L)).thenReturn(gitConfig(99L));
+        String namespace = GitSyncFlowSourceBuilder.buildKestraNamespace(4L, "feature/policy-review");
+        when(kestraClient.getNamespaceKv(namespace, "wbdata_env")).thenReturn("dev");
+        when(mapper.updateById(any(WbGitSyncConfig.class))).thenThrow(new RuntimeException("db update failed"));
+
+        assertThatThrownBy(() -> service.setEnabled(4L, 10L, true, false))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("db update failed");
+
+        ArgumentCaptor<String> kvValues = ArgumentCaptor.forClass(String.class);
+        verify(kestraClient, Mockito.times(2)).putNamespaceKv(
+                org.mockito.ArgumentMatchers.eq(namespace),
+                org.mockito.ArgumentMatchers.eq("wbdata_env"), kvValues.capture());
+        assertThat(kvValues.getAllValues()).containsExactly("staging", "dev");
+
+        ArgumentCaptor<String> sources = ArgumentCaptor.forClass(String.class);
+        verify(kestraClient, Mockito.times(2)).upsertFlow(sources.capture());
+        assertThat(sources.getAllValues().get(0)).contains("disabled: false");
+        assertThat(sources.getAllValues().get(1)).contains("disabled: true");
+    }
+
+    @Test
+    void create_failureBeforeConflictReplacementLeavesConflictsUntouched() {
+        WbGitSyncConfigMapper mapper = Mockito.mock(WbGitSyncConfigMapper.class);
+        GitConfigService gitConfigService = Mockito.mock(GitConfigService.class);
+        GitCommandService gitCommandService = Mockito.mock(GitCommandService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        GitSyncConfigService service = service(mapper, gitConfigService, gitCommandService, kestraClient);
+
+        WbGitSyncConfig conflict = existing("feature/a");
+        conflict.setId(20L);
+        conflict.setEnvCode("dev");
+        when(gitConfigService.requireDecryptedConfig(4L)).thenReturn(gitConfig(99L));
+        when(gitCommandService.listRemoteBranchNames(4L)).thenReturn(List.of("feature/b"));
+        when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+        when(mapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(conflict));
+        when(mapper.insert(any(WbGitSyncConfig.class))).thenThrow(new RuntimeException("target insert failed"));
+
+        assertThatThrownBy(() -> service.create(4L, "feature/b", "dev", true))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("target insert failed");
+
+        ArgumentCaptor<String> sources = ArgumentCaptor.forClass(String.class);
+        verify(kestraClient, Mockito.times(1)).upsertFlow(sources.capture());
+        assertThat(sources.getValue()).startsWith("id: " + GitSyncFlowSourceBuilder.buildSyncFlowId(4L, "feature/b") + "\n");
+        verify(mapper, never()).updateById(any(WbGitSyncConfig.class));
+        verify(kestraClient, never()).createExecution(any(), any());
+    }
+
+    @Test
+    void create_replaceExistingPartialConflictFailureRestoresTouchedConflict() {
+        WbGitSyncConfigMapper mapper = Mockito.mock(WbGitSyncConfigMapper.class);
+        GitConfigService gitConfigService = Mockito.mock(GitConfigService.class);
+        GitCommandService gitCommandService = Mockito.mock(GitCommandService.class);
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        GitSyncConfigService service = service(mapper, gitConfigService, gitCommandService, kestraClient);
+
+        WbGitSyncConfig conflictA = existing("feature/a");
+        conflictA.setId(20L);
+        conflictA.setEnvCode("dev");
+        WbGitSyncConfig conflictB = existing("feature/c");
+        conflictB.setId(21L);
+        conflictB.setEnvCode("dev");
+        String nsA = GitSyncFlowSourceBuilder.buildKestraNamespace(4L, "feature/a");
+        String flowA = GitSyncFlowSourceBuilder.buildSyncFlowId(4L, "feature/a");
+        String flowB = GitSyncFlowSourceBuilder.buildSyncFlowId(4L, "feature/c");
+
+        when(gitConfigService.requireDecryptedConfig(4L)).thenReturn(gitConfig(99L));
+        when(gitCommandService.listRemoteBranchNames(4L)).thenReturn(List.of("feature/b"));
+        when(mapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+        when(mapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(conflictA, conflictB));
+        when(kestraClient.getNamespaceKv(nsA, "wbdata_env")).thenReturn("dev");
+
+        java.util.concurrent.atomic.AtomicBoolean failNext = new java.util.concurrent.atomic.AtomicBoolean(true);
+        doAnswer(inv -> {
+            String source = inv.getArgument(0);
+            if (source.startsWith("id: " + flowB + "\n") && failNext.compareAndSet(true, false)) {
+                throw new RuntimeException("conflict c upsert failed");
+            }
+            return null;
+        }).when(kestraClient).upsertFlow(any(String.class));
+
+        assertThatThrownBy(() -> service.create(4L, "feature/b", "dev", true))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("conflict c upsert failed");
+
+        ArgumentCaptor<String> sources = ArgumentCaptor.forClass(String.class);
+        verify(kestraClient, Mockito.atLeastOnce()).upsertFlow(sources.capture());
+        List<String> flowASources = sources.getAllValues().stream()
+                .filter(s -> s.startsWith("id: " + flowA + "\n")).toList();
+        assertThat(flowASources).isNotEmpty();
+        assertThat(flowASources.get(0)).contains("disabled: true");
+        assertThat(flowASources.get(flowASources.size() - 1)).contains("disabled: false");
+
+        verify(kestraClient).putNamespaceKv(nsA, "wbdata_env", "dev");
+        verify(kestraClient, never()).deleteNamespaceKv(nsA, "wbdata_env");
+        verify(kestraClient).createExecution(GitSyncFlowSourceBuilder.SYSTEM_NAMESPACE, flowA);
     }
 
     private GitSyncConfigService service() {
