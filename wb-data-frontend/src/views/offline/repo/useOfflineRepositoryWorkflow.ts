@@ -449,8 +449,8 @@ export function useOfflineRepositoryWorkflow({
             } else {
                 showFeedback({ tone: 'error', title: '推送失败', detail: result.message || '' });
             }
-        } catch {
-            showFeedback({ tone: 'error', title: '推送失败', detail: '' });
+        } catch (error) {
+            showFeedback({ tone: 'error', title: '推送失败', detail: getErrorMessage(error, '') });
         } finally {
             setPushLoading(false);
         }
@@ -470,8 +470,8 @@ export function useOfflineRepositoryWorkflow({
                 return true;
             }
             return false;
-        } catch {
-            showFeedback({ tone: 'error', title: '仓库提交失败', detail: '' });
+        } catch (error) {
+            showFeedback({ tone: 'error', title: '仓库提交失败', detail: getErrorMessage(error, '') });
             return false;
         }
     }, [groupId, refreshRepoStatus, showFeedback]);
@@ -489,8 +489,8 @@ export function useOfflineRepositoryWorkflow({
             } else {
                 showFeedback({ tone: 'error', title: '推送失败', detail: result.message || '' });
             }
-        } catch {
-            showFeedback({ tone: 'error', title: '推送失败', detail: '' });
+        } catch (error) {
+            showFeedback({ tone: 'error', title: '推送失败', detail: getErrorMessage(error, '') });
         } finally {
             setRebuildLoading(false);
         }

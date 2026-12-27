@@ -214,7 +214,7 @@ export function buildDataSourceSchema(
             ctx.addIssue({
                 code: 'custom',
                 path: ['name'],
-                message: '',
+                message: '请输入数据源名称',
             });
         }
 
@@ -222,7 +222,7 @@ export function buildDataSourceSchema(
             ctx.addIssue({
                 code: 'custom',
                 path: ['type'],
-                message: '',
+                message: '请选择数据源类型',
             });
         }
 
@@ -241,7 +241,7 @@ export function buildDataSourceSchema(
                     ctx.addIssue({
                         code: 'custom',
                         path: ['connectionParams', field.key],
-                        message: '',
+                        message: `请输入${field.label}`,
                     });
                 }
                 continue;
@@ -259,7 +259,7 @@ export function buildDataSourceSchema(
                     ctx.addIssue({
                         code: 'custom',
                         path: ['port'],
-                        message: '',
+                        message: '请输入端口',
                     });
                     continue;
                 }
@@ -286,7 +286,7 @@ export function buildDataSourceSchema(
                 ctx.addIssue({
                     code: 'custom',
                     path: [fieldKey],
-                    message: '',
+                    message: `请输入${field.label}`,
                 });
             }
         }

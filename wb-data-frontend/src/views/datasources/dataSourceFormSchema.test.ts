@@ -93,6 +93,48 @@ describe('dataSourceFormSchema', () => {
         }
     });
 
+    it('produces Chinese required messages without Invalid input (SIM-002)', () => {
+        const values = {
+            ...createEmptyFormValues(1),
+            type: 'MYSQL',
+            host: '',
+            port: '',
+            databaseName: '',
+            username: '',
+            password: '',
+            connectionParams: { useSsl: '' },
+        };
+
+        const result = validateDataSourceValues(values, mysqlPlugin, 'save');
+        expect(result.success).toBe(false);
+        if (!result.success) {
+            for (const issue of result.error.issues) {
+                expect(issue.message).toBeTruthy();
+                expect(issue.message).not.toBe('Invalid input');
+                expect(issue.message).toMatch(/[一-龥]/);
+            }
+            const byPath = Object.fromEntries(
+                result.error.issues.map((issue) => [issue.path.join('.'), issue.message]),
+            );
+            expect(byPath).toMatchObject({
+                name: '请输入数据源名称',
+                host: '请输入主机地址',
+                port: '请输入端口',
+                databaseName: '请输入数据库名',
+                username: '请输入用户名',
+                'connectionParams.useSsl': '请输入SSL',
+            });
+            expect(byPath.password).toBeUndefined();
+        }
+
+        const noType = validateDataSourceValues({ ...values, type: '' }, mysqlPlugin, 'test');
+        expect(noType.success).toBe(false);
+        if (!noType.success) {
+            expect(noType.error.issues.map((issue) => issue.message)).not.toContain('Invalid input');
+            expect(noType.error.issues.find((issue) => issue.path[0] === 'type')?.message).toBe('请选择数据源类型');
+        }
+    });
+
     it('replaces unchanged plugin default values when switching plugin descriptors', () => {
         const initial = applyPluginDefaults(
             { ...createEmptyFormValues(1), type: 'MYSQL' },

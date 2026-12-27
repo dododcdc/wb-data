@@ -734,8 +734,8 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
                 showFeedback({ tone: 'success', title: result.message, detail: '' });
             }
             return result.success;
-        } catch {
-            showFeedback({ tone: 'error', title: '当前任务提交失败', detail: '' });
+        } catch (error) {
+            showFeedback({ tone: 'error', title: '当前任务提交失败', detail: getErrorMessage(error, '') });
             return false;
         }
     }, [

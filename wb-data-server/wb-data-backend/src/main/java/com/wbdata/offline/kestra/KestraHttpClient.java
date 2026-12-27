@@ -658,15 +658,64 @@ public class KestraHttpClient implements KestraClient {
     }
 
     private ResponseStatusException toKestraException(HttpResponse<byte[]> response, String defaultMessage) {
-        String message = new String(response.body(), StandardCharsets.UTF_8);
-        if (message == null || message.isBlank()) {
-            message = defaultMessage;
-        }
+        String message = cleanKestraErrorMessage(new String(response.body(), StandardCharsets.UTF_8), defaultMessage);
         HttpStatus status = HttpStatus.resolve(response.statusCode());
         if (status == null) {
             status = HttpStatus.BAD_GATEWAY;
         }
         return new ResponseStatusException(status, message);
+    }
+
+    private String cleanKestraErrorMessage(String raw, String defaultMessage) {
+        if (raw == null || raw.isBlank()) {
+            return defaultMessage;
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("\"")) {
+            return raw.length() <= 1000 ? raw : raw.substring(0, 1000);
+        }
+        try {
+            JsonNode node = objectMapper.readTree(trimmed);
+            if (node.isTextual()) {
+                return cleanKestraErrorMessage(node.asText(), defaultMessage);
+            }
+            if (node.isObject()) {
+                JsonNode messageNode = node.get("message");
+                String message = messageNode != null && messageNode.isTextual() ? messageNode.asText().trim() : "";
+                if (message.startsWith("{") || message.startsWith("\"")) {
+                    String nested = cleanKestraErrorMessage(message, "");
+                    if (!nested.isBlank()) {
+                        message = nested;
+                    }
+                }
+                if (message.isEmpty()) {
+                    JsonNode errors = node.path("_embedded").path("errors");
+                    if (errors.isArray() && !errors.isEmpty()) {
+                        JsonNode first = errors.get(0);
+                        String field = first.path("path").asText("");
+                        String detail = first.path("message").asText("").trim();
+                        message = field.isEmpty() ? detail : field + ": " + detail;
+                    }
+                }
+                if (!message.isEmpty()) {
+                    return humanizeKestraMessage(message);
+                }
+                return defaultMessage;
+            }
+        } catch (Exception ignored) {
+            return raw.length() <= 1000 ? raw : raw.substring(0, 1000);
+        }
+        return defaultMessage;
+    }
+
+    private String humanizeKestraMessage(String message) {
+        if (message.contains("must match") && message.contains("a-zA-Z0-9._-")) {
+            return "任务标识（id）不合法：仅支持字母、数字、下划线、点、短横线，且需以字母或数字开头";
+        }
+        if (message.contains("No plugin registered for the defined type") || message.contains("Invalid type:")) {
+            return "Kestra 插件类型不可用（请检查 Kestra 插件版本是否与后端一致）：" + message.trim();
+        }
+        return message.trim();
     }
 
     private boolean isSuccessful(int statusCode) {

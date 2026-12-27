@@ -85,6 +85,58 @@ class KestraHttpClientTest {
     }
 
     @Test
+    void createExecutionExtractsFriendlyMessageFromKestraValidationJson() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        String body = "{\"message\":\"Invalid entity: id: must match \\\"^[a-zA-Z0-9][a-zA-Z0-9._-]*\\\"\\n\","
+                + "\"logref\":null,\"path\":null,\"_links\":{\"self\":{\"href\":\"/api/v1/main/flows\"}},"
+                + "\"_embedded\":{\"errors\":[{\"message\":\"must match\",\"path\":\"id\"}]}}";
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(422, body));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThatThrownBy(() -> client.createExecution("demo", "daily", Map.of()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    String reason = ((ResponseStatusException) error).getReason();
+                    assertThat(reason).isEqualTo("任务标识（id）不合法：仅支持字母、数字、下划线、点、短横线，且需以字母或数字开头");
+                    assertThat(reason).doesNotContain("_links", "logref");
+                });
+    }
+
+    @Test
+    void createExecutionUnwrapsDoubleEncodedKestraMessageJson() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        String inner = "{\"message\":\"Invalid type: io.wbdata.kestra.core.IncrementalGitSync: No plugin registered for the defined type\","
+                + "\"_links\":{\"self\":{\"href\":\"/api/v1/main/flows\"}}}";
+        String body = new ObjectMapper().writeValueAsString(java.util.Map.of("message", inner, "logref", "x"));
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(422, body));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThatThrownBy(() -> client.createExecution("demo", "daily", Map.of()))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(error -> {
+                    String reason = ((ResponseStatusException) error).getReason();
+                    assertThat(reason).contains("IncrementalGitSync");
+                    assertThat(reason).doesNotContain("_links", "\"message\"", "{");
+                });
+    }
+
+    @Test
+    void createExecutionUsesTopLevelMessageFromPlainKestraJson() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(422, "{\"message\":\"Flow flow_demo already exists\",\"_links\":{\"self\":{\"href\":\"/x\"}}}"))
+        ;
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThatThrownBy(() -> client.createExecution("demo", "daily", Map.of()))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Flow flow_demo already exists")
+                .satisfies(error -> assertThat(((ResponseStatusException) error).getReason()).doesNotContain("_links"));
+    }
+
+    @Test
     void validateFlow_postsYamlToKestraValidateEndpoint() throws Exception {
         HttpClient httpClient = Mockito.mock(HttpClient.class);
         ArgumentCaptor<HttpRequest> requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
