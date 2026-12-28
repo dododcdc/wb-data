@@ -79,6 +79,14 @@ public class GitCommandService extends GitRepositoryOperations {
     private static final ObjectMapper TRANSFER_JSON = new ObjectMapper();
     private static final String ZERO_OID = "0000000000000000000000000000000000000000";
     private static final long REMOTE_WRITE_MIN_BUDGET_MS = 3_000L;
+    private static final int MAX_DELIVERED_EVENT_KEYS = 1024;
+    private final Set<String> deliveredEventKeys = Collections.synchronizedSet(
+            Collections.newSetFromMap(new LinkedHashMap<>(128, 0.75f, false) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > MAX_DELIVERED_EVENT_KEYS;
+                }
+            }));
 
     public GitCommandService(OfflineProperties offlineProperties,
                              OfflineGitRemotePort gitRemotePort,
@@ -1075,15 +1083,16 @@ public class GitCommandService extends GitRepositoryOperations {
         boolean hasTreeDiff = !pushedDiffPaths.isEmpty();
 
         if (beforeSha != null && !hasTreeDiff) {
-            if (hasFlowChangesUnlocked(groupId, flowPath)) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前任务有未提交的修改，请先提交当前任务后再推送");
-            }
+            boolean hasDirtyFlowChanges = hasFlowChangesUnlocked(groupId, flowPath);
             Map<String, String> healAttributed = precomputeAttributedFlows(
                     repoPath, groupId, branch, pushedDiffPaths, beforeSha);
             PostPushOutcome outcome = finalizeAfterSuccessfulPush(
                     repoPath, groupId, pushedBy, branch, beforeSha, beforeSha,
                     false, healAttributed, null, deadlineNanos);
-            String warning = mergeWarnings(outcome.warning(), safePendingDeletionWarning(repoPath));
+            String dirtyWarning = hasDirtyFlowChanges
+                    ? "当前任务存在未提交的本地修改，本次未包含在远端同步中，请提交后再推送"
+                    : null;
+            String warning = mergeWarnings(dirtyWarning, outcome.warning(), safePendingDeletionWarning(repoPath));
             return new PushResult(true, "当前任务在远端已是最新", remote.displayUrl(), remote.remoteCreated(), false,
                     true, branch, beforeSha, outcome.syncTriggered(), warning);
         }
@@ -1728,6 +1737,7 @@ public class GitCommandService extends GitRepositoryOperations {
             warnings.add("代码已推送成功到远端，但发布记录状态查询失败，为避免重复写入未重复记录，请稍后在同步设置中查看或手动触发同步");
         }
 
+        String eventKey = deliveredEventKey(groupId, branch, afterSha);
         if (!lookupFailed && existing != null && existing.id() != null) {
             // 已有同 SHA 记录 → 绝不重复 insert
             Long recordId = existing.id();
@@ -1748,9 +1758,10 @@ public class GitCommandService extends GitRepositoryOperations {
                 return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
             }
             boolean syncEnabled = earlyStatus != null && earlyStatus.syncEnabled();
-            boolean alreadyTriggered = earlyStatus != null
+            boolean alreadyTriggered = deliveredEventKeys.contains(eventKey)
+                    || (earlyStatus != null
                     ? earlyStatus.syncTriggered() || existing.syncTriggered()
-                    : existing.syncTriggered();
+                    : existing.syncTriggered());
             if (earlyStatus != null && !syncEnabled) {
                 // 同步未开启的正常情况：不补发事件，syncTriggered=false, warning 不含同步告警
                 return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
@@ -1759,9 +1770,6 @@ public class GitCommandService extends GitRepositoryOperations {
                 recordSyncTriggered = true;
                 return new PostPushOutcome(recordSyncTriggered, mergeWarnings(warnings.toArray(String[]::new)));
             }
-            if (!syncEnabled && earlyStatus == null && alreadyTriggered) {
-                return new PostPushOutcome(true, mergeWarnings(warnings.toArray(String[]::new)));
-            }
             if (!syncEnabled && earlyStatus == null) {
                 // Mockito 未桩默认 null 状态且未触发：保守不补发（避免无同步配置时误发事件）
                 return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
@@ -1769,6 +1777,9 @@ public class GitCommandService extends GitRepositoryOperations {
 
             // 记录存在且同步开启但尚未触发过同步执行 → 补发事件尝试自愈触发
             EventStepResult eventResult = publishEventBounded(groupId, branch, beforeSha, afterSha, recordId, deadlineNanos, warnings);
+            if (eventResult.published()) {
+                deliveredEventKeys.add(eventKey);
+            }
             if (eventResult.timedOut()) {
                 return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
             }
@@ -1783,16 +1794,15 @@ public class GitCommandService extends GitRepositoryOperations {
             return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
         }
 
-        // 4) 无既有记录（新 SHA 或上次写记录失败）：写发布记录；写失败记 warning 且本次不发缺记录事件，由下次重试补写补发
+        // 4) 无既有记录（新 SHA 或上次写记录失败）：写发布记录与发事件相互独立，互不阻塞；
+        //    同一 (groupId, branch, afterSha) 已成功投递过事件时重试仅补写记录，不重复发事件
         Long publishRecordId = null;
-        boolean recordInsertFailed = false;
         try {
             publishRecordId = callWithBudget(deadlineNanos, "recordPushWithFlows",
                     () -> publishHistoryPort.recordPushWithFlows(
                             groupId, pushedBy, branch, beforeSha, afterSha, precomputedAttributedFlows));
         } catch (Throwable t) {
             rethrowIfFatal(t);
-            recordInsertFailed = true;
             String detail = safeDetail(t);
             log.warn("推送已成功但写入发布记录失败: groupId={}, branch={}, afterSha={}", groupId, branch, afterSha, t);
             warnings.add("推送已成功到远端，但发布记录写入失败"
@@ -1800,18 +1810,31 @@ public class GitCommandService extends GitRepositoryOperations {
                     + "，请稍后在同步设置中查看同步状态或手动触发同步");
         }
 
-        if (!recordInsertFailed) {
-            EventStepResult eventResult = publishEventBounded(groupId, branch, beforeSha, afterSha,
-                    publishRecordId, deadlineNanos, warnings);
-            if (!eventResult.timedOut()) {
-                OfflinePublishHistoryPort.PushSyncStatus syncStatus = resolveSyncStatusBounded(
-                        groupId, branch, publishRecordId, eventResult.published(), null, deadlineNanos, warnings);
-                boolean syncTriggered = syncStatus != null && syncStatus.syncTriggered();
-                appendSyncNotTriggeredWarning(syncStatus, warnings);
-                return new PostPushOutcome(syncTriggered, mergeWarnings(warnings.toArray(String[]::new)));
-            }
+        if (deliveredEventKeys.contains(eventKey)) {
+            OfflinePublishHistoryPort.PushSyncStatus syncStatus = resolveSyncStatusBounded(
+                    groupId, branch, publishRecordId, true, null, deadlineNanos, warnings);
+            boolean syncTriggered = syncStatus != null && syncStatus.syncTriggered();
+            appendSyncNotTriggeredWarning(syncStatus, warnings);
+            return new PostPushOutcome(syncTriggered, mergeWarnings(warnings.toArray(String[]::new)));
+        }
+
+        EventStepResult eventResult = publishEventBounded(groupId, branch, beforeSha, afterSha,
+                publishRecordId, deadlineNanos, warnings);
+        if (eventResult.published()) {
+            deliveredEventKeys.add(eventKey);
+        }
+        if (!eventResult.timedOut()) {
+            OfflinePublishHistoryPort.PushSyncStatus syncStatus = resolveSyncStatusBounded(
+                    groupId, branch, publishRecordId, eventResult.published(), null, deadlineNanos, warnings);
+            boolean syncTriggered = syncStatus != null && syncStatus.syncTriggered();
+            appendSyncNotTriggeredWarning(syncStatus, warnings);
+            return new PostPushOutcome(syncTriggered, mergeWarnings(warnings.toArray(String[]::new)));
         }
         return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
+    }
+
+    private static String deliveredEventKey(Long groupId, String branch, String afterSha) {
+        return groupId + "\0" + branch + "\0" + afterSha;
     }
 
     private record EventStepResult(boolean published, boolean timedOut) {}
@@ -1874,10 +1897,16 @@ public class GitCommandService extends GitRepositoryOperations {
     }
 
     /**
-     * 本地分支安全对齐（非强制、先验证后执行）：
-     * - 用 git merge-tree --write-tree 计算本地 L 与已推送 P 的三方合并树（保留 L 的全部本地提交与 Z 变更，同时包含 P）；
-     * - 仅当 L 是 HEAD 当前值（CAS）且合并树相对 L 的变动路径与所有脏/暂存/未跟踪/忽略/冲突路径（含祖先-后代文件目录冲突）零交集时，
-     *   才用非强制 read-tree -m -u（变动非空时）+ CAS update-ref 更新本地分支；任何不满足均不移动 HEAD、不动 index/worktree 字节。
+     * 在推送收尾阶段尝试安全快进对齐本地 HEAD 前的钩子（用于并发竞态回归测试）。
+     */
+    protected void beforeLocalBranchAlignRefUpdate(Path repoPath, String targetBranch) {
+    }
+
+    /**
+     * 本地分支安全对齐（仅允许纯快进且 tree 完全一致时的无写入 CAS 更新）：
+     * - 不执行 merge-tree / commit-tree / read-tree，不创建合成合并提交，不改写 index 或 worktree 字节；
+     * - 仅当 L 仍为 HEAD 当前值、L 是 P 的祖先且 L^{tree} == P^{tree} 时，通过 CAS update-ref 直接快进到 P；
+     * - 其余情况（不同 tree、分叉历史、并发 HEAD 变更）一律保留本地 HEAD/index/worktree 原状并返回中文 warning。
      */
     @Nullable
     private String alignLocalBranchSafelyAfterPush(Path repoPath, Long groupId, String branch,
@@ -1894,48 +1923,28 @@ public class GitCommandService extends GitRepositoryOperations {
                 return null;
             }
 
-            String mergeTreeSha;
-            try {
-                String out = runGit(repoPath, "merge-tree", "--write-tree", localHeadSha, pushedSha);
-                mergeTreeSha = out.lines().findFirst().orElse("").trim();
-            } catch (RuntimeException ex) {
-                return "远端已推送成功，本地分支与远端存在分叉合并冲突，未重写本地分支与工作区，可通过仓库推送或手动同步处理";
-            }
-            if (!mergeTreeSha.matches("^[0-9a-f]{40}([0-9a-f]{24})?$")) {
-                return "远端已推送成功，但本地合并树校验异常，未自动重写本地分支，请手动同步";
-            }
-
-            List<String> diffPaths = listChangedPathsBetween(repoPath, localHeadSha, mergeTreeSha, List.of());
-            if (!diffPaths.isEmpty()) {
-                List<String> protectedPaths = listProtectedWorktreeAndIndexPaths(repoPath);
-                for (String planned : diffPaths) {
-                    if (overlapsProtectedPath(planned, protectedPaths)) {
-                        return "远端已推送成功，本地分支因工作区存在未提交或未跟踪内容未自动重写对齐，请在需要时使用仓库推送或手动同步";
-                    }
+            beforeLocalBranchAlignRefUpdate(repoPath, branch);
+            String headAfterHook = tryRevParse(repoPath, "HEAD");
+            if (headAfterHook == null || !headAfterHook.equals(localHeadSha)) {
+                if (headAfterHook != null && headAfterHook.equals(pushedSha)) {
+                    return null;
                 }
+                return "远端已推送成功，但本地分支 HEAD 在推送期间发生并发变化（CAS 保护未覆盖），本地分支与工作区保持原状";
             }
 
-            ensureGitAuthorIdentity(repoPath);
-            String mergeCommit = runGitWithEnvAndInput(repoPath, Map.of(),
-                    "merge: align local branch with pushed remote\n",
-                    "commit-tree", mergeTreeSha, "-p", localHeadSha, "-p", pushedSha, "-F", "-");
-            if (mergeCommit == null || mergeCommit.isBlank()) {
-                return "远端已推送成功，本地分支对齐提交生成失败，本地分支保持原状";
+            if (!isAncestor(repoPath, localHeadSha, pushedSha)) {
+                return "远端已推送成功，本地分支与远端存在分叉或包含其他未推送提交，未重写本地分支与工作区，可通过仓库推送或手动同步处理";
             }
 
-            if (!diffPaths.isEmpty()) {
-                String preHead = tryRevParse(repoPath, "HEAD");
-                if (!localHeadSha.equals(preHead)) {
-                    return "远端已推送成功，本地分支 HEAD 并发变化，已放弃本地重写对齐";
-                }
-                // 非强制安全更新：git 自身拒绝覆盖本地改动；失败绝不加 --force 重试
-                runGit(repoPath, "read-tree", "-m", "-u", localHeadSha, mergeCommit);
+            String localTreeSha = tryRevParse(repoPath, localHeadSha + "^{tree}");
+            String pushedTreeSha = tryRevParse(repoPath, pushedSha + "^{tree}");
+            if (localTreeSha == null || pushedTreeSha == null || !localTreeSha.equals(pushedTreeSha)) {
+                return "远端已推送成功，本地分支与已推送提交的文件树不同，未改写索引或工作区，可通过仓库推送或手动同步对齐";
             }
-            // CAS 更新当前分支引用（diffPaths 为空时树完全一致，index/worktree 无需任何写入也不会产生假差异）
-            runGit(repoPath, "update-ref", "HEAD", mergeCommit, localHeadSha);
 
-            String unpushedOtherNote = unpushedOtherHistoryNote(repoPath, pushedSha);
-            return unpushedOtherNote;
+            // 纯快进且 tree 完全一致：只做 CAS ref 更新，绝不写入 index 或 worktree，也不创建双父合并提交
+            runGit(repoPath, "update-ref", "HEAD", pushedSha, localHeadSha);
+            return null;
         } catch (Throwable t) {
             rethrowIfFatal(t);
             log.warn("推送成功后本地分支对齐异常（保持现状不强制重试）: branch={}", branch, t);

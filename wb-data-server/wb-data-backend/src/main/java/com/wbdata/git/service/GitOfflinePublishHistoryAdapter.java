@@ -103,6 +103,20 @@ public class GitOfflinePublishHistoryAdapter implements OfflinePublishHistoryPor
                 && ("RUNNING".equals(record.getSyncStatus()) || "SUCCESS".equals(record.getSyncStatus()))) {
             return new OfflinePublishHistoryPort.PushSyncStatus(true, true, null);
         }
+        if (record == null) {
+            String branchSyncStatus = config.getLastSyncStatus();
+            if (eventPublished && branchSyncStatus != null
+                    && ("RUNNING".equals(branchSyncStatus)
+                    || "SUCCESS".equals(branchSyncStatus)
+                    || "CREATED".equals(branchSyncStatus)
+                    || "QUEUED".equals(branchSyncStatus))) {
+                return new OfflinePublishHistoryPort.PushSyncStatus(true, true, null);
+            }
+            if ("FAILED_TO_TRIGGER".equals(branchSyncStatus)
+                    && config.getLastSyncMessage() != null && !config.getLastSyncMessage().isBlank()) {
+                return new OfflinePublishHistoryPort.PushSyncStatus(true, false, config.getLastSyncMessage());
+            }
+        }
         String reason = record != null && record.getSyncMessage() != null && !record.getSyncMessage().isBlank()
                 ? record.getSyncMessage()
                 : (listenerError != null && !listenerError.isBlank() ? listenerError : null);
