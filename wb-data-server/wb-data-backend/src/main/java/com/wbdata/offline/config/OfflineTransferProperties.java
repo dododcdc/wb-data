@@ -1,6 +1,10 @@
 package com.wbdata.offline.config;
 
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.context.EnvironmentAware;
+import org.springframework.core.env.Environment;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -8,7 +12,7 @@ import java.util.List;
 
 @Component
 @ConfigurationProperties(prefix = "wbdata.offline.transfer")
-public class OfflineTransferProperties {
+public class OfflineTransferProperties implements EnvironmentAware, InitializingBean {
     public static final String DEFAULT_SEATUNNEL_IMAGE = "wb-data-seatunnel:2.3.13";
     public static final String DEFAULT_SEATUNNEL_HOME = "/opt/seatunnel";
     public static final String DEFAULT_HIVE_SQL_IMAGE = "apache/hive:4.0.0";
@@ -24,6 +28,32 @@ public class OfflineTransferProperties {
     private String internalToken;
     private String containerHostRewrite = "";
     private List<String> dockerVolumes = new ArrayList<>();
+    @Nullable
+    private transient Environment environment;
+    private transient OfflineTransferBaseUrlResolver baseUrlResolver = new OfflineTransferBaseUrlResolver();
+    private transient boolean autoDeriveInDev;
+    @Nullable
+    private transient String derivedInternalBaseUrl;
+
+    @Override
+    public void setEnvironment(Environment environment) {
+        this.environment = environment;
+    }
+
+    void setBaseUrlResolver(OfflineTransferBaseUrlResolver baseUrlResolver) {
+        this.baseUrlResolver = baseUrlResolver;
+    }
+
+    @Override
+    public void afterPropertiesSet() {
+        autoDeriveInDev = OfflineTransferBaseUrlResolver.isPureDevProfile(environment)
+                && (internalBaseUrl == null || internalBaseUrl.isBlank());
+        if (autoDeriveInDev && environment != null) {
+            derivedInternalBaseUrl = baseUrlResolver.resolveAutoDerived(environment);
+        } else if (environment != null) {
+            internalBaseUrl = baseUrlResolver.resolve(this, environment);
+        }
+    }
 
     public String getContainerHostRewrite() {
         return containerHostRewrite;
@@ -52,7 +82,9 @@ public class OfflineTransferProperties {
     }
 
     public String getSeatunnelImage() {
-        return seatunnelImage;
+        return seatunnelImage == null || seatunnelImage.isBlank()
+                ? DEFAULT_SEATUNNEL_IMAGE
+                : seatunnelImage;
     }
 
     public void setSeatunnelImage(String seatunnelImage) {
@@ -92,6 +124,17 @@ public class OfflineTransferProperties {
     }
 
     public String getInternalBaseUrl() {
+        if (internalBaseUrl != null && !internalBaseUrl.isBlank()) {
+            return internalBaseUrl;
+        }
+        if (autoDeriveInDev && environment != null) {
+            Integer serverPort = environment.getProperty("server.port", Integer.class);
+            if (serverPort != null && serverPort == 0) {
+                // server.port=0 随机端口时懒解析，WebServer 写入 local.server.port 后取真实端口
+                return baseUrlResolver.resolveAutoDerived(environment);
+            }
+            return derivedInternalBaseUrl;
+        }
         return internalBaseUrl;
     }
 

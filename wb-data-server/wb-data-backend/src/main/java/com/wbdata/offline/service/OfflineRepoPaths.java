@@ -4,11 +4,12 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.wbdata.offline.yaml.FlowYamlMapper;
+import com.wbdata.offline.yaml.KestraFlowModel;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
 import org.springframework.web.server.ResponseStatusException;
-
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -20,6 +21,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -29,6 +31,8 @@ final class OfflineRepoPaths {
 
     private static final ObjectMapper TRANSFER_JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final String TARGET_CONFLICT_MESSAGE = "目标位置已存在同名任务或目录，请更换名称";
+    private static final String MIRROR_CONFLICT_MESSAGE = "目标任务标识与其他任务冲突，请更换任务名称";
 
     private OfflineRepoPaths() {
     }
@@ -238,7 +242,7 @@ final class OfflineRepoPaths {
             throw new IllegalArgumentException("不能移动到自身子目录");
         }
         if (Files.exists(target, NOFOLLOW_LINKS) || Files.exists(newScripts, NOFOLLOW_LINKS)) {
-            throw new IllegalArgumentException("目标目录或 scripts 路径已存在");
+            throw new IllegalArgumentException(TARGET_CONFLICT_MESSAGE);
         }
 
         Map<Path, FileSnapshot> contents = new LinkedHashMap<>();
@@ -259,16 +263,16 @@ final class OfflineRepoPaths {
             assertNoSymlinks(repoPath, newMirror);
             if (conflictingMirrors != null) {
                 if (conflictingMirrors.contains(oldMirror) || conflictingMirrors.contains(newMirror)) {
-                    throw new IllegalArgumentException("Kestra mirror 与其他任务冲突");
+                    throw new IllegalArgumentException(MIRROR_CONFLICT_MESSAGE);
                 }
             } else {
                 if (hasForeignMirrorOwner(mirrorOwners, oldMirror, file)
                         || hasForeignMirrorOwner(mirrorOwners, newMirror, file)) {
-                    throw new IllegalArgumentException("Kestra mirror 与其他任务冲突");
+                    throw new IllegalArgumentException(MIRROR_CONFLICT_MESSAGE);
                 }
             }
             if (!oldMirror.equals(newMirror) && Files.exists(newMirror, NOFOLLOW_LINKS)) {
-                throw new IllegalArgumentException("目标 Kestra mirror 已存在");
+                throw new IllegalArgumentException(TARGET_CONFLICT_MESSAGE);
             }
             contents.put(file, FileSnapshot.read(file));
             mirrorContents.put(oldMirror, FileSnapshot.read(oldMirror));
@@ -276,8 +280,19 @@ final class OfflineRepoPaths {
             transferMoves.put(file, prepareTransferMove(repoPath, file, movedFile));
         }
 
+        Map<String, String> selfPathPairs = new LinkedHashMap<>();
+        selfPathPairs.put("scripts/" + oldSubPath, "scripts/" + newSubPath);
+        selfPathPairs.put("_flows/" + oldSubPath, "_flows/" + newSubPath);
+        selfPathPairs.put("transfers/" + oldSubPath, "transfers/" + newSubPath);
+        selfPathPairs.put(relative(repoPath, transferSourceDir(repoPath, source)), relative(repoPath, transferTargetDir(repoPath, target)));
+
+        Map<Path, JsonNode> originalTrees = new LinkedHashMap<>();
         List<Undo> undo = new ArrayList<>();
         try {
+            for (var entry : contents.entrySet()) {
+                originalTrees.put(entry.getKey(), FlowYamlMapper.parseTree(
+                        new String(entry.getValue().bytes(), StandardCharsets.UTF_8)));
+            }
             createDirectories(target.getParent(), undo);
             Files.move(source, target);
             undo.add(() -> Files.move(target, source));
@@ -301,8 +316,11 @@ final class OfflineRepoPaths {
                 }
                 FileSnapshot original = entry.getValue();
                 String content = new String(original.bytes(), StandardCharsets.UTF_8);
-                String updated = content.replace("scripts/" + oldSubPath + "/", "scripts/" + newSubPath + "/")
-                        .replace(relative(repoPath, transfer.source()) + "/", relative(repoPath, transfer.target()) + "/");
+                String updated = OfflineFlowSelfPathRewriter.rewrite(content, selfPathPairs);
+                if (flow) {
+                    updated = OfflineFlowNameRules.rewriteTopLevelFlowId(
+                            updated, movedFile.getParent().getFileName().toString());
+                }
                 if (!content.equals(updated)) {
                     undo.add(() -> original.restore(movedFile));
                     Files.writeString(movedFile, updated, StandardCharsets.UTF_8);
@@ -317,6 +335,13 @@ final class OfflineRepoPaths {
                     Files.deleteIfExists(oldMirror);
                 }
             }
+            for (var entry : originalTrees.entrySet()) {
+                Path movedFile = target.resolve(source.relativize(entry.getKey()));
+                Path newMirror = mirrors.resolveFlowFile(repoPath, relative(repoPath, movedFile));
+                String expectedLeafId = flow ? movedFile.getParent().getFileName().toString() : null;
+                verifyMovedYaml(movedFile, entry.getValue(), expectedLeafId);
+                verifyMovedYaml(newMirror, entry.getValue(), expectedLeafId);
+            }
         } catch (IOException | RuntimeException ex) {
             // Best-effort rollback: keep trying subsequent undo steps even if one fails.
             for (int i = undo.size() - 1; i >= 0; i--) {
@@ -329,6 +354,52 @@ final class OfflineRepoPaths {
             throw ex;
         }
     }
+
+    private static Path transferSourceDir(Path repoPath, Path taskDir) {
+        return repoPath.resolve("transfers").resolve(taskDir.getFileName().toString());
+    }
+
+    private static Path transferTargetDir(Path repoPath, Path taskDir) {
+        return repoPath.resolve("transfers").resolve(taskDir.getFileName().toString());
+    }
+
+    private static void verifyMovedYaml(Path file, JsonNode originalTree, @Nullable String expectedLeafId)
+            throws IOException {
+        if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("移动后任务 YAML 文件不存在，执行回滚");
+        }
+        String yamlText = Files.readString(file, StandardCharsets.UTF_8);
+        KestraFlowModel model;
+        try {
+            model = FlowYamlMapper.parse(yamlText);
+        } catch (RuntimeException ex) {
+            throw new IllegalStateException("移动后任务 YAML 解析失败，执行回滚", ex);
+        }
+        JsonNode tree = FlowYamlMapper.parseTree(yamlText);
+        JsonNode idNode = tree.get("id");
+        if (expectedLeafId == null) {
+            if (!Objects.equals(tree.get("id"), originalTree.get("id"))) {
+                throw new IllegalStateException("移动文件夹后任务 id 发生变化，执行回滚");
+            }
+        } else if (idNode == null || !idNode.isTextual() || idNode.asText().isEmpty()) {
+            throw new IllegalStateException("移动后任务顶层 id 不是非空字符串，执行回滚");
+        }
+        if (expectedLeafId != null
+                && (!expectedLeafId.equals(idNode.asText()) || !expectedLeafId.equals(model.getId()))) {
+            throw new IllegalStateException("移动后任务顶层 id 与新名称不一致，执行回滚");
+        }
+        if (!Objects.equals(tree.get("namespace"), originalTree.get("namespace"))) {
+            throw new IllegalStateException("移动后任务 namespace 与原文件不一致，执行回滚");
+        }
+        var fieldNames = originalTree.fieldNames();
+        while (fieldNames.hasNext()) {
+            String key = fieldNames.next();
+            if (!tree.has(key)) {
+                throw new IllegalStateException("移动后任务缺少原顶层字段，执行回滚");
+            }
+        }
+    }
+
 
     private static Map<Path, Set<Path>> collectMirrorOwners(Path repoPath,
                                                             Path flowsRoot,
@@ -403,7 +474,7 @@ final class OfflineRepoPaths {
             inspectTransferDirectory(repoPath, target);
             // A stale target must not be reused, even when this flow has no transfer directory yet.
             if (Files.exists(target, NOFOLLOW_LINKS)) {
-                throw new IllegalArgumentException("目标 transfers 目录已存在");
+                throw new IllegalArgumentException(TARGET_CONFLICT_MESSAGE);
             }
         }
         List<TransferUpdate> updates = new ArrayList<>();

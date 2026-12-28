@@ -124,6 +124,13 @@ public class OfflineFlowDependencyService {
     /** Must be called before taking any group lock; the callback keeps validation and all writes together. */
     public <T> T saveDocument(SaveOfflineFlowDocumentRequest request,
                               List<ProjectGroupContextItem> accessibleGroups, Supplier<T> save) {
+        OfflineFlowNameRules.assertRawTaskPathLeaf(request.path());
+        Path precheckFlowFile = offlineProperties.resolveRepoPath(request.groupId())
+                .resolve(request.path()).normalize();
+        if (!Files.exists(precheckFlowFile)
+                && request.documentHash() != null && !request.documentHash().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, OfflineFlowNameRules.MISSING_UPDATE_TARGET_MESSAGE);
+        }
         Path relative = validateFlowPath(request.path());
         SaveFastPathOutcome<T> fastOutcome = trySaveFastPath(request, relative, save);
         if (fastOutcome.completed()) {
@@ -135,6 +142,9 @@ public class OfflineFlowDependencyService {
                 Path repoPath = offlineProperties.resolveRepoPath(request.groupId());
                 Path flowFile = repoPath.resolve(relative);
                 boolean existsOnDisk = Files.exists(flowFile);
+                if (!existsOnDisk && request.documentHash() != null && !request.documentHash().isEmpty()) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, OfflineFlowNameRules.MISSING_UPDATE_TARGET_MESSAGE);
+                }
                 String source = existsOnDisk
                         ? offlineFlowContentService.getFlowContent(request.groupId(), request.path()).content()
                         : yamlSupport.buildEmptyFlowYaml(relative.getParent().getFileName().toString(), "pg-" + request.groupId());

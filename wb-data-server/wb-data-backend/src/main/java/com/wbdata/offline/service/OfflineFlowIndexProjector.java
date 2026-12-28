@@ -1,5 +1,7 @@
 package com.wbdata.offline.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.wbdata.offline.yaml.FlowYamlMapper;
 import com.wbdata.offline.entity.WbOfflineFlowDatasourceRef;
 import com.wbdata.offline.entity.WbOfflineFlowDependency;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
@@ -127,6 +129,9 @@ final class OfflineFlowIndexProjector {
         try {
             OfflineFlowIndexContext.FileStat stat = OfflineFlowIndexContext.readFileStat(newFlowFile);
             String diskContent = OfflineFlowIndexContext.readStringIfRegularFile(newFlowFile);
+            if (diskContent != null) {
+                assertMovedYamlParseable(diskContent);
+            }
             String newParentDir = OfflineFlowIndexService.extractParentDir(newNormalized);
             var parameterRefMapper = ctx.getParameterRefMapper();
             ctx.runInTransaction(() -> {
@@ -138,15 +143,20 @@ final class OfflineFlowIndexProjector {
                 WbOfflineFlowIndex existing =
                         ctx.indexMapper.findByGroupAndBranchAndPath(groupId, branch, oldNormalized);
                 if (existing != null) {
-                    existing.setBranch(branch);
-                    existing.setFlowPath(newNormalized);
-                    existing.setParentDir(newParentDir);
-                    existing.setFileMtimeMs(stat.mtimeMs());
-                    existing.setFileSize(stat.size());
-                    existing.setUpdatedAt(LocalDateTime.now());
-                    ctx.indexMapper.updateById(existing);
-                    if (parameterRefMapper != null && existing.getId() != null) {
-                        parameterRefMapper.updateFlowPathAndBranch(existing.getId(), newNormalized, branch);
+                    if (diskContent != null) {
+                        // 同步刷新 flow_id 及依赖/参数/数据源关联行，避免重命名后索引残留旧内部 id
+                        persistParsedFlow(groupId, branch, newNormalized, diskContent, stat, existing);
+                    } else {
+                        existing.setBranch(branch);
+                        existing.setFlowPath(newNormalized);
+                        existing.setParentDir(newParentDir);
+                        existing.setFileMtimeMs(stat.mtimeMs());
+                        existing.setFileSize(stat.size());
+                        existing.setUpdatedAt(LocalDateTime.now());
+                        ctx.indexMapper.updateById(existing);
+                        if (parameterRefMapper != null && existing.getId() != null) {
+                            parameterRefMapper.updateFlowPathAndBranch(existing.getId(), newNormalized, branch);
+                        }
                     }
                     ensureAncestorFoldersIndexed(groupId, branch, newParentDir);
                     return;
@@ -161,6 +171,19 @@ final class OfflineFlowIndexProjector {
             log.error("移动离线任务索引失败，已标记待自愈: groupId={}, branch={}, oldPath={}, newPath={}",
                     groupId, branch, oldNormalized, newNormalized, ex);
             ctx.markDirty(groupId, branch);
+        }
+    }
+
+    private static void assertMovedYamlParseable(String yamlContent) {
+        try {
+            FlowYamlMapper.parse(yamlContent);
+            JsonNode root = FlowYamlMapper.parseTree(yamlContent);
+            JsonNode idNode = root.get("id");
+            if (idNode == null || !idNode.isTextual() || idNode.asText().isBlank()) {
+                throw new IllegalStateException("移动后任务顶层 id 不是有效字符串");
+            }
+        } catch (RuntimeException ex) {
+            throw new IllegalStateException("移动后任务 YAML 解析失败，拒绝投影为无效任务", ex);
         }
     }
 
