@@ -413,4 +413,72 @@ describe('OfflineCanvasToolbar status and timezone metadata', () => {
         fireEvent.click(screen.getByRole('button', { name: '运维记录' }));
         expect(onOpenOperations).toHaveBeenCalledTimes(2);
     });
+
+    it('displays the current flow name in the toolbar with full path tooltip (SIM-005)', async () => {
+        const { rerender } = render(
+            <TooltipProvider delayDuration={0}>
+                <OfflineCanvasToolbar
+                    activeFlowPath="_flows/policy/demo_ops_walkthrough/flow.yaml"
+                    flowName="demo_ops_walkthrough"
+                    groupId={1}
+                    branch="feature/policy-review"
+                    canWrite
+                    canConfigureParameters
+                    timezone="Asia/Singapore"
+                    nodeCount={1}
+                    selectedNodeCount={0}
+                    dirty={false}
+                    commitDirty={false}
+                    committing={false}
+                    draftSaveState="idle"
+                    draftSavedAt={null}
+                    draftSaveError={null}
+                    onSelectAll={vi.fn()}
+                    onCommit={vi.fn()}
+                    onOpenSchedule={vi.fn()}
+                    onOpenDependencies={vi.fn()}
+                    onOpenParameters={vi.fn()}
+                    onExecute={vi.fn()}
+                    onOpenExecutions={vi.fn()}
+                    onOpenVersions={vi.fn()}
+                />
+            </TooltipProvider>,
+        );
+
+        const title = screen.getByTestId('offline-canvas-flow-name');
+        expect(title.textContent).toBe('demo_ops_walkthrough');
+        fireEvent.pointerMove(title, { pointerType: 'mouse' });
+        const tooltip = await screen.findByRole('tooltip');
+        expect(tooltip.textContent).toContain('_flows/policy/demo_ops_walkthrough/flow.yaml');
+
+        rerender(
+            <TooltipProvider delayDuration={0}>
+                <OfflineCanvasToolbar
+                    activeFlowPath="_flows/example/flow.yaml"
+                    groupId={1}
+                    branch="main"
+                    canWrite
+                    canConfigureParameters
+                    nodeCount={1}
+                    selectedNodeCount={0}
+                    dirty={false}
+                    commitDirty={false}
+                    committing={false}
+                    draftSaveState="idle"
+                    draftSavedAt={null}
+                    draftSaveError={null}
+                    onSelectAll={vi.fn()}
+                    onCommit={vi.fn()}
+                    onOpenSchedule={vi.fn()}
+                    onOpenDependencies={vi.fn()}
+                    onOpenParameters={vi.fn()}
+                    onExecute={vi.fn()}
+                    onOpenExecutions={vi.fn()}
+                    onOpenVersions={vi.fn()}
+                />
+            </TooltipProvider>,
+        );
+
+        expect(screen.getByTestId('offline-canvas-flow-name').textContent).toBe('example');
+    });
 });

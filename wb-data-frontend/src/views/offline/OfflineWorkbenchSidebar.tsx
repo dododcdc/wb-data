@@ -575,7 +575,9 @@ export function OfflineWorkbenchSidebar({
                         </div>
                     ) : null}
                 </div>
+            </div>
 
+            <div className="offline-rail-actions-bar">
                 <div className="offline-rail-toolbar-actions">
                     {creation.canWrite ? (
                         <Tooltip>

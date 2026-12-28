@@ -400,7 +400,33 @@ describe('OperationsCenter', () => {
         const options = Array.from(statusSelect.options).map(opt => opt.text);
         expect(options).toContain('已创建');
         expect(options).toContain('排队中');
+        expect(options).toContain('进行中（全部）');
+        expect(options).not.toContain('已重试');
         expect(options.filter(o => o === '就绪').length).toBe(0);
+    });
+
+    it('distinguishes initial empty state from filtered-empty state (SIM-019)', async () => {
+        listOperationsExecutionsMock.mockResolvedValue({
+            executions: [],
+            branches: ['feature/policy-review'],
+            selectedBranch: 'feature/policy-review',
+            from: '2026-06-06T00:00:00Z',
+            to: '2026-06-07T00:00:00Z',
+            total: 0,
+            page: 1,
+            pageSize: 50,
+            totalPages: 0,
+            statusCounts: { total: 0, success: 0, failed: 0, active: 0, stopped: 0 },
+        });
+        renderPage();
+
+        expect(await screen.findByText('暂无运行记录')).toBeTruthy();
+        expect(screen.getByText(/画布调试执行/)).toBeTruthy();
+        expect(screen.queryByText('没有匹配的运行记录')).toBeNull();
+        expect(screen.getByRole('button', { name: '前往离线开发' })).toBeTruthy();
+
+        fireEvent.change(screen.getByLabelText('按任务名称筛选'), { target: { value: 'missing_flow' } });
+        expect(await screen.findByText('没有匹配的运行记录')).toBeTruthy();
     });
 
     it('queries only with the applied second-precision range', async () => {

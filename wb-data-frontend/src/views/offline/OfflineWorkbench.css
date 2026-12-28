@@ -87,6 +87,17 @@
     margin-left: auto;
 }
 
+.offline-rail-actions-bar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    height: 34px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-bg-primary);
+    flex-shrink: 0;
+}
+
 .offline-rail-panel,
 .offline-canvas-board {
     background: var(--color-bg-primary);
@@ -406,6 +417,32 @@ button.offline-tree-row {
     flex-shrink: 0;
     box-sizing: border-box;
     height: 48px;
+}
+
+.offline-canvas-flow-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 72px;
+    max-width: 220px;
+    flex: 0 1 auto;
+    padding: 4px 6px;
+    border-radius: 6px;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+    cursor: default;
+}
+
+.offline-canvas-flow-name-icon {
+    flex-shrink: 0;
+    color: var(--color-text-muted);
+}
+
+.offline-canvas-flow-name-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .offline-mode-tabs {
