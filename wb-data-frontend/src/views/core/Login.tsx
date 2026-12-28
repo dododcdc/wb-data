@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AxiosError } from 'axios';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
-    AlertCircle,
     ArrowRight,
     Eye,
     EyeOff,
@@ -34,6 +34,40 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
+interface LoginServerError {
+    kind: 'credentials' | 'service';
+    message: string;
+    retryable: boolean;
+}
+
+const CREDENTIAL_ERROR_RE = /用户名或密码|密码错误|账号或密码/;
+const RETRYABLE_ERROR_RE = /稍后重试|网络|超时|timeout|繁忙|暂时不可用/i;
+
+function classifyLoginError(error: unknown): LoginServerError {
+    if (error instanceof AxiosError) {
+        const status = error.response?.status;
+        if (status === 401) {
+            const rawMessage = getErrorMessage(error, '用户名或密码错误');
+            const message = rawMessage === '登录已过期，请重新登录' ? '用户名或密码错误' : rawMessage;
+            return { kind: 'credentials', message, retryable: false };
+        }
+        const message = getErrorMessage(error, '登录失败，请稍后重试');
+        const retryable =
+            status === undefined
+            || status >= 500
+            || status === 429
+            || error.code === 'ECONNABORTED'
+            || RETRYABLE_ERROR_RE.test(message);
+        return { kind: 'service', message, retryable };
+    }
+
+    const message = getErrorMessage(error, '登录失败，请稍后重试');
+    if (CREDENTIAL_ERROR_RE.test(message)) {
+        return { kind: 'credentials', message, retryable: false };
+    }
+    return { kind: 'service', message, retryable: RETRYABLE_ERROR_RE.test(message) };
+}
+
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
 function prefersReducedMotion(): boolean {
@@ -47,8 +81,19 @@ export default function Login() {
     const location = useLocation();
     const token = useAuthStore((s) => s.token);
     const [showPassword, setShowPassword] = useState(false);
-    const [serverError, setServerError] = useState('');
+    const [serverError, setServerError] = useState<LoginServerError | null>(null);
+    const [errorSeq, setErrorSeq] = useState(0);
+    const [isPasswordShaking, setIsPasswordShaking] = useState(false);
+    const shakeRafRef = useRef<number | null>(null);
     const [isVisualPaused, setIsVisualPaused] = useState(prefersReducedMotion);
+
+    useEffect(() => {
+        return () => {
+            if (shakeRafRef.current !== null && typeof window !== 'undefined') {
+                window.cancelAnimationFrame(shakeRafRef.current);
+            }
+        };
+    }, []);
 
     useEffect(() => {
         if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -88,7 +133,8 @@ export default function Login() {
     if (token) return null;
 
     async function onSubmit(values: LoginFormValues) {
-        setServerError('');
+        setServerError(null);
+        setIsPasswordShaking(false);
         try {
             const res = await login(values);
             useAuthStore.getState().setToken(res.accessToken);
@@ -97,9 +143,35 @@ export default function Login() {
             // AuthGuard owns the initial context load as well as later refreshes.
             navigate(redirectPath, { replace: true });
         } catch (error) {
-            setServerError(getErrorMessage(error, '登录失败，请稍后重试'));
+            const classified = classifyLoginError(error);
+            setServerError(classified);
+            setErrorSeq((seq) => seq + 1);
+            if (classified.kind === 'credentials') {
+                if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+                    if (shakeRafRef.current !== null) {
+                        window.cancelAnimationFrame(shakeRafRef.current);
+                    }
+                    shakeRafRef.current = window.requestAnimationFrame(() => {
+                        shakeRafRef.current = null;
+                        setIsPasswordShaking(true);
+                    });
+                } else {
+                    setIsPasswordShaking(true);
+                }
+            }
         }
     }
+
+    const clearServerError = () => {
+        if (serverError) setServerError(null);
+        if (isPasswordShaking) setIsPasswordShaking(false);
+    };
+
+    const passwordHasCredentialError = serverError?.kind === 'credentials';
+    const passwordDescribedBy = [
+        errors.password ? 'password-error' : null,
+        passwordHasCredentialError ? 'login-server-error' : null,
+    ].filter(Boolean).join(' ') || undefined;
 
     return (
         <main className="login-page" aria-labelledby="login-heading">
@@ -123,13 +195,6 @@ export default function Login() {
                         </div>
 
                         <form onSubmit={handleSubmit(onSubmit)} className="login-form" noValidate>
-                            {serverError && (
-                                <div className="login-alert" role="alert">
-                                    <AlertCircle size={16} className="login-alert__icon" aria-hidden="true" />
-                                    <span>{serverError}</span>
-                                </div>
-                            )}
-
                             <div className="login-field-group">
                                 <label htmlFor="username" className="login-label">
                                     用户名
@@ -144,7 +209,7 @@ export default function Login() {
                                         autoComplete="username"
                                         disabled={isSubmitting}
                                         className="login-input"
-                                        {...register('username', { onChange: () => setServerError('') })}
+                                        {...register('username', { onChange: clearServerError })}
                                     />
                                 </div>
                                 {errors.username?.message && (
@@ -158,17 +223,20 @@ export default function Login() {
                                 <label htmlFor="password" className="login-label">
                                     密码
                                 </label>
-                                <div className={`login-input-wrap ${errors.password ? 'is-error' : ''}`}>
+                                <div
+                                    className={`login-input-wrap ${errors.password || passwordHasCredentialError ? 'is-error' : ''} ${isPasswordShaking ? 'is-shaking' : ''}`}
+                                    onAnimationEnd={() => setIsPasswordShaking(false)}
+                                >
                                     <input
                                         id="password"
                                         type={showPassword ? 'text' : 'password'}
                                         aria-label="密码"
-                                        aria-invalid={!!errors.password}
-                                        aria-describedby={errors.password ? 'password-error' : undefined}
+                                        aria-invalid={!!errors.password || passwordHasCredentialError}
+                                        aria-describedby={passwordDescribedBy}
                                         autoComplete="current-password"
                                         disabled={isSubmitting}
                                         className="login-input login-input--password"
-                                        {...register('password', { onChange: () => setServerError('') })}
+                                        {...register('password', { onChange: clearServerError })}
                                     />
                                     <button
                                         type="button"
@@ -200,6 +268,29 @@ export default function Login() {
                                     </>
                                 )}
                             </button>
+
+                            <div className="login-feedback-slot">
+                                {serverError && (
+                                    <div key={errorSeq} id="login-server-error" className="login-feedback" role="alert">
+                                        <span className="login-feedback__msg">
+                                            <span className="login-feedback__dot" aria-hidden="true" />
+                                            <span>{serverError.message}</span>
+                                        </span>
+                                        {serverError.retryable && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    void handleSubmit(onSubmit)();
+                                                }}
+                                                disabled={isSubmitting}
+                                                className="login-feedback__retry"
+                                            >
+                                                重试
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
                         </form>
                     </div>
                 </section>
