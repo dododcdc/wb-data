@@ -14,6 +14,9 @@ vi.mock('../utils/request', () => ({
 
 import {
     buildExecutionListSearchParams,
+    commitOfflineCurrentFlow,
+    commitOfflineRepo,
+    getOfflineFlowDocument,
     createBranch,
     createOfflineDocumentDebugExecution,
     getOfflineExecutionLogs,
@@ -36,10 +39,44 @@ describe('offline API group-scoped routes', () => {
         vi.clearAllMocks();
     });
 
+    it('keeps original document GET and repository commit configs without branch options', async () => {
+        await getOfflineFlowDocument(1, 'a/b');
+        await commitOfflineRepo(1, '保存');
+        expect(requestMock.get).toHaveBeenCalledWith('/api/v1/groups/1/offline/flows/document?path=a%2Fb');
+        expect(requestMock.post).toHaveBeenCalledWith('/api/v1/groups/1/offline/repo/commit', { message: '保存' }, {
+            headers: { 'Content-Type': 'application/json' },
+        });
+    });
+
     it('uses the group-scoped route for repo status', async () => {
         await getOfflineRepoStatus(4);
 
         expect(requestMock.get).toHaveBeenCalledWith('/api/v1/groups/4/offline/repo/status');
+    });
+
+    it('sends includePendingDeletions only when specified for current task commit', async () => {
+        await commitOfflineCurrentFlow(4, '_flows/demo/flow.yaml', '提交任务');
+        await commitOfflineCurrentFlow(4, '_flows/demo/flow.yaml', '含删除提交', { includePendingDeletions: true });
+        await commitOfflineCurrentFlow(4, '_flows/demo/flow.yaml', '不含删除提交', { includePendingDeletions: false });
+
+        expect(requestMock.post).toHaveBeenNthCalledWith(
+            1,
+            '/api/v1/groups/4/offline/repo/commit/flow',
+            { flowPath: '_flows/demo/flow.yaml', message: '提交任务' },
+            { headers: { 'Content-Type': 'application/json' } },
+        );
+        expect(requestMock.post).toHaveBeenNthCalledWith(
+            2,
+            '/api/v1/groups/4/offline/repo/commit/flow',
+            { flowPath: '_flows/demo/flow.yaml', message: '含删除提交', includePendingDeletions: true },
+            { headers: { 'Content-Type': 'application/json' } },
+        );
+        expect(requestMock.post).toHaveBeenNthCalledWith(
+            3,
+            '/api/v1/groups/4/offline/repo/commit/flow',
+            { flowPath: '_flows/demo/flow.yaml', message: '不含删除提交', includePendingDeletions: false },
+            { headers: { 'Content-Type': 'application/json' } },
+        );
     });
 
     it('uses the group-scoped route and omits groupId from document save body', async () => {

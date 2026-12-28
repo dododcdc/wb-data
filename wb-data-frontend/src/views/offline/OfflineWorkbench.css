@@ -1612,6 +1612,183 @@ button.offline-branch-row:hover:not(:disabled) .offline-branch-row-icon {
     box-shadow: 0 0 0 1px var(--color-brand);
 }
 
+/* --- commit / push dialog persistent states --- */
+.offline-push-stage {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--color-bg-secondary);
+    color: var(--color-text-secondary);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+}
+
+.offline-push-inline-error {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--color-error) 35%, var(--color-border));
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--color-error) 7%, var(--color-bg-primary));
+    color: var(--color-text-primary);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.offline-push-inline-error-icon {
+    flex-shrink: 0;
+    margin-top: 1px;
+    color: var(--color-error);
+}
+
+.offline-push-inline-error-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.offline-push-inline-error-copy strong {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--color-error);
+}
+
+.offline-push-inline-error-copy p {
+    margin: 0;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    max-height: 140px;
+    overflow-y: auto;
+}
+
+.offline-pending-deletions {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--color-warning-border);
+    border-radius: 8px;
+    background: var(--color-warning-bg);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.offline-pending-deletions-title {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.offline-pending-deletions-list {
+    margin: 0;
+    padding: 4px 8px;
+    list-style: none;
+    max-height: 108px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    border: 1px solid var(--color-border-subtle);
+    border-radius: 6px;
+    background: var(--color-bg-primary);
+}
+
+.offline-pending-deletions-list li {
+    padding: 3px 0;
+    font-size: 0.76rem;
+    line-height: 1.4;
+    color: var(--color-text-secondary);
+    font-family: var(--font-mono, monospace);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.offline-pending-deletions-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: var(--color-text-primary);
+    cursor: pointer;
+}
+
+.offline-pending-deletions-check input[type='checkbox'] {
+    margin: 0;
+    width: 14px;
+    height: 14px;
+    accent-color: var(--color-brand);
+    flex-shrink: 0;
+}
+
+.offline-pending-deletions-check input[type='checkbox']:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
+.offline-pending-deletions-label {
+    font-size: 0.74rem;
+    color: var(--color-text-muted);
+}
+
+.offline-pending-deletions-note {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    color: var(--color-text-secondary);
+}
+
+.offline-deletion-probe-unknown {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--color-bg-secondary);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+}
+
+.offline-deletion-probe-title {
+    margin: 0;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--color-text-primary);
+}
+
+.offline-deletion-probe-note {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    color: var(--color-text-secondary);
+}
+
+.offline-retry-blocked-hint {
+    margin: 8px 0 0;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    color: var(--color-warning);
+}
+
+.offline-pending-deletions-risk-note {
+    margin: 0;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.45;
+    color: var(--color-warning);
+}
+
 .offline-conflict-banner {
     position: absolute;
     top: 14px;

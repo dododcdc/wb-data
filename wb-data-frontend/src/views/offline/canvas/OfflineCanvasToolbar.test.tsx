@@ -41,6 +41,45 @@ function renderToolbar(overrides: Partial<Parameters<typeof OfflineCanvasToolbar
     );
 }
 
+describe('OfflineCanvasToolbar flow push status/stale separation', () => {
+    it('stale=true and ahead=false shows no push dot and keeps 推送当前任务 enabled; stale=false ahead=true shows dot; ahead=false stale=false disables', () => {
+        const view1 = renderToolbar({
+            flowAhead: false,
+            flowCommitStatusStale: true,
+            dirty: false,
+            commitDirty: false,
+            onPushFlow: vi.fn(),
+        });
+        const pushBtn1 = screen.getByRole('button', { name: '推送当前任务' }) as HTMLButtonElement;
+        expect(pushBtn1.disabled).toBe(false);
+        expect(pushBtn1.querySelector('.offline-toolbar-dot')).toBeNull();
+        view1.unmount();
+
+        const view2 = renderToolbar({
+            flowAhead: true,
+            flowCommitStatusStale: false,
+            dirty: false,
+            commitDirty: false,
+            onPushFlow: vi.fn(),
+        });
+        const pushBtn2 = screen.getByRole('button', { name: '推送当前任务' }) as HTMLButtonElement;
+        expect(pushBtn2.disabled).toBe(false);
+        expect(pushBtn2.querySelector('.offline-toolbar-dot')).not.toBeNull();
+        view2.unmount();
+
+        renderToolbar({
+            flowAhead: false,
+            flowCommitStatusStale: false,
+            dirty: false,
+            commitDirty: false,
+            onPushFlow: vi.fn(),
+        });
+        const pushBtn3 = screen.getByRole('button', { name: '推送当前任务' }) as HTMLButtonElement;
+        expect(pushBtn3.disabled).toBe(true);
+        expect(pushBtn3.querySelector('.offline-toolbar-dot')).toBeNull();
+    });
+});
+
 describe('OfflineCanvasToolbar status and timezone metadata', () => {
     it('renders timezone quietly in the right metadata cluster without an orphan divider when draft status is idle', () => {
         const view = renderToolbar({

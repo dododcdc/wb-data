@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, FileCode2, GitBranch, LoaderCircle } from 'lucide-react';
+import { AlertCircle, AlertTriangle, FileCode2, GitBranch, LoaderCircle } from 'lucide-react';
 
 import type { BranchItem, DirtyFlowChange } from '../../../api/offline';
 import { SimpleSelect } from '../../../components/SimpleSelect';
@@ -35,6 +35,8 @@ function getDirtyFlowStatusMeta(status: DirtyFlowChange['status']): { label: str
 interface OfflineRepositoryDialogsProps {
     pushDialogOpen: boolean;
     pushLoading: boolean;
+    pushError?: string | null;
+    pushDriftBlocked?: boolean;
     onPushDialogOpenChange: (open: boolean) => void;
     onPush: () => void;
     discardBranchSwitchOpen: boolean;
@@ -61,6 +63,8 @@ interface OfflineRepositoryDialogsProps {
 export function OfflineRepositoryDialogs({
     pushDialogOpen,
     pushLoading,
+    pushError = null,
+    pushDriftBlocked = false,
     onPushDialogOpenChange,
     onPush,
     discardBranchSwitchOpen,
@@ -109,27 +113,65 @@ export function OfflineRepositoryDialogs({
     const isSyncMainDirty = branchDirtyState?.action === 'sync-main';
     return (
         <>
-            <Dialog open={pushDialogOpen} onOpenChange={onPushDialogOpenChange}>
-                <DialogContent ref={setCreateBranchDialogEl} style={{ maxWidth: '420px' }}>
+            <Dialog
+                open={pushDialogOpen}
+                onOpenChange={(open) => {
+                    if (!open && pushLoading) return;
+                    onPushDialogOpenChange(open);
+                }}
+            >
+                <DialogContent
+                    ref={setCreateBranchDialogEl}
+                    style={{ maxWidth: '420px' }}
+                    hideClose={pushLoading}
+                    onEscapeKeyDown={(event) => {
+                        if (pushLoading) event.preventDefault();
+                    }}
+                    onPointerDownOutside={(event) => {
+                        if (pushLoading) event.preventDefault();
+                    }}
+                    onInteractOutside={(event) => {
+                        if (pushLoading) event.preventDefault();
+                    }}
+                >
                     <DialogHeader>
                         <DialogTitle>推送</DialogTitle>
                         <DialogDescription className="sr-only">
                             确认将本地提交推送到远端仓库
                         </DialogDescription>
                     </DialogHeader>
-                    <div className="dialog-body">
+                    <div className="dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                         <p style={{ color: 'var(--color-text-secondary)', fontSize: '0.9rem', margin: 0 }}>
-                            将本地提交推送到远端仓库，推送后其他成员可以拉取最新内容。
+                            {pushLoading
+                                ? '正在将本地提交推送到远端仓库，请稍候…'
+                                : '将本地提交推送到远端仓库，推送后其他成员可以拉取最新内容。'}
                         </p>
+                        {pushError && !pushLoading ? (
+                            <div className="offline-push-inline-error" role="alert" style={{ marginTop: 0 }}>
+                                <AlertCircle size={16} className="offline-push-inline-error-icon" aria-hidden="true" />
+                                <div className="offline-push-inline-error-copy">
+                                    <strong>{pushDriftBlocked ? '已阻止本次推送' : '推送失败'}</strong>
+                                    <p>{pushError}</p>
+                                </div>
+                            </div>
+                        ) : null}
                     </div>
                     <DialogFooter>
-                        <Button variant="outline" onClick={() => onPushDialogOpenChange(false)} disabled={pushLoading}>
-                            取消
-                        </Button>
-                        <Button variant="default" onClick={onPush} disabled={pushLoading}>
-                            {pushLoading ? <LoaderCircle size={14} className="offline-spin" style={{ marginRight: 8 }} /> : null}
-                            {pushLoading ? '推送中…' : '推送'}
-                        </Button>
+                        {pushDriftBlocked && !pushLoading ? (
+                            <Button variant="default" onClick={() => onPushDialogOpenChange(false)}>
+                                关闭
+                            </Button>
+                        ) : (
+                            <>
+                                <Button variant="outline" onClick={() => onPushDialogOpenChange(false)} disabled={pushLoading}>
+                                    {pushError && !pushLoading ? '关闭' : '取消'}
+                                </Button>
+                                <Button variant="default" onClick={onPush} disabled={pushLoading}>
+                                    {pushLoading ? <LoaderCircle size={14} className="offline-spin" style={{ marginRight: 8 }} /> : null}
+                                    {pushLoading ? '推送中…' : pushError ? '重试推送' : '推送'}
+                                </Button>
+                            </>
+                        )}
                     </DialogFooter>
                 </DialogContent>
             </Dialog>

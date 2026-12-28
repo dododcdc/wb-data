@@ -3,12 +3,13 @@ import { AxiosError, AxiosHeaders } from 'axios';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { OfflineRepoTreeNode } from '../../api/offline';
+import * as branchApi from '../../api/offline';
+import type { OfflineRepoTreeNode, OfflineFlowDocument } from '../../api/offline';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 
 import OfflineWorkbench from './OfflineWorkbench';
 import { OfflineCanvasToolbar } from './canvas/OfflineCanvasToolbar';
-import { removeRecoverySnapshot } from './draft/recoverySnapshotStore';
+import { readRecoverySnapshot, removeRecoverySnapshot } from './draft/recoverySnapshotStore';
 import type { OfflineFlowNodeKind } from '../../api/offline';
 
 const { authState, feedbackSpy, showSuccessSpy, showErrorSpy, flowCanvasRenderSpy } = vi.hoisted(() => ({
@@ -840,7 +841,7 @@ describe('OfflineWorkbench commit UI', () => {
                 dependencyConfig: { dependencies: [], failurePolicy: 'CONTINUE', crossGroupDependency: 'DENY' },
                 layout: { node_1: { x: 32, y: 48 } },
                 documentHash: 'base-hash',
-            }));
+            }), expect.objectContaining({ branch: expect.any(String) }));
         }, { timeout: 10000 });
         expect(await screen.findByText('保存失败')).toBeTruthy();
         expect(feedbackSpy).not.toHaveBeenCalledWith(expect.objectContaining({ tone: 'error' }));
@@ -920,7 +921,7 @@ describe('OfflineWorkbench commit UI', () => {
                     parameterGroupId: 8,
                     expectedVersion: 3,
                 },
-            }));
+            }), expect.objectContaining({ branch: expect.any(String) }));
         }, { timeout: 10000 });
     }, 15000);
 
@@ -1171,6 +1172,62 @@ describe('OfflineWorkbench commit UI', () => {
         expect(await screen.findByRole('dialog', { name: '提交仓库' })).toBeTruthy();
     });
 
+    it.each(['switch', 'create', 'sync'])('P1⑤ cancels %s on failed flush and keeps the added node', async (action) => {
+        const api = branchApi;
+        authState.permissions = ['offline.write', 'group.settings'];
+        const branch = action === 'sync' ? 'feature/dev' : 'main';
+        vi.mocked(api.getOfflineRepoStatus).mockResolvedValue({ ...makeRepoStatus(), branch });
+        vi.mocked(api.saveOfflineFlowDocument).mockRejectedValueOnce(new AxiosError('500', undefined, undefined, undefined, {
+            status: 500, data: {}, statusText: 'Error', headers: {}, config: { headers: new AxiosHeaders() },
+        }));
+        renderOfflineWorkbench();
+        fireEvent.doubleClick(await screen.findByRole('button', { name: 'Example Flow' }));
+        fireEvent.click(await screen.findByRole('button', { name: '模拟新增后重命名新增节点' }));
+        fireEvent.click(screen.getByRole('button', { name: `切换分支，当前 ${branch}` }));
+        if (action === 'create') {
+            fireEvent.click(await screen.findByRole('button', { name: '新建分支' }));
+            fireEvent.change(await screen.findByLabelText('分支名称'), { target: { value: 'other' } });
+            fireEvent.click(screen.getByRole('button', { name: '创建并切换' }));
+        } else {
+            fireEvent.click(await screen.findByRole('button', { name: action === 'sync' ? '从 main 同步最新改动' : /切换到 dev/ }));
+        }
+        await act(async () => { await Promise.resolve(); });
+        expect(api.saveOfflineFlowDocument).toHaveBeenCalledOnce();
+        expect(api.switchBranch).not.toHaveBeenCalled();
+        expect(api.createBranch).not.toHaveBeenCalled();
+        expect(api.syncBranchFromMain).not.toHaveBeenCalled();
+        expect(screen.getByTestId('flow-canvas-node-ids').textContent).toContain('created_node');
+        expect(readRecoverySnapshot(1, makeFlowDocument().path, branch)?.document.stages[0].nodes[1].taskId).toBe('created_node');
+        expect(feedbackSpy).toHaveBeenCalledWith(expect.objectContaining({ tone: 'error', title: expect.stringContaining('尚未保存') }), null);
+    });
+
+    it('P1⑤ reloads the added node after a successful flush and branch round trip', async () => {
+        const api = branchApi;
+        authState.permissions = ['offline.write', 'group.settings'];
+        let branch = 'main';
+        let saved: OfflineFlowDocument = makeFlowDocument();
+        vi.mocked(api.getOfflineRepoStatus).mockImplementation(async () => ({ ...makeRepoStatus(), branch }));
+        vi.mocked(api.listBranches).mockImplementation(async () => ({ branches: makeBranchList().branches.map(b => ({ ...b, current: b.name === branch })) }));
+        vi.mocked(api.switchBranch).mockImplementation(async (_, target) => { branch = target; return null; });
+        vi.mocked(api.getOfflineFlowDocument).mockImplementation(async () => saved);
+        vi.mocked(api.saveOfflineFlowDocument).mockImplementationOnce(async body => {
+            saved = { ...saved, stages: body.stages as typeof saved.stages, documentHash: 'saved' };
+            return saved;
+        });
+        renderOfflineWorkbench();
+        fireEvent.doubleClick(await screen.findByRole('button', { name: 'Example Flow' }));
+        fireEvent.click(await screen.findByRole('button', { name: '模拟新增后重命名新增节点' }));
+        for (const target of ['dev', 'main']) {
+            fireEvent.click(await screen.findByRole('button', { name: `切换分支，当前 ${branch}` }));
+            fireEvent.click(await screen.findByRole('button', { name: new RegExp(`切换到 ${target}`) }));
+            await screen.findByRole('button', { name: `切换分支，当前 ${target}` });
+            expect(screen.queryByTestId('flow-canvas')).toBeNull();
+        }
+        expect(api.saveOfflineFlowDocument).toHaveBeenCalledWith(expect.anything(), { branch: 'main' });
+        fireEvent.doubleClick(await screen.findByRole('button', { name: 'Example Flow' }));
+        expect((await screen.findByTestId('flow-canvas-node-ids')).textContent).toContain('created_node');
+    });
+
     it('flushes the dirty draft before switching branch without a discard dialog', { timeout: 15000 }, async () => {
         const offlineApi = await import('../../api/offline');
         authState.currentGroup = { id: 1, name: 'Team' };
@@ -1216,10 +1273,11 @@ describe('OfflineWorkbench commit UI', () => {
 
         fireEvent.click(screen.getByRole('button', { name: '提交当前任务' }));
         fireEvent.change(await screen.findByPlaceholderText(/简要描述本次修改/), { target: { value: 'flow commit' } });
+        await waitFor(() => expect((screen.getByRole('button', { name: '提交' }) as HTMLButtonElement).disabled).toBe(false));
         fireEvent.click(screen.getByRole('button', { name: '提交' }));
 
         await waitFor(() => {
-            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'flow commit');
+            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'flow commit', expect.objectContaining({ includePendingDeletions: false }));
         });
     });
 
@@ -1246,7 +1304,7 @@ describe('OfflineWorkbench commit UI', () => {
         fireEvent.click(screen.getByRole('button', { name: '提交' }));
 
         await waitFor(() => {
-            expect(offlineApi.commitOfflineRepo).toHaveBeenCalledWith(1, 'repo commit');
+            expect(offlineApi.commitOfflineRepo).toHaveBeenCalledWith(1, 'repo commit', { branch: 'main' });
         });
     });
 
@@ -1465,15 +1523,16 @@ describe('OfflineWorkbench commit UI', () => {
                     retryCount: null,
                     retryIntervalMinutes: null,
                 },
-            }));
+            }), expect.objectContaining({ branch: expect.any(String) }));
         }, { timeout: 10000 });
 
         fireEvent.click(screen.getByRole('button', { name: '提交当前任务' }));
         fireEvent.change(await screen.findByPlaceholderText(/简要描述本次修改/), { target: { value: 'schedule flow commit' } });
+        await waitFor(() => expect((screen.getByRole('button', { name: '提交' }) as HTMLButtonElement).disabled).toBe(false));
         fireEvent.click(screen.getByRole('button', { name: '提交' }));
 
         await waitFor(() => {
-            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'schedule flow commit');
+            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'schedule flow commit', expect.objectContaining({ includePendingDeletions: false }));
         });
 
         fireEvent.click(screen.getByRole('button', { name: '推送' }));
@@ -1481,7 +1540,7 @@ describe('OfflineWorkbench commit UI', () => {
         fireEvent.click(within(pushDialog).getByRole('button', { name: '推送' }));
 
         await waitFor(() => {
-            expect(offlineApi.pushOfflineRepo).toHaveBeenCalledWith(1);
+            expect(offlineApi.pushOfflineRepo).toHaveBeenCalledWith(1, expect.objectContaining({ branch: expect.any(String) }));
         });
     });
 
@@ -1512,8 +1571,8 @@ describe('OfflineWorkbench commit UI', () => {
             expect(offlineApi.saveOfflineFlowDocument).toHaveBeenCalledWith(expect.objectContaining({
                 groupId: 1,
                 path: '_flows/example/flow.yaml',
-            }));
-            expect(offlineApi.getOfflineFlowDocument).toHaveBeenCalledWith(1, '_flows/second/flow.yaml');
+            }), expect.objectContaining({ branch: expect.any(String) }));
+            expect(offlineApi.getOfflineFlowDocument).toHaveBeenCalledWith(1, '_flows/second/flow.yaml', { branch: 'feature/dev' });
         });
         expect((await screen.findByTestId('flow-canvas')).textContent).toContain('_flows/second/flow.yaml');
         expect(screen.getByTestId('repo-tree-double').getAttribute('data-recent-flows')).toBe(
@@ -2160,7 +2219,7 @@ describe('OfflineWorkbench online mode', () => {
         fireEvent.click(within(pushDialog).getByRole('button', { name: '确认推送' }));
 
         await waitFor(() => {
-            expect(offlineApi.pushOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml');
+            expect(offlineApi.pushOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', expect.objectContaining({ branch: expect.any(String) }));
         });
         expect(offlineApi.pushOfflineRepo).not.toHaveBeenCalled();
 
@@ -2169,10 +2228,13 @@ describe('OfflineWorkbench online mode', () => {
         fireEvent.click(screen.getByRole('button', { name: '提交当前任务' }));
         const commitDialog = await screen.findByRole('dialog', { name: '提交改动' });
         fireEvent.change(within(commitDialog).getByPlaceholderText(/简要描述本次修改/), { target: { value: 'one step flow push' } });
+        await waitFor(() => {
+            expect((within(commitDialog).getByRole('button', { name: '保存、提交并推送' }) as HTMLButtonElement).disabled).toBe(false);
+        });
         fireEvent.click(within(commitDialog).getByRole('button', { name: '保存、提交并推送' }));
 
         await waitFor(() => {
-            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'one step flow push');
+            expect(offlineApi.commitOfflineCurrentFlow).toHaveBeenCalledWith(1, '_flows/example/flow.yaml', 'one step flow push', expect.objectContaining({ includePendingDeletions: false }));
             expect(offlineApi.pushOfflineCurrentFlow).toHaveBeenCalledTimes(2);
         });
     });

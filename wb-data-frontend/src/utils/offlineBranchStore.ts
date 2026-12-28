@@ -8,6 +8,17 @@ interface StorageLike {
 
 const BRANCH_KEY_PREFIX = 'wb-data:offline-branch:';
 const memoryStorage = new Map<string, string>();
+// A value comparison alone misses A → B → A between two promise continuations.
+const branchVersions = new Map<string, number>();
+function recordChange(key: string) {
+    branchVersions.set(key, (branchVersions.get(key) ?? 0) + 1);
+}
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('storage', ({ key, oldValue, newValue }) => {
+        if (key?.startsWith(BRANCH_KEY_PREFIX) && oldValue !== newValue) recordChange(key);
+    });
+}
 
 function getStorage(): StorageLike {
     const storage = typeof globalThis.localStorage === 'undefined' ? null : globalThis.localStorage;
@@ -46,6 +57,12 @@ function buildBranchStorageKey(groupId: number, userId?: number | null) {
     return `${BRANCH_KEY_PREFIX}${resolvedUserId ?? 'anon'}:${groupId}`;
 }
 
+export function captureOfflineBranchGuard(groupId: number) {
+    const key = buildBranchStorageKey(groupId);
+    const version = branchVersions.get(key);
+    return () => branchVersions.get(key) === version;
+}
+
 export function getSelectedOfflineBranch(groupId: number, userId?: number | null): string | null {
     if (!Number.isFinite(groupId) || groupId <= 0) {
         return null;
@@ -62,6 +79,8 @@ export function setSelectedOfflineBranch(groupId: number, branch: string | null,
     const key = buildBranchStorageKey(groupId, userId);
     const trimmed = branch?.trim();
     const storage = getStorage();
+    // Hydrating the default branch from the initial repo/status is not a switch.
+    if ((storage.getItem(key)?.trim() || 'main') !== (trimmed || 'main')) recordChange(key);
     if (!trimmed) {
         storage.removeItem(key);
         return;
@@ -78,6 +97,7 @@ export function clearSelectedOfflineBranch(groupId: number, userId?: number | nu
         return;
     }
     const key = buildBranchStorageKey(groupId, userId);
+    if (getStorage().getItem(key)) recordChange(key);
     memoryStorage.delete(key);
     getStorage().removeItem(key);
 }

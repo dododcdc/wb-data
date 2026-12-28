@@ -41,6 +41,7 @@ interface OfflineWorkbenchMainPanelProps {
     dirty: boolean;
     commitDirty: boolean;
     flowAhead?: boolean;
+    flowCommitStatusStale?: boolean;
     committing: boolean;
     pushingFlow?: boolean;
     staleDraft: boolean;
@@ -128,6 +129,7 @@ export function OfflineWorkbenchMainPanel({
     dirty,
     commitDirty,
     flowAhead = false,
+    flowCommitStatusStale = false,
     committing,
     pushingFlow = false,
     staleDraft,
@@ -211,6 +213,7 @@ export function OfflineWorkbenchMainPanel({
                 dirty={dirty}
                 commitDirty={commitDirty}
                 flowAhead={flowAhead}
+                flowCommitStatusStale={flowCommitStatusStale}
                 committing={committing}
                 pushingFlow={pushingFlow}
                 draftSaveState={draftSaveState}

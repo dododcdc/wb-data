@@ -220,11 +220,11 @@ export interface RollbackOfflineFlowResponse {
     nodeIssues: Record<string, string>;
 }
 
-export const getOfflineFlowDocument = (groupId: number, path: string) => {
-    const params = new URLSearchParams({
-        path,
-    });
-    return request.get<unknown, OfflineFlowDocument>(`${offlinePath(groupId, '/flows/document')}?${params.toString()}`);
+export const getOfflineFlowDocument = (groupId: number, path: string, options?: { branch?: string }) => {
+    const url = `${offlinePath(groupId, '/flows/document')}?${new URLSearchParams({ path })}`;
+    return options?.branch
+        ? request.get<unknown, OfflineFlowDocument>(url, { headers: { 'X-Offline-Branch': options.branch } })
+        : request.get<unknown, OfflineFlowDocument>(url);
 };
 
 export const getOfflineFlowVersions = (
@@ -254,10 +254,14 @@ export const getOfflineFlowSnapshot = (groupId: number, path: string, rev: strin
     );
 };
 
-export const saveOfflineFlowDocument = (payload: SaveOfflineFlowDocumentRequest) => {
+export const saveOfflineFlowDocument = (
+    payload: SaveOfflineFlowDocumentRequest,
+    options?: { branch?: string },
+) => {
     return request.put<unknown, OfflineFlowDocument>(offlinePath(payload.groupId, '/flows/document'), omitGroupId(payload), {
         headers: {
             'Content-Type': 'application/json',
+            ...(options?.branch ? { 'X-Offline-Branch': options.branch } : {}),
         },
     });
 };
