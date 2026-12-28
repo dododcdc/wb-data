@@ -1,3 +1,4 @@
+import { AxiosError, AxiosHeaders } from 'axios';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -118,7 +119,7 @@ describe('Login Component', () => {
         expect(useAuthStore.getState().token).toBeNull();
     });
 
-    it('clears the server error banner once the user edits the credentials', async () => {
+    it('clears the inline server error once the user edits the credentials', async () => {
         vi.mocked(login).mockRejectedValue(new Error('用户名或密码错误'));
 
         renderLogin();
@@ -134,6 +135,111 @@ describe('Login Component', () => {
         await waitFor(() => {
             expect(screen.queryByText('用户名或密码错误')).toBeNull();
         });
+    });
+
+    it('renders credential errors in the reserved slot below the button and maps empty 401 responses to invalid credentials', async () => {
+        const axios401 = new AxiosError(
+            'Request failed with status code 401',
+            'ERR_BAD_REQUEST',
+            undefined,
+            undefined,
+            {
+                data: {},
+                status: 401,
+                statusText: 'Unauthorized',
+                headers: {},
+                config: { headers: new AxiosHeaders() },
+            },
+        );
+        vi.mocked(login).mockRejectedValue(axios401);
+
+        const { container } = renderLogin();
+
+        const passwordInput = screen.getByLabelText('密码');
+        const submitButton = screen.getByRole('button', { name: '登录' });
+        fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'sys_admin' } });
+        fireEvent.change(passwordInput, { target: { value: 'wrong-pass' } });
+        fireEvent.click(submitButton);
+
+        const alert = await screen.findByRole('alert');
+        expect(alert.textContent).toBe('用户名或密码错误');
+        expect(container.querySelector('.login-alert')).toBeNull();
+        expect(container.querySelector('.login-feedback-slot')?.contains(alert)).toBe(true);
+        expect(
+            Boolean(submitButton.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING),
+        ).toBe(true);
+        expect(passwordInput.getAttribute('aria-invalid')).toBe('true');
+        expect(passwordInput.getAttribute('aria-describedby')).toContain('login-server-error');
+        expect(passwordInput.closest('.login-input-wrap')?.classList.contains('is-error')).toBe(true);
+        expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+    });
+
+    it('shows an inline retry action for 5xx errors and re-submits without flagging the password field', async () => {
+        const axios500 = new AxiosError(
+            'Request failed with status code 500',
+            'ERR_BAD_RESPONSE',
+            undefined,
+            undefined,
+            {
+                data: { message: 'Internal Server Error' },
+                status: 500,
+                statusText: 'Internal Server Error',
+                headers: {},
+                config: { headers: new AxiosHeaders() },
+            },
+        );
+        vi.mocked(login)
+            .mockRejectedValueOnce(axios500)
+            .mockResolvedValueOnce({
+                accessToken: 'recovered-token',
+                tokenType: 'Bearer',
+                expiresAt: '2099-01-01T00:00:00Z',
+                user: { id: 1, username: 'sys_admin', displayName: 'Admin', systemRole: 'SYSTEM_ADMIN' },
+            });
+
+        renderLogin();
+
+        const passwordInput = screen.getByLabelText('密码');
+        fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'sys_admin' } });
+        fireEvent.change(passwordInput, { target: { value: 'password123' } });
+        fireEvent.click(screen.getByRole('button', { name: '登录' }));
+
+        expect(await screen.findByText('登录失败，请稍后重试')).toBeTruthy();
+        expect(passwordInput.getAttribute('aria-invalid')).toBe('false');
+        expect(passwordInput.closest('.login-input-wrap')?.classList.contains('is-error')).toBe(false);
+
+        fireEvent.click(screen.getByRole('button', { name: '重试' }));
+
+        await waitFor(() => {
+            expect(login).toHaveBeenCalledTimes(2);
+        });
+        expect((await screen.findByTestId('location-path')).textContent).toBe('/');
+    });
+
+    it('omits the retry action for non-retryable 403 login errors', async () => {
+        const axios403 = new AxiosError(
+            'Request failed with status code 403',
+            'ERR_BAD_REQUEST',
+            undefined,
+            undefined,
+            {
+                data: { message: '账号已被停用，请联系管理员' },
+                status: 403,
+                statusText: 'Forbidden',
+                headers: {},
+                config: { headers: new AxiosHeaders() },
+            },
+        );
+        vi.mocked(login).mockRejectedValue(axios403);
+
+        renderLogin();
+
+        fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'sys_admin' } });
+        fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'password123' } });
+        fireEvent.click(screen.getByRole('button', { name: '登录' }));
+
+        expect(await screen.findByText('账号已被停用，请联系管理员')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
     });
 
     it('toggles password visibility without submitting the form', () => {
