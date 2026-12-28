@@ -21,6 +21,11 @@ import {
     type OfflineRepoTreeResponse,
 } from '../../../api/offline';
 import { mergeRepoTreeChildren, normalizeFolderApiPath } from './repoTreePaths';
+import {
+    FLOW_NAME_HELPER_TEXT,
+    FLOW_RENAME_NOTICE_TEXT,
+    validateFlowName,
+} from './flowNameValidation';
 import { OwnerSelect } from '../../../components/owner/OwnerSelect';
 import { Button } from '../../../components/ui/button';
 import { ConfirmDialog } from '../../../components/ui/confirm-dialog';
@@ -79,6 +84,7 @@ interface RenameAction {
     name: string;
     originalName: string;
     pending: boolean;
+    error?: string;
     onOpenChange: (open: boolean) => void;
     onNameChange: (name: string) => void;
     onSubmit: () => void;
@@ -112,6 +118,31 @@ interface OfflineTreeActionDialogsProps {
     contextMenu: ContextMenuAction;
 }
 
+/**
+ * 任务名称的本地校验状态：
+ * - 未交互（空输入）时不显示红色错误，只保留常驻说明文案；
+ * - 一旦用户输入过内容或尝试提交，非法名称立即内联报错，名称变合法后错误立刻消失。
+ */
+function useNameValidationState(isFlow: boolean, open: boolean, name: string) {
+    const [nameTouched, setNameTouched] = useState(false);
+    const [submitAttempted, setSubmitAttempted] = useState(false);
+
+    useEffect(() => {
+        if (!open) {
+            setNameTouched(false);
+            setSubmitAttempted(false);
+        }
+    }, [open]);
+
+    const nameValidationError = isFlow ? validateFlowName(name) : null;
+    // 任务名称不做裁剪：只有空串算「未填写」，空白与首尾空格都属于非法值，需立即报错。
+    const showNameValidationError = Boolean(
+        nameValidationError && (name !== '' || nameTouched || submitAttempted),
+    );
+
+    return { setNameTouched, setSubmitAttempted, nameValidationError, showNameValidationError };
+}
+
 function PathPicker({
     groupId,
     rootNode,
@@ -141,9 +172,8 @@ function PathPicker({
         loadedDirsRef.current.clear();
         const initialPath = initialSelectedRef.current;
         if (initialPath && groupId && typeof getOfflineRepoTreeChildren === 'function') {
-            const revealApiPath = initialPath.startsWith('_flows')
-                ? initialPath
-                : `_flows/${initialPath.replace(/^\/+|\/+$/g, '')}`;
+            const initialRelPath = initialPath.replace(/^\/+|\/+$/g, '');
+            const revealApiPath = initialRelPath ? `_flows/${initialRelPath}` : '_flows';
             void getOfflineRepoTreeChildren(groupId, {
                 parentPath: '_flows',
                 revealPath: revealApiPath,
@@ -283,7 +313,7 @@ function PathPicker({
                         canWrite={false}
                         loadingDirs={loadingDirs}
                         serverSearchActive={serverSearchActive}
-                        selectedTreePath={selectedPath ? `${selectedPath}/` : null}
+                        selectedTreePath={selectedPath ? `${selectedPath.replace(/^\/+|\/+$/g, '')}/` : null}
                         onExpandDirectory={handleExpandDirectory}
                         onSelectDirectory={(treePath) => onSelect(treePath.replace(/\/+$/, ''))}
                     />
@@ -330,11 +360,23 @@ function CreateDialog({
     };
     const isFlow = kind === '任务';
     const nameInputId = isFlow ? 'new-flow-name' : 'new-folder-name';
-    const cleanParentPath = action.parentPath.replace(/^_flows\/?/, '').replace(/\/+$/, '');
+    const nameHelpId = `${nameInputId}-help`;
+    const nameErrorId = `${nameInputId}-error`;
+    const {
+        setNameTouched,
+        setSubmitAttempted,
+        nameValidationError,
+        showNameValidationError,
+    } = useNameValidationState(isFlow, action.open, action.name);
+    // 任务的错误只有一处出口：名称输入框下方的内联提示（保证同时只有一个 role="alert"）。
+    const inlineFieldError = isFlow
+        ? (showNameValidationError ? nameValidationError : null) ?? (action.error || null)
+        : null;
+    const cleanParentPath = action.parentPath.replace(/^\/+/, '').replace(/\/+$/, '');
     const rootName = repoTree?.root.name ?? '根目录';
     const selectedPathLabel = cleanParentPath ? `已选：${cleanParentPath}` : `默认：${rootName}`;
-    const trimmedName = action.name.trim();
-    const previewSegments = [rootName, ...cleanParentPath.split('/').filter(Boolean), trimmedName];
+    const previewName = isFlow ? action.name : action.name.trim();
+    const previewSegments = [rootName, cleanParentPath, previewName].filter((segment) => segment !== '');
     const previewText = previewSegments.join(' / ');
 
     const ownerField = isFlow && action.onOwnerUserIdChange ? (
@@ -428,12 +470,22 @@ function CreateDialog({
                     className="offline-create-form"
                     onSubmit={(event) => {
                         event.preventDefault();
-                        if (!action.name.trim() || action.pending) return;
+                        if (action.pending) return;
+                        if (isFlow) {
+                            if (nameValidationError) {
+                                setSubmitAttempted(true);
+                                setNameTouched(true);
+                                return;
+                            }
+                            if (action.name === '') return;
+                        } else if (!action.name.trim()) {
+                            return;
+                        }
                         action.onSubmit();
                     }}
                 >
                     <div className="dialog-body">
-                        {action.error ? (
+                        {!isFlow && action.error ? (
                             <div className="offline-create-error" role="alert">
                                 <AlertCircle size={15} className="offline-create-error-icon" aria-hidden="true" />
                                 <span>{action.error}</span>
@@ -450,10 +502,22 @@ function CreateDialog({
                                 id={nameInputId}
                                 value={action.name}
                                 onChange={(event) => action.onNameChange(event.target.value)}
-                                placeholder="例如：data_pipeline"
+                                onBlur={isFlow ? () => setNameTouched(true) : undefined}
+                                placeholder={isFlow ? '例如：daily_user_stats' : '例如：data_pipeline'}
                                 autoFocus
                                 className="offline-create-input"
+                                aria-label={isFlow ? '任务名称' : undefined}
+                                aria-invalid={inlineFieldError ? true : undefined}
+                                aria-describedby={isFlow ? (inlineFieldError ? `${nameHelpId} ${nameErrorId}` : nameHelpId) : undefined}
                             />
+                            {isFlow ? (
+                                <>
+                                    {inlineFieldError ? (
+                                        <p id={nameErrorId} className="offline-create-field-error" role="alert">{inlineFieldError}</p>
+                                    ) : null}
+                                    <p id={nameHelpId} className="offline-create-field-help">{FLOW_NAME_HELPER_TEXT}</p>
+                                </>
+                            ) : null}
                         </div>
                         {ownerField && timezoneField ? (
                             <div className="offline-create-row-2col">
@@ -502,7 +566,7 @@ function CreateDialog({
                             ) : (
                                 <div style={{ padding: '12px', color: 'var(--color-text-secondary)', fontSize: '0.84rem' }}>加载目录树中...</div>
                             )}
-                            {trimmedName ? (
+                            {previewName ? (
                                 <div className="offline-create-path-preview" title={previewText}>
                                     <span className="offline-create-path-preview-label">生成路径：</span>
                                     <code>{previewText}</code>
@@ -512,7 +576,14 @@ function CreateDialog({
                     </div>
                     <DialogFooter>
                         <Button type="button" variant="outline" size="sm" onClick={close} disabled={action.pending}>取消</Button>
-                        <Button type="submit" variant="default" size="sm" disabled={!action.name.trim() || action.pending}>
+                        <Button
+                            type="submit"
+                            variant="default"
+                            size="sm"
+                            disabled={isFlow
+                                ? (action.name === '' || action.pending || Boolean(nameValidationError))
+                                : (!action.name.trim() || action.pending)}
+                        >
                             {action.pending ? <LoaderCircle size={14} className="offline-spin" /> : null}
                             {action.pending ? '创建中…' : '创建'}
                         </Button>
@@ -524,30 +595,108 @@ function CreateDialog({
 }
 
 function RenameDialog({ kind, action }: { kind: '任务' | '文件夹'; action: RenameAction }) {
+    const isFlow = kind === '任务';
+    const nameInputId = isFlow ? 'rename-flow-name' : 'rename-folder-name';
+    const nameHelpId = `${nameInputId}-help`;
+    const nameErrorId = `${nameInputId}-error`;
+    const {
+        setNameTouched,
+        setSubmitAttempted,
+        nameValidationError,
+        showNameValidationError,
+    } = useNameValidationState(isFlow, action.open, action.name);
+    // 只有一个错误出口：名称输入框下方的内联提示。
+    const fieldError = isFlow
+        ? (showNameValidationError ? nameValidationError : null) ?? (action.error || null)
+        : (action.error || null);
+
     return (
-        <Dialog open={action.open} onOpenChange={action.onOpenChange}>
-            <DialogContent style={{ maxWidth: '420px' }}>
+        <Dialog
+            open={action.open}
+            onOpenChange={(open) => {
+                if (!open && action.pending) return;
+                action.onOpenChange(open);
+            }}
+        >
+            <DialogContent
+                className="offline-create-dialog"
+                style={{ maxWidth: '420px' }}
+                hideClose={action.pending}
+                onEscapeKeyDown={(event) => {
+                    if (action.pending) event.preventDefault();
+                }}
+                onPointerDownOutside={(event) => {
+                    if (action.pending) event.preventDefault();
+                }}
+                onInteractOutside={(event) => {
+                    if (action.pending) event.preventDefault();
+                }}
+            >
                 <DialogHeader>
                     <DialogTitle>重命名{kind}</DialogTitle>
                     <DialogDescription>将{kind === '任务' ? '' : '文件夹'}「{action.originalName}」重命名为：</DialogDescription>
                 </DialogHeader>
-                <div className="dialog-body" style={{ marginTop: 12 }}>
-                    <Input
-                        value={action.name}
-                        onChange={(event) => action.onNameChange(event.target.value)}
-                        autoFocus
-                        onKeyDown={(event) => {
-                            if (event.key === 'Enter' && action.name.trim()) action.onSubmit();
-                        }}
-                    />
-                </div>
-                <DialogFooter>
-                    <Button type="button" variant="outline" size="sm" onClick={() => action.onOpenChange(false)} disabled={action.pending}>取消</Button>
-                    <Button type="button" variant="default" size="sm" onClick={action.onSubmit} disabled={!action.name.trim() || action.pending}>
-                        {action.pending ? <LoaderCircle size={14} className="offline-spin" /> : null}
-                        {action.pending ? '重命名中…' : '重命名'}
-                    </Button>
-                </DialogFooter>
+                <form
+                    className="offline-create-form"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        if (action.pending) return;
+                        if (isFlow) {
+                            if (nameValidationError) {
+                                setSubmitAttempted(true);
+                                setNameTouched(true);
+                                return;
+                            }
+                            if (action.name === '') return;
+                        } else if (!action.name.trim()) {
+                            return;
+                        }
+                        action.onSubmit();
+                    }}
+                >
+                    <div className="dialog-body" style={{ marginTop: 12 }}>
+                        <div className="offline-create-field">
+                            <div className="offline-create-label-row">
+                                <label htmlFor={nameInputId} className="offline-create-label">
+                                    <span>{isFlow ? '任务名称' : '文件夹名称'}</span>
+                                    <span className="offline-create-required" aria-hidden="true">*</span>
+                                </label>
+                            </div>
+                            <Input
+                                id={nameInputId}
+                                value={action.name}
+                                onChange={(event) => action.onNameChange(event.target.value)}
+                                onBlur={isFlow ? () => setNameTouched(true) : undefined}
+                                autoFocus
+                                placeholder={isFlow ? '例如：daily_user_stats' : '例如：data_pipeline'}
+                                className="offline-create-input"
+                                aria-label={isFlow ? '任务名称' : undefined}
+                                aria-invalid={fieldError ? true : undefined}
+                                aria-describedby={isFlow ? (fieldError ? `${nameHelpId} ${nameErrorId}` : nameHelpId) : undefined}
+                            />
+                            {fieldError ? (
+                                <p id={nameErrorId} className="offline-create-field-error" role="alert">{fieldError}</p>
+                            ) : null}
+                            {isFlow ? (
+                                <p id={nameHelpId} className="offline-create-field-help">{FLOW_RENAME_NOTICE_TEXT}</p>
+                            ) : null}
+                        </div>
+                    </div>
+                    <DialogFooter>
+                        <Button type="button" variant="outline" size="sm" onClick={() => action.onOpenChange(false)} disabled={action.pending}>取消</Button>
+                        <Button
+                            type="submit"
+                            variant="default"
+                            size="sm"
+                            disabled={isFlow
+                                ? (action.name === '' || action.pending || Boolean(nameValidationError))
+                                : (!action.name.trim() || action.pending)}
+                        >
+                            {action.pending ? <LoaderCircle size={14} className="offline-spin" /> : null}
+                            {action.pending ? '重命名中…' : '重命名'}
+                        </Button>
+                    </DialogFooter>
+                </form>
             </DialogContent>
         </Dialog>
     );

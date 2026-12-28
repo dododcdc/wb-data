@@ -34,6 +34,7 @@ import {
     useOfflineWorkbenchGroupLifecycle,
     useOfflineWorkbenchNewFlowShortcut,
     useOfflineWorkbenchUrlRestore,
+    useRenamedFlowUrlSync,
 } from './OfflineWorkbenchLifecycle';
 import { OfflineWorkbenchMainPanel } from './OfflineWorkbenchMainPanel';
 import { OfflineWorkbenchSidebar } from './OfflineWorkbenchSidebar';
@@ -43,7 +44,7 @@ import './OfflineWorkbench.css';
 
 export default function OfflineWorkbench() {
     const navigate = useNavigate();
-    const [searchParams] = useSearchParams();
+    const [searchParams, setSearchParams] = useSearchParams();
     const currentGroup = useAuthStore((state) => state.currentGroup);
     const currentUser = useAuthStore((state) => state.userInfo);
     const permissions = useAuthStore((state) => state.permissions);
@@ -132,6 +133,9 @@ export default function OfflineWorkbench() {
         activeNodeId,
         isDirty,
         flushDraftNow,
+        captureSessionGuard,
+        flushPendingDraftIfDirty,
+        hasUnsavedChanges,
         refreshFlowCommitStatus,
         saveNodeEditorDraft,
         stageNodeEditorDraft,
@@ -189,6 +193,7 @@ export default function OfflineWorkbench() {
         isDirty,
         flowCommitDirty: flowEditing.flowCommitDirty,
         flushPendingDraftIfDirty: flowEditing.flushPendingDraftIfDirty,
+        draftPersistencePaused: flowEditing.draftPersistencePaused,
         applyFlowDocumentPayload: flowEditing.applyFlowDocumentPayload,
         loadScheduleSnapshot,
         refreshRepoStatus,
@@ -203,11 +208,15 @@ export default function OfflineWorkbench() {
         groupId,
         activeFlowPath,
         flowDocument,
+        branchLabel: repoWorkflow.branchLabel,
+        currentBranch: repoWorkflow.repoStatus?.branch ?? null,
+        sessionBranch: flowEditing.sessionBranch,
         isGroupAdmin,
         isDirty,
         activeRollbackIssues: versionWorkflow.activeRollbackIssues,
         validateDocumentForAction: flowEditing.validateDocumentForAction,
-        flushDraftNow,
+        flushDraftForCommit: flowEditing.flushDraftForCommit,
+        captureSessionGuard,
         commitCurrentFlow: flowEditing.commitCurrentFlow,
         commitRepository: repoWorkflow.commitRepo,
         refreshRemoteStatus,
@@ -216,7 +225,6 @@ export default function OfflineWorkbench() {
         refreshDeployment,
         setRebuildDialogOpen: repoWorkflow.setRebuildDialogOpen,
         showFeedback,
-        showError,
     });
 
     const nodeIssues = useMemo(
@@ -233,7 +241,7 @@ export default function OfflineWorkbench() {
 
     const refreshTreeAfterMutation = useCallback(async (
         dirApiPaths: readonly string[],
-        options?: { removePrefixes?: readonly string[]; includeRecent?: boolean; revealPath?: string },
+        options?: { removePrefixes?: readonly string[]; includeRecent?: boolean; revealPath?: string; silent?: boolean },
     ) => {
         await Promise.all([
             refreshRepoStatus(),
@@ -251,39 +259,58 @@ export default function OfflineWorkbench() {
         flushDraft: flushDraftNow,
     });
 
-    const handleBranchSwitchRequest = useCallback((branchName: string) => {
-        void (async () => {
-            if (isDirty) await flushDraftNow();
-            requestBranchSwitch(branchName, {
-                afterSwitch: async () => {
-                    resetAfterBranchSwitch();
-                    await refreshWorkspace();
-                },
-            });
-        })();
-    }, [flushDraftNow, isDirty, refreshWorkspace, requestBranchSwitch, resetAfterBranchSwitch]);
+    const switchingContext = useRef(false);
+    const withSavedDraft = useCallback(async (run: (canApply: () => boolean) => Promise<boolean | void> | void) => {
+        if (switchingContext.current) return false;
+        switchingContext.current = true;
+        const isSameSession = captureSessionGuard();
+        const cancel = () => {
+            showFeedback({
+                tone: 'error', title: '当前任务修改尚未保存成功，已取消本次切换',
+                detail: '为避免丢失改动，请稍后重试或处理保存冲突',
+            }, null);
+            return false;
+        };
+        const canApply = () => isSameSession() && (!hasUnsavedChanges() || cancel());
+        try {
+            let saved: boolean;
+            try {
+                saved = await flushPendingDraftIfDirty();
+            } catch {
+                saved = false;
+            }
+            if (!isSameSession()) return false;
+            if (!saved || hasUnsavedChanges()) return cancel();
+            return (await run(canApply)) ?? true;
+        } finally {
+            switchingContext.current = false;
+        }
+    }, [captureSessionGuard, flushPendingDraftIfDirty, hasUnsavedChanges, showFeedback]);
 
-    const handleCreateBranchConfirm = useCallback(async (branchName: string, baseBranch: string) => {
-        if (isDirty) await flushDraftNow();
-        return repoWorkflow.createBranchAndSwitch(branchName, baseBranch, {
-            afterSwitch: async () => {
-                resetAfterBranchSwitch();
-                await refreshWorkspace();
-            },
-        });
-    }, [flushDraftNow, isDirty, refreshWorkspace, repoWorkflow, resetAfterBranchSwitch]);
+    const afterContextSwitch = useCallback(async () => {
+        resetAfterBranchSwitch();
+        await refreshWorkspace();
+    }, [refreshWorkspace, resetAfterBranchSwitch]);
+
+    const handleBranchSwitchRequest = useCallback((branchName: string) => {
+        void withSavedDraft(canApply => requestBranchSwitch(branchName, { canApply, afterSwitch: afterContextSwitch }));
+    }, [afterContextSwitch, requestBranchSwitch, withSavedDraft]);
+
+    const handleCreateBranchConfirm = useCallback((branchName: string, baseBranch: string) => (
+        withSavedDraft(canApply => repoWorkflow.createBranchAndSwitch(branchName, baseBranch, {
+            canApply, afterSwitch: afterContextSwitch,
+        }))
+    ), [afterContextSwitch, repoWorkflow, withSavedDraft]);
 
     const handleSyncFromMainRequest = useCallback(() => {
-        void (async () => {
-            if (isDirty) await flushDraftNow();
-            await repoWorkflow.syncFromMain({
-                afterSync: async () => {
-                    resetAfterBranchSwitch();
-                    await refreshWorkspace();
-                },
-            });
-        })();
-    }, [flushDraftNow, isDirty, refreshWorkspace, repoWorkflow, resetAfterBranchSwitch]);
+        void withSavedDraft(canApply => repoWorkflow.syncFromMain({ canApply, afterSync: afterContextSwitch }));
+    }, [afterContextSwitch, repoWorkflow, withSavedDraft]);
+
+    const { handleFlowPathRenamed, consumedFlowPathRef } = useRenamedFlowUrlSync({
+        groupId,
+        searchParams,
+        setSearchParams,
+    });
 
     const treeMutations = useOfflineTreeMutations({
         groupId,
@@ -300,7 +327,13 @@ export default function OfflineWorkbench() {
         setDraftSession: flowEditing.setDraftSession,
         showFeedback,
         resolveTreeNode,
+        flushPendingDraftIfDirty: flowEditing.flushPendingDraftIfDirty,
+        onFlowPathRenamed: handleFlowPathRenamed,
+        getDraftRenameSnapshot: flowEditing.getDraftRenameSnapshot,
+        setDraftPersistencePaused: flowEditing.setDraftPersistencePaused,
     });
+
+    const draftReadOnly = treeMutations.renameFlowInProgress || flowEditing.draftPersistencePaused || !!flowEditing.staleDraft;
 
     const loadFlowOwners = useCallback(async () => {
         if (!groupId || typeof getOfflineFlowOwners !== 'function') {
@@ -411,7 +444,7 @@ export default function OfflineWorkbench() {
         resetBranchSwitchState,
         refreshWorkspace,
     });
-    useOfflineWorkbenchUrlRestore({ groupId, repoTree, searchParams, openFlowDocument });
+    useOfflineWorkbenchUrlRestore({ groupId, repoTree, searchParams, openFlowDocument, consumedFlowPathRef });
     useOfflineWorkbenchBeforeUnloadLeave({ groupId, draftSession, leaveCurrentFlow: flowEditing.leaveCurrentFlow });
     useOfflineWorkbenchNewFlowShortcut({
         newFlowDialogOpen: treeMutations.newFlowDialogOpen,
@@ -580,7 +613,10 @@ export default function OfflineWorkbench() {
                         onOpenOnlineNodeEditor={onlineMode.handleOpenOnlineNodeEditor}
                         flowDocument={flowDocument}
                         flowLoading={flowEditing.flowLoading}
-                        canWrite={canWriteOnBranch}
+                        canWrite={canWriteOnBranch && !draftReadOnly}
+                        canvasReadOnly={draftReadOnly}
+                        onReviewConflict={flowEditing.saveConflictState?.deferred ? flowEditing.reopenSaveConflict : undefined}
+                        incompleteDraft={flowEditing.incompleteDraft}
                         canConfigureParameters={effectiveCanConfigureParameters}
                         timezone={flowDocument?.runtimeTimezone || flowDocument?.schedule?.timezone || defaultTimezone}
                         nodeCount={flowEditing.nodeCount}
@@ -591,6 +627,7 @@ export default function OfflineWorkbench() {
                         dirty={isDirty}
                         commitDirty={flowEditing.flowCommitDirty}
                         flowAhead={flowEditing.flowAhead}
+                        flowCommitStatusStale={flowEditing.flowCommitStatusStale}
                         committing={publishWorkflow.committing}
                         pushingFlow={publishWorkflow.pushingFlow}
                         staleDraft={!!flowEditing.staleDraft}
@@ -643,7 +680,7 @@ export default function OfflineWorkbench() {
                 groupId={groupId}
                 repoTree={repoTree}
                 currentUserId={currentUser?.id ?? null}
-                canWrite={canWriteOnBranch}
+                canWrite={canWriteOnBranch && !draftReadOnly}
                 canManageOthersOwnership={canManageOthersOwnership}
                 onOpenTransferFlowOwner={handleOpenSingleFlowTransfer}
                 defaultTimezone={defaultTimezone}

@@ -5,7 +5,6 @@ import com.wbdata.offline.schedule.dto.OfflineFlowDependencySettings;
 import com.wbdata.offline.schedule.dto.OfflineFlowSchedule;
 
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
 import org.springframework.lang.Nullable;
 
 import java.util.List;
@@ -13,7 +12,7 @@ import java.util.Map;
 
 public record SaveOfflineFlowDocumentRequest(
         Long groupId,
-        @NotBlank String path,
+        String path,
         String documentHash,
         long documentUpdatedAt,
         List<@Valid SaveOfflineFlowStageRequest> stages,

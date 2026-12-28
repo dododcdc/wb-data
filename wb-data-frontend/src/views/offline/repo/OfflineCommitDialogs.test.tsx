@@ -113,4 +113,88 @@ describe('OfflineCommitDialogs', () => {
         fireEvent.click(within(dialog).getByRole('button', { name: '保存、提交并推送' }));
         expect(onCommitAndPushFlow).toHaveBeenCalledWith('save-and-commit' satisfies CommitMode);
     });
+
+    it('keeps unknown-state cron risk note (role=note) visible even during busy pushing phase', () => {
+        renderDialogs({
+            flowCommitOpen: true,
+            commitMessage: '推送中保留风险提示',
+            flowDeletionProbeState: 'unknown',
+            flowCommitPhase: 'pushing',
+        });
+        const riskNote = screen.getByText(/仍可能继续在远端定时运行/);
+        expect(riskNote.getAttribute('role')).toBe('note');
+        expect(screen.getByRole('button', { name: '推送中…' })).toBeTruthy();
+    });
+
+    it('shows cron continuation risk note only when deletions are NOT included (unchecked or unknown)', () => {
+        const riskPattern = /未包含这些删除文件时，远端仍保留已删除的任务文件；若该任务已开启定时调度，推送和同步成功后仍可能继续在远端定时运行/;
+        const view = render(
+            <OfflineCommitDialogs
+                flowCommitOpen
+                repoCommitOpen={false}
+                commitMessage="删除范围说明"
+                committing={false}
+                flowDraftDirty={false}
+                flowCommitDirty
+                repoDraftDirty={false}
+                repoDirty={false}
+                onFlowCommitOpenChange={() => {}}
+                onRepoCommitOpenChange={() => {}}
+                onCommitMessageChange={() => {}}
+                onCommitFlow={() => {}}
+                onCommitRepo={() => {}}
+                flowDeletionProbeState="ready"
+                flowPendingDeletions={['_flows/old/flow.yaml']}
+                flowIncludePendingDeletions
+            />,
+        );
+        expect(screen.queryByText(riskPattern)).toBeNull();
+
+        view.rerender(
+            <OfflineCommitDialogs
+                flowCommitOpen
+                repoCommitOpen={false}
+                commitMessage="删除范围说明"
+                committing={false}
+                flowDraftDirty={false}
+                flowCommitDirty
+                repoDraftDirty={false}
+                repoDirty={false}
+                onFlowCommitOpenChange={() => {}}
+                onRepoCommitOpenChange={() => {}}
+                onCommitMessageChange={() => {}}
+                onCommitFlow={() => {}}
+                onCommitRepo={() => {}}
+                flowDeletionProbeState="ready"
+                flowPendingDeletions={['_flows/old/flow.yaml']}
+                flowIncludePendingDeletions={false}
+            />,
+        );
+        const note = screen.getByText(riskPattern);
+        expect(note.getAttribute('role')).not.toBe('alert');
+        expect(screen.queryAllByRole('alert')).toHaveLength(0);
+
+        view.rerender(
+            <OfflineCommitDialogs
+                flowCommitOpen
+                repoCommitOpen={false}
+                commitMessage="删除范围说明"
+                committing={false}
+                flowDraftDirty={false}
+                flowCommitDirty
+                repoDraftDirty={false}
+                repoDirty={false}
+                onFlowCommitOpenChange={() => {}}
+                onRepoCommitOpenChange={() => {}}
+                onCommitMessageChange={() => {}}
+                onCommitFlow={() => {}}
+                onCommitRepo={() => {}}
+                flowDeletionProbeState="unknown"
+                flowPendingDeletions={[]}
+                flowIncludePendingDeletions
+            />,
+        );
+        expect(screen.getByText(riskPattern)).toBeTruthy();
+        expect(screen.queryByRole('checkbox')).toBeNull();
+    });
 });

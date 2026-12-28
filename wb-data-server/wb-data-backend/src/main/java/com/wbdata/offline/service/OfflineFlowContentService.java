@@ -82,11 +82,36 @@ public class OfflineFlowContentService {
     }
 
     private OfflineFlowContentResponse saveFlowContentUnlocked(SaveOfflineFlowRequest request) {
-        securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
+        OfflineFlowNameRules.assertRawTaskPathLeaf(request.path());
         Path repoPath = offlineProperties.resolveRepoPath(request.groupId());
         Path flowPath = resolveFlowPath(repoPath, request.path());
+        boolean isNewFile = !Files.exists(flowPath);
+        OfflineFlowNameRules.assertValidNewTaskLeaf(flowPath);
+        securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
+        if (isNewFile) {
+            String flowId = OfflineFlowNameRules.readTopLevelFlowId(request.content());
+            String flowIdError = OfflineFlowNameRules.taskNameErrorMessage(flowId);
+            if (flowIdError != null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, flowIdError);
+            }
+            if (!OfflineFlowNameRules.leafDirectoryName(flowPath).equals(flowId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, OfflineFlowNameRules.ID_MISMATCH_MESSAGE);
+            }
+        } else {
+            String existingDiskContent;
+            try {
+                existingDiskContent = Files.readString(flowPath, StandardCharsets.UTF_8);
+            } catch (IOException ex) {
+                throw new IllegalStateException("读取已有任务文件失败", ex);
+            }
+            String existingId = OfflineFlowNameRules.readTopLevelFlowId(existingDiskContent);
+            String submittedId = OfflineFlowNameRules.readTopLevelFlowId(request.content());
+            if (!java.util.Objects.equals(existingId, submittedId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, OfflineFlowNameRules.ID_IMMUTABLE_MESSAGE);
+            }
+            OfflineFlowNameRules.assertSavableFlowDocument(flowPath, request.content(), false);
+        }
         try {
-            boolean isNewFile = !Files.exists(flowPath);
             if (!isNewFile) {
                 OfflineFlowContentResponse current = readFlowContent(request.groupId(), request.path(), flowPath);
                 if (!current.contentHash().equals(request.contentHash())
@@ -185,6 +210,8 @@ public class OfflineFlowContentService {
 
     private void moveFlowUnlocked(Long groupId, String path, String newPath) {
         Path repoPath = offlineProperties.resolveRepoPath(groupId);
+        OfflineFlowNameRules.assertMoveSourcePathRaw(path);
+        OfflineFlowNameRules.assertRawTaskPathLeaf(newPath);
         Path flowDir = OfflineRepoPaths.resolveFlowDirectory(repoPath, path);
         Path newFlowDir = OfflineRepoPaths.resolveFlowDirectory(repoPath, newPath);
         try {
@@ -202,10 +229,22 @@ public class OfflineFlowContentService {
         } catch (IOException ex) {
             throw new IllegalStateException("移动任务失败", ex);
         }
-        if (offlineFlowIndexService != null) {
-            offlineFlowIndexService.onFlowMoved(groupId, path, newPath, newFlowDir.resolve("flow.yaml"));
+        try {
+            if (offlineFlowIndexService != null) {
+                offlineFlowIndexService.onFlowMoved(groupId, path, newPath, newFlowDir.resolve("flow.yaml"));
+            }
+        } catch (RuntimeException ex) {
+            org.slf4j.LoggerFactory.getLogger(OfflineFlowContentService.class)
+                    .warn("任务移动已完成落盘，索引投影失败已交由标脏自愈: groupId={}, newPath={}, reason={}",
+                            groupId, newPath, ex.getMessage());
         }
-        recentFlowService.onFlowMoved(groupId, path, newPath);
+        try {
+            recentFlowService.onFlowMoved(groupId, path, newPath);
+        } catch (RuntimeException ex) {
+            org.slf4j.LoggerFactory.getLogger(OfflineFlowContentService.class)
+                    .warn("任务移动已完成落盘，最近访问更新失败: groupId={}, newPath={}, reason={}",
+                            groupId, newPath, ex.getMessage());
+        }
     }
 
     private void deleteDirectory(Path dir) throws IOException {

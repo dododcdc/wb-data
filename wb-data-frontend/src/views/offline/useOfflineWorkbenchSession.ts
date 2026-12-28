@@ -91,25 +91,29 @@ export function useOfflineWorkbenchSession({
             : []);
     }, [flowDocument, setSelectedTaskIds]);
 
+    const draftPersistencePaused = flowEditing.draftPersistencePaused;
+
     const handleNodeEditorDraftChange = useCallback((
         content: string,
         dataSourceId?: number,
         dataSourceType?: string,
         hiveConf?: Record<string, string>,
     ) => {
+        if (draftPersistencePaused) return;
         stageNodeEditorDraft(content, dataSourceId, dataSourceType, undefined, undefined, undefined, hiveConf);
-    }, [stageNodeEditorDraft]);
+    }, [draftPersistencePaused, stageNodeEditorDraft]);
 
     const stageDependencyConfig = useCallback((config: OfflineFlowDependencySettings) => {
-        if (!canWrite) return;
+        if (!canWrite || draftPersistencePaused) return;
         setDraftSession((current) => (current ? updateFlowDependencyDraft(current, config) : current));
         showSuccess('依赖配置已暂存', '自动保存后生效');
-    }, [canWrite, setDraftSession, showSuccess]);
+    }, [canWrite, draftPersistencePaused, setDraftSession, showSuccess]);
 
     const stageParameterBinding = useCallback((binding: FlowParameterBinding | null) => {
+        if (draftPersistencePaused) return;
         setDraftSession((current) => (current ? updateFlowParameterBindingDraft(current, binding) : current));
         showSuccess(binding ? '参数组已暂存' : '已暂存解除绑定', '自动保存后生效');
-    }, [setDraftSession, showSuccess]);
+    }, [draftPersistencePaused, setDraftSession, showSuccess]);
 
     return {
         flowEditing,

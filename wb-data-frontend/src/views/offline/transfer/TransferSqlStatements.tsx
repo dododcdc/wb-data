@@ -1,17 +1,17 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Trash2 } from 'lucide-react';
 
 import { MAX_TRANSFER_SQL_STATEMENTS } from './transferTypes';
 
 export function SqlStatements({
     label,
-    statements = [],
+    statements,
     help,
     readOnly = false,
     onChange,
 }: {
     label: string;
-    statements?: string[];
+    statements?: string[] | null;
     help: string;
     readOnly?: boolean;
     onChange: (statements: string[]) => void;
@@ -21,8 +21,10 @@ export function SqlStatements({
     const inputsRef = useRef<Array<HTMLTextAreaElement | null>>([]);
     const addButtonRef = useRef<HTMLButtonElement>(null);
     const focusIndexRef = useRef<number | null>(null);
-    const overLimit = !readOnly && statements.length > MAX_TRANSFER_SQL_STATEMENTS;
-    const hasEmpty = !readOnly && statements.some((sql) => !sql.trim());
+    // 后端可能返回 null 列表，这里统一收敛成干净的数组，渲染与回写都不再触碰 null
+    const items = useMemo<string[]>(() => (Array.isArray(statements) ? statements : []), [statements]);
+    const overLimit = !readOnly && items.length > MAX_TRANSFER_SQL_STATEMENTS;
+    const hasEmpty = !readOnly && items.some((sql) => !sql.trim());
 
     useEffect(() => {
         const index = focusIndexRef.current;
@@ -30,7 +32,7 @@ export function SqlStatements({
         if (index < 0) addButtonRef.current?.focus();
         else inputsRef.current[index]?.focus();
         focusIndexRef.current = null;
-    }, [statements]);
+    }, [items]);
 
     return (
         <div className="transfer-node-sql-group">
@@ -44,7 +46,7 @@ export function SqlStatements({
                 {expanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
                 <span>{label}</span>
                 <span className="transfer-node-sql-count">
-                    {readOnly ? `${statements.length} 条` : `${statements.length}/${MAX_TRANSFER_SQL_STATEMENTS}`}
+                    {readOnly ? `${items.length} 条` : `${items.length}/${MAX_TRANSFER_SQL_STATEMENTS}`}
                 </span>
                 {(overLimit || hasEmpty) && (
                     <span className="transfer-node-filter-error">{overLimit ? '超出上限，请删除多余项' : '有空项，请填写或删除'}</span>
@@ -52,10 +54,10 @@ export function SqlStatements({
             </button>
             <div id={`${id}-content`} className="transfer-node-sql-content" hidden={!expanded}>
                 {!readOnly && <p id={`${id}-help`} className="transfer-node-field-help">{help}</p>}
-                {readOnly && statements.length === 0 ? (
+                {readOnly && items.length === 0 ? (
                     <p className="transfer-node-field-help">未配置{label}</p>
                 ) : null}
-                {statements.map((sql, index) => {
+                {items.map((sql, index) => {
                     const invalid = !readOnly && !sql.trim();
                     const inputId = `${id}-${index}`;
                     return (
@@ -68,8 +70,8 @@ export function SqlStatements({
                                         className="transfer-node-sql-action"
                                         aria-label={`删除${label}第 ${index + 1} 条`}
                                         onClick={() => {
-                                            focusIndexRef.current = Math.min(index, statements.length - 2);
-                                            onChange(statements.filter((_, itemIndex) => itemIndex !== index));
+                                            focusIndexRef.current = Math.min(index, items.length - 2);
+                                            onChange(items.filter((_, itemIndex) => itemIndex !== index));
                                         }}
                                     >
                                         <Trash2 size={14} aria-hidden="true" />
@@ -88,7 +90,7 @@ export function SqlStatements({
                                 aria-describedby={`${id}-help${invalid ? ` ${inputId}-error` : ''}`}
                                 onChange={(event) => {
                                     if (readOnly) return;
-                                    onChange(statements.map(
+                                    onChange(items.map(
                                         (statement, itemIndex) => itemIndex === index ? event.target.value : statement,
                                     ));
                                 }}
@@ -104,10 +106,10 @@ export function SqlStatements({
                         ref={addButtonRef}
                         type="button"
                         className="transfer-node-sql-action"
-                        disabled={statements.length >= MAX_TRANSFER_SQL_STATEMENTS}
+                        disabled={items.length >= MAX_TRANSFER_SQL_STATEMENTS}
                         onClick={() => {
-                            focusIndexRef.current = statements.length;
-                            onChange([...statements, '']);
+                            focusIndexRef.current = items.length;
+                            onChange([...items, '']);
                         }}
                     >
                         <Plus size={14} aria-hidden="true" />

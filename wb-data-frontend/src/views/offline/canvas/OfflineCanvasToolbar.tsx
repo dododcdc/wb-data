@@ -43,8 +43,10 @@ interface OfflineCanvasToolbarProps {
     nodeCount: number;
     selectedNodeCount: number;
     dirty: boolean;
+    incompleteDraft?: boolean;
     commitDirty: boolean;
     flowAhead?: boolean;
+    flowCommitStatusStale?: boolean;
     committing: boolean;
     pushingFlow?: boolean;
     draftSaveState: 'idle' | 'saving' | 'saved' | 'error';
@@ -129,8 +131,10 @@ export function OfflineCanvasToolbar({
     nodeCount,
     selectedNodeCount,
     dirty,
+    incompleteDraft,
     commitDirty,
     flowAhead = false,
+    flowCommitStatusStale = false,
     committing,
     pushingFlow = false,
     draftSaveState,
@@ -246,7 +250,7 @@ export function OfflineCanvasToolbar({
             {!isOnlineMode && onPushFlow ? (
                 <ToolbarButton
                     label="推送当前任务"
-                    disabled={editDisabled || !flowAhead || committing || pushingFlow}
+                    disabled={editDisabled || (!flowAhead && !flowCommitStatusStale) || committing || pushingFlow}
                     onClick={onPushFlow}
                 >
                     {pushingFlow ? (
@@ -338,6 +342,7 @@ export function OfflineCanvasToolbar({
                             savedAt={draftSavedAt}
                             error={draftSaveError}
                             dirty={dirty}
+                            incompleteDraft={incompleteDraft}
                         />
                     )}
                     {((isOnlineMode || hasDraftStatus) && timezone) ? (
@@ -397,9 +402,10 @@ interface DraftSaveIndicatorProps {
     savedAt: number | null;
     error: string | null;
     dirty: boolean;
+    incompleteDraft?: boolean;
 }
 
-function DraftSaveIndicator({ state, savedAt, error, dirty }: DraftSaveIndicatorProps) {
+function DraftSaveIndicator({ state, savedAt, error, dirty, incompleteDraft }: DraftSaveIndicatorProps) {
     if (state === 'saving') {
         return (
             <span className="offline-canvas-save-indicator is-pending" role="status">
@@ -426,7 +432,7 @@ function DraftSaveIndicator({ state, savedAt, error, dirty }: DraftSaveIndicator
     if (dirty) {
         return (
             <span className="offline-canvas-save-indicator is-pending" role="status">
-                <span>待自动保存</span>
+                <span>{incompleteDraft ? '有未完成的修改，补全后自动保存' : '待自动保存'}</span>
             </span>
         );
     }

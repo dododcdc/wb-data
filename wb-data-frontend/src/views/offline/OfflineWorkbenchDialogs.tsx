@@ -110,7 +110,7 @@ export function OfflineWorkbenchDialogs({
     return (
         <>
             <SaveConflictDialog
-                open={flowEditing.saveConflictState !== null}
+                open={!!flowEditing.saveConflictState && !flowEditing.saveConflictState.deferred && !treeMutations.renameFlowDialogOpen}
                 pending={flowEditing.isSaveConflictPending}
                 onOpenChange={(open) => {
                     if (!open) flowEditing.closeSaveConflict();
@@ -246,6 +246,7 @@ export function OfflineWorkbenchDialogs({
                         onOpenChange={(open) => versionWorkflow.setVersionCompare((current) => (current ? { ...current, open } : null))}
                         onBeforeLoadWorktree={versionWorkflow.ensureWorktreeFlushed}
                         onRollback={(selection) => versionWorkflow.setRollbackTarget(selection)}
+                        draftPersistencePaused={flowEditing.draftPersistencePaused}
                     />
                 ) : null}
             </Suspense>
@@ -259,10 +260,7 @@ export function OfflineWorkbenchDialogs({
                 flowCommitDirty={flowCommitDirty}
                 repoDraftDirty={isDirty}
                 repoDirty={!!repoStatus?.dirty}
-                onFlowCommitOpenChange={(open) => {
-                    publishWorkflow.setFlowCommitDialogOpen(open);
-                    if (!open) publishWorkflow.setCommitMessage('');
-                }}
+                onFlowCommitOpenChange={publishWorkflow.handleFlowCommitDialogOpenChange}
                 onRepoCommitOpenChange={(open) => {
                     publishWorkflow.setRepoCommitDialogOpen(open);
                     if (!open) publishWorkflow.setCommitMessage('');
@@ -271,6 +269,21 @@ export function OfflineWorkbenchDialogs({
                 onCommitFlow={(mode) => void publishWorkflow.handleFlowCommit(mode)}
                 onCommitAndPushFlow={(mode) => void publishWorkflow.handleFlowCommitAndPush(mode)}
                 onCommitRepo={(mode) => void publishWorkflow.handleRepoCommit(mode)}
+                flowCommitPhase={publishWorkflow.flowCommitPhase}
+                flowCommitError={publishWorkflow.flowCommitError}
+                flowCommitPushError={publishWorkflow.flowCommitPushError}
+                flowCommitRetryTarget={publishWorkflow.flowCommitRetryTarget}
+                flowPendingDeletions={publishWorkflow.flowPendingDeletions}
+                flowIncludePendingDeletions={publishWorkflow.flowIncludePendingDeletions}
+                onFlowIncludePendingDeletionsChange={publishWorkflow.setFlowIncludePendingDeletions}
+                onRetryFlowPush={() => void publishWorkflow.handleRetryFlowPush()}
+                flowDeletionProbeState={publishWorkflow.flowDeletionProbeState}
+                onRetryDeletionProbe={publishWorkflow.retryFlowDeletionProbe}
+                flowRetryBlockedReason={publishWorkflow.flowRetryBlockedReason}
+                onRetryFlowCommit={() => void publishWorkflow.handleRetryFlowCommit()}
+                flowFrozenIncludeDeletions={publishWorkflow.flowFrozenIncludeDeletions}
+                flowInFlightBusy={publishWorkflow.flowInFlightBusy}
+                isFlowBusyLive={publishWorkflow.isFlowDialogBusyLive}
             />
 
             <OfflineFlowPushDialog
@@ -279,13 +292,17 @@ export function OfflineWorkbenchDialogs({
                 branchLabel={branchLabel}
                 hasUncommittedChanges={isDirty || flowCommitDirty}
                 pushing={publishWorkflow.pushingFlow}
-                onClose={() => publishWorkflow.setFlowPushDialogOpen(false)}
+                isPushBusyLive={publishWorkflow.isPushBusyLive}
+                errorMessage={publishWorkflow.flowPushDialogError}
+                onClose={() => publishWorkflow.handleFlowPushDialogOpenChange(false)}
                 onConfirmPush={() => void publishWorkflow.handleConfirmPushCurrentFlow()}
             />
 
             <OfflineRepositoryDialogs
                 pushDialogOpen={repositoryWorkflow.pushDialogOpen}
                 pushLoading={repositoryWorkflow.pushLoading}
+                pushError={repositoryWorkflow.pushError}
+                pushDriftBlocked={repositoryWorkflow.pushDriftBlocked}
                 onPushDialogOpenChange={repositoryWorkflow.setPushDialogOpen}
                 onPush={() => void (async () => {
                     try {
@@ -416,6 +433,7 @@ export function OfflineWorkbenchDialogs({
                     name: treeMutations.renameFlowName,
                     originalName: treeMutations.renameFlowOriginalName,
                     pending: treeMutations.renameFlowLoading,
+                    error: treeMutations.renameFlowError,
                     onOpenChange: treeMutations.setRenameFlowDialogOpen,
                     onNameChange: treeMutations.setRenameFlowName,
                     onSubmit: () => void treeMutations.handleRenameFlow(),

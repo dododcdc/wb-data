@@ -92,8 +92,8 @@ class OfflineFlowContentServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"中文任务", "task with spaces", " 中文 任务 ", "literal$1.name"})
-    void renameAsSameDirectoryMovePreservesNames(String newName) throws Exception {
+    @ValueSource(strings = {"renamed_task", "task.with-dots_1", "A1"})
+    void renameAsSameDirectoryMoveUpdatesIdAndPaths(String newName) throws Exception {
         OfflineProperties properties = new OfflineProperties();
         properties.setRepoBaseDir(tempDir.toString());
         properties.setRepoDirPrefix("wb-data-");
@@ -104,7 +104,7 @@ class OfflineFlowContentServiceTest {
         Path scriptsDir = repo.resolve("scripts/example");
         Files.createDirectories(flowDir);
         Files.createDirectories(scriptsDir);
-        Files.writeString(flowDir.resolve("flow.yaml"), "script: scripts/example/node.sh\n");
+        Files.writeString(flowDir.resolve("flow.yaml"), "id: example\nscript: scripts/example/node.sh\n");
         Files.writeString(scriptsDir.resolve("node.sh"), "echo 1\n");
 
         service.moveFlow(1L, "_flows/example/flow.yaml", "_flows/" + newName + "/flow.yaml");
@@ -112,7 +112,7 @@ class OfflineFlowContentServiceTest {
         assertThat(flowDir).doesNotExist();
         assertThat(scriptsDir).doesNotExist();
         assertThat(Files.readString(repo.resolve("_flows").resolve(newName).resolve("flow.yaml")))
-                .isEqualTo("script: scripts/" + newName + "/node.sh\n");
+                .isEqualTo("id: '" + newName + "'\nscript: scripts/" + newName + "/node.sh\n");
         assertThat(Files.readString(repo.resolve("scripts").resolve(newName).resolve("node.sh")))
                 .isEqualTo("echo 1\n");
     }
@@ -129,7 +129,7 @@ class OfflineFlowContentServiceTest {
         Path scriptsDir = repo.resolve("scripts/x/example");
         Files.createDirectories(flowDir);
         Files.createDirectories(scriptsDir);
-        Files.writeString(flowDir.resolve("flow.yaml"), "script: scripts/x/example/node.sh\n");
+        Files.writeString(flowDir.resolve("flow.yaml"), "id: example\nscript: scripts/x/example/node.sh\n");
         Files.writeString(scriptsDir.resolve("node.sh"), "echo 1\n");
 
         service.moveFlow(1L, "_flows/x/example/flow.yaml", "_flows/y/renamed/flow.yaml");
@@ -137,7 +137,7 @@ class OfflineFlowContentServiceTest {
         assertThat(flowDir).doesNotExist();
         assertThat(scriptsDir).doesNotExist();
         assertThat(Files.readString(repo.resolve("_flows/y/renamed/flow.yaml")))
-                .isEqualTo("script: scripts/y/renamed/node.sh\n");
+                .isEqualTo("id: 'renamed'\nscript: scripts/y/renamed/node.sh\n");
         assertThat(Files.readString(repo.resolve("scripts/y/renamed/node.sh")))
                 .isEqualTo("echo 1\n");
     }
@@ -230,7 +230,9 @@ class OfflineFlowContentServiceTest {
 
         assertThatThrownBy(() -> contentService(properties).moveFlow(
                 1L, "_flows/example/flow.yaml", "_flows/y/new/flow.yaml"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("scripts");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("目标位置已存在同名任务或目录，请更换名称")
+                .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain("scripts", "Kestra", "mirror", "transfers"));
         assertThat(files()).isEqualTo(before);
         assertThat(repo.resolve("_flows/y")).doesNotExist();
     }
@@ -302,7 +304,8 @@ class OfflineFlowContentServiceTest {
 
         assertThatThrownBy(() -> contentService(properties).moveFlow(
                 1L, "_flows/example/flow.yaml", "_flows/new/flow.yaml"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("mirror");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("目标位置已存在同名任务或目录，请更换名称");
         assertThat(files()).isEqualTo(before);
     }
 
@@ -320,7 +323,9 @@ class OfflineFlowContentServiceTest {
 
         assertThatThrownBy(() -> contentService(properties).moveFlow(
                 1L, "_flows/example/flow.yaml", "_flows/y/new/flow.yaml"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("mirror");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("目标任务标识与其他任务冲突，请更换任务名称")
+                .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain("mirror", "Kestra"));
         assertThat(files()).isEqualTo(before);
     }
 
@@ -399,7 +404,7 @@ class OfflineFlowContentServiceTest {
     }
 
     @Test
-    void nestedRenamePreservesIdentityAndDeleteUsesHierarchicalScripts() throws Exception {
+    void nestedRenameUpdatesFlowIdAndDeleteUsesHierarchicalScripts() throws Exception {
         OfflineProperties properties = properties();
         Path repo = seedFlow(properties);
         OfflineFlowContentService service = contentService(properties);
@@ -410,7 +415,7 @@ class OfflineFlowContentServiceTest {
 
         service.moveFlow(1L, "_flows/example/flow.yaml", "_flows/y/new/flow.yaml");
 
-        String expected = "id: stable-id\nnamespace: stable.namespace\nscript: scripts/y/new/nested/node.sh\n";
+        String expected = "id: 'new'\nnamespace: stable.namespace\nscript: scripts/y/new/nested/node.sh\n";
         assertThat(Files.readString(repo.resolve("_flows/y/new/flow.yaml"))).isEqualTo(expected);
         assertThat(Files.readString(mirrors.resolveFlowFile(repo, "_flows/y/new/flow.yaml"))).isEqualTo(expected);
         assertThat(mirrors.resolveFlowFile(repo, "_flows/example/flow.yaml")).doesNotExist();
@@ -436,13 +441,15 @@ class OfflineFlowContentServiceTest {
 
         assertTransfers(repo, "example", "_flows/y/example/flow.yaml");
         assertThat(repo.resolve("transfers/y")).doesNotExist();
-        String expected = transferYaml().replace("scripts/example/", "scripts/y/example/");
+        String expected = transferYaml()
+                .replace("id: stable-id", "id: 'example'")
+                .replace("scripts/example/", "scripts/y/example/");
         assertThat(Files.readString(repo.resolve("_flows/y/example/flow.yaml"))).isEqualTo(expected);
         assertThat(Files.readString(repo.resolve(".wb-data/kestra-flows/example.yaml"))).isEqualTo(expected);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"new", "literal$1.name"})
+    @ValueSource(strings = {"new", "literal1.name"})
     void renameMovesWholeTransferDirectoryAndRewritesMetadataNamespaceFilesAndCommands(String newName) throws Exception {
         OfflineProperties properties = properties();
         Path repo = seedFlow(properties);
@@ -462,7 +469,8 @@ class OfflineFlowContentServiceTest {
         Path movedAttachment = repo.resolve("transfers/" + newName + "/nested/keep.txt");
         assertThat(Files.readString(movedAttachment)).isEqualTo("transfers/example/ must not be rewritten in unrelated files");
         assertThat(Files.getLastModifiedTime(movedAttachment)).isEqualTo(attachmentTime);
-        String expected = transferYaml().replace("scripts/example/", "scripts/y/" + newName + "/")
+        String expected = transferYaml().replace("id: stable-id", "id: '" + newName + "'")
+                .replace("scripts/example/", "scripts/y/" + newName + "/")
                 .replace("transfers/example/", "transfers/" + newName + "/");
         assertThat(Files.readString(repo.resolve("_flows/y/" + newName + "/flow.yaml"))).isEqualTo(expected);
         assertThat(Files.readString(repo.resolve(".wb-data/kestra-flows/" + newName + ".yaml"))).isEqualTo(expected);
@@ -510,7 +518,9 @@ class OfflineFlowContentServiceTest {
 
         assertThatThrownBy(() -> contentService(properties).moveFlow(
                 1L, "_flows/example/flow.yaml", "_flows/y/new/flow.yaml"))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("transfers");
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("目标位置已存在同名任务或目录，请更换名称")
+                .satisfies(ex -> assertThat(ex.getMessage()).doesNotContain("transfers", "scripts"));
         assertThat(files()).isEqualTo(before);
     }
 

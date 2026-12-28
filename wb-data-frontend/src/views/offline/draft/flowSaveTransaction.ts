@@ -7,7 +7,7 @@ import type {
 } from '../../../api/offline';
 import type { TransferConfig } from '../transfer/transferTypes';
 import { flattenFlowDocumentNodes } from './flowDocumentMutations';
-import { areHiveConfsEqual } from '../editor/hiveConf';
+import { buildFlowDocumentSignature } from '../canvas/flowCanvasState';
 import {
     flushNodeEditorDraft,
     type FlowDraftSession,
@@ -80,7 +80,7 @@ export function prepareFlowSessionForSave(args: {
 
 export function buildSaveFlowDocumentRequest(
     groupId: number,
-    session: FlowDraftSession,
+    session: Pick<FlowDraftSession, 'path' | 'workingDraft' | 'baseDocument'>,
 ): SaveOfflineFlowDocumentRequest {
     const draftDocument = session.workingDraft;
     const bindingRequests = buildParameterBindingRequests(
@@ -169,20 +169,10 @@ export function hasPendingNodeEditorDraftChanges(
     session: FlowDraftSession | null,
     pendingDraft: PendingNodeEditorDraft | null,
 ) {
-    return Boolean(
-        pendingDraft
-        && session
-        && flattenFlowDocumentNodes(session.workingDraft).some((node) => node.taskId === pendingDraft.taskId
-            && (
-                node.scriptContent !== pendingDraft.scriptContent
-                || node.dataSourceId !== pendingDraft.dataSourceId
-                || node.dataSourceType !== pendingDraft.dataSourceType
-                || JSON.stringify(node.transfer) !== JSON.stringify(pendingDraft.transfer)
-                || JSON.stringify(node.transferDraft) !== JSON.stringify(pendingDraft.transferDraft)
-                || node.transferDraftValid !== pendingDraft.transferDraftValid
-                || ('hiveConf' in pendingDraft && !areHiveConfsEqual(node.hiveConf, pendingDraft.hiveConf))
-            )),
-    );
+    if (!pendingDraft || !session) return false;
+    // 与 isDirty 同源比较：flush 幂等后签名无差异即说明 pendingDraft 已体现在草稿中（含 null scriptContent / transferDraft 归一）。
+    const flushed = flushNodeEditorDraft(session, pendingDraft);
+    return buildFlowDocumentSignature(flushed.workingDraft) !== buildFlowDocumentSignature(session.workingDraft);
 }
 
 export function findFirstNodeWithInvalidTransferEditorDraft(

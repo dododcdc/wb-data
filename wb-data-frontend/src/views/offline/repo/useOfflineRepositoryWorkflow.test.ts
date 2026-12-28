@@ -1,6 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
+import { AxiosError } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearSelectedOfflineBranch, getSelectedOfflineBranch } from '../../../utils/offlineBranchStore';
+import * as offlineApi from '../../../api/offline';
+import type { OfflineRepoStatus, PushResult } from '../../../api/offline';
+import { clearSelectedOfflineBranch, getSelectedOfflineBranch, setSelectedOfflineBranch } from '../../../utils/offlineBranchStore';
 import { useOfflineRepositoryWorkflow } from './useOfflineRepositoryWorkflow';
 
 vi.mock('../../../api/offline', async () => {
@@ -39,20 +42,39 @@ function makeRepoStatus() {
 describe('useOfflineRepositoryWorkflow', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.mocked(offlineApi.pushOfflineRepo).mockReset();
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockReset();
+        vi.mocked(offlineApi.getOfflineRepoRemote).mockReset();
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockResolvedValue(makeRepoStatus());
         clearSelectedOfflineBranch(1);
+        clearSelectedOfflineBranch(2);
     });
 
     afterEach(() => {
         clearSelectedOfflineBranch(1);
+        clearSelectedOfflineBranch(2);
     });
 
-    function renderRepositoryWorkflow(showFeedback = vi.fn()) {
-        return renderHook(() => useOfflineRepositoryWorkflow({
-            groupId: 1,
-            canManageBranches: true,
-            hasUnsavedFlowDraft: false,
-            showFeedback,
-        }));
+    function renderRepositoryWorkflow(showFeedback = vi.fn(), groupId = 1) {
+        return renderHook(
+            ({ gid }: { gid: number }) => useOfflineRepositoryWorkflow({
+                groupId: gid,
+                canManageBranches: true,
+                hasUnsavedFlowDraft: false,
+                showFeedback,
+            }),
+            { initialProps: { gid: groupId } },
+        );
+    }
+
+    function deferredRepoPush() {
+        let resolve!: (value: PushResult) => void;
+        let reject!: (reason?: unknown) => void;
+        const promise = new Promise<PushResult>((res, rej) => {
+            resolve = res;
+            reject = rej;
+        });
+        return { promise, resolve, reject };
     }
 
     it('refreshes repository status for the current group', async () => {
@@ -88,6 +110,9 @@ describe('useOfflineRepositoryWorkflow', () => {
         const { result } = renderRepositoryWorkflow(showFeedback);
 
         await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
             await result.current.commitRepo('test commit');
         });
         expect(showFeedback).toHaveBeenCalledWith({
@@ -96,6 +121,9 @@ describe('useOfflineRepositoryWorkflow', () => {
             detail: '当前项目组下无此操作权限: group.settings',
         });
 
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
         await act(async () => {
             await result.current.push();
         });
@@ -121,19 +149,266 @@ describe('useOfflineRepositoryWorkflow', () => {
 
         const { result } = renderRepositoryWorkflow(showFeedback);
 
-        act(() => {
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
             result.current.setPushDialogOpen(true);
         });
         await act(async () => {
             await result.current.push();
         });
 
-        expect(offlineApi.pushOfflineRepo).toHaveBeenCalledWith(1);
-        expect(offlineApi.getOfflineRepoRemote).toHaveBeenCalledWith(1);
-        expect(offlineApi.getOfflineRepoStatus).toHaveBeenCalledWith(1);
+        expect(offlineApi.pushOfflineRepo).toHaveBeenCalledWith(1, expect.objectContaining({ branch: expect.any(String) }));
+        expect(offlineApi.getOfflineRepoRemote).toHaveBeenCalledWith(1, { branch: 'main' });
+        expect(offlineApi.getOfflineRepoStatus).toHaveBeenLastCalledWith(1, { branch: 'main' });
         expect(result.current.pushDialogOpen).toBe(false);
         expect(result.current.remoteStatus?.hasRemote).toBe(true);
         expect(showFeedback).toHaveBeenCalledWith({ tone: 'success', title: '推送成功', detail: '' });
+    });
+
+    it('keeps push dialog open with persistent inline pushError on failure and retry succeeds without reopening', async () => {
+        const showFeedback = vi.fn();
+        vi.mocked(offlineApi.pushOfflineRepo)
+            .mockRejectedValueOnce(new AxiosError('Server Error', 'ERR_BAD_RESPONSE', undefined, undefined, {
+                status: 500,
+                statusText: 'Internal Server Error',
+                headers: {},
+                config: {} as never,
+                data: { code: 500, message: '远端分支已更新，请先拉取后再推送' },
+            }))
+            .mockResolvedValueOnce({
+                success: true,
+                message: 'pushed',
+                remoteUrl: 'https://github.example/team/wb-data-1',
+                remoteCreated: false,
+                remoteDeleted: false,
+            });
+        vi.mocked(offlineApi.getOfflineRepoRemote).mockResolvedValue({ hasRemote: true, remoteUrl: 'origin-url' });
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockResolvedValue(makeRepoStatus());
+
+        const { result } = renderRepositoryWorkflow(showFeedback);
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
+            result.current.setPushDialogOpen(true);
+        });
+
+        await act(async () => {
+            await result.current.push();
+        });
+
+        expect(result.current.pushDialogOpen).toBe(true);
+        expect(result.current.pushLoading).toBe(false);
+        expect(result.current.pushError).toBe('远端分支已更新，请先拉取后再推送');
+
+        // Closing while not pushing clears stale error
+        await act(async () => {
+            result.current.setPushDialogOpen(false);
+        });
+        expect(result.current.pushError).toBeNull();
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
+            result.current.setPushDialogOpen(true);
+        });
+
+        await act(async () => {
+            await result.current.push();
+        });
+
+        expect(result.current.pushDialogOpen).toBe(false);
+        expect(result.current.pushError).toBeNull();
+        expect(offlineApi.pushOfflineRepo).toHaveBeenCalledTimes(2);
+        expect(showFeedback).toHaveBeenLastCalledWith({ tone: 'success', title: '推送成功', detail: '' });
+    });
+
+    it('blocks closing repo push dialog while push is in flight and shows timeout hint on timeout', async () => {
+        let rejectPush!: (reason: unknown) => void;
+        const pendingPush = new Promise<never>((_resolve, reject) => { rejectPush = reject; });
+        vi.mocked(offlineApi.pushOfflineRepo).mockReturnValueOnce(pendingPush);
+
+        const { result } = renderRepositoryWorkflow();
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
+            result.current.setPushDialogOpen(true);
+        });
+
+        let pushPromise!: Promise<void>;
+        await act(async () => {
+            pushPromise = result.current.push();
+        });
+        expect(result.current.pushLoading).toBe(true);
+
+        await act(async () => {
+            result.current.setPushDialogOpen(false);
+        });
+        expect(result.current.pushDialogOpen).toBe(true);
+
+        await act(async () => {
+            rejectPush(new AxiosError('timeout of 90000ms exceeded', 'ECONNABORTED'));
+            await pushPromise;
+        });
+
+        expect(result.current.pushDialogOpen).toBe(true);
+        expect(result.current.pushError).toBe('推送请求超时，远端可能已收到或仍在处理，请先查看分支状态或重试推送');
+        expect(result.current.pushLoading).toBe(false);
+    });
+
+    it('pins frozen branch for repo push and old group finally never releases new group push lock', async () => {
+        setSelectedOfflineBranch(1, 'branch-A');
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockImplementation(async (gid: number) => ({ ...makeRepoStatus(), branch: gid === 2 ? 'branch-B' : 'branch-A' }));
+        const { result, rerender } = renderRepositoryWorkflow(vi.fn(), 1);
+        await act(async () => { await result.current.refreshRepoStatus(); });
+        const dOld = deferredRepoPush();
+        const dNew = deferredRepoPush();
+        vi.mocked(offlineApi.pushOfflineRepo)
+            .mockImplementationOnce(() => dOld.promise)
+            .mockImplementationOnce(() => dNew.promise);
+
+        await act(async () => { result.current.setPushDialogOpen(true); });
+        let pOld!: Promise<void>;
+        await act(async () => { pOld = result.current.push(); });
+
+        expect(offlineApi.pushOfflineRepo).toHaveBeenCalledTimes(1);
+        expect(offlineApi.pushOfflineRepo).toHaveBeenCalledWith(1, expect.objectContaining({ branch: 'branch-A' }));
+        expect(result.current.pushLoading).toBe(true);
+
+        setSelectedOfflineBranch(2, 'branch-B');
+        await act(async () => { rerender({ gid: 2 }); });
+        await act(async () => { await result.current.refreshRepoStatus(); });
+        await act(async () => { result.current.setPushDialogOpen(true); });
+        let pNew!: Promise<void>;
+        await act(async () => { pNew = result.current.push(); });
+        expect(result.current.pushLoading).toBe(true);
+        expect(offlineApi.pushOfflineRepo).toHaveBeenCalledTimes(2);
+
+        await act(async () => {
+            dOld.reject(new Error('旧组推送晚到失败'));
+            await pOld;
+        });
+
+        // Old group finally must NOT release new group's lock or set error/loading state.
+        expect(result.current.pushLoading).toBe(true);
+        await act(async () => { void result.current.push(); });
+        expect(offlineApi.pushOfflineRepo).toHaveBeenCalledTimes(2);
+
+        await act(async () => {
+            dNew.resolve({
+                success: true,
+                pushed: true,
+                message: 'ok',
+                remoteUrl: null,
+                remoteCreated: false,
+                remoteDeleted: false,
+            });
+            await pNew;
+        });
+        expect(result.current.pushLoading).toBe(false);
+        expect(result.current.pushDialogOpen).toBe(false);
+    });
+
+    it('keeps repo push unlocked with string pushError when backend message is an object', async () => {
+        vi.mocked(offlineApi.pushOfflineRepo).mockRejectedValueOnce(new AxiosError('Server Error', 'ERR_BAD_RESPONSE', undefined, undefined, {
+            status: 500,
+            statusText: 'Internal Server Error',
+            headers: {},
+            config: {} as never,
+            data: { code: 500, message: { detail: 1 } },
+        }));
+
+        const { result } = renderRepositoryWorkflow();
+        await act(async () => { await result.current.refreshRepoStatus(); });
+        await act(async () => { result.current.setPushDialogOpen(true); });
+        const settled = result.current.push().then(() => null, (err: unknown) => err);
+        let escapedError: unknown = 'unsettled';
+        await act(async () => {
+            escapedError = await settled;
+        });
+        expect(escapedError).toBeNull();
+
+        expect(result.current.pushDialogOpen).toBe(true);
+        expect(result.current.pushLoading).toBe(false);
+        expect(typeof result.current.pushError).toBe('string');
+        expect(result.current.pushError!.length).toBeGreaterThan(0);
+        expect(result.current.pushError).not.toContain('[object Object]');
+    });
+
+    it('keeps last trusted repoStatus on GET failure and drops out-of-order status responses without error toast', async () => {
+        const showFeedback = vi.fn();
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockResolvedValueOnce({
+            ...makeRepoStatus(),
+            ahead: true,
+            dirty: true,
+        });
+        const { result } = renderRepositoryWorkflow(showFeedback);
+        await act(async () => { await result.current.refreshRepoStatus(); });
+        expect(result.current.repoStatus?.ahead).toBe(true);
+        expect(result.current.repoStatus?.dirty).toBe(true);
+
+        let resolveOld!: (value: OfflineRepoStatus) => void;
+        let resolveNew!: (value: OfflineRepoStatus) => void;
+        const pOldData = new Promise<OfflineRepoStatus>((res) => { resolveOld = res; });
+        const pNewData = new Promise<OfflineRepoStatus>((res) => { resolveNew = res; });
+        vi.mocked(offlineApi.getOfflineRepoStatus)
+            .mockImplementationOnce(() => pOldData)
+            .mockImplementationOnce(() => pNewData);
+
+        let r1!: Promise<void>;
+        let r2!: Promise<void>;
+        await act(async () => {
+            r1 = result.current.refreshRepoStatus();
+            r2 = result.current.refreshRepoStatus();
+        });
+        await act(async () => {
+            resolveNew({ ...makeRepoStatus(), ahead: false, dirty: false });
+            await r2;
+        });
+        await act(async () => {
+            resolveOld({ ...makeRepoStatus(), ahead: true, dirty: true });
+            await r1;
+        });
+        expect(result.current.repoStatus?.ahead).toBe(false);
+        expect(result.current.repoStatus?.dirty).toBe(false);
+
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockRejectedValueOnce(new Error('状态查询暂时失败'));
+        await act(async () => { await result.current.refreshRepoStatus(); });
+        expect(result.current.repoStatus).not.toBeNull();
+        expect(result.current.repoStatus?.ahead).toBe(false);
+        expect(showFeedback.mock.calls.some(([p]) => p?.tone === 'error')).toBe(false);
+    });
+
+    it('does not overwrite push warning card when background refresh GETs fail afterwards', async () => {
+        const showFeedback = vi.fn();
+        vi.mocked(offlineApi.pushOfflineRepo).mockResolvedValueOnce({
+            success: true,
+            pushed: true,
+            message: 'ok',
+            remoteUrl: null,
+            remoteCreated: false,
+            remoteDeleted: false,
+            warning: '已推送成功，但自动同步触发失败，请稍后手动同步',
+        });
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockReset();
+        vi.mocked(offlineApi.getOfflineRepoStatus).mockResolvedValueOnce(makeRepoStatus()).mockRejectedValue(new Error('后台状态查询失败'));
+        vi.mocked(offlineApi.getOfflineRepoRemote).mockRejectedValue(new Error('后台远端查询失败'));
+
+        const { result } = renderRepositoryWorkflow(showFeedback);
+        await act(async () => { await result.current.refreshRepoStatus(); });
+        await act(async () => { result.current.setPushDialogOpen(true); });
+        const settled = result.current.push().then(() => null, (err: unknown) => err);
+        await act(async () => {
+            await settled;
+        });
+
+        expect(showFeedback.mock.calls.some(([p]) => p?.tone === 'warning')).toBe(true);
+        expect(showFeedback.mock.calls.some(([p]) => p?.tone === 'error')).toBe(false);
+        expect(result.current.pushDialogOpen).toBe(false);
+        expect(result.current.pushLoading).toBe(false);
     });
 
     it('allows the first push when the repo has a remote but no upstream yet', async () => {
@@ -166,6 +441,9 @@ describe('useOfflineRepositoryWorkflow', () => {
         const { result } = renderRepositoryWorkflow(showFeedback);
 
         await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
             const committed = await result.current.commitRepo('repo commit', {
                 saveCurrentFlowBeforeCommit,
                 afterCommit,
@@ -174,18 +452,19 @@ describe('useOfflineRepositoryWorkflow', () => {
         });
 
         expect(saveCurrentFlowBeforeCommit).toHaveBeenCalled();
-        expect(offlineApi.commitOfflineRepo).toHaveBeenCalledWith(1, 'repo commit');
+        expect(offlineApi.commitOfflineRepo).toHaveBeenCalledWith(1, 'repo commit', { branch: 'main' });
         expect(afterCommit).toHaveBeenCalled();
-        expect(offlineApi.getOfflineRepoStatus).toHaveBeenCalledWith(1);
+        expect(offlineApi.getOfflineRepoStatus).toHaveBeenLastCalledWith(1, { branch: 'main' });
         expect(showFeedback).toHaveBeenCalledWith({ tone: 'success', title: 'repo committed', detail: '' });
     });
 
-    it('opens the rebuild dialog when push reports a deleted remote', async () => {
+    it('opens the rebuild dialog when push reports a deleted remote (HTTP 200 pushed=false remoteDeleted=true)', async () => {
         const offlineApi = await import('../../../api/offline');
         const showFeedback = vi.fn();
         vi.mocked(offlineApi.pushOfflineRepo).mockResolvedValue({
             success: false,
-            message: 'remote deleted',
+            pushed: false,
+            message: '远程仓库已不存在',
             remoteUrl: null,
             remoteCreated: false,
             remoteDeleted: true,
@@ -193,7 +472,10 @@ describe('useOfflineRepositoryWorkflow', () => {
 
         const { result } = renderRepositoryWorkflow(showFeedback);
 
-        act(() => {
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
             result.current.setPushDialogOpen(true);
         });
         await act(async () => {
@@ -202,7 +484,38 @@ describe('useOfflineRepositoryWorkflow', () => {
 
         expect(result.current.pushDialogOpen).toBe(false);
         expect(result.current.rebuildDialogOpen).toBe(true);
+        expect(result.current.pushLoading).toBe(false);
+        expect(result.current.pushError).toBeNull();
         expect(showFeedback).not.toHaveBeenCalled();
+    });
+
+    it('also normalizes non-2xx error payload carrying structured remoteDeleted=true to rebuild dialog instead of error retry loop', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const showFeedback = vi.fn();
+        vi.mocked(offlineApi.pushOfflineRepo).mockRejectedValueOnce(new AxiosError('Bad Request', 'ERR_BAD_REQUEST', undefined, undefined, {
+            status: 400,
+            statusText: 'Bad Request',
+            headers: {},
+            config: {} as never,
+            data: { code: 400, message: '远程仓库已不存在', data: { remoteDeleted: true, pushed: false } },
+        }));
+
+        const { result } = renderRepositoryWorkflow(showFeedback);
+        await act(async () => {
+            await result.current.refreshRepoStatus();
+        });
+        await act(async () => {
+            result.current.setPushDialogOpen(true);
+        });
+        await act(async () => {
+            await result.current.push();
+        });
+
+        expect(result.current.rebuildDialogOpen).toBe(true);
+        expect(result.current.pushDialogOpen).toBe(false);
+        expect(result.current.pushLoading).toBe(false);
+        expect(result.current.pushError).toBeNull();
+        expect(showFeedback.mock.calls.some(([p]) => p?.tone === 'error')).toBe(false);
     });
 
     it('rebuilds the remote and refreshes statuses on success', async () => {
@@ -220,7 +533,7 @@ describe('useOfflineRepositoryWorkflow', () => {
 
         const { result } = renderRepositoryWorkflow(showFeedback);
 
-        act(() => {
+        await act(async () => {
             result.current.setRebuildDialogOpen(true);
         });
         await act(async () => {
@@ -249,7 +562,7 @@ describe('useOfflineRepositoryWorkflow', () => {
         await act(async () => {
             await result.current.refreshRepoStatus();
         });
-        act(() => {
+        await act(async () => {
             result.current.toggleBranchMenu();
         });
 
@@ -319,7 +632,7 @@ describe('useOfflineRepositoryWorkflow', () => {
         await act(async () => {
             await result.current.refreshRepoStatus();
         });
-        act(() => {
+        await act(async () => {
             result.current.requestBranchSwitch('dev', {
                 hasUnsavedDraft: true,
                 discardDraft,

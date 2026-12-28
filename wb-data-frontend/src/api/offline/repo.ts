@@ -9,16 +9,24 @@ export interface RemoteStatus {
 }
 
 export interface PushResult {
-    success: boolean;
-    message: string;
-    remoteUrl: string | null;
-    remoteCreated: boolean;
-    remoteDeleted: boolean;
+    success?: boolean;
+    pushed?: boolean;
+    message?: string;
+    branch?: string;
+    afterSha?: string;
+    syncTriggered?: boolean;
+    warning?: string | null;
+    remoteUrl?: string | null;
+    remoteCreated?: boolean;
+    remoteDeleted?: boolean;
 }
 
 export interface CommitResult {
     success: boolean;
     message: string;
+    commitSha?: string | null;
+    pendingDeletions?: string[];
+    committedFiles?: string[];
 }
 
 export interface OfflineFlowCommitStatus {
@@ -41,6 +49,12 @@ export interface OfflineRepoStatus {
     headCommitId: string | null;
     headCommitMessage: string | null;
     headCommitAt: string | null;
+    /** Authoritative relative paths of uncommitted tracked deleted task files (present on updated backend). */
+    pendingDeletions?: string[];
+}
+
+export interface OfflineBranchRequestOptions {
+    branch?: string;
 }
 
 export type OfflineScheduleState = 'NONE' | 'DISABLED' | 'ENABLED';
@@ -130,8 +144,14 @@ export interface DirtyFlowChange {
     status: 'ADDED' | 'MODIFIED' | 'DELETED';
 }
 
-export const getOfflineRepoStatus = (groupId: number) => {
-    return request.get<unknown, OfflineRepoStatus>(offlinePath(groupId, '/repo/status'));
+export const getOfflineRepoStatus = (groupId: number, options?: OfflineBranchRequestOptions) => {
+    const url = offlinePath(groupId, '/repo/status');
+    if (options?.branch) {
+        return request.get<unknown, OfflineRepoStatus>(url, {
+            headers: { 'X-Offline-Branch': options.branch },
+        });
+    }
+    return request.get<unknown, OfflineRepoStatus>(url);
 };
 
 export const getOfflineRepoTree = (groupId: number) => {
@@ -156,44 +176,89 @@ export const searchOfflineRepoTree = (
     });
 };
 
-export const getOfflineRepoRemote = (groupId: number) => {
-    return request.get<unknown, RemoteStatus>(offlinePath(groupId, '/repo/remote'));
+export const getOfflineRepoRemote = (groupId: number, options?: OfflineBranchRequestOptions) => {
+    const url = offlinePath(groupId, '/repo/remote');
+    return options?.branch
+        ? request.get<unknown, RemoteStatus>(url, { headers: { 'X-Offline-Branch': options.branch } })
+        : request.get<unknown, RemoteStatus>(url);
 };
 
-export const commitOfflineCurrentFlow = (groupId: number, flowPath: string, message: string) => {
+export const commitOfflineCurrentFlow = (
+    groupId: number,
+    flowPath: string,
+    message: string,
+    options?: { includePendingDeletions?: boolean; branch?: string },
+) => {
     return request.post<unknown, CommitResult>(
         offlinePath(groupId, '/repo/commit/flow'),
-        { flowPath, message },
-        { headers: { 'Content-Type': 'application/json' } }
+        {
+            flowPath,
+            message,
+            ...(options?.includePendingDeletions !== undefined
+                ? { includePendingDeletions: options.includePendingDeletions }
+                : {}),
+        },
+        {
+            headers: {
+                'Content-Type': 'application/json',
+                ...(options?.branch ? { 'X-Offline-Branch': options.branch } : {}),
+            },
+        }
     );
 };
 
-export const getOfflineFlowCommitStatus = (groupId: number, flowPath: string) => {
-    return request.get<unknown, OfflineFlowCommitStatus>(
-        `${offlinePath(groupId, '/repo/commit/flow/status')}?path=${encodeURIComponent(flowPath)}`
-    );
+export const getOfflineFlowCommitStatus = (
+    groupId: number,
+    flowPath: string,
+    options?: OfflineBranchRequestOptions,
+) => {
+    const url = `${offlinePath(groupId, '/repo/commit/flow/status')}?path=${encodeURIComponent(flowPath)}`;
+    return options?.branch
+        ? request.get<unknown, OfflineFlowCommitStatus>(url, { headers: { 'X-Offline-Branch': options.branch } })
+        : request.get<unknown, OfflineFlowCommitStatus>(url);
 };
 
-export const commitOfflineRepo = (groupId: number, message: string) => {
+export const commitOfflineRepo = (groupId: number, message: string, options?: OfflineBranchRequestOptions) => {
     return request.post<unknown, CommitResult>(offlinePath(groupId, '/repo/commit'), { message }, {
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+            'Content-Type': 'application/json',
+            ...(options?.branch ? { 'X-Offline-Branch': options.branch } : {}),
+        },
     });
 };
 
-export const pushOfflineRepo = (groupId: number) => {
+export const pushOfflineRepo = (groupId: number, options?: OfflineBranchRequestOptions) => {
     return request.post<unknown, PushResult>(offlinePath(groupId, '/repo/push'), {}, {
         timeout: REMOTE_GIT_REQUEST_TIMEOUT_MS,
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+            'Content-Type': 'application/json',
+            ...(options?.branch ? { 'X-Offline-Branch': options.branch } : {}),
+        },
     });
 };
 
-export const pushOfflineCurrentFlow = (groupId: number, flowPath: string) => {
+export const pushOfflineCurrentFlow = (
+    groupId: number,
+    flowPath: string,
+    options?: { branch?: string; commitSha?: string | null; includePendingDeletions?: boolean },
+) => {
     return request.post<unknown, PushResult>(
         offlinePath(groupId, '/repo/push/flow'),
-        { flowPath },
+        {
+            flowPath,
+            ...(typeof options?.commitSha === 'string' && options.commitSha.trim()
+                ? { commitSha: options.commitSha }
+                : {}),
+            ...(typeof options?.includePendingDeletions === 'boolean'
+                ? { includePendingDeletions: options.includePendingDeletions }
+                : {}),
+        },
         {
             timeout: REMOTE_GIT_REQUEST_TIMEOUT_MS,
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                ...(options?.branch ? { 'X-Offline-Branch': options.branch } : {}),
+            },
         }
     );
 };

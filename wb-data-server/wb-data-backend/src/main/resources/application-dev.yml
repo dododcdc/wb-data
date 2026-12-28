@@ -17,7 +17,10 @@ wbdata:
     transfer:
       # 仅限本地 dev profile 使用；生产部署务必通过 WB_DATA_TRANSFER_INTERNAL_TOKEN 显式注入强令牌
       internal-token: ${WB_DATA_TRANSFER_INTERNAL_TOKEN:wb-data-local-dev-internal-token}
+      # 留空时 dev profile 自动推导本机去基础设施方向的局域网 IPv4 + server.port；显式环境变量优先
+      internal-base-url: ${WB_DATA_TRANSFER_INTERNAL_BASE_URL:}
       container-host-rewrite: ${WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE:host.docker.internal}
+      docker-volumes: ${WB_DATA_TRANSFER_DOCKER_VOLUMES:wb-data_hive-warehouse:/opt/hive/data/warehouse}
     kestra:
       base-url: ${WB_DATA_KESTRA_BASE_URL:http://${WB_DATA_INFRA_HOST:omarchy.local}:8090}
       username: ${WB_DATA_KESTRA_USERNAME:admin@kestra.io}

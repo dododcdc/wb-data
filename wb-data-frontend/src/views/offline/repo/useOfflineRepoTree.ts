@@ -20,6 +20,7 @@ export interface RefreshDirectoriesOptions {
     removePrefixes?: readonly string[];
     includeRecent?: boolean;
     revealPath?: string;
+    silent?: boolean;
 }
 
 interface UseOfflineRepoTreeParams {
@@ -110,7 +111,7 @@ export function useOfflineRepoTree({
         });
     }, []);
 
-    const refreshRepoTree = useCallback(async () => {
+    const refreshRepoTree = useCallback(async (options?: { silent?: boolean }) => {
         const snapshot = useAuthStore.getState();
         if (!groupId || snapshot.currentGroup?.id !== groupId) return;
         const generation = ++treeRequestGeneration.current;
@@ -149,8 +150,7 @@ export function useOfflineRepoTree({
                 setRepoTree(nextTree);
             }
         } catch (error) {
-            if (!isCurrent()) return;
-            showError(error, '项目树读取失败', '');
+            if (isCurrent() && !options?.silent) showError(error, '项目树读取失败', '');
         } finally {
             if (isCurrent()) setTreeLoading(false);
         }
@@ -272,7 +272,7 @@ export function useOfflineRepoTree({
             );
             if (!isCurrent()) return;
             if (responses.some((res) => !res)) {
-                await refreshRepoTree();
+                await refreshRepoTree({ silent: options?.silent });
                 return;
             }
             const mergedByParent: Record<string, OfflineRepoTreeNode[]> = {};
@@ -291,7 +291,7 @@ export function useOfflineRepoTree({
             });
             applyChildrenPayload(groupId, rootName, mergedByParent, recentFlowNodes);
         } catch (error) {
-            if (isCurrent()) showError(error, '刷新目录失败', '');
+            if (isCurrent() && !options?.silent) showError(error, '刷新目录失败', '');
         }
     }, [applyChildrenPayload, groupId, refreshRepoTree, showError]);
 
