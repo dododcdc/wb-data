@@ -8,6 +8,8 @@ import com.wbdata.git.mapper.WbGitSyncConfigMapper;
 import com.wbdata.git.mapper.WbOfflinePublishRecordMapper;
 import com.wbdata.offline.kestra.KestraClient;
 import com.wbdata.offline.kestra.KestraExecutionSnapshot;
+import com.wbdata.offline.kestra.KestraLogEntry;
+import com.wbdata.offline.kestra.KestraTaskRunSnapshot;
 import com.wbdata.offline.repo.service.GitCommandService;
 import com.wbdata.offline.service.OfflineFlowInspector;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +32,9 @@ import java.util.Set;
 public class GitSyncExecutionReconciliationService {
 
     private static final Set<String> TERMINAL_STATES = Set.of("SUCCESS", "FAILED", "KILLED", "CANCELLED", "WARNING");
+    private static final Set<String> FAILURE_STATES = Set.of("FAILED", "KILLED", "CANCELLED", "WARNING");
+    private static final int MAX_SYNC_MESSAGE_LENGTH = 950;
+    private static final String SYNC_INCREMENTAL_TASK_ID = "sync_incremental";
     static final int INCREMENTAL_VERIFY_THRESHOLD = 200;
 
     private final WbGitSyncConfigMapper syncConfigMapper;
@@ -93,7 +98,7 @@ public class GitSyncExecutionReconciliationService {
     void reconcileExecution(WbGitSyncConfig config, KestraExecutionSnapshot execution) {
         config.setLastSyncAt(toLocalDateTime(execution.createdAt()));
         config.setLastSyncStatus(execution.status());
-        config.setLastSyncMessage(execution.id());
+        config.setLastSyncMessage(buildSyncMessage(execution));
         if (!TERMINAL_STATES.contains(execution.status())) {
             syncConfigMapper.updateById(config);
             return;
@@ -129,6 +134,86 @@ public class GitSyncExecutionReconciliationService {
             condition.eq(WbGitSyncConfig::getLastEvidenceAt, previousEvidenceAt);
         }
         syncConfigMapper.update(config, condition);
+    }
+
+    private String buildSyncMessage(KestraExecutionSnapshot execution) {
+        if (!FAILURE_STATES.contains(execution.status())) {
+            return execution.id();
+        }
+        List<KestraTaskRunSnapshot> taskRuns = execution.taskRuns() == null ? List.of() : execution.taskRuns();
+        boolean incrementalSucceeded = taskRuns.stream()
+                .anyMatch(run -> SYNC_INCREMENTAL_TASK_ID.equals(run.taskId()) && "SUCCESS".equals(run.status()));
+        KestraTaskRunSnapshot failedTask = taskRuns.stream()
+                .filter(run -> run.status() != null && FAILURE_STATES.contains(run.status()))
+                .findFirst()
+                .orElse(null);
+
+        String execIdSuffix = execution.id() == null || execution.id().isBlank()
+                ? ""
+                : "（执行 ID：" + execution.id() + "）";
+        if (failedTask == null) {
+            return truncateMessage("同步执行终止，状态：" + execution.status() + execIdSuffix);
+        }
+        String reason = extractTaskFailureReason(execution.id(), failedTask.taskId());
+        String prefix = incrementalSucceeded
+                ? "代码已同步到 Kestra，但后续节点 " + failedTask.taskId() + " 失败"
+                : "失败节点：" + failedTask.taskId();
+        String body = reason == null || reason.isBlank()
+                ? prefix + "（状态：" + failedTask.status() + "）"
+                : prefix + (incrementalSucceeded ? "：" : "｜") + reason;
+        int maxBodyLength = Math.max(80, MAX_SYNC_MESSAGE_LENGTH - execIdSuffix.length());
+        return truncateWithSuffix(body, maxBodyLength, execIdSuffix);
+    }
+
+    private String extractTaskFailureReason(String executionId, String taskId) {
+        if (executionId == null || executionId.isBlank() || taskId == null || taskId.isBlank()) {
+            return null;
+        }
+        try {
+            List<KestraLogEntry> logs = kestraClient.getLogs(executionId, taskId);
+            if (logs == null || logs.isEmpty()) {
+                return null;
+            }
+            String errorLine = findLastMessageByLevel(logs, "ERROR");
+            if (errorLine != null) {
+                return normalizeLogMessage(errorLine);
+            }
+            String warnLine = findLastMessageByLevel(logs, "WARN");
+            return warnLine == null ? null : normalizeLogMessage(warnLine);
+        } catch (RuntimeException ex) {
+            log.warn("读取同步失败节点日志失败: executionId={}, taskId={}, message={}",
+                    executionId, taskId, ex.getMessage());
+            return null;
+        }
+    }
+
+    private String findLastMessageByLevel(List<KestraLogEntry> logs, String level) {
+        for (int i = logs.size() - 1; i >= 0; i--) {
+            KestraLogEntry entry = logs.get(i);
+            if (entry != null && level.equalsIgnoreCase(entry.level())
+                    && entry.message() != null && !entry.message().isBlank()) {
+                return entry.message();
+            }
+        }
+        return null;
+    }
+
+    private String normalizeLogMessage(String message) {
+        return message.replaceAll("\\s+", " ").trim();
+    }
+
+    private String truncateMessage(String message) {
+        if (message.length() <= MAX_SYNC_MESSAGE_LENGTH) {
+            return message;
+        }
+        return message.substring(0, MAX_SYNC_MESSAGE_LENGTH - 1) + "…";
+    }
+
+    private String truncateWithSuffix(String body, int maxBodyLength, String suffix) {
+        String clipped = body.length() <= maxBodyLength
+                ? body
+                : body.substring(0, Math.max(1, maxBodyLength - 1)) + "…";
+        return clipped + suffix;
     }
 
     private boolean hasMatchingRevisionOutputs(KestraExecutionSnapshot execution) {

@@ -193,6 +193,19 @@
     line-height: 1.55;
 }
 
+.git-sync-inline-warning {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--color-warning-border);
+    border-radius: 8px;
+    background: var(--color-warning-bg);
+    color: color-mix(in srgb, var(--color-warning) 78%, #3B2500);
+    font-size: 13px;
+}
+
 .git-sync-error-container {
     margin-top: 4px;
 }
@@ -225,7 +238,8 @@
     font-size: 11px;
     line-height: 1.45;
     white-space: pre-wrap;
-    word-break: break-all;
+    word-break: normal;
+    overflow-wrap: anywhere;
     max-height: 200px;
     overflow-y: auto;
 }

@@ -14,6 +14,7 @@ import {
     updateGitSyncConfigEnv,
     updateGitSyncConfigStatus,
     type GitSyncConfig,
+    type GitSyncConfigList,
 } from '../../api/gitSettings';
 import { SimpleSelect } from '../../components/SimpleSelect';
 import { Button } from '../../components/ui/button';
@@ -63,6 +64,9 @@ function isConflictError(error: unknown): boolean {
     return false;
 }
 
+const ACTIVE_SYNC_STATUSES = new Set(['CREATED', 'QUEUED', 'RUNNING', 'RETRYING', 'PENDING']);
+const SYNC_POLL_INTERVAL_MS = 3_000;
+
 export default function KestraSyncSettingsTab({ groupId, canEdit, onConfigureGit }: KestraSyncSettingsTabProps) {
     const { showSuccess, showError } = useOperationFeedback();
     const queryClient = useQueryClient();
@@ -75,10 +79,26 @@ export default function KestraSyncSettingsTab({ groupId, canEdit, onConfigureGit
         enabled: groupId != null,
     });
 
-    const { data: syncData, isLoading: syncLoading } = useQuery({
+    const syncConfigsQuery = useQuery({
         queryKey: ['git-sync-config', groupId],
-        queryFn: () => getGitSyncConfigs(groupId),
+        queryFn: () => getGitSyncConfigs(groupId, { includeBranches: false }),
         enabled: groupId != null && !!config,
+        refetchInterval: (query) => {
+            const configs = query.state.data?.configs ?? [];
+            return configs.some((item) => item.lastSyncStatus != null && ACTIVE_SYNC_STATUSES.has(item.lastSyncStatus))
+                ? SYNC_POLL_INTERVAL_MS
+                : false;
+        },
+    });
+    const syncData = syncConfigsQuery.data;
+    const syncLoading = syncConfigsQuery.isLoading;
+
+    const branchesQuery = useQuery({
+        queryKey: ['git-sync-branches', groupId],
+        queryFn: () => getGitSyncConfigs(groupId, { includeBranches: true }),
+        enabled: groupId != null && !!config && canEdit,
+        retry: false,
+        staleTime: 60_000,
     });
 
     const { data: envList } = useQuery({
@@ -141,9 +161,26 @@ export default function KestraSyncSettingsTab({ groupId, canEdit, onConfigureGit
 
     const triggerSyncMutation = useMutation({
         mutationFn: (id: number) => triggerGitSyncConfig(groupId, id),
-        onSuccess: () => {
+        onSuccess: (response, id) => {
+            const nextStatus = response?.status || 'RUNNING';
+            const nextSyncAt = response?.triggeredAt ?? new Date().toISOString();
+            queryClient.setQueryData<GitSyncConfigList>(['git-sync-config', groupId], (current) => {
+                if (!current) return current;
+                return {
+                    ...current,
+                    configs: current.configs.map((item) => (
+                        item.id === id
+                            ? {
+                                ...item,
+                                lastSyncStatus: nextStatus,
+                                lastSyncAt: nextSyncAt,
+                                lastSyncMessage: response?.executionId ?? item.lastSyncMessage,
+                            }
+                            : item
+                    )),
+                };
+            });
             showSuccess('同步已触发');
-            invalidateSyncConfigs();
         },
         onError: (error) => {
             showError(error, '触发同步失败');
@@ -239,7 +276,18 @@ export default function KestraSyncSettingsTab({ groupId, canEdit, onConfigureGit
     };
 
     const isLoading = configLoading || (!!config && syncLoading);
-    const syncRows: SyncBranchRow[] = (syncData?.availableBranches ?? []).map((branch) => {
+    const mergedBranches = useMemo(() => {
+        const ordered = new Set<string>();
+        for (const configItem of syncData?.configs ?? []) {
+            if (configItem.branch) ordered.add(configItem.branch);
+        }
+        for (const branch of branchesQuery.data?.availableBranches ?? syncData?.availableBranches ?? []) {
+            if (branch) ordered.add(branch);
+        }
+        return Array.from(ordered);
+    }, [branchesQuery.data?.availableBranches, syncData?.availableBranches, syncData?.configs]);
+
+    const syncRows: SyncBranchRow[] = mergedBranches.map((branch) => {
         const item = syncData?.configs.find((configItem) => configItem.branch === branch);
         const resolvedEnvCode = branch === 'main'
             ? 'prod'
@@ -296,8 +344,26 @@ export default function KestraSyncSettingsTab({ groupId, canEdit, onConfigureGit
                             </Button>
                         ) : null}
                     </div>
+                ) : syncConfigsQuery.isError ? (
+                    <div className="git-sync-empty-state" role="alert">
+                        <p><strong>同步配置加载失败</strong></p>
+                        <p>{getErrorMessage(syncConfigsQuery.error, '请检查网络连接或稍后重试。')}</p>
+                        <Button type="button" size="sm" variant="outline" onClick={() => void syncConfigsQuery.refetch()}>
+                            重试
+                        </Button>
+                    </div>
                 ) : (
-                    <KestraSyncTable rows={syncRows} canEdit={canEdit} nonProdEnvironments={nonProdEnvironments} />
+                    <>
+                        {branchesQuery.isError ? (
+                            <div className="git-sync-inline-warning" role="status">
+                                <span>远端分支列表加载失败，已保留当前已配置分支。</span>
+                                <Button type="button" size="sm" variant="outline" onClick={() => void branchesQuery.refetch()}>
+                                    重试加载分支
+                                </Button>
+                            </div>
+                        ) : null}
+                        <KestraSyncTable rows={syncRows} canEdit={canEdit} nonProdEnvironments={nonProdEnvironments} />
+                    </>
                 )}
             </section>
             <ConfirmDialog
@@ -390,15 +456,19 @@ function KestraSyncTable({
         {
             key: 'lastSyncStatus',
             header: '最近结果',
-            width: 136,
+            width: 200,
             cell: (row) => {
                 const status = row.item?.lastSyncStatus;
+                const isActive = status != null && ACTIVE_SYNC_STATUSES.has(status);
+                const isFailed = status === 'FAILED' || status === 'FAILED_TO_TRIGGER';
                 return (
                     <div className="git-sync-result-cell">
                         {status === 'SUCCESS' ? <StatusPill tone="success" dot={false}>同步成功</StatusPill> : null}
                         {status === 'FAILED' ? <StatusPill tone="danger" dot={false}>同步失败</StatusPill> : null}
-                        {status !== 'SUCCESS' && status !== 'FAILED' ? <span className="wb-list-action-note">—</span> : null}
-                        {status === 'FAILED' && row.item?.lastSyncMessage ? (
+                        {status === 'FAILED_TO_TRIGGER' ? <StatusPill tone="danger" dot={false}>触发失败</StatusPill> : null}
+                        {isActive ? <StatusPill tone="info" dot={false}>同步中</StatusPill> : null}
+                        {status !== 'SUCCESS' && !isFailed && !isActive ? <span className="wb-list-action-note">—</span> : null}
+                        {isFailed && row.item?.lastSyncMessage ? (
                             <div className="git-sync-error-container">
                                 <button
                                     type="button"

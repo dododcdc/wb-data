@@ -69,13 +69,13 @@ class GitSyncFlowSourceBuilderTest {
                 .contains("type: io.wbdata.kestra.core.IncrementalGitSync")
                 .containsSubsequence(
                         "- id: resolve_git", "- id: resolve_start", "- id: sync_incremental",
-                        "- id: sync_env_kv", "- id: resolve_end",
+                        "- id: sync_env_kv",
                         "- id: start_sha", "- id: end_sha", "- id: sync_mode", "- id: previous_sha")
                 .contains("url: \"{{ outputs.resolve_git.repositoryUrl }}\"")
                 .contains("username: \"{{ outputs.resolve_git.username }}\"")
                 .contains("password: \"{{ outputs.resolve_git.token }}\"")
                 .contains("value: \"{{ outputs.resolve_start.sha | default('') }}\"")
-                .contains("value: \"{{ outputs.resolve_end.sha | default('') }}\"")
+                .contains("value: \"{{ outputs.sync_incremental.targetSha | default('') }}\"")
                 .contains("value: \"{{ outputs.sync_incremental.mode | default('') }}\"")
                 .contains("value: \"{{ outputs.sync_incremental.previousSha | default('') }}\"")
                 .contains("branch: \"feature/policy-review\"")
@@ -85,7 +85,7 @@ class GitSyncFlowSourceBuilderTest {
                 .contains("deleteOrphans: true")
                 .contains("cron: \"*/5 * * * *\"")
                 .contains("disabled: false")
-                .doesNotContain("inputs:", "git_username", "git_token", "io.kestra.plugin.git.SyncFlows", "io.kestra.plugin.git.SyncNamespaceFiles");
+                .doesNotContain("inputs:", "git_username", "git_token", "resolve_end", "io.kestra.plugin.git.SyncFlows", "io.kestra.plugin.git.SyncNamespaceFiles");
     }
 
     @Test
@@ -120,11 +120,36 @@ class GitSyncFlowSourceBuilderTest {
         assertThat(envKvIdx).isGreaterThan(incrementalIdx);
         assertThat(source)
                 .contains("value: \"{{ outputs.resolve_start.sha | default('') }}\"")
-                .contains("value: \"{{ outputs.resolve_end.sha | default('') }}\"")
+                .contains("value: \"{{ outputs.sync_incremental.targetSha | default('') }}\"")
                 .contains("value: \"{{ outputs.sync_incremental.mode | default('') }}\"")
                 .contains("value: \"{{ outputs.sync_incremental.previousSha | default('') }}\"")
-                .doesNotContain("value: \"{{ outputs.resolve_end.sha }}\"")
+                .doesNotContain("resolve_end")
+                .doesNotContain("value: \"{{ outputs.sync_incremental.targetSha }}\"")
                 .doesNotContain("value: \"{{ outputs.sync_incremental.mode }}\"");
+    }
+
+    @Test
+    void buildSyncFlowSource_configuresTransientRetriesAndAvoidsRedundantResolveEnd() {
+        String source = GitSyncFlowSourceBuilder.buildSyncFlowSource(
+                syncConfig("feature/retry-check", true),
+                "*/5 * * * *",
+                null,
+                "WB_DATA_INTERNAL_TOKEN"
+        );
+
+        assertThat(source).doesNotContain("resolve_end");
+        assertThat(source).containsSubsequence(
+                "- id: resolve_start",
+                "retry:",
+                "type: constant",
+                "interval: PT5S",
+                "maxAttempts: 3",
+                "- id: sync_incremental",
+                "retry:",
+                "type: constant",
+                "interval: PT5S",
+                "maxAttempts: 3"
+        );
     }
 
     private WbGitSyncConfig syncConfig(String branch, boolean enabled) {
