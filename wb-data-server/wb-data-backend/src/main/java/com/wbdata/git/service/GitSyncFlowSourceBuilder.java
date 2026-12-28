@@ -74,6 +74,10 @@ public final class GitSyncFlowSourceBuilder {
                     branch: "%s"
                     username: "{{ outputs.resolve_git.username }}"
                     password: "{{ outputs.resolve_git.token }}"
+                    retry:
+                      type: constant
+                      interval: PT5S
+                      maxAttempts: 3
                   - id: sync_incremental
                     type: io.wbdata.kestra.core.IncrementalGitSync
                     url: "{{ outputs.resolve_git.repositoryUrl }}"
@@ -83,6 +87,10 @@ public final class GitSyncFlowSourceBuilder {
                     targetNamespace: %s
                     flowsDirectory: .wb-data/kestra-flows
                     deleteOrphans: true
+                    retry:
+                      type: constant
+                      interval: PT5S
+                      maxAttempts: 3
                   - id: sync_env_kv
                     type: io.kestra.plugin.core.kv.Set
                     namespace: %s
@@ -90,19 +98,13 @@ public final class GitSyncFlowSourceBuilder {
                     value: "%s"
                     kvType: STRING
                     overwrite: true
-                  - id: resolve_end
-                    type: io.wbdata.kestra.core.GitRemoteRevision
-                    url: "{{ outputs.resolve_git.repositoryUrl }}"
-                    branch: "%s"
-                    username: "{{ outputs.resolve_git.username }}"
-                    password: "{{ outputs.resolve_git.token }}"
                 outputs:
                   - id: start_sha
                     type: STRING
                     value: "{{ outputs.resolve_start.sha | default('') }}"
                   - id: end_sha
                     type: STRING
-                    value: "{{ outputs.resolve_end.sha | default('') }}"
+                    value: "{{ outputs.sync_incremental.targetSha | default('') }}"
                   - id: sync_mode
                     type: STRING
                     value: "{{ outputs.sync_incremental.mode | default('') }}"
@@ -122,8 +124,7 @@ public final class GitSyncFlowSourceBuilder {
                 yamlDoubleQuoted(branch),
                 namespace,
                 namespace,
-                yamlDoubleQuoted(envCode),
-                yamlDoubleQuoted(branch)
+                yamlDoubleQuoted(envCode)
         );
     }
 

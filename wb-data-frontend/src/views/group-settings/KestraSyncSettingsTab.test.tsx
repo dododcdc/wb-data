@@ -171,7 +171,7 @@ describe('KestraSyncSettingsTab', () => {
 
   it('toggles switch ON for a branch that is not enabled to create sync config', async () => {
     getGitConfig.mockResolvedValueOnce({ provider: 'github', username: 'alice', baseUrl: 'https://github.com', tokenMasked: true });
-    getGitSyncConfigs.mockResolvedValueOnce({
+    getGitSyncConfigs.mockResolvedValue({
       configs: [],
       availableBranches: ['main'],
       syncCron: '*/5 * * * *',
@@ -250,7 +250,7 @@ describe('KestraSyncSettingsTab', () => {
 
   it('toggles the auto-sync status of a branch', async () => {
     getGitConfig.mockResolvedValueOnce({ provider: 'github', username: 'alice', baseUrl: 'https://github.com', tokenMasked: true });
-    getGitSyncConfigs.mockResolvedValueOnce({
+    getGitSyncConfigs.mockResolvedValue({
       configs: [
         {
           id: 7,
@@ -399,5 +399,136 @@ describe('KestraSyncSettingsTab', () => {
     await waitFor(() => {
       expect(updateGitSyncConfigEnv).toHaveBeenCalledWith(1, 8, 'uat', true);
     });
+  });
+
+  it('never fakes empty state when DB config query fails and supports retry (SIM-030)', async () => {
+    getGitSyncConfigs.mockImplementation((_groupId: number, options?: { includeBranches?: boolean }) => {
+      if (options?.includeBranches === false) {
+        return Promise.reject(new Error('timeout of 10000ms exceeded'));
+      }
+      return Promise.resolve({ configs: [], availableBranches: ['main'], syncCron: '*/5 * * * *' });
+    });
+
+    renderWithQuery(<KestraSyncSettingsTab groupId={1} canEdit={true} />);
+
+    expect(await screen.findByText('同步配置加载失败')).toBeTruthy();
+    expect(screen.queryByText('尚未添加同步分支')).toBeNull();
+
+    getGitSyncConfigs.mockImplementation((_groupId: number, options?: { includeBranches?: boolean }) => Promise.resolve({
+      configs: [
+        {
+          id: 9,
+          groupId: 1,
+          branch: 'feature/daily-user-stats',
+          envCode: 'dev',
+          namespace: 'g1-feature',
+          syncFlowId: 'sync-flows-g1-feature',
+          enabled: true,
+          lastSyncAt: null,
+          lastSyncStatus: 'FAILED',
+          lastSyncMessage: '失败节点：sync_incremental｜504 Gateway Time-out（执行 ID：exec-1）',
+          lastDeployedSha: null,
+          lastDeployedAt: null,
+          deploymentEvidence: 'UNKNOWN',
+        },
+      ],
+      availableBranches: options?.includeBranches === false ? [] : ['feature/daily-user-stats', 'main'],
+      syncCron: '*/5 * * * *',
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('feature/daily-user-stats')).toBeTruthy();
+    expect(screen.queryByText('尚未添加同步分支')).toBeNull();
+  });
+
+  it('keeps configured branches usable with a warning when remote branch probe fails (SIM-030)', async () => {
+    getGitSyncConfigs.mockImplementation((_groupId: number, options?: { includeBranches?: boolean }) => {
+      if (options?.includeBranches === false) {
+        return Promise.resolve({
+          configs: [
+            {
+              id: 9,
+              groupId: 1,
+              branch: 'feature/daily-user-stats',
+              envCode: 'dev',
+              namespace: 'g1-feature',
+              syncFlowId: 'sync-flows-g1-feature',
+              enabled: true,
+              lastSyncAt: null,
+              lastSyncStatus: 'FAILED',
+              lastSyncMessage: '失败节点：sync_incremental｜504 Gateway Time-out（执行 ID：exec-1）',
+              lastDeployedSha: null,
+              lastDeployedAt: null,
+              deploymentEvidence: 'UNKNOWN',
+            },
+          ],
+          availableBranches: [],
+          syncCron: '*/5 * * * *',
+        });
+      }
+      return Promise.reject(new Error('remote git timeout'));
+    });
+
+    renderWithQuery(<KestraSyncSettingsTab groupId={1} canEdit={true} />);
+
+    expect(await screen.findByText('feature/daily-user-stats')).toBeTruthy();
+    expect(await screen.findByText(/远端分支列表加载失败/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '同步一次 feature/daily-user-stats' })).toBeTruthy();
+    expect(screen.queryByText('尚未添加同步分支')).toBeNull();
+  });
+
+  it('shows optimistic 同步中 status after trigger and renders readable failure details (SIM-026 / SIM-027)', async () => {
+    getGitSyncConfigs.mockImplementation((_groupId: number, options?: { includeBranches?: boolean }) => Promise.resolve({
+      configs: [
+        {
+          id: 7,
+          groupId: 1,
+          branch: 'main',
+          envCode: 'prod',
+          namespace: 'g1-main',
+          syncFlowId: 'sync-flows-g1-main',
+          enabled: true,
+          lastSyncAt: '2026-12-27T13:16:58Z',
+          lastSyncStatus: 'FAILED',
+          lastSyncMessage: '失败节点：sync_incremental｜504 Gateway Time-out（执行 ID：exec-old）',
+          lastDeployedSha: null,
+          lastDeployedAt: null,
+          deploymentEvidence: 'UNKNOWN',
+        },
+        {
+          id: 8,
+          groupId: 1,
+          branch: 'dev',
+          envCode: 'dev',
+          namespace: 'g1-dev',
+          syncFlowId: 'sync-flows-g1-dev',
+          enabled: true,
+          lastSyncAt: '2026-12-27T13:16:58Z',
+          lastSyncStatus: 'FAILED_TO_TRIGGER',
+          lastSyncMessage: 'Kestra 不可达',
+          lastDeployedSha: null,
+          lastDeployedAt: null,
+          deploymentEvidence: 'UNKNOWN',
+        },
+      ],
+      availableBranches: options?.includeBranches === false ? [] : ['main', 'dev'],
+      syncCron: '*/5 * * * *',
+    }));
+    triggerGitSyncConfig.mockResolvedValueOnce({
+      id: 7,
+      executionId: 'exec-new',
+      status: 'RUNNING',
+      triggeredAt: '2026-12-27T13:27:12Z',
+    });
+
+    renderWithQuery(<KestraSyncSettingsTab groupId={1} canEdit={true} />);
+
+    expect(await screen.findByText('触发失败')).toBeTruthy();
+    const toggles = screen.getAllByRole('button', { name: '查看同步报错详情' });
+    fireEvent.click(toggles[0]);
+    expect(await screen.findByText(/504 Gateway Time-out/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '同步一次 main' }));
+    expect(await screen.findByText('同步中')).toBeTruthy();
   });
 });

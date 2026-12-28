@@ -282,6 +282,89 @@ class GitSyncExecutionReconciliationServiceTest {
         verify(gitCommandService).readFlowFilesAtRevision(4L, SHA);
     }
 
+    @Test
+    void failedExecutionWritesReadableFailureReasonInsteadOfBareExecutionId() {
+        WbGitSyncConfig config = config();
+        var exec = new KestraExecutionSnapshot(
+                "exec-fail-1",
+                "system",
+                "sync-flows-g4-main",
+                "FAILED",
+                null,
+                Instant.parse("2026-11-08T00:59:00Z"),
+                Instant.parse("2026-11-08T00:59:30Z"),
+                Instant.parse("2026-11-08T01:00:00Z"),
+                List.of(
+                        new com.wbdata.offline.kestra.KestraTaskRunSnapshot("resolve_start", "SUCCESS", null, null),
+                        new com.wbdata.offline.kestra.KestraTaskRunSnapshot("sync_incremental", "FAILED", null, null)
+                ),
+                Map.of(),
+                Map.of(),
+                Map.of(),
+                null,
+                null,
+                null
+        );
+        when(kestraClient.getLogs("exec-fail-1", "sync_incremental")).thenReturn(List.of(
+                new com.wbdata.offline.kestra.KestraLogEntry(
+                        Instant.parse("2026-11-08T00:59:55Z"),
+                        "sync_incremental",
+                        "ERROR",
+                        "504 Gateway Time-out from codeberg.org"
+                )
+        ));
+
+        service.reconcileExecution(config, exec);
+
+        assertThat(config.getLastSyncMessage())
+                .contains("sync_incremental")
+                .contains("504 Gateway Time-out")
+                .contains("exec-fail-1");
+        assertThat(config.getLastSyncMessage()).isNotEqualTo("exec-fail-1");
+    }
+
+    @Test
+    void postSyncStepFailureClarifiesThatCodeWasAlreadySyncedAndTruncatesLongReason() {
+        WbGitSyncConfig config = config();
+        var exec = new KestraExecutionSnapshot(
+                "exec-post-fail",
+                "system",
+                "sync-flows-g4-main",
+                "FAILED",
+                null,
+                Instant.parse("2026-11-08T00:59:00Z"),
+                Instant.parse("2026-11-08T00:59:30Z"),
+                Instant.parse("2026-11-08T01:00:00Z"),
+                List.of(
+                        new com.wbdata.offline.kestra.KestraTaskRunSnapshot("sync_incremental", "SUCCESS", null, null),
+                        new com.wbdata.offline.kestra.KestraTaskRunSnapshot("sync_env_kv", "FAILED", null, null)
+                ),
+                Map.of(),
+                Map.of(),
+                Map.of("end_sha", SHA),
+                null,
+                null,
+                null
+        );
+        when(kestraClient.getLogs("exec-post-fail", "sync_env_kv")).thenReturn(List.of(
+                new com.wbdata.offline.kestra.KestraLogEntry(
+                        Instant.parse("2026-11-08T00:59:58Z"),
+                        "sync_env_kv",
+                        "ERROR",
+                        "E".repeat(1500)
+                )
+        ));
+
+        service.reconcileExecution(config, exec);
+
+        assertThat(config.getDeploymentEvidence()).isEqualTo("UNKNOWN");
+        assertThat(config.getLastSyncMessage())
+                .startsWith("代码已同步到 Kestra")
+                .contains("sync_env_kv")
+                .contains("exec-post-fail");
+        assertThat(config.getLastSyncMessage().length()).isLessThanOrEqualTo(1000);
+    }
+
     private WbGitSyncConfig config() {
         WbGitSyncConfig config = new WbGitSyncConfig();
         config.setId(7L);
