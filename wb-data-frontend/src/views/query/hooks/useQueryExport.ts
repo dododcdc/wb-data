@@ -19,6 +19,7 @@ import {
 } from '../queryConstants';
 import type { ExportState, QueryEditorError } from '../types';
 
+const SMALL_EXPORT_AUTO_DOWNLOAD_LIMIT = 1000;
 const DOWNLOAD_ERROR_MESSAGE = '请稍后重试';
 
 async function resolveDownloadErrorMessage(error: unknown) {
@@ -67,6 +68,7 @@ export function useQueryExport({
     const exportTasksMenuRef = useRef<HTMLDivElement>(null);
     const exportStateTimerRef = useRef<number | null>(null);
     const exportTasksSeqRef = useRef(0);
+    const autoDownloadCandidateIdsRef = useRef<Set<string>>(new Set());
 
     const activeExportTaskCount = useMemo(() => {
         return exportTasks.filter((task) => task.status === 'PENDING' || task.status === 'RUNNING').length;
@@ -97,6 +99,7 @@ export function useQueryExport({
 
     const resetForGroupChange = useCallback(() => {
         exportTasksSeqRef.current += 1;
+        autoDownloadCandidateIdsRef.current.clear();
         setExportTasks([]);
         setCancellingExportTaskIds(new Set());
         setShowExportMenu(false);
@@ -142,8 +145,15 @@ export function useQueryExport({
                 format,
             );
             setExportTasks((currentTasks) => upsertExportTask(currentTasks, task));
+            if (task.status === 'PENDING' || task.status === 'RUNNING' || task.status === 'SUCCESS') {
+                autoDownloadCandidateIdsRef.current.add(task.taskId);
+            }
             setShowExportMenu(false);
             showExportFeedback({ status: 'idle' });
+            if (task.status === 'SUCCESS' && (task.exportedRows ?? 0) <= SMALL_EXPORT_AUTO_DOWNLOAD_LIMIT) {
+                autoDownloadCandidateIdsRef.current.delete(task.taskId);
+                void downloadExportTask(task.taskId, task.fileName);
+            }
             if (showExportTasksMenu) {
                 void loadExportTasks({ silent: true });
             } else {
@@ -157,7 +167,7 @@ export function useQueryExport({
                 message: requestError.response?.data?.message || requestError.message || `${formatLabel} 导出任务创建失败，请重试。`,
             });
         }
-    }, [activeResultDataSourceId, activeResultDatabase, activeResultSql, loadExportTasks, showExportFeedback, showExportTasksMenu]);
+    }, [activeResultDataSourceId, activeResultDatabase, activeResultSql, loadExportTasks, showExportFeedback, showExportTasksMenu]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const downloadExportTask = useCallback(async (taskId: string, preferredFileName?: string | null) => {
         try {
@@ -220,6 +230,28 @@ export function useQueryExport({
         if (!canExport) return;
         void loadExportTasks({ silent: true });
     }, [canExport, loadExportTasks]);
+
+    useEffect(() => {
+        if (!canExport || autoDownloadCandidateIdsRef.current.size === 0) return;
+        for (const task of exportTasks) {
+            if (!autoDownloadCandidateIdsRef.current.has(task.taskId)) continue;
+            if (task.status === 'FAILED') {
+                autoDownloadCandidateIdsRef.current.delete(task.taskId);
+                continue;
+            }
+            if (task.status === 'SUCCESS') {
+                autoDownloadCandidateIdsRef.current.delete(task.taskId);
+                if ((task.exportedRows ?? 0) <= SMALL_EXPORT_AUTO_DOWNLOAD_LIMIT) {
+                    void downloadExportTask(task.taskId, task.fileName);
+                    showFeedback({
+                        tone: 'success',
+                        title: '导出完成，已开始下载',
+                        detail: task.fileName ?? '',
+                    });
+                }
+            }
+        }
+    }, [canExport, downloadExportTask, exportTasks, showFeedback]);
 
     useEffect(() => {
         if (!canExport || activeExportTaskCount === 0) return;

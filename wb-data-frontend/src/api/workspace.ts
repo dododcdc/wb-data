@@ -45,6 +45,7 @@ export interface WorkspaceOfflineSummary {
     headCommitMessage: string | null;
     headCommitAt: string | null;
     flowCount: number;
+    anyBranchFlowCount?: number;
     scheduledFlowCount: number;
     dirtyFlowCount: number;
     recentFlows: WorkspaceRecentFlowItem[];

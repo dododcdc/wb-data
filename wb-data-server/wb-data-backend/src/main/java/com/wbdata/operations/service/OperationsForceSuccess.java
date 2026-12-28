@@ -1,7 +1,9 @@
 package com.wbdata.operations.service;
 
 import com.wbdata.offline.kestra.KestraExecutionSnapshot;
+import com.wbdata.offline.kestra.KestraTaskRunSnapshot;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -74,6 +76,41 @@ public final class OperationsForceSuccess {
                 return null;
             }
         }
+    }
+
+    /**
+     * 计算实际执行耗时（毫秒）：
+     * 人工置成功后 Kestra 会把 execution.endDate 改写为置成功操作时刻，混入人工等待间隔；
+     * 此时优先使用 taskRuns 最晚 endDate − execution.startDate，若无有效节点结束时间则返回 null 避免失真。
+     */
+    public static Long actualDurationMs(KestraExecutionSnapshot execution, Long fallbackDurationMs) {
+        if (execution == null || !isForceSuccess(execution)) {
+            return fallbackDurationMs;
+        }
+        Instant start = execution.startDate();
+        if (start == null) {
+            return null;
+        }
+        Instant latestTaskEnd = null;
+        if (execution.taskRuns() != null) {
+            for (KestraTaskRunSnapshot taskRun : execution.taskRuns()) {
+                if (taskRun != null && taskRun.endDate() != null) {
+                    if (latestTaskEnd == null || taskRun.endDate().isAfter(latestTaskEnd)) {
+                        latestTaskEnd = taskRun.endDate();
+                    }
+                }
+            }
+        }
+        if (latestTaskEnd != null && !latestTaskEnd.isBefore(start)) {
+            return Duration.between(start, latestTaskEnd).toMillis();
+        }
+        Instant markedAt = forceSuccessAt(execution);
+        Instant end = execution.endDate();
+        if (end != null && !end.isBefore(start)
+                && (markedAt == null || Math.abs(Duration.between(end, markedAt).toSeconds()) > 10)) {
+            return Duration.between(start, end).toMillis();
+        }
+        return null;
     }
 
     public static Map<String, String> buildMergedLabels(Map<String, String> existingLabels,

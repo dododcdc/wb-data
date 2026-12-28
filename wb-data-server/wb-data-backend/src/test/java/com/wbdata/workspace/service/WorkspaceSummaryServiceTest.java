@@ -593,6 +593,31 @@ class WorkspaceSummaryServiceTest {
         verify(offlineBranchSummaryService).summarizeBranch(1L, "main");
     }
 
+    @Test
+    void exposesAnyBranchFlowCountForOnboardingStepThree() {
+        AuthSession user = new AuthSession(10L, "dev", "开发者", SystemRole.USER.name(), Instant.now().plusSeconds(3600));
+        GroupAccessContext access = new GroupAccessContext(
+                user, 7L, "sim_uat", "DEVELOPER", false,
+                Set.of(Permission.OFFLINE_READ.code())
+        );
+        when(offlineRepoStatusService.getRepoStatus(7L)).thenReturn(new OfflineRepoStatusResponse(
+                7L, "/data/repos/wb-data-7", true, true, false, false, true, true,
+                "main", "abc1234", "init", Instant.now()
+        ));
+        when(offlineBranchSummaryService.listAvailableBranches(7L)).thenReturn(List.of("main", "feature/daily-user-stats"));
+        when(offlineRepoStatusService.listDirtyFlowPaths(7L)).thenReturn(Set.of());
+        when(offlineFlowIndexService.countFlowsAcrossAllBranches(7L)).thenReturn(1);
+        when(operationsExecutionService.listExecutions(eq(7L), any())).thenReturn(new OperationsExecutionListResponse(
+                List.of(), "main", Instant.now().minusSeconds(3600), Instant.now(),
+                1, 50, 0, 0, List.of(), new OperationsExecutionStatusCounts(0, 0, 0, 0, 0)
+        ));
+
+        WorkspaceSummaryResponse summary = service.getSummary(access);
+        assertThat(summary.onboarding()).isTrue();
+        assertThat(summary.offline().flowCount()).isZero();
+        assertThat(summary.offline().anyBranchFlowCount()).isEqualTo(1);
+    }
+
     private static WbOfflineFlowIndex flowIndexRow(String path,
                                                    String parseStatus,
                                                    boolean hasSchedule,

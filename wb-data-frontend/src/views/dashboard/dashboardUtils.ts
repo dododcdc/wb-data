@@ -1,3 +1,4 @@
+import { formatDurationCompact } from '../../lib/dateTime';
 import type { WorkspaceDataSourceBrief, WorkspaceDataSourceTypeCount } from '../../api/workspace';
 import {
     getStoredLastDatabaseByDataSource,
@@ -26,12 +27,7 @@ const DATA_SOURCE_BADGE_CLASS: Record<string, string> = {
 };
 
 export function formatExecutionDuration(durationMs: number | null | undefined) {
-    if (durationMs == null) return '—';
-    const seconds = Math.max(0, Math.round(durationMs / 1000));
-    if (seconds < 60) return `${seconds}s`;
-    const minutes = Math.floor(seconds / 60);
-    const rest = seconds % 60;
-    return `${minutes}m ${rest}s`;
+    return formatDurationCompact(durationMs);
 }
 
 export function formatCount(value: number | null | undefined) {

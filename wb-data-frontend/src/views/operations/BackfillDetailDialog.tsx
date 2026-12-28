@@ -272,6 +272,7 @@ export function BackfillDetailDialog({
                                                         <button
                                                             type="button"
                                                             className="ops-backfill-link"
+                                                            title={`查看执行详情：${item.executionId}`}
                                                             onClick={() => onOpenExecution(item.executionId!)}
                                                         >
                                                             {item.executionId.length > 14 ? `${item.executionId.slice(0, 12)}…` : item.executionId}

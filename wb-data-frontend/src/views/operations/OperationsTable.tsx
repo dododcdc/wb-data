@@ -13,7 +13,7 @@ import { DataList, type DataListColumn } from '../../components/ui/list/DataList
 import { RowActions, type RowActionItem } from '../../components/ui/list/RowActions';
 import { StatusPill } from '../../components/ui/list/StatusPill';
 import { OwnerCell } from '../../components/owner/OwnerCell';
-import { formatBrowserDateTime } from '../../lib/dateTime';
+import { formatBrowserDateTime, formatDurationCompact } from '../../lib/dateTime';
 
 interface OperationsTableProps {
     rows: OperationsExecutionListItem[];
@@ -37,15 +37,6 @@ interface OperationsTableProps {
     onBackfill?: (row: OperationsExecutionListItem) => void;
     onResetFilters: () => void;
     onRetry: () => void;
-}
-
-function formatDuration(durationMs: number | null) {
-    if (durationMs == null) return '—';
-    const seconds = Math.max(0, Math.round(durationMs / 1000));
-    if (seconds < 60) return `${seconds}s`;
-    const minutes = Math.floor(seconds / 60);
-    const rest = seconds % 60;
-    return `${minutes}m ${rest}s`;
 }
 
 function statusTone(status: string): 'success' | 'teal' | 'danger' | 'info' | 'neutral' {
@@ -211,7 +202,7 @@ export function OperationsTable(props: OperationsTableProps) {
             mono: true,
             align: 'right',
             width: 72,
-            cell: (row) => formatDuration(row.durationMs),
+            cell: (row) => formatDurationCompact(row.durationMs),
         },
         {
             key: 'actions',

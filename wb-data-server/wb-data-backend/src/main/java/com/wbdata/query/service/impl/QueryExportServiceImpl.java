@@ -35,6 +35,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.regex.Matcher;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -64,6 +67,10 @@ public class QueryExportServiceImpl implements QueryExportService {
     private static final int MAX_VISIBLE_TASKS = 20;
     private static final int XLSX_MAX_CELL_LENGTH = 32_767;
     private static final Pattern NUMERIC_LITERAL_PATTERN = Pattern.compile("^[+-]?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$");
+    private static final Pattern FIRST_TABLE_PATTERN = Pattern.compile(
+            "(?i)\\bFROM\\s+[`\"\\[]?(?:[a-zA-Z0-9_$-]+[`\"\\]]?\\.[`\"\\[]?)?([a-zA-Z0-9_-]+)");
+    private static final DateTimeFormatter EXPORT_TIME_FORMAT =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneId.of("Asia/Shanghai"));
     private static final Duration TASK_TTL = Duration.ofHours(1);
     private static final Duration STUCK_TASK_TTL = Duration.ofHours(6);
 
@@ -299,7 +306,7 @@ public class QueryExportServiceImpl implements QueryExportService {
                 default -> throw new IllegalArgumentException("不支持的导出格式: " + format);
             };
             QueryStreamSummary summary = streamExportFile(taskId, dataSourceId, sql, database, normalized, filePath);
-            String fileName = "query-export-" + taskId + "." + normalized;
+            String fileName = buildExportFileName(sql, normalized, Instant.now());
             Path completedPath = filePath;
             filePath = null;
             boolean[] stored = {false};
@@ -553,6 +560,29 @@ public class QueryExportServiceImpl implements QueryExportService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "数据源所属项目组已变更，请重新导出");
         }
         return task;
+    }
+
+    private String buildExportFileName(String sql, String extension, Instant timestamp) {
+        String tablePart = extractSafeTableName(sql);
+        String timePart = EXPORT_TIME_FORMAT.format(timestamp);
+        return tablePart == null
+                ? "query-export-" + timePart + "." + extension
+                : "query-export-" + tablePart + "-" + timePart + "." + extension;
+    }
+
+    private String extractSafeTableName(String sql) {
+        if (sql == null || sql.isBlank()) {
+            return null;
+        }
+        Matcher matcher = FIRST_TABLE_PATTERN.matcher(sql);
+        if (!matcher.find()) {
+            return null;
+        }
+        String raw = matcher.group(1).replaceAll("[^a-zA-Z0-9_-]", "");
+        if (raw.isEmpty()) {
+            return null;
+        }
+        return raw.length() > 32 ? raw.substring(0, 32) : raw;
     }
 
     private void updateTask(String taskId, java.util.function.UnaryOperator<ExportTask> updater) {

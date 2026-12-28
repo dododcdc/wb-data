@@ -524,4 +524,20 @@ describe('Dashboard', () => {
         expect(screen.getByText('prod_order_mysql')).toBeTruthy();
         expect(screen.getByRole('heading', { name: '任务调度分布' })).toBeTruthy();
     });
+
+    it('marks onboarding step 3 done when any branch has indexed flows (SIM-023)', async () => {
+        getWorkspaceSummaryMock.mockResolvedValue(buildFullSummary({
+            onboarding: true,
+            offline: {
+                ...buildFullSummary().offline!,
+                flowCount: 0,
+                anyBranchFlowCount: 1,
+            },
+        }));
+        renderDashboard();
+
+        expect(await screen.findByText('查看离线任务')).toBeTruthy();
+        expect(screen.getByText('已完成 2 / 3')).toBeTruthy();
+        expect(screen.getAllByText('已完成')).toHaveLength(2);
+    });
 });

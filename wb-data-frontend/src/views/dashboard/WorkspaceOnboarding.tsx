@@ -47,7 +47,7 @@ export function WorkspaceOnboarding({
     const steps: OnboardingStep[] = useMemo(() => {
         const step1Done = hasDataSource;
         const step2Done = hasDataSource && hasUsedQuery;
-        const step3Done = false;
+        const step3Done = (offline?.flowCount ?? 0) > 0 || (offline?.anyBranchFlowCount ?? 0) > 0;
         const recommendedStep = !step1Done ? 1 : !step2Done ? 2 : 3;
 
         return [
@@ -76,10 +76,10 @@ export function WorkspaceOnboarding({
                 title: '在离线开发编排首个任务并提交推送',
                 description: '画布自动保存为草稿，支持即时调试执行；推送远端并同步 Kestra 后，周期调度才会正式生效。',
                 done: step3Done,
-                recommended: recommendedStep === 3,
-                actionLabel: '进入离线开发',
+                recommended: !step3Done && recommendedStep === 3,
+                actionLabel: step3Done ? '查看离线任务' : '进入离线开发',
                 href: '/offline',
-                enabled: offline != null && canWriteOffline,
+                enabled: offline != null && (step3Done || canWriteOffline),
             },
         ];
     }, [canUseQuery, canWriteDataSource, canWriteOffline, hasDataSource, hasUsedQuery, offline, summary.datasources]);

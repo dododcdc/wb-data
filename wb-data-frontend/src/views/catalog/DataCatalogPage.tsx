@@ -31,6 +31,7 @@ import { StatusPill } from '../../components/ui/list/StatusPill';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
 import { useAuthStore } from '../../utils/auth';
 import { getErrorMessage } from '../../utils/error';
+import { getSelectedOfflineBranch } from '../../utils/offlineBranchStore';
 import { CatalogTableDetailDialog } from './CatalogTableDetailDialog';
 import './DataCatalogPage.css';
 
@@ -63,6 +64,9 @@ export default function DataCatalogPage() {
 
     const [keyword, setKeyword] = useState('');
     const [debouncedKeyword, setDebouncedKeyword] = useState('');
+    const [selectedBranch, setSelectedBranch] = useState<string>(() => (
+        groupId != null ? (getSelectedOfflineBranch(groupId) ?? '') : ''
+    ));
     const [dataSourceFilter, setDataSourceFilter] = useState(ALL);
     const [qualityFilter, setQualityFilter] = useState(ALL);
     const [page, setPage] = useState(1);
@@ -84,6 +88,7 @@ export default function DataCatalogPage() {
     useEffect(() => {
         setKeyword('');
         setDebouncedKeyword('');
+        setSelectedBranch(groupId != null ? (getSelectedOfflineBranch(groupId) ?? '') : '');
         setDataSourceFilter(ALL);
         setQualityFilter(ALL);
         setPage(1);
@@ -109,6 +114,7 @@ export default function DataCatalogPage() {
         queryKey: [
             'catalog-tables',
             groupId,
+            selectedBranch,
             debouncedKeyword,
             dataSourceFilter,
             qualityFilter,
@@ -119,6 +125,7 @@ export default function DataCatalogPage() {
             const shouldRefresh = forceRefreshNextRef.current;
             forceRefreshNextRef.current = false;
             return listCatalogTables(groupId!, {
+                branch: selectedBranch || undefined,
                 keyword: debouncedKeyword || undefined,
                 dataSourceId: dataSourceFilter === ALL ? undefined : Number(dataSourceFilter),
                 qualityStatus: qualityFilter === ALL ? undefined : qualityFilter,
@@ -162,6 +169,14 @@ export default function DataCatalogPage() {
     const data = catalogQuery.data;
     const records = data?.records ?? [];
     const total = data?.totalTables ?? 0;
+    const activeBranch = selectedBranch || data?.branch || '';
+    const branchOptions = useMemo(() => {
+        const set = new Set<string>(data?.availableBranches ?? []);
+        if (activeBranch) set.add(activeBranch);
+        if (data?.branch) set.add(data.branch);
+        return Array.from(set).map((branchName) => ({ value: branchName, label: branchName }));
+    }, [activeBranch, data?.availableBranches, data?.branch]);
+    const otherBranchesWithAssets = data?.otherBranchesWithAssets ?? [];
     const hasFilter = Boolean(debouncedKeyword)
         || dataSourceFilter !== ALL
         || qualityFilter !== ALL;
@@ -200,13 +215,13 @@ export default function DataCatalogPage() {
         },
         {
             key: 'lineage',
-            header: '表级血缘',
-            width: '150px',
+            header: '直接血缘',
+            width: '170px',
             cell: (row) => (
                 <div className="cat-metric-cell">
-                    <span>上游 <strong>{row.upstreamTableCount}</strong></span>
+                    <span>直接上游 <strong>{row.upstreamTableCount}</strong></span>
                     <span className="cat-dot-sep">·</span>
-                    <span>下游 <strong>{row.downstreamTableCount}</strong></span>
+                    <span>直接下游 <strong>{row.downstreamTableCount}</strong></span>
                 </div>
             ),
         },
@@ -345,6 +360,20 @@ export default function DataCatalogPage() {
                     />
                 </div>
 
+                {branchOptions.length > 0 ? (
+                    <SimpleSelect
+                        className="cat-select is-branch"
+                        value={activeBranch}
+                        options={branchOptions}
+                        onChange={(v) => {
+                            setSelectedBranch(v);
+                            setSelectedTarget(null);
+                            setPage(1);
+                        }}
+                        ariaLabel="按分支筛选"
+                    />
+                ) : null}
+
                 <SimpleSelect
                     className="cat-select is-ds"
                     value={dataSourceFilter}
@@ -398,8 +427,23 @@ export default function DataCatalogPage() {
                             重试
                         </Button>
                     )}
-                    emptyTitle="暂无表级血缘资产"
-                    emptyDescription="在离线开发中保存 SQL、HiveSQL、数据传输或质量校验节点后，系统将自动解析表级血缘并呈现在此。"
+                    emptyTitle={activeBranch ? `分支「${activeBranch}」暂无表级血缘资产` : '暂无表级血缘资产'}
+                    emptyDescription={otherBranchesWithAssets.length > 0
+                        ? `其他分支已有已解析的任务索引（${otherBranchesWithAssets.map((item) => `${item.branch}: ${item.flowCount} 个任务`).join('、')}），可切换分支查看。`
+                        : '在离线开发中保存 SQL、HiveSQL、数据传输或质量校验节点后，系统将自动解析表级血缘并呈现在此。'}
+                    emptyAction={otherBranchesWithAssets.length > 0 ? (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                                setSelectedBranch(otherBranchesWithAssets[0].branch);
+                                setPage(1);
+                            }}
+                        >
+                            切换到 {otherBranchesWithAssets[0].branch}
+                        </Button>
+                    ) : undefined}
                     filteredEmptyTitle="没有匹配的数据表资产"
                     filteredEmptyDescription="可调整筛选条件或清空搜索关键字后重试。"
                     filteredEmptyAction={(
@@ -438,6 +482,7 @@ export default function DataCatalogPage() {
 
             <CatalogTableDetailDialog
                 groupId={groupId}
+                branch={activeBranch || undefined}
                 target={selectedTarget}
                 canUseQuery={canUseQuery}
                 canOperateBackfill={canOperateBackfill}

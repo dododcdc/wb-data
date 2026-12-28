@@ -56,6 +56,7 @@ public record WorkspaceSummaryResponse(
             String headCommitMessage,
             Instant headCommitAt,
             int flowCount,
+            int anyBranchFlowCount,
             int scheduledFlowCount,
             int dirtyFlowCount,
             List<RecentFlowItem> recentFlows

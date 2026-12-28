@@ -28,9 +28,11 @@ interface AlertRuleDialogProps {
     editingRule: AlertRule | null;
     channels: AlertChannel[];
     syncedBranches: string[];
+    canManageChannels?: boolean;
     submitting: boolean;
     serverError: string;
     onOpenChange: (open: boolean) => void;
+    onConfigureChannels?: () => void;
     onSubmit: (payload: SaveAlertRulePayload) => void;
 }
 
@@ -43,9 +45,11 @@ export function AlertRuleDialog({
     editingRule,
     channels,
     syncedBranches,
+    canManageChannels = true,
     submitting,
     serverError,
     onOpenChange,
+    onConfigureChannels,
     onSubmit,
 }: AlertRuleDialogProps) {
     const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null);
@@ -660,7 +664,23 @@ export function AlertRuleDialog({
                         </div>
                         {channels.length === 0 ? (
                             <div className="ops-rule-empty-channel">
-                                暂无可用渠道，请先在「项目组设置 → 通知渠道」中添加
+                                {canManageChannels ? (
+                                    <>
+                                        <span>暂无可用渠道，前往「项目组设置 → 通知渠道」添加后即可绑定（跳转后当前未保存表单内容不会保留）。</span>
+                                        {onConfigureChannels ? (
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={onConfigureChannels}
+                                            >
+                                                前往配置通知渠道
+                                            </Button>
+                                        ) : null}
+                                    </>
+                                ) : (
+                                    <span>暂无可用渠道，请联系项目组管理员在「项目组设置 → 通知渠道」中添加。</span>
+                                )}
                             </div>
                         ) : (
                             <div className="ops-rule-channel-grid">

@@ -608,6 +608,38 @@ class BackfillServiceTest {
         assertThat(backfillService.listCreators(4L)).containsExactly(new BackfillCreatorSummary(9L, "Alice", 3L));
     }
 
+    @Test
+    void failedItemMessageIncludesFirstFailedTaskIdAndErrorLogSummary() {
+        WbOfflineFlowIndex flowA = flow(1L, 4L, "ods_a");
+        when(flowIndexMapper.findByGroupAndBranch(4L, "main")).thenReturn(List.of(flowA));
+        when(kestraClient.getFlowSource("wb.g4", "ods_a")).thenReturn(SAMPLE_FLOW_YAML);
+        when(kestraClient.createExecution(eq("wb.g4"), eq("ods_a"), anyMap(), anyMap()))
+                .thenReturn(snapshot("exec-fail-1", "wb.g4", "ods_a", "RUNNING"));
+
+        WbBackfillBatch created = backfillService.createBatch(4L, 1L, "Alice", new CreateBackfillRequest(
+                "fail-msg", "main", "ods_a", null, false, null, null,
+                "2026-12-24", "2026-12-24", null, null, null, null, "ASC", 1, "STOP_ON_FAILURE", false
+        ));
+        backfillService.advanceBatch(created.getId());
+
+        com.wbdata.offline.kestra.KestraExecutionSnapshot failedSnap = new com.wbdata.offline.kestra.KestraExecutionSnapshot(
+                "exec-fail-1", "wb.g4", "ods_a", "FAILED", Instant.now(), Instant.now(), Instant.now(), Instant.now(),
+                List.of(new com.wbdata.offline.kestra.KestraTaskRunSnapshot(
+                        "transfer_node_1", "FAILED", Instant.now(), Instant.now(), 1)),
+                Map.of(), Map.of(), Map.of(), null, 1, 0
+        );
+        when(kestraClient.getExecution("exec-fail-1")).thenReturn(failedSnap);
+        when(kestraClient.getLogs("exec-fail-1", "transfer_node_1")).thenReturn(List.of(
+                new com.wbdata.offline.kestra.KestraLogEntry(Instant.now(), "transfer_node_1", "ERROR",
+                        "WB_DATA_INTERNAL_BASE_URL: parameter not set")
+        ));
+
+        backfillService.advanceBatch(created.getId());
+        BackfillBatchDetailResponse detail = backfillService.getBatchDetail(4L, created.getId());
+        assertThat(detail.items().get(0).errorMessage())
+                .isEqualTo("transfer_node_1: WB_DATA_INTERNAL_BASE_URL: parameter not set");
+    }
+
     private static WbOfflineFlowIndex flow(Long id, Long groupId, String flowId) {
         WbOfflineFlowIndex f = new WbOfflineFlowIndex();
         f.setId(id);

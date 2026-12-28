@@ -29,6 +29,7 @@ public class CatalogController {
     @GetMapping("/tables")
     public Result<CatalogTableListResponse> listTables(
             @RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context,
+            @RequestParam(required = false) String branch,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Long dataSourceId,
             @RequestParam(required = false) String qualityStatus,
@@ -36,17 +37,18 @@ public class CatalogController {
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer pageSize) {
         return Result.success(catalogService.listTables(
-                context.groupId(), keyword, dataSourceId, qualityStatus, refresh, page, pageSize));
+                context.groupId(), branch, keyword, dataSourceId, qualityStatus, refresh, page, pageSize));
     }
 
     @Operation(summary = "查询指定数据表的血缘图、关联任务、表结构 DDL 与最近质量记录")
     @GetMapping("/tables/detail")
     public Result<CatalogTableDetailResponse> getTableDetail(
             @RequireGroupAuth(Permission.OFFLINE_READ) GroupAuthContext context,
+            @RequestParam(required = false) String branch,
             @RequestParam Long dataSourceId,
             @RequestParam(required = false) String database,
             @RequestParam String table) {
         return Result.success(catalogService.getTableDetail(
-                context.groupId(), dataSourceId, database, table));
+                context.groupId(), branch, dataSourceId, database, table));
     }
 }

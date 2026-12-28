@@ -19,6 +19,7 @@ import { ConfirmDialog } from '../../components/ui/confirm-dialog';
 import { DataList, type DataListColumn } from '../../components/ui/list/DataList';
 import { RowActions, type RowActionItem } from '../../components/ui/list/RowActions';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
+import { useAuthStore } from '../../utils/auth';
 import { getErrorMessage } from '../../utils/error';
 import { AlertRuleDialog } from './AlertRuleDialog';
 
@@ -34,6 +35,9 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
     const queryClient = useQueryClient();
     const navigate = useNavigate();
     const { showSuccess, showError } = useOperationFeedback();
+    const systemAdmin = useAuthStore((s) => s.systemAdmin);
+    const permissions = useAuthStore((s) => s.permissions);
+    const canManageChannels = systemAdmin || permissions.includes('group.settings');
 
     const [keyword, setKeyword] = useState('');
     const [enabledFilter, setEnabledFilter] = useState<string>(ALL_ENABLED);
@@ -252,15 +256,21 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
         <div className="ops-alerts-panel">
             {!channelsQuery.isLoading && channels.length === 0 ? (
                 <div className="ops-alerts-banner">
-                    <span>当前项目组尚未配置通知渠道，创建告警规则前请先添加至少一个飞书、企微、钉钉或 Webhook 渠道。</span>
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => navigate('/group-settings?tab=alerts')}
-                    >
-                        前往配置通知渠道
-                    </Button>
+                    <span>
+                        {canManageChannels
+                            ? '当前项目组尚未配置通知渠道，创建告警规则前请先添加至少一个飞书、企微、钉钉或 Webhook 渠道。'
+                            : '当前项目组尚未配置通知渠道，请联系项目组管理员在「项目组设置 → 通知渠道」中添加。'}
+                    </span>
+                    {canManageChannels ? (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => navigate('/group-settings?tab=alerts')}
+                        >
+                            前往配置通知渠道
+                        </Button>
+                    ) : null}
                 </div>
             ) : null}
 
@@ -364,8 +374,14 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
                 editingRule={editingRule}
                 channels={channels}
                 syncedBranches={syncedBranches}
+                canManageChannels={canManageChannels}
                 submitting={saveMutation.isPending}
                 serverError={serverError}
+                onConfigureChannels={() => {
+                    setDialogOpen(false);
+                    setServerError('');
+                    navigate('/group-settings?tab=alerts');
+                }}
                 onOpenChange={(open) => {
                     setDialogOpen(open);
                     if (!open) setServerError('');

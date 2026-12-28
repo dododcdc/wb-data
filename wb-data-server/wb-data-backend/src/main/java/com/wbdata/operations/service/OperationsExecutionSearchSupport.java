@@ -515,7 +515,8 @@ final class OperationsExecutionSearchSupport {
                 execution.createdAt(),
                 execution.startDate(),
                 execution.endDate(),
-                ctx.durationMs(execution.startDate(), execution.endDate()),
+                OperationsForceSuccess.actualDurationMs(
+                        execution, ctx.durationMs(execution.startDate(), execution.endDate())),
                 ctx.rerunnable(effectiveStatus),
                 ctx.stoppable(effectiveStatus),
                 false,

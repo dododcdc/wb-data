@@ -403,6 +403,24 @@ class QueryExportServiceImplTest {
     }
 
     @Test
+    void exportFileNameUsesTableNameAndTimestampInsteadOfUuid() throws Exception {
+        Mockito.doAnswer(invocation -> {
+                    QueryRowHandler handler = invocation.getArgument(4);
+                    handler.onColumns(List.of(new ColumnMetadata("id", "INT", 11, false, "", true)));
+                    handler.onRow(List.of(1));
+                    return new QueryStreamSummary(1, false, 1L);
+                }).when(queryService).streamQuery(anyLong(), anyString(), anyString(), anyInt(), any());
+
+        QueryExportTaskResponse created = service.createExportTask(
+                1L, "SELECT id FROM sim_src_users LIMIT 5;", "db", "csv");
+        QueryExportTaskResponse finished = awaitTerminal(created.taskId());
+
+        assertThat(finished.status()).isEqualTo("SUCCESS");
+        assertThat(finished.fileName()).matches("^query-export-sim_src_users-\\d{8}-\\d{6}\\.csv$");
+        assertThat(finished.fileName()).doesNotContain(created.taskId());
+    }
+
+    @Test
     void rejectsOverflowExportsWithTooManyRequests() throws Exception {
         QueryExportServiceImpl boundedService = new QueryExportServiceImpl(
                 queryService, authorizedDataSourceService, 1, 2);
