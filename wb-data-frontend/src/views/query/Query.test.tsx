@@ -7,6 +7,19 @@ const completionDispose = vi.hoisted(() => vi.fn());
 const registerCompletionProviderMock = vi.hoisted(() => vi.fn(() => ({ dispose: completionDispose })));
 const setupQueryEditorActionsMock = vi.hoisted(() => vi.fn(() => actionDispose));
 
+const capturedPanelSizes = vi.hoisted(() => ({} as Record<string, unknown>));
+
+vi.mock('react-resizable-panels', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('react-resizable-panels')>();
+    return {
+        ...actual,
+        Panel: ({ id, defaultSize, ...rest }: React.ComponentProps<typeof actual.Panel>) => {
+            if (id) capturedPanelSizes[id] = defaultSize;
+            return <actual.Panel id={id} defaultSize={defaultSize} {...rest} />;
+        },
+    };
+});
+
 vi.mock('../../utils/auth', () => ({
     useAuthStore: (selector: (state: {
         currentGroup: { id: string } | null;
@@ -314,5 +327,16 @@ describe('Query', () => {
             registerCompletionProviderMock.mock.calls.length + nextRegisterMock.mock.calls.length,
         ).toBe(completionDispose.mock.calls.length);
         expect(setupQueryEditorActionsMock.mock.calls.length).toBe(actionDispose.mock.calls.length);
+    });
+
+    it('allocates more default vertical height to the results panel than the SQL editor (SIM-003)', async () => {
+        const { default: Query } = await import('./Query');
+        render(<Query />);
+
+        const editorSize = Number.parseFloat(String(capturedPanelSizes.editor));
+        const resultsSize = Number.parseFloat(String(capturedPanelSizes.results));
+        expect(editorSize).toBeLessThanOrEqual(40);
+        expect(resultsSize).toBeGreaterThanOrEqual(60);
+        expect(resultsSize).toBeGreaterThan(editorSize);
     });
 });

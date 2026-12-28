@@ -30,7 +30,6 @@ import {
 } from '../../api/operations';
 import { listExecutionQualityLogs } from '../../api/quality';
 import {
-    computeLogLevelCounts,
     getExecutionPresentation,
     getRerunBadgeMeta,
     isActiveStatus,
@@ -61,8 +60,26 @@ import { OperationsUpstreamDrawer } from './OperationsUpstreamDrawer';
 import './OperationsExecutionDetailPage.css';
 import './OperationsInstancePage.css';
 
-const LEVELS = ['ERROR', 'WARN', 'INFO'] as const;
+const LEVELS = ['ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE'] as const;
+const DEFAULT_ACTIVE_LEVELS = ['ERROR', 'WARN', 'INFO'] as const;
 const EMPTY_LOGS: OperationsExecutionLogEntry[] = [];
+
+function computeInstanceLogLevelCounts(logs: readonly OperationsExecutionLogEntry[]) {
+    const counts: Record<(typeof LEVELS)[number], number> = {
+        ERROR: 0,
+        WARN: 0,
+        INFO: 0,
+        DEBUG: 0,
+        TRACE: 0,
+    };
+    for (const entry of logs) {
+        const level = (entry.level ?? 'INFO').toUpperCase();
+        if (level in counts) {
+            counts[level as (typeof LEVELS)[number]] += 1;
+        }
+    }
+    return counts;
+}
 
 function pickDefaultTaskId(taskRuns: OperationsExecutionTaskRun[]) {
     const failedTask = taskRuns.find((task) => getExecutionPresentation(task.status).dotTone === 'failed');
@@ -96,7 +113,7 @@ export default function OperationsInstancePage() {
     const [trail, setTrail] = useState<InstanceTrailEntry[]>([]);
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [selectedTaskId, setSelectedTaskId] = useState<string | undefined>(undefined);
-    const [activeLevels, setActiveLevels] = useState<Set<string>>(new Set());
+    const [activeLevels, setActiveLevels] = useState<Set<string>>(() => new Set(DEFAULT_ACTIVE_LEVELS));
     const [searchText, setSearchText] = useState('');
     const [autoRefresh, setAutoRefresh] = useState(true);
     const [activeTab, setActiveTab] = useState<'overview' | 'logs' | 'parameters'>('overview');
@@ -272,7 +289,7 @@ export default function OperationsInstancePage() {
         setSelectedTaskId(undefined);
         setSnapshotTaskId(null);
         setDagSelectedTaskId(null);
-        setActiveLevels(new Set());
+        setActiveLevels(new Set(DEFAULT_ACTIVE_LEVELS));
         setSearchText('');
     }, [selectedExecutionId, groupId]);
 
@@ -346,15 +363,12 @@ export default function OperationsInstancePage() {
     });
 
     const logs = logsQuery.data ?? EMPTY_LOGS;
-    const levelCounts = useMemo(() => computeLogLevelCounts(logs), [logs]);
+    const levelCounts = useMemo(() => computeInstanceLogLevelCounts(logs), [logs]);
     const logItems = useMemo<LogViewerItem[]>(() => logs
-        .filter((log) => {
-            const level = log.level ?? 'INFO';
-            return activeLevels.size === 0 || activeLevels.has(level);
-        })
+        .filter((log) => activeLevels.has((log.level ?? 'INFO').toUpperCase()))
         .map((log, index) => ({
             timestamp: log.timestamp ?? '',
-            level: log.level ?? 'INFO',
+            level: (log.level ?? 'INFO').toUpperCase(),
             taskId: log.taskId ?? 'flow',
             message: log.message ?? '',
             index,
@@ -725,13 +739,14 @@ export default function OperationsInstancePage() {
                                             {LEVELS.map((level) => {
                                                 const count = levelCounts[level] ?? 0;
                                                 const active = activeLevels.has(level);
-                                                const zero = count === 0 && !active;
-                                                const dimmed = activeLevels.size > 0 && !active;
+                                                const zero = count === 0;
+                                                const dimmed = !active;
                                                 return (
                                                     <button
                                                         key={level}
                                                         type="button"
-                                                        className={`operations-execution-level operations-execution-level--${level.toLowerCase()}${zero ? ' is-zero' : ''}${dimmed ? ' is-dimmed' : ''}${active ? ' is-active' : ''}`}
+                                                        aria-pressed={active}
+                                                        className={`operations-execution-level operations-execution-level--${level.toLowerCase()}${zero ? ' is-zero' : ''}${dimmed ? ' is-dimmed' : ''}${active && !zero ? ' is-active' : ''}`}
                                                         onClick={() => {
                                                             setActiveLevels((previous) => {
                                                                 const next = new Set(previous);
@@ -740,7 +755,7 @@ export default function OperationsInstancePage() {
                                                                 } else {
                                                                     next.add(level);
                                                                 }
-                                                                return next.size === LEVELS.length ? new Set() : next;
+                                                                return next;
                                                             });
                                                         }}
                                                     >
@@ -790,6 +805,7 @@ export default function OperationsInstancePage() {
                                     logsLoading={logsQuery.isLoading}
                                     logsError={logsQuery.isError}
                                     logItems={logItems}
+                                    logsTotal={logs.length}
                                     searchText={searchText}
                                     onSelectTask={setSelectedTaskId}
                                     onRetryLogs={() => void logsQuery.refetch()}

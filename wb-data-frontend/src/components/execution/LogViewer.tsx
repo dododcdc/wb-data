@@ -18,6 +18,7 @@ interface LogViewerProps {
     currentMatchPosition: number;
     onAtBottomChange?: (atBottom: boolean) => void;
     hideTaskColumn?: boolean;
+    emptyText?: string;
 }
 
 function escapeRegExp(text: string): string {
@@ -89,7 +90,7 @@ export interface LogViewerHandle {
 }
 
 const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer(
-    { items, searchQuery, currentMatchPosition, onAtBottomChange, hideTaskColumn = false },
+    { items, searchQuery, currentMatchPosition, onAtBottomChange, hideTaskColumn = false, emptyText = '暂无日志' },
     ref,
 ) {
     const virtuosoRef = useRef<VirtuosoHandle>(null);
@@ -131,7 +132,7 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
     );
 
     if (items.length === 0) {
-        return <div className="log-viewer-empty">暂无日志</div>;
+        return <div className="log-viewer-empty">{emptyText}</div>;
     }
 
     return (

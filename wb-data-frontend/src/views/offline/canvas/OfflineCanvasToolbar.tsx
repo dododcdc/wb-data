@@ -5,6 +5,7 @@ import {
     CalendarClock,
     Check,
     CircleAlert,
+    FileCode2,
     GitCommitHorizontal,
     GitPullRequest,
     Globe,
@@ -28,6 +29,7 @@ import { OwnerCell } from '../../../components/owner/OwnerCell';
 
 interface OfflineCanvasToolbarProps {
     activeFlowPath: string | null;
+    flowName?: string | null;
     groupId: number | null;
     branch: string | null;
     canvasMode?: CanvasMode;
@@ -99,8 +101,21 @@ function ToolbarButton({ label, tooltip, disabled, onClick, children }: ToolbarB
     );
 }
 
+function deriveFlowDisplayName(flowName: string | null | undefined, activeFlowPath: string | null): string | null {
+    const trimmed = flowName?.trim();
+    if (trimmed) return trimmed;
+    if (!activeFlowPath) return null;
+    const normalized = activeFlowPath.replace(/\\/g, '/').replace(/\/+$/, '');
+    const withoutFile = normalized.endsWith('/flow.yaml')
+        ? normalized.slice(0, -'/flow.yaml'.length)
+        : normalized.replace(/\.ya?ml$/i, '');
+    const segments = withoutFile.split('/').filter(Boolean);
+    return segments.length > 0 ? segments[segments.length - 1] : null;
+}
+
 export function OfflineCanvasToolbar({
     activeFlowPath,
+    flowName,
     groupId,
     branch,
     canvasMode = 'dev',
@@ -156,9 +171,30 @@ export function OfflineCanvasToolbar({
         : '';
 
     const hasOwner = ownerUserId != null || Boolean(ownerName) || Boolean(ownerUsername);
+    const displayFlowName = deriveFlowDisplayName(flowName, activeFlowPath);
 
     return (
         <header className="offline-canvas-toolbar">
+            {displayFlowName ? (
+                <>
+                    <Tooltip>
+                        <TooltipTrigger asChild>
+                            <span
+                                className="offline-canvas-flow-name"
+                                data-testid="offline-canvas-flow-name"
+                            >
+                                <FileCode2 size={14} className="offline-canvas-flow-name-icon" aria-hidden="true" />
+                                <span className="offline-canvas-flow-name-text">{displayFlowName}</span>
+                            </span>
+                        </TooltipTrigger>
+                        <TooltipContent className="tooltip-content tooltip-content-wrap" side="bottom" align="start">
+                            {activeFlowPath ? `${displayFlowName}（${activeFlowPath}）` : displayFlowName}
+                        </TooltipContent>
+                    </Tooltip>
+                    <span className="offline-toolbar-divider" aria-hidden="true" />
+                </>
+            ) : null}
+
             <div className="offline-mode-tabs" role="tablist" aria-label="画布视图模式">
                 <button
                     type="button"

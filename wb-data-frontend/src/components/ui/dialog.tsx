@@ -21,6 +21,12 @@ const DialogOverlay = React.forwardRef<
 ))
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 
+const NESTED_OVERLAY_SELECTOR =
+  '[data-slot="select-content"], [data-slot="combobox-content"], [data-slot="datetime-picker-content"]'
+
+const OPEN_NESTED_OVERLAY_SELECTOR =
+  '[data-slot="select-content"]:not([data-closed]):not([data-ending-style]):not([hidden]), [data-slot="combobox-content"]:not([data-closed]):not([data-ending-style]):not([hidden]), [data-slot="datetime-picker-content"]:not([data-closed]):not([data-ending-style]):not([hidden])'
+
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { 
@@ -39,20 +45,26 @@ const DialogContent = React.forwardRef<
           fullScreen && "dialog-content-fullscreen",
           className
         )}
+        onEscapeKeyDown={(e) => {
+          if (document.querySelector(OPEN_NESTED_OVERLAY_SELECTOR)) {
+            e.preventDefault()
+          }
+          props.onEscapeKeyDown?.(e)
+        }}
         onPointerDownOutside={(e) => {
-          if (e.target instanceof Element && e.target.closest('[data-slot="select-content"], [data-slot="combobox-content"], [data-slot="datetime-picker-content"]')) {
+          if (e.target instanceof Element && e.target.closest(NESTED_OVERLAY_SELECTOR)) {
             e.preventDefault()
           }
           props.onPointerDownOutside?.(e)
         }}
         onInteractOutside={(e) => {
-          if (e.target instanceof Element && e.target.closest('[data-slot="select-content"], [data-slot="combobox-content"], [data-slot="datetime-picker-content"]')) {
+          if (e.target instanceof Element && e.target.closest(NESTED_OVERLAY_SELECTOR)) {
             e.preventDefault()
           }
           props.onInteractOutside?.(e)
         }}
         onFocusOutside={(e) => {
-          if (e.target instanceof Element && e.target.closest('[data-slot="select-content"], [data-slot="combobox-content"], [data-slot="datetime-picker-content"]')) {
+          if (e.target instanceof Element && e.target.closest(NESTED_OVERLAY_SELECTOR)) {
             e.preventDefault()
           }
           props.onFocusOutside?.(e)

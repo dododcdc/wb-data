@@ -46,13 +46,12 @@ const DEFAULT_ROLLING_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const STATUS_OPTIONS = [
     { value: ALL_STATUSES, label: '全部状态' },
-    { value: 'ACTIVE', label: '进行中' },
+    { value: 'ACTIVE', label: '进行中（全部）' },
     { value: 'SUCCESS', label: '成功' },
     { value: 'FORCE_SUCCESS', label: '人工置成功' },
     { value: 'FAILED', label: '失败' },
     { value: 'RUNNING', label: '执行中' },
     { value: 'RETRYING', label: '重试中' },
-    { value: 'RETRIED', label: '已重试' },
     { value: 'CREATED', label: '已创建' },
     { value: 'QUEUED', label: '排队中' },
     { value: 'CANCELLED', label: '已取消' },
@@ -122,6 +121,7 @@ export default function OperationsCenter() {
     const systemAdmin = useAuthStore((state) => state.systemAdmin);
     const groupId = currentGroup?.id ?? null;
     const canOperate = systemAdmin || permissions.includes('offline.write');
+    const canManageGroupSettings = systemAdmin || permissions.includes('group.settings');
     const canManageAlerts = canOperate || permissions.includes('group.settings');
 
     const tabParam = searchParams.get('tab');
@@ -404,6 +404,15 @@ export default function OperationsCenter() {
             setPendingMarkSuccessId(null);
         },
     });
+
+    const defaultBranch = repoStatusQuery.data?.branch ?? '';
+    const hasActiveFilters = Boolean(
+        debouncedFlowFilter.trim()
+        || statusFilter !== ALL_STATUSES
+        || ownerFilter !== ALL_OWNERS
+        || rollingWindowMs !== DEFAULT_ROLLING_WINDOW_MS
+        || (defaultBranch ? branchFilter !== defaultBranch : branchFilter !== ''),
+    );
 
     const rows = useMemo(() => executionsQuery.data?.executions ?? [], [executionsQuery.data?.executions]);
     const total = executionsQuery.data?.total ?? rows.length;
@@ -759,6 +768,24 @@ export default function OperationsCenter() {
                         canStop={canOperate}
                         canMarkSuccess={canOperate}
                         canBackfill={canOperate}
+                        hasActiveFilters={hasActiveFilters}
+                        emptyAction={(
+                            <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+                                <Button type="button" size="sm" variant="outline" onClick={() => navigate('/offline')}>
+                                    前往离线开发
+                                </Button>
+                                {canManageGroupSettings ? (
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => navigate('/group-settings?tab=kestra')}
+                                    >
+                                        配置调度同步
+                                    </Button>
+                                ) : null}
+                            </div>
+                        )}
                         errorMessage={executionsQuery.error instanceof Error ? executionsQuery.error.message : ''}
                         hasFooter={total > 0}
                         isLoading={isInitialLoading}

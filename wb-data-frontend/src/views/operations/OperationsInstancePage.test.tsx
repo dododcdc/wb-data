@@ -855,11 +855,58 @@ describe('OperationsInstancePage', () => {
         const warnPill = screen.getByRole('button', { name: 'WARN 0' });
         const infoPill = screen.getByRole('button', { name: 'INFO 0' });
         expect(errorPill.className).not.toContain('is-zero');
+        expect(errorPill.className).toContain('is-active');
         expect(warnPill.className).toContain('is-zero');
         expect(infoPill.className).toContain('is-zero');
 
         fireEvent.click(errorPill);
+        expect(errorPill.className).not.toContain('is-active');
+        fireEvent.click(errorPill);
         expect(errorPill.className).toContain('is-active');
+    });
+
+    it('hides DEBUG and TRACE logs by default and toggles all five levels accurately (SIM-020)', async () => {
+        getOperationsExecutionLogsMock.mockResolvedValue([
+            { timestamp: '2026-06-07T01:01:00Z', level: 'TRACE', taskId: 'load_policy', message: 'container created trace noise' },
+            { timestamp: '2026-06-07T01:01:01Z', level: 'DEBUG', taskId: 'load_policy', message: 'starting command debug dump' },
+            { timestamp: '2026-06-07T01:01:02Z', level: 'INFO', taskId: 'load_policy', message: 'step started info line' },
+            { timestamp: '2026-06-07T01:01:03Z', level: 'WARN', taskId: 'load_policy', message: 'retrying connection warn line' },
+            { timestamp: '2026-06-07T01:01:04Z', level: 'ERROR', taskId: 'load_policy', message: 'fatal error line' },
+        ]);
+        renderPage();
+
+        expect(await screen.findByRole('tabpanel', { name: '运行概览' })).toBeTruthy();
+        fireEvent.click(screen.getByRole('tab', { name: '执行日志' }));
+        expect(await screen.findByText('fatal error line')).toBeTruthy();
+        expect(screen.getByText('step started info line')).toBeTruthy();
+        expect(screen.getByText('retrying connection warn line')).toBeTruthy();
+        expect(screen.queryByText('container created trace noise')).toBeNull();
+        expect(screen.queryByText('starting command debug dump')).toBeNull();
+
+        const errorPill = screen.getByRole('button', { name: 'ERROR 1' });
+        const warnPill = screen.getByRole('button', { name: 'WARN 1' });
+        const infoPill = screen.getByRole('button', { name: 'INFO 1' });
+        const debugPill = screen.getByRole('button', { name: 'DEBUG 1' });
+        const tracePill = screen.getByRole('button', { name: 'TRACE 1' });
+        expect(errorPill.getAttribute('aria-pressed')).toBe('true');
+        expect(warnPill.getAttribute('aria-pressed')).toBe('true');
+        expect(infoPill.getAttribute('aria-pressed')).toBe('true');
+        expect(debugPill.getAttribute('aria-pressed')).toBe('false');
+        expect(tracePill.getAttribute('aria-pressed')).toBe('false');
+
+        fireEvent.click(debugPill);
+        expect(await screen.findByText('starting command debug dump')).toBeTruthy();
+        expect(screen.queryByText('container created trace noise')).toBeNull();
+
+        fireEvent.click(tracePill);
+        expect(await screen.findByText('container created trace noise')).toBeTruthy();
+
+        fireEvent.click(errorPill);
+        fireEvent.click(warnPill);
+        fireEvent.click(infoPill);
+        fireEvent.click(debugPill);
+        fireEvent.click(tracePill);
+        expect(await screen.findByText(/当前级别筛选下暂无日志/)).toBeTruthy();
     });
 
     it('renders auto-retry badges and RETRIED diagnosis status distinctly from manual reruns', async () => {

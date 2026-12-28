@@ -97,11 +97,38 @@ describe('OperationsTable', () => {
     });
 
     it('resets filters from the empty state', () => {
-        const { props } = renderTable({ rows: [], hasFooter: false });
+        const { props } = renderTable({ rows: [], hasFooter: false, hasActiveFilters: true });
 
         expect(screen.getByText('没有匹配的运行记录')).toBeTruthy();
         fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
         expect(props.onResetFilters).toHaveBeenCalledOnce();
+    });
+
+    it('explains that debug executions are excluded when unfiltered list is empty (SIM-019)', () => {
+        renderTable({
+            rows: [],
+            hasFooter: false,
+            hasActiveFilters: false,
+            emptyAction: <button type="button">前往离线开发</button>,
+        });
+
+        expect(screen.getByText('暂无运行记录')).toBeTruthy();
+        expect(screen.getByText(/画布调试执行/)).toBeTruthy();
+        expect(screen.queryByText('没有匹配的运行记录')).toBeNull();
+        expect(screen.getByRole('button', { name: '前往离线开发' })).toBeTruthy();
+    });
+
+    it('renders distinct status labels for CREATED and QUEUED matching filter options (SIM-035)', () => {
+        renderTable({
+            rows: [
+                { ...execution, id: 'exec-created', flowId: 'flow_created', status: 'CREATED', rerunnable: false },
+                { ...execution, id: 'exec-queued', flowId: 'flow_queued', status: 'QUEUED', rerunnable: false },
+            ],
+        });
+
+        expect(screen.getByText('已创建')).toBeTruthy();
+        expect(screen.getByText('排队中')).toBeTruthy();
+        expect(screen.queryByText('就绪')).toBeNull();
     });
 
     it('renders loading and initial error states', () => {

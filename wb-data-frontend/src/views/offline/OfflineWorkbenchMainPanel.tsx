@@ -195,6 +195,7 @@ export function OfflineWorkbenchMainPanel({
         <main className="offline-main-panel h-full animate-enter animate-enter-delay-1">
             <OfflineCanvasToolbar
                 activeFlowPath={activeFlowPath}
+                flowName={displayedOwnerDoc?.flowId ?? flowDocument.flowId}
                 groupId={groupId}
                 branch={branch}
                 canvasMode={canvasMode}

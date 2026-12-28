@@ -609,7 +609,7 @@ export default function Query() {
                             autoSaveId="query-main-vertical-layout"
                             className={`query-content-splitter ${resultTransitioning ? 'result-transitioning' : ''}`}
                         >
-                            <ResizablePanel id="editor" order={1} defaultSize={60} className="query-editor-wrapper relative">
+                            <ResizablePanel id="editor" order={1} defaultSize={35} minSize="140px" className="query-editor-wrapper relative">
                                 <QueryEditor sql={sql} setSql={setSql} handleEditorDidMount={handleEditorDidMount} />
                             </ResizablePanel>
 
@@ -618,7 +618,7 @@ export default function Query() {
                             <ResizablePanel
                                 id="results"
                                 order={2}
-                                defaultSize={40}
+                                defaultSize={65}
                                 collapsible
                                 collapsedSize={`${RESULT_PANEL_COLLAPSED_HEIGHT_PX}px`}
                                 minSize="160px"

@@ -492,7 +492,7 @@ export default function OfflineWorkbench() {
     return (
         <section className="offline-page">
             <ResizablePanelGroup direction="horizontal" className="offline-workbench-resizable-shell" autoSaveId="offline-workbench-layout">
-                <ResizablePanel id="sidebar" order={1} defaultSize={20} minSize={15} maxSize={40} className="offline-rail-panel-container">
+                <ResizablePanel id="sidebar" order={1} defaultSize={20} minSize="240px" maxSize={40} className="offline-rail-panel-container">
                     <OfflineWorkbenchSidebar
                         isGroupAdmin={isGroupAdmin}
                         branch={{

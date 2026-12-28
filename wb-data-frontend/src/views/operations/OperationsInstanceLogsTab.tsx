@@ -15,6 +15,7 @@ interface OperationsInstanceLogsTabProps {
     logsLoading: boolean;
     logsError: boolean;
     logItems: LogViewerItem[];
+    logsTotal?: number;
     searchText: string;
     onSelectTask: (taskId: string) => void;
     onRetryLogs: () => void;
@@ -26,6 +27,7 @@ export function OperationsInstanceLogsTab({
     logsLoading,
     logsError,
     logItems,
+    logsTotal = logItems.length,
     searchText,
     onSelectTask,
     onRetryLogs,
@@ -93,6 +95,7 @@ export function OperationsInstanceLogsTab({
                                 searchQuery={searchText}
                                 currentMatchPosition={-1}
                                 hideTaskColumn
+                                emptyText={logsTotal > 0 ? '当前级别筛选下暂无日志，可勾选 DEBUG / TRACE 或点击上方级别按钮查看。' : '暂无日志'}
                             />
                         )}
                     </div>

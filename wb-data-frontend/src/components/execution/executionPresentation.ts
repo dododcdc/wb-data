@@ -33,7 +33,8 @@ export function getExecutionStatusLabel(status: string | null | undefined) {
     if (status === 'FAILED') return '失败';
     if (status === 'CANCELLED') return '已取消';
     if (status === 'KILLED') return '已停止';
-    if (status === 'QUEUED' || status === 'CREATED') return '就绪';
+    if (status === 'QUEUED') return '排队中';
+    if (status === 'CREATED') return '已创建';
     if (status === 'PAUSED') return '已暂停';
     if (status === 'RETRYING') return '重试中';
     if (status === 'RETRIED') return '已重试';

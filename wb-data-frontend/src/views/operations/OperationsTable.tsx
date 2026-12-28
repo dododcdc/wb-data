@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Activity, CalendarClock, CheckCheck, ExternalLink, RotateCcw, Square } from 'lucide-react';
 import type { OperationsExecutionListItem } from '../../api/operations';
 import {
@@ -27,6 +28,8 @@ interface OperationsTableProps {
     pendingRerunId: string | null;
     pendingStopId?: string | null;
     pendingMarkSuccessId?: string | null;
+    hasActiveFilters?: boolean;
+    emptyAction?: ReactNode;
     onOpenDetail: (executionId: string) => void;
     onRerun: (row: OperationsExecutionListItem) => void;
     onStop?: (row: OperationsExecutionListItem) => void;
@@ -68,6 +71,8 @@ export function OperationsTable(props: OperationsTableProps) {
         pendingRerunId,
         pendingStopId = null,
         pendingMarkSuccessId = null,
+        hasActiveFilters = true,
+        emptyAction,
         onOpenDetail,
         onRerun,
         onStop,
@@ -222,7 +227,7 @@ export function OperationsTable(props: OperationsTableProps) {
         : errorMessage && rows.length === 0
             ? 'error'
             : rows.length === 0
-                ? 'filtered-empty'
+                ? (hasActiveFilters ? 'filtered-empty' : 'empty')
                 : 'ready';
 
     return (
@@ -240,6 +245,9 @@ export function OperationsTable(props: OperationsTableProps) {
             errorMessage={errorMessage}
             hasFooter={hasFooter}
             emptyIcon={<Activity size={32} />}
+            emptyTitle="暂无运行记录"
+            emptyDescription="仅展示已同步任务的周期调度、批量补数与重跑等运维实例；画布调试执行不会出现在此。"
+            emptyAction={emptyAction}
             filteredEmptyTitle="没有匹配的运行记录"
             filteredEmptyDescription="试着调整任务、分支、状态或时间范围。"
             filteredEmptyAction={<Button type="button" size="sm" variant="outline" onClick={onResetFilters}>重置筛选</Button>}

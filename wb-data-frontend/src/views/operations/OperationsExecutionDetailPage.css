@@ -946,6 +946,13 @@
     background: var(--color-info-bg);
 }
 
+.operations-execution-level--debug,
+.operations-execution-level--trace {
+    color: var(--color-text-secondary);
+    border-color: var(--color-border);
+    background: var(--color-bg-secondary);
+}
+
 .operations-execution-level.is-zero {
     border-color: var(--color-border-subtle);
     background: transparent;
