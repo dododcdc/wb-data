@@ -169,6 +169,7 @@ public class OfflineFlowContentService {
             }
 
             Files.deleteIfExists(kestraFlowFileService.resolveFlowFile(repoPath, path));
+            new OfflineFlowTransferAssetCleaner().deleteTransfersForFlow(repoPath, flowDir);
         } catch (IOException ex) {
             throw new IllegalStateException("删除任务失败", ex);
         }

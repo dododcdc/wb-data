@@ -417,7 +417,7 @@ class GitCommandServiceTest {
     }
 
     @Test
-    void pushCurrentFlow_rejectsWhenFlowHasUncommittedChangesAndNoCommittedDiff() throws Exception {
+    void pushCurrentFlow_returnsLatestWithWarningWhenFlowHasUncommittedChangesAndNoCommittedDiff() throws Exception {
         OfflineProperties properties = new OfflineProperties();
         properties.setRepoBaseDir(tempDir.toString());
         properties.setRepoDirPrefix("wb-data-");
@@ -438,15 +438,21 @@ class GitCommandServiceTest {
         git(repo, "commit", "-m", "init");
         git(repo, "remote", "add", "origin", remote.toUri().toString());
         git(repo, "push", "-u", "origin", "HEAD");
+        String remoteBefore = git(repo, "rev-parse", "HEAD");
 
         write(repo, "scripts/example/n1.sh", "echo uncommitted\n");
         when(flowDocumentService.resolveManagedFiles(1L, "_flows/example/flow.yaml"))
                 .thenReturn(List.of("_flows/example/flow.yaml", "scripts/example/n1.sh"));
 
-        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
-                () -> service.pushCurrentFlow(1L, "_flows/example/flow.yaml", 9L));
+        GitCommandService.PushResult result = service.pushCurrentFlow(1L, "_flows/example/flow.yaml", 9L);
 
-        assertThat(ex.getReason()).contains("未提交");
+        assertThat(result.success()).isTrue();
+        assertThat(result.pushed()).isTrue();
+        assertThat(result.afterSha()).isEqualTo(remoteBefore);
+        assertThat(result.message()).contains("已是最新");
+        assertThat(result.warning()).contains("未提交");
+        assertThat(Files.readString(repo.resolve("scripts/example/n1.sh"))).isEqualTo("echo uncommitted\n");
+        assertThat(git(remote, "show", remoteBefore + ":scripts/example/n1.sh")).isEqualTo("echo v1");
     }
 
     @Test

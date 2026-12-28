@@ -4,7 +4,6 @@ import com.wbdata.offline.repo.dto.DirtyFlowChangeResponse;
 import com.wbdata.offline.repo.dto.DirtyWorkingTreeResponse;
 import com.wbdata.offline.exception.DirtyWorkingTreeException;
 
-import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -12,25 +11,32 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 脏工作树检测：把 git status 解析成按任务 flow 归并的变更摘要，
+ * 脏工作树检测：把 `git status --porcelain=v2 -z` 原始输出解析成按任务 flow 归并的变更摘要，
  * 分支切换 / 合并前的清洁校验与前端提示共用同一套归并规则。
  */
 class GitWorkingTreeStatus {
 
-    void ensureClean(String statusOutput) {
-        if (statusOutput == null || statusOutput.isBlank()) {
+    void ensureClean(String nulPorcelainV2Output) {
+        if (nulPorcelainV2Output == null || nulPorcelainV2Output.isEmpty()) {
             return;
         }
-        throw new DirtyWorkingTreeException(inspect(statusOutput));
+        List<GitPorcelainStatus.Entry> entries = GitPorcelainStatus.parse(nulPorcelainV2Output);
+        boolean anyDirty = entries.stream().anyMatch(e -> e.kind() != '#');
+        if (!anyDirty) {
+            return;
+        }
+        throw new DirtyWorkingTreeException(inspect(nulPorcelainV2Output));
     }
 
-    public DirtyWorkingTreeResponse inspect(String statusOutput) {
-        if (statusOutput == null || statusOutput.isBlank()) {
+    DirtyWorkingTreeResponse inspect(String nulPorcelainV2Output) {
+        if (nulPorcelainV2Output == null || nulPorcelainV2Output.isEmpty()) {
             return new DirtyWorkingTreeResponse(List.of(), List.of(), 0, List.of());
         }
-        List<GitStatusEntry> changedFiles = statusOutput.lines()
-                .map(this::parseStatusEntry)
-                .filter(entry -> !entry.path().isBlank())
+        List<GitPorcelainStatus.Entry> entries = GitPorcelainStatus.parse(nulPorcelainV2Output);
+        List<GitStatusEntry> changedFiles = entries.stream()
+                .filter(e -> e.kind() != '#')
+                .map(e -> new GitStatusEntry(e.path(), resolveFlowStatus(e.kind() == '?' ? "??" : e.xy())))
+                .filter(entry -> !entry.path().isEmpty())
                 .toList();
         return summarizeDirtyWorkingTree(changedFiles);
     }
@@ -41,7 +47,7 @@ class GitWorkingTreeStatus {
         int otherFileCount = 0;
         for (GitStatusEntry changedFile : changedFiles) {
             rawChangedFiles.add(changedFile.path());
-            String flowPath = resolveChangedFlowPath(changedFile);
+            String flowPath = resolveFlowPath(changedFile.path(), changedFile.flowStatus());
             if (flowPath == null) {
                 otherFileCount++;
             } else {
@@ -55,56 +61,48 @@ class GitWorkingTreeStatus {
         return new DirtyWorkingTreeResponse(changedFlowPaths, List.copyOf(rawChangedFiles), otherFileCount, changedFlowDetails);
     }
 
-    private String resolveChangedFlowPath(GitStatusEntry changedFile) {
-        if ("ADDED".equals(changedFile.flowStatus())
-                && changedFile.path().startsWith("_flows/")
-                && changedFile.path().endsWith("/")) {
-            return Path.of(changedFile.path()).resolve("flow.yaml").toString();
+    private String resolveFlowPath(String changedPath, String flowStatus) {
+        String normalized = changedPath.replace('\\', '/');
+        if ("ADDED".equals(flowStatus) && normalized.startsWith("_flows/") && normalized.endsWith("/")) {
+            return normalized + "flow.yaml";
         }
-        return resolveChangedFlowPath(changedFile.path());
+        return resolveFlowPath(normalized);
     }
 
-    private String resolveChangedFlowPath(String changedFile) {
-        Path path = Path.of(changedFile).normalize();
-        if (path.isAbsolute() || path.getNameCount() < 2) {
+    /** 将 git 原始路径映射到所属任务的 flow.yaml（非 _flows/scripts 路径返回 null）。 */
+    static String resolveFlowPath(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) {
             return null;
         }
-        String root = path.getName(0).toString();
-        String fileName = path.getFileName().toString();
-
+        String path = rawPath.replace('\\', '/');
+        String[] segments = path.split("/", -1);
+        if (segments.length < 2) {
+            return null;
+        }
+        String root = segments[0];
+        String fileName = segments[segments.length - 1];
         if ("_flows".equals(root)) {
+            if (path.endsWith("/")) {
+                return path + "flow.yaml";
+            }
             if ("flow.yaml".equals(fileName)) {
-                return path.toString();
+                return path;
             }
             if ((".layout.json".equals(fileName)
                     || ".parameters.json".equals(fileName)
                     || ".hive-conf.json".equals(fileName))
-                    && path.getParent() != null) {
-                return path.getParent().resolve("flow.yaml").toString();
+                    && segments.length >= 3) {
+                int slash = path.lastIndexOf('/');
+                return path.substring(0, slash) + "/flow.yaml";
             }
             return null;
         }
-
-        if ("scripts".equals(root) && path.getNameCount() >= 3 && path.getParent() != null) {
-            Path scriptDirectory = path.getParent();
-            Path flowDirectory = Path.of("_flows");
-            for (int i = 1; i < scriptDirectory.getNameCount(); i++) {
-                flowDirectory = flowDirectory.resolve(scriptDirectory.getName(i).toString());
-            }
-            return flowDirectory.resolve("flow.yaml").toString();
+        if ("scripts".equals(root) && segments.length >= 3) {
+            int lastSlash = path.lastIndexOf('/');
+            String scriptDir = path.substring(0, lastSlash);
+            return "_flows/" + scriptDir.substring("scripts/".length()) + "/flow.yaml";
         }
         return null;
-    }
-
-    private GitStatusEntry parseStatusEntry(String statusLine) {
-        if (statusLine.length() <= 2) {
-            return new GitStatusEntry(statusLine.trim(), "MODIFIED");
-        }
-        String statusCode = statusLine.substring(0, 2);
-        String path = statusLine.substring(2).trim();
-        int renameArrow = path.indexOf(" -> ");
-        String normalizedPath = renameArrow >= 0 ? path.substring(renameArrow + 4).trim() : path;
-        return new GitStatusEntry(normalizedPath, resolveFlowStatus(statusCode));
     }
 
     private String resolveFlowStatus(String statusCode) {

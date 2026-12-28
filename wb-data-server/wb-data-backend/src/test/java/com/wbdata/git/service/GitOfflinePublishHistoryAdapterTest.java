@@ -65,6 +65,40 @@ class GitOfflinePublishHistoryAdapterTest {
     }
 
     @Test
+    void resolvePostPushSync_distinguishesDisabledTriggeredAndFailedStates() {
+        WbGitSyncConfig disabled = new WbGitSyncConfig();
+        disabled.setEnabled(false);
+        when(syncConfigMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(disabled);
+        assertThat(adapter.resolvePostPushSync(4L, "feature/x", 11L, true, null))
+                .isEqualTo(new OfflinePublishHistoryPort.PushSyncStatus(false, false, null));
+
+        WbGitSyncConfig enabled = new WbGitSyncConfig();
+        enabled.setEnabled(true);
+        when(syncConfigMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(enabled);
+
+        WbOfflinePublishRecord running = new WbOfflinePublishRecord();
+        running.setId(11L);
+        running.setSyncExecutionId("exec-123");
+        running.setSyncStatus("RUNNING");
+        when(publishRecordMapper.selectById(11L)).thenReturn(running);
+        assertThat(adapter.resolvePostPushSync(4L, "feature/x", 11L, true, null))
+                .isEqualTo(new OfflinePublishHistoryPort.PushSyncStatus(true, true, null));
+
+        WbOfflinePublishRecord failed = new WbOfflinePublishRecord();
+        failed.setId(12L);
+        failed.setSyncStatus("FAILED");
+        failed.setSyncMessage("Kestra 执行创建失败：HTTP 503");
+        when(publishRecordMapper.selectById(12L)).thenReturn(failed);
+        assertThat(adapter.resolvePostPushSync(4L, "feature/x", 12L, true, null))
+                .isEqualTo(new OfflinePublishHistoryPort.PushSyncStatus(true, false, "Kestra 执行创建失败：HTTP 503"));
+
+        OfflinePublishHistoryPort.PushSyncStatus listenerFailed =
+                adapter.resolvePostPushSync(4L, "feature/x", null, false, "listener boom");
+        assertThat(listenerFailed.syncTriggered()).isFalse();
+        assertThat(listenerFailed.failureReason()).isEqualTo("listener boom");
+    }
+
+    @Test
     void recordPushWithFlowsAndLoadFlowPublishHistoryUsePublishFlowMapper() {
         WbOfflinePublishFlowMapper flowMapper = mock(WbOfflinePublishFlowMapper.class);
         adapter.setPublishFlowMapper(flowMapper);
@@ -114,5 +148,29 @@ class GitOfflinePublishHistoryAdapterTest {
                 adapter.loadFlowPublishHistory(4L, "main", "_flows/a/flow.yaml");
         assertThat(withLegacy.unindexedRecords()).containsExactly(
                 new OfflinePublishHistoryPort.PublishEntry(77L, "sha0", "sha1", pushedAt.minusHours(1), "SUCCESS"));
+    }
+
+    @Test
+    void resolvePostPushSyncWhenRecordInsertFailedAndEventDeliveredUsesBranchSyncEvidence() {
+        WbGitSyncConfig enabled = new WbGitSyncConfig();
+        enabled.setEnabled(true);
+        enabled.setLastSyncStatus("RUNNING");
+        enabled.setLastSyncMessage("exec-from-event-without-record");
+        enabled.setLastSyncAt(LocalDateTime.now());
+        when(syncConfigMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(enabled);
+
+        // insert 失败导致 publishRecordId=null，但事件已投递且 Kestra 执行已启动 → syncTriggered 应为 true
+        assertThat(adapter.resolvePostPushSync(4L, "feature/x", null, true, null))
+                .isEqualTo(new OfflinePublishHistoryPort.PushSyncStatus(true, true, null));
+
+        enabled.setLastSyncStatus("SUCCESS");
+        assertThat(adapter.resolvePostPushSync(4L, "feature/x", null, true, null).syncTriggered()).isTrue();
+
+        enabled.setLastSyncStatus("FAILED_TO_TRIGGER");
+        enabled.setLastSyncMessage("Kestra 503 Service Unavailable");
+        OfflinePublishHistoryPort.PushSyncStatus failed =
+                adapter.resolvePostPushSync(4L, "feature/x", null, false, null);
+        assertThat(failed.syncTriggered()).isFalse();
+        assertThat(failed.failureReason()).isEqualTo("Kestra 503 Service Unavailable");
     }
 }

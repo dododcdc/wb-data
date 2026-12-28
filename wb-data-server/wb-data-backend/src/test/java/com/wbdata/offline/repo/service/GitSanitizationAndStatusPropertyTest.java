@@ -51,14 +51,14 @@ class GitSanitizationAndStatusPropertyTest {
         int safeAhead = Math.floorMod(aheadCount, 20);
         int safeBehind = Math.floorMod(behindCount, 20);
         StringBuilder out = new StringBuilder();
-        out.append("# branch.oid 0123456789abcdef0123456789abcdef01234567\n");
-        out.append("# branch.head ").append(branchName).append('\n');
+        out.append("# branch.oid 0123456789abcdef0123456789abcdef01234567\0");
+        out.append("# branch.head ").append(branchName).append('\0');
         if (hasUpstream) {
-            out.append("# branch.upstream origin/").append(branchName).append('\n');
-            out.append("# branch.ab +").append(safeAhead).append(" -").append(safeBehind).append('\n');
+            out.append("# branch.upstream origin/").append(branchName).append('\0');
+            out.append("# branch.ab +").append(safeAhead).append(" -").append(safeBehind).append('\0');
         }
         if (hasChangedFile) {
-            out.append("1 .M N... 100644 100644 100644 abc def _flows/demo/flow.yaml\n");
+            out.append("1 .M N... 100644 100644 100644 abc def _flows/demo/flow.yaml\0");
         }
 
         OfflineRepoStatusService.ParsedStatus parsed = statusService.parsePorcelainV2Status(out.toString());

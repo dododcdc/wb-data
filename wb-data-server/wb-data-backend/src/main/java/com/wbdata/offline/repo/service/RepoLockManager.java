@@ -4,7 +4,9 @@ import com.wbdata.offline.config.OfflineBranchContext;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
@@ -51,6 +53,35 @@ public class RepoLockManager {
             action.run();
             return null;
         });
+    }
+
+    /**
+     * 在指定毫秒预算内尝试获取项目组写锁：拿到锁后执行 action 返回 Optional.of(...)；
+     * 预算耗尽仍未拿到锁或等待被中断时返回 Optional.empty()（由调用方映射 409/423 中文提示）。
+     */
+    public <T> Optional<T> withLockTimed(Long groupId, long timeoutMillis, Supplier<T> action) {
+        if (groupReadOnlyDepth.get() > 0) {
+            throw new IllegalStateException("禁止在项目组只读锁内升级为项目组写锁");
+        }
+        ReentrantReadWriteLock groupLock = groupLocks.computeIfAbsent(groupId, ignored -> new ReentrantReadWriteLock());
+        boolean acquired;
+        try {
+            acquired = groupLock.writeLock().tryLock(Math.max(0L, timeoutMillis), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        }
+        if (!acquired) {
+            return Optional.empty();
+        }
+        int previousDepth = groupOrBranchDepth.get();
+        groupOrBranchDepth.set(previousDepth + 1);
+        try {
+            return Optional.ofNullable(action.get());
+        } finally {
+            restoreDepth(groupOrBranchDepth, previousDepth);
+            groupLock.writeLock().unlock();
+        }
     }
 
     public <T> T withBranchReadLock(Long groupId, Supplier<T> action) {

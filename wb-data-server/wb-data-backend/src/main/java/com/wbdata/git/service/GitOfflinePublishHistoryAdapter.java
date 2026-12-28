@@ -63,6 +63,67 @@ public class GitOfflinePublishHistoryAdapter implements OfflinePublishHistoryPor
     }
 
     @Override
+    @Nullable
+    public OfflinePublishHistoryPort.ExistingPublishRecord findPublishRecord(Long groupId, String branch, String afterSha) {
+        if (groupId == null || branch == null || afterSha == null) {
+            return null;
+        }
+        List<WbOfflinePublishRecord> found = publishRecordMapper.selectList(
+                new LambdaQueryWrapper<WbOfflinePublishRecord>()
+                        .eq(WbOfflinePublishRecord::getGroupId, groupId)
+                        .eq(WbOfflinePublishRecord::getBranch, branch)
+                        .eq(WbOfflinePublishRecord::getAfterSha, afterSha)
+                        .orderByDesc(WbOfflinePublishRecord::getId)
+                        .last("LIMIT 1"));
+        if (found == null || found.isEmpty()) {
+            return null;
+        }
+        WbOfflinePublishRecord record = found.get(0);
+        boolean triggered = record.getSyncExecutionId() != null
+                && ("RUNNING".equals(record.getSyncStatus()) || "SUCCESS".equals(record.getSyncStatus()));
+        return new OfflinePublishHistoryPort.ExistingPublishRecord(record.getId(), triggered);
+    }
+
+    @Override
+    public OfflinePublishHistoryPort.PushSyncStatus resolvePostPushSync(Long groupId,
+                                                                       String branch,
+                                                                       @Nullable Long publishRecordId,
+                                                                       boolean eventPublished,
+                                                                       @Nullable String listenerError) {
+        String normalizedBranch = branch == null ? "" : branch.trim();
+        WbGitSyncConfig config = syncConfigMapper.selectOne(new LambdaQueryWrapper<WbGitSyncConfig>()
+                .eq(WbGitSyncConfig::getGroupId, groupId)
+                .eq(WbGitSyncConfig::getBranch, normalizedBranch));
+        boolean syncEnabled = config != null && Boolean.TRUE.equals(config.getEnabled());
+        if (!syncEnabled) {
+            return new OfflinePublishHistoryPort.PushSyncStatus(false, false, null);
+        }
+        WbOfflinePublishRecord record = publishRecordId == null ? null : publishRecordMapper.selectById(publishRecordId);
+        if (record != null && record.getSyncExecutionId() != null
+                && ("RUNNING".equals(record.getSyncStatus()) || "SUCCESS".equals(record.getSyncStatus()))) {
+            return new OfflinePublishHistoryPort.PushSyncStatus(true, true, null);
+        }
+        if (record == null) {
+            String branchSyncStatus = config.getLastSyncStatus();
+            if (eventPublished && branchSyncStatus != null
+                    && ("RUNNING".equals(branchSyncStatus)
+                    || "SUCCESS".equals(branchSyncStatus)
+                    || "CREATED".equals(branchSyncStatus)
+                    || "QUEUED".equals(branchSyncStatus))) {
+                return new OfflinePublishHistoryPort.PushSyncStatus(true, true, null);
+            }
+            if ("FAILED_TO_TRIGGER".equals(branchSyncStatus)
+                    && config.getLastSyncMessage() != null && !config.getLastSyncMessage().isBlank()) {
+                return new OfflinePublishHistoryPort.PushSyncStatus(true, false, config.getLastSyncMessage());
+            }
+        }
+        String reason = record != null && record.getSyncMessage() != null && !record.getSyncMessage().isBlank()
+                ? record.getSyncMessage()
+                : (listenerError != null && !listenerError.isBlank() ? listenerError : null);
+        return new OfflinePublishHistoryPort.PushSyncStatus(true, false, reason);
+    }
+
+    @Override
     @Transactional
     public void recordPublishFlows(Long publishRecordId,
                                    Long groupId,

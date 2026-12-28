@@ -91,9 +91,10 @@ public class OfflineFlowVersionService extends GitRepositoryOperations {
         String headSha = resolveHeadSha(repoPath);
         boolean dirty = false;
         if (!onlineOnly && page == 1) {
-            List<String> statusArgs = new ArrayList<>(List.of("status", "--porcelain", "--"));
+            List<String> statusArgs = new ArrayList<>(List.of("-c", "core.quotepath=false",
+                    "status", "--porcelain=v2", "-z", "--"));
             statusArgs.addAll(historyPaths);
-            dirty = !runGit(repoPath, statusArgs.toArray(String[]::new)).isBlank();
+            dirty = !runGitRawUtf8(repoPath, statusArgs.toArray(String[]::new)).isEmpty();
         }
         return new BranchVersionSnapshot(repoPath, historyPaths, branch == null ? "" : branch, headSha, dirty);
     }

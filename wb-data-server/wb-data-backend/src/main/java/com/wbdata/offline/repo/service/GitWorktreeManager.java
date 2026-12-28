@@ -167,7 +167,8 @@ public class GitWorktreeManager extends GitRepositoryOperations {
         WorktreeInfo target = existing.get();
         Path primaryRepo = primaryRepoPath(groupId);
         if (!force) {
-            String status = runGit(target.path(), "status", "--porcelain");
+            String status = runGitRawUtf8(target.path(), "-c", "core.quotepath=false",
+                    "status", "--porcelain=v2", "-z", "--untracked-files=all");
             workingTreeStatus.ensureClean(status);
         }
 
