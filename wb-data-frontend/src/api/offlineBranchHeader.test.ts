@@ -9,7 +9,7 @@ import {
     pushOfflineCurrentFlow,
     pushOfflineRepo,
 } from './offline/repo';
-import { getOfflineFlowDocument, saveOfflineFlowDocument } from './offline/flows';
+import { getOfflineFlowDocument, moveOfflineFlow, saveOfflineFlowDocument } from './offline/flows';
 import { clearSelectedOfflineBranch, setSelectedOfflineBranch } from '../utils/offlineBranchStore';
 
 describe('offline repo branch header pinning', () => {
@@ -151,5 +151,30 @@ describe('offline repo branch header pinning', () => {
         });
         expect(JSON.parse(String(seenConfigs[2].data))).toEqual({ flowPath: '_flows/a/flow.yaml' });
         expect(JSON.parse(String(seenConfigs[3].data))).toEqual({ flowPath: '_flows/a/flow.yaml' });
+    });
+
+    it('pins X-Offline-Branch on moveOfflineFlow while omitted options still inherit interceptor branch', async () => {
+        setSelectedOfflineBranch(1, 'other');
+        const options = { branch: 'feature/frozen' };
+        await getOfflineFlowDocument(1, 'a', options);
+        await saveOfflineFlowDocument(
+            {
+                groupId: 1,
+                path: 'a',
+                documentHash: 'h',
+                documentUpdatedAt: 1,
+                stages: [],
+                runtimeTimezone: 'UTC',
+            },
+            options,
+        );
+        await moveOfflineFlow(1, 'a', 'b', options);
+        await getOfflineFlowDocument(1, 'b');
+        expect(seenConfigs.map((cfg) => cfg.headers.get('X-Offline-Branch'))).toEqual([
+            'feature/frozen',
+            'feature/frozen',
+            'feature/frozen',
+            'other',
+        ]);
     });
 });

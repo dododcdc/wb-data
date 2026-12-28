@@ -1,12 +1,15 @@
 import { act, renderHook } from '@testing-library/react';
+import { useRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { FlowDraftSession } from './draft/flowDraftController';
 import {
+    buildRenamedFlowSearchParams,
     useOfflineWorkbenchBeforeUnloadLeave,
     useOfflineWorkbenchBranchEvent,
     useOfflineWorkbenchGroupLifecycle,
     useOfflineWorkbenchNewFlowShortcut,
     useOfflineWorkbenchUrlRestore,
+    type ConsumedFlowPathMarker,
 } from './OfflineWorkbenchLifecycle';
 
 function makeDraftSession(): FlowDraftSession {
@@ -134,6 +137,64 @@ describe('OfflineWorkbenchLifecycle', () => {
 
         expect(openFlowDocument).toHaveBeenCalledTimes(2);
         expect(openFlowDocument).toHaveBeenLastCalledWith('_flows/other/flow.yaml', { force: true });
+    });
+
+    it('buildRenamedFlowSearchParams 只在参数值确实等于旧路径时生成替换参数，否则返回 null', () => {
+        const matching = buildRenamedFlowSearchParams(
+            new URLSearchParams('flowPath=_flows%2Fa%2Fflow.yaml&foo=bar&flow=_flows%2Fa%2Fflow.yaml'),
+            '_flows/a/flow.yaml',
+            '_flows/b/flow.yaml',
+        );
+        expect(matching).not.toBeNull();
+        expect(matching!.get('flowPath')).toBe('_flows/b/flow.yaml');
+        expect(matching!.get('flow')).toBe('_flows/b/flow.yaml');
+        expect(matching!.get('foo')).toBe('bar');
+
+        expect(buildRenamedFlowSearchParams(
+            new URLSearchParams('flowPath=_flows%2Fc%2Fflow.yaml&foo=bar'),
+            '_flows/a/flow.yaml',
+            '_flows/b/flow.yaml',
+        )).toBeNull();
+        expect(buildRenamedFlowSearchParams(
+            new URLSearchParams('foo=bar'),
+            '_flows/a/flow.yaml',
+            '_flows/b/flow.yaml',
+        )).toBeNull();
+    });
+
+    it('URL restore 对已消费的内部改名 flowPath 跳过重复打开，但外部新 flowPath 仍正常恢复', () => {
+        const openFlowDocument = vi.fn().mockResolvedValue(true);
+        const { result, rerender } = renderHook(
+            ({ searchParams }) => {
+                const consumedRef = useRef<ConsumedFlowPathMarker | null>({
+                    groupId: 1,
+                    branch: 'feature/x',
+                    path: '_flows/b/flow.yaml',
+                });
+                useOfflineWorkbenchUrlRestore({
+                    groupId: 1,
+                    repoTree: { ready: true },
+                    searchParams,
+                    openFlowDocument,
+                    consumedFlowPathRef: consumedRef,
+                });
+                return consumedRef;
+            },
+            {
+                initialProps: {
+                    searchParams: new URLSearchParams('flowPath=_flows%2Fb%2Fflow.yaml&branch=feature/x'),
+                },
+            },
+        );
+
+        expect(openFlowDocument).not.toHaveBeenCalled();
+        expect(result.current.current).toBeNull();
+
+        rerender({
+            searchParams: new URLSearchParams('flowPath=_flows%2Fc%2Fflow.yaml&branch=feature/x'),
+        });
+        expect(openFlowDocument).toHaveBeenCalledTimes(1);
+        expect(openFlowDocument).toHaveBeenCalledWith('_flows/c/flow.yaml', { force: true });
     });
 
     it('leaves the current flow on beforeunload when a draft is open', () => {

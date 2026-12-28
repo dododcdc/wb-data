@@ -213,12 +213,9 @@ export const getOfflineFlowCommitStatus = (
     options?: OfflineBranchRequestOptions,
 ) => {
     const url = `${offlinePath(groupId, '/repo/commit/flow/status')}?path=${encodeURIComponent(flowPath)}`;
-    if (options?.branch) {
-        return request.get<unknown, OfflineFlowCommitStatus>(url, {
-            headers: { 'X-Offline-Branch': options.branch },
-        });
-    }
-    return request.get<unknown, OfflineFlowCommitStatus>(url);
+    return options?.branch
+        ? request.get<unknown, OfflineFlowCommitStatus>(url, { headers: { 'X-Offline-Branch': options.branch } })
+        : request.get<unknown, OfflineFlowCommitStatus>(url);
 };
 
 export const commitOfflineRepo = (groupId: number, message: string, options?: OfflineBranchRequestOptions) => {

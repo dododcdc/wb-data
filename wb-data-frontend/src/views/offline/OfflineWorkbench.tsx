@@ -34,6 +34,7 @@ import {
     useOfflineWorkbenchGroupLifecycle,
     useOfflineWorkbenchNewFlowShortcut,
     useOfflineWorkbenchUrlRestore,
+    useRenamedFlowUrlSync,
 } from './OfflineWorkbenchLifecycle';
 import { OfflineWorkbenchMainPanel } from './OfflineWorkbenchMainPanel';
 import { OfflineWorkbenchSidebar } from './OfflineWorkbenchSidebar';
@@ -43,7 +44,7 @@ import './OfflineWorkbench.css';
 
 export default function OfflineWorkbench() {
     const navigate = useNavigate();
-    const [searchParams] = useSearchParams();
+    const [searchParams, setSearchParams] = useSearchParams();
     const currentGroup = useAuthStore((state) => state.currentGroup);
     const currentUser = useAuthStore((state) => state.userInfo);
     const permissions = useAuthStore((state) => state.permissions);
@@ -192,6 +193,7 @@ export default function OfflineWorkbench() {
         isDirty,
         flowCommitDirty: flowEditing.flowCommitDirty,
         flushPendingDraftIfDirty: flowEditing.flushPendingDraftIfDirty,
+        draftPersistencePaused: flowEditing.draftPersistencePaused,
         applyFlowDocumentPayload: flowEditing.applyFlowDocumentPayload,
         loadScheduleSnapshot,
         refreshRepoStatus,
@@ -213,7 +215,7 @@ export default function OfflineWorkbench() {
         isDirty,
         activeRollbackIssues: versionWorkflow.activeRollbackIssues,
         validateDocumentForAction: flowEditing.validateDocumentForAction,
-        flushDraftNow,
+        flushDraftForCommit: flowEditing.flushDraftForCommit,
         captureSessionGuard,
         commitCurrentFlow: flowEditing.commitCurrentFlow,
         commitRepository: repoWorkflow.commitRepo,
@@ -239,7 +241,7 @@ export default function OfflineWorkbench() {
 
     const refreshTreeAfterMutation = useCallback(async (
         dirApiPaths: readonly string[],
-        options?: { removePrefixes?: readonly string[]; includeRecent?: boolean; revealPath?: string },
+        options?: { removePrefixes?: readonly string[]; includeRecent?: boolean; revealPath?: string; silent?: boolean },
     ) => {
         await Promise.all([
             refreshRepoStatus(),
@@ -304,6 +306,12 @@ export default function OfflineWorkbench() {
         void withSavedDraft(canApply => repoWorkflow.syncFromMain({ canApply, afterSync: afterContextSwitch }));
     }, [afterContextSwitch, repoWorkflow, withSavedDraft]);
 
+    const { handleFlowPathRenamed, consumedFlowPathRef } = useRenamedFlowUrlSync({
+        groupId,
+        searchParams,
+        setSearchParams,
+    });
+
     const treeMutations = useOfflineTreeMutations({
         groupId,
         currentUserId: currentUser?.id ?? null,
@@ -319,7 +327,13 @@ export default function OfflineWorkbench() {
         setDraftSession: flowEditing.setDraftSession,
         showFeedback,
         resolveTreeNode,
+        flushPendingDraftIfDirty: flowEditing.flushPendingDraftIfDirty,
+        onFlowPathRenamed: handleFlowPathRenamed,
+        getDraftRenameSnapshot: flowEditing.getDraftRenameSnapshot,
+        setDraftPersistencePaused: flowEditing.setDraftPersistencePaused,
     });
+
+    const draftReadOnly = treeMutations.renameFlowInProgress || flowEditing.draftPersistencePaused || !!flowEditing.staleDraft;
 
     const loadFlowOwners = useCallback(async () => {
         if (!groupId || typeof getOfflineFlowOwners !== 'function') {
@@ -430,7 +444,7 @@ export default function OfflineWorkbench() {
         resetBranchSwitchState,
         refreshWorkspace,
     });
-    useOfflineWorkbenchUrlRestore({ groupId, repoTree, searchParams, openFlowDocument });
+    useOfflineWorkbenchUrlRestore({ groupId, repoTree, searchParams, openFlowDocument, consumedFlowPathRef });
     useOfflineWorkbenchBeforeUnloadLeave({ groupId, draftSession, leaveCurrentFlow: flowEditing.leaveCurrentFlow });
     useOfflineWorkbenchNewFlowShortcut({
         newFlowDialogOpen: treeMutations.newFlowDialogOpen,
@@ -599,7 +613,10 @@ export default function OfflineWorkbench() {
                         onOpenOnlineNodeEditor={onlineMode.handleOpenOnlineNodeEditor}
                         flowDocument={flowDocument}
                         flowLoading={flowEditing.flowLoading}
-                        canWrite={canWriteOnBranch}
+                        canWrite={canWriteOnBranch && !draftReadOnly}
+                        canvasReadOnly={draftReadOnly}
+                        onReviewConflict={flowEditing.saveConflictState?.deferred ? flowEditing.reopenSaveConflict : undefined}
+                        incompleteDraft={flowEditing.incompleteDraft}
                         canConfigureParameters={effectiveCanConfigureParameters}
                         timezone={flowDocument?.runtimeTimezone || flowDocument?.schedule?.timezone || defaultTimezone}
                         nodeCount={flowEditing.nodeCount}
@@ -663,7 +680,7 @@ export default function OfflineWorkbench() {
                 groupId={groupId}
                 repoTree={repoTree}
                 currentUserId={currentUser?.id ?? null}
-                canWrite={canWriteOnBranch}
+                canWrite={canWriteOnBranch && !draftReadOnly}
                 canManageOthersOwnership={canManageOthersOwnership}
                 onOpenTransferFlowOwner={handleOpenSingleFlowTransfer}
                 defaultTimezone={defaultTimezone}

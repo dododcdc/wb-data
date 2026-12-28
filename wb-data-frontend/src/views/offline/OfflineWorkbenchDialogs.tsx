@@ -110,7 +110,7 @@ export function OfflineWorkbenchDialogs({
     return (
         <>
             <SaveConflictDialog
-                open={flowEditing.saveConflictState !== null}
+                open={!!flowEditing.saveConflictState && !flowEditing.saveConflictState.deferred && !treeMutations.renameFlowDialogOpen}
                 pending={flowEditing.isSaveConflictPending}
                 onOpenChange={(open) => {
                     if (!open) flowEditing.closeSaveConflict();
@@ -246,6 +246,7 @@ export function OfflineWorkbenchDialogs({
                         onOpenChange={(open) => versionWorkflow.setVersionCompare((current) => (current ? { ...current, open } : null))}
                         onBeforeLoadWorktree={versionWorkflow.ensureWorktreeFlushed}
                         onRollback={(selection) => versionWorkflow.setRollbackTarget(selection)}
+                        draftPersistencePaused={flowEditing.draftPersistencePaused}
                     />
                 ) : null}
             </Suspense>
@@ -432,6 +433,7 @@ export function OfflineWorkbenchDialogs({
                     name: treeMutations.renameFlowName,
                     originalName: treeMutations.renameFlowOriginalName,
                     pending: treeMutations.renameFlowLoading,
+                    error: treeMutations.renameFlowError,
                     onOpenChange: treeMutations.setRenameFlowDialogOpen,
                     onNameChange: treeMutations.setRenameFlowName,
                     onSubmit: () => void treeMutations.handleRenameFlow(),

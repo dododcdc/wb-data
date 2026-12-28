@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type { FlowDraftSession } from './draft/flowDraftController';
 import type { OpenFlowDocumentOptions } from './draft/useFlowEditingSession';
 
@@ -19,11 +19,57 @@ interface BranchEventParams {
     refreshWorkspace: () => Promise<void>;
 }
 
+export interface ConsumedFlowPathMarker {
+    groupId: number | null;
+    branch: string;
+    path: string;
+}
+
 interface UrlRestoreParams {
     groupId: number | null;
     repoTree: unknown;
     searchParams: URLSearchParams;
     openFlowDocument: (path: string, options?: OpenFlowDocumentOptions) => Promise<boolean>;
+    consumedFlowPathRef?: { current: ConsumedFlowPathMarker | null };
+}
+
+export function buildRenamedFlowSearchParams(
+    current: URLSearchParams,
+    oldPath: string,
+    newPath: string,
+): URLSearchParams | null {
+    if (current.get('flowPath') !== oldPath && current.get('flow') !== oldPath) return null;
+    const next = new URLSearchParams(current);
+    if (next.get('flowPath') === oldPath) next.set('flowPath', newPath);
+    if (next.get('flow') === oldPath) next.set('flow', newPath);
+    return next;
+}
+
+export function useRenamedFlowUrlSync(params: {
+    groupId: number | null;
+    searchParams: URLSearchParams;
+    setSearchParams: (next: URLSearchParams, options?: { replace?: boolean }) => void;
+}) {
+    const { groupId, searchParams, setSearchParams } = params;
+    const searchParamsRef = useRef(searchParams);
+    searchParamsRef.current = searchParams;
+    const consumedFlowPathRef = useRef<ConsumedFlowPathMarker | null>(null);
+
+    const handleFlowPathRenamed = useCallback((oldPath: string, newPath: string) => {
+        if (oldPath === newPath) return;
+        const next = buildRenamedFlowSearchParams(searchParamsRef.current, oldPath, newPath);
+        if (!next) return;
+        if (searchParamsRef.current.get('flowPath') === oldPath) {
+            consumedFlowPathRef.current = {
+                groupId,
+                branch: searchParamsRef.current.get('branch')?.trim() ?? '',
+                path: newPath,
+            };
+        }
+        setSearchParams(next, { replace: true });
+    }, [groupId, setSearchParams]);
+
+    return { handleFlowPathRenamed, consumedFlowPathRef };
 }
 
 interface BeforeUnloadLeaveParams {
@@ -102,6 +148,7 @@ export function useOfflineWorkbenchUrlRestore(params: UrlRestoreParams) {
         repoTree,
         searchParams,
         openFlowDocument,
+        consumedFlowPathRef,
     } = params;
     const restoredKeyRef = useRef<string | null>(null);
 
@@ -113,8 +160,15 @@ export function useOfflineWorkbenchUrlRestore(params: UrlRestoreParams) {
         const restoreKey = `${groupId}:${branch}:${flowPath}`;
         if (restoredKeyRef.current === restoreKey) return;
         restoredKeyRef.current = restoreKey;
+        const consumed = consumedFlowPathRef?.current;
+        if (consumed) {
+            consumedFlowPathRef!.current = null;
+            if (consumed.groupId === groupId && consumed.branch === branch && consumed.path === flowPath) {
+                return;
+            }
+        }
         void openFlowDocument(flowPath, { force: true });
-    }, [groupId, repoTree, searchParams, openFlowDocument]);
+    }, [groupId, repoTree, searchParams, openFlowDocument, consumedFlowPathRef]);
 }
 
 export function useOfflineWorkbenchBeforeUnloadLeave(params: BeforeUnloadLeaveParams) {

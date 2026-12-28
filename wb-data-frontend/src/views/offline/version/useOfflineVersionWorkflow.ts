@@ -28,6 +28,7 @@ interface UseOfflineVersionWorkflowParams {
     onSwitchToDevMode: () => void;
     showFeedback: (payload: FeedbackPayload) => void;
     showSuccess: (title: string, detail?: string) => void;
+    draftPersistencePaused?: boolean;
 }
 
 export function useOfflineVersionWorkflow({
@@ -47,6 +48,7 @@ export function useOfflineVersionWorkflow({
     onSwitchToDevMode,
     showFeedback,
     showSuccess,
+    draftPersistencePaused = false,
 }: UseOfflineVersionWorkflowParams) {
     const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
     const [versionCompare, setVersionCompare] = useState<{
@@ -78,17 +80,22 @@ export function useOfflineVersionWorkflow({
     }, []);
 
     const ensureWorktreeFlushed = useCallback(async (): Promise<boolean> => {
+        if (draftPersistencePaused) return false;
         if (!canWrite) return true;
         return flushPendingDraftIfDirty();
-    }, [canWrite, flushPendingDraftIfDirty]);
+    }, [canWrite, draftPersistencePaused, flushPendingDraftIfDirty]);
 
     const handleCompareVersions = useCallback(async (base: VersionSelection, target: VersionSelection) => {
+        if (draftPersistencePaused) {
+            showFeedback({ tone: 'info', title: '任务正在重命名，请稍后', detail: '' });
+            return;
+        }
         if ((base.revision === 'WORKTREE' || target.revision === 'WORKTREE') && !(await ensureWorktreeFlushed())) {
             return;
         }
         setVersionHistoryOpen(false);
         setVersionCompare({ base, target, open: true });
-    }, [ensureWorktreeFlushed]);
+    }, [draftPersistencePaused, ensureWorktreeFlushed, showFeedback]);
 
     const handleConfirmRollback = useCallback(async () => {
         if (!groupId || !activeFlowPath || !rollbackTarget || rollingBack || savingFlow) return;

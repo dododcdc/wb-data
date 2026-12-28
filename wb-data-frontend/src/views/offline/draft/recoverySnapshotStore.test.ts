@@ -61,7 +61,7 @@ describe('writeRecoverySnapshot', () => {
             throw new DOMException('QuotaExceededError', 'QuotaExceededError');
         });
 
-        expect(() => writeRecoverySnapshot(1, 'test/flow.yml', makeSnapshot())).not.toThrow();
+        expect(writeRecoverySnapshot(1, 'test/flow.yml', makeSnapshot())).toBe(false);
     });
 
     it('logs a console.warn when localStorage.setItem throws', () => {
@@ -77,6 +77,14 @@ describe('writeRecoverySnapshot', () => {
         );
     });
 
+    it('requires exact readback and keeps source when destination silently drops the write', () => {
+        const snapshot = makeSnapshot();
+        expect(writeRecoverySnapshot(1, 'a', snapshot)).toBe(true);
+        mockStorage.setItem.mockImplementation(() => {});
+        expect(writeRecoverySnapshot(1, 'a', { ...snapshot, updatedAt: 3 })).toBe(false);
+        moveRecoverySnapshot(1, 'a', 'b');
+        expect(readRecoverySnapshot(1, 'a')).toEqual(snapshot);
+    });
     it('still writes when localStorage works normally', () => {
         writeRecoverySnapshot(1, 'test/flow.yml', makeSnapshot());
 
@@ -162,11 +170,13 @@ describe('move recovery snapshots', () => {
 
         expect(readRecoverySnapshot(1, oldPath)).toBeNull();
         expect(listRecoverySnapshotPaths(1)).toEqual([newPath]);
+        expect(snapshot.baseDocumentHash).toBe('original-baseline');
         expect(readRecoverySnapshot(1, newPath)).toEqual({
             ...snapshot,
             document: {
                 ...snapshot.document,
                 path: newPath,
+                flowId: newPath.split('/').slice(-2)[0],
                 stages: snapshot.document.stages.map((stage, index) => ({
                     ...stage,
                     nodes: [{
@@ -240,6 +250,7 @@ describe('move recovery snapshots', () => {
                 document: {
                     ...snapshot.document,
                     path: newPaths[index],
+                    flowId: newPaths[index].split('/').slice(-2)[0],
                     stages: [{
                         ...snapshot.document.stages[0],
                         nodes: [{ ...snapshot.document.stages[0].nodes[0], scriptPath: newScriptPaths[index] }],

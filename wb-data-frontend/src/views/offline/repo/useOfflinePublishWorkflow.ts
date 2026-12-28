@@ -47,7 +47,8 @@ interface UseOfflinePublishWorkflowParams {
     isDirty: boolean;
     activeRollbackIssues: Record<string, string>;
     validateDocumentForAction: () => boolean;
-    flushDraftNow: (branch?: string) => Promise<boolean>;
+    flushDraftForCommit?: (branch?: string) => Promise<boolean>;
+    flushDraftNow?: (branch?: string) => Promise<boolean>;
     captureSessionGuard?: () => () => boolean;
     commitCurrentFlow: (message: string, mode: CommitMode, options?: CommitCurrentFlowOptions) => Promise<boolean>;
     commitRepository: (message: string, options?: CommitRepoOptions) => Promise<boolean>;
@@ -100,6 +101,7 @@ export function useOfflinePublishWorkflow({
     isDirty,
     activeRollbackIssues,
     validateDocumentForAction,
+    flushDraftForCommit,
     flushDraftNow,
     captureSessionGuard,
     commitCurrentFlow,
@@ -814,11 +816,12 @@ export function useOfflinePublishWorkflow({
         repoAttemptRef.current = attempt;
         const shouldContinue = () => mountedRef.current && repoAttemptRef.current === attempt && isSameSession?.() !== false;
         setCommitting(true);
+        const flushBeforeCommit = flushDraftForCommit ?? flushDraftNow;
         try {
             const committed = await commitRepository(commitMessage, {
                 branch, shouldContinue,
-                saveCurrentFlowBeforeCommit: mode === 'save-and-commit' && activeFlowPath && isDirty
-                    ? () => flushDraftNow(branch)
+                saveCurrentFlowBeforeCommit: mode === 'save-and-commit' && activeFlowPath && isDirty && flushBeforeCommit
+                    ? () => flushBeforeCommit(branch)
                     : undefined,
                 afterCommit: () => refreshFlowCommitStatus({ branch }),
             });
@@ -833,7 +836,7 @@ export function useOfflinePublishWorkflow({
             }
         }
     }, [groupId, currentBranch, sessionBranch, activeFlowPath, captureSessionGuard, commitMessage,
-        isDirty, flushDraftNow, commitRepository, refreshFlowCommitStatus, showFeedback]);
+        isDirty, flushDraftForCommit, flushDraftNow, commitRepository, refreshFlowCommitStatus, showFeedback]);
 
     // Single open-commit initialization shared by all entry points.
     const openFlowCommitSession = useCallback(() => {

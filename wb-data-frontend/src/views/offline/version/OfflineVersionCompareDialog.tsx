@@ -57,6 +57,7 @@ interface OfflineVersionCompareDialogProps {
     target: VersionSelection;
     open: boolean;
     canWrite?: boolean;
+    draftPersistencePaused?: boolean;
     onOpenChange: (open: boolean) => void;
     onBeforeLoadWorktree?: () => Promise<boolean>;
     onRollback?: (selection: VersionSelection) => void;
@@ -94,6 +95,7 @@ export function OfflineVersionCompareDialog({
     target,
     open,
     canWrite = false,
+    draftPersistencePaused = false,
     onOpenChange,
     onBeforeLoadWorktree,
     onRollback,
@@ -134,6 +136,8 @@ export function OfflineVersionCompareDialog({
     const requestSeqRef = useRef(0);
     const onBeforeLoadWorktreeRef = useRef(onBeforeLoadWorktree);
     onBeforeLoadWorktreeRef.current = onBeforeLoadWorktree;
+    const draftPersistencePausedRef = useRef(draftPersistencePaused);
+    draftPersistencePausedRef.current = draftPersistencePaused;
     const lastReloadTokenRef = useRef(0);
 
     // Sync activePair synchronously during render when parent selects a new pair so the first effect never fetches a stale pair.
@@ -364,10 +368,19 @@ export function OfflineVersionCompareDialog({
         setError(null);
         try {
             if (baseRev === 'WORKTREE' || targetRev === 'WORKTREE') {
+                if (draftPersistencePausedRef.current) {
+                    setLoading(false);
+                    setError('任务正在重命名，请稍后重试');
+                    return;
+                }
                 const flushed = await onBeforeLoadWorktreeRef.current?.();
                 if (requestSeqRef.current !== requestId) return;
                 if (flushed === false) {
-                    setError('工作区草稿保存失败，请先保存或解决冲突后重试');
+                    if (draftPersistencePausedRef.current) {
+                        setError('任务正在重命名，请稍后重试');
+                    } else {
+                        setError('工作区草稿保存失败，请先保存或解决冲突后重试');
+                    }
                     return;
                 }
             }
