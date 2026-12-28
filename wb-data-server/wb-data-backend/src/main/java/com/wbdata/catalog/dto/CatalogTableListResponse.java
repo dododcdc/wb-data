@@ -5,6 +5,8 @@ import java.util.List;
 
 public record CatalogTableListResponse(
         String branch,
+        List<String> availableBranches,
+        List<BranchAssetCount> otherBranchesWithAssets,
         LocalDateTime scannedAt,
         int scannedFlowCount,
         long allTableCount,
@@ -17,4 +19,6 @@ public record CatalogTableListResponse(
         int pageSize,
         List<CatalogTableSummary> records
 ) {
+    public record BranchAssetCount(String branch, int flowCount) {
+    }
 }

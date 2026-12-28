@@ -8,6 +8,8 @@ import com.wbdata.offline.entity.WbOfflineFlowDependency;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
 import com.wbdata.offline.kestra.KestraClient;
 import com.wbdata.offline.kestra.KestraExecutionSnapshot;
+import com.wbdata.offline.kestra.KestraLogEntry;
+import com.wbdata.offline.kestra.KestraTaskRunSnapshot;
 import com.wbdata.offline.mapper.WbOfflineFlowDependencyMapper;
 import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
 import com.wbdata.offline.parameter.dto.FlowParameterSnapshot;
@@ -691,7 +693,7 @@ public class BackfillService {
                         item.setUpdatedAt(now);
                         itemMapper.updateById(item);
                     } else if (isFailureStatus(effectiveStatus)) {
-                        markItemFailed(item, "调度执行终止，状态: " + effectiveStatus, now);
+                        markItemFailed(item, buildFailureMessage(item, snapshot, effectiveStatus), now);
                         newlyFailed = true;
                     }
                 } catch (RuntimeException ex) {
@@ -987,6 +989,49 @@ public class BackfillService {
             }
         }
         return true;
+    }
+
+    private String buildFailureMessage(WbBackfillItem item,
+                                         KestraExecutionSnapshot snapshot,
+                                         String effectiveStatus) {
+        String failedTaskId = null;
+        if (snapshot != null && snapshot.taskRuns() != null) {
+            for (KestraTaskRunSnapshot run : snapshot.taskRuns()) {
+                if (run != null && !isBlank(run.taskId()) && isFailureStatus(run.status())) {
+                    failedTaskId = run.taskId().trim();
+                    break;
+                }
+            }
+        }
+        if (failedTaskId == null) {
+            return "调度执行终止，状态: " + effectiveStatus;
+        }
+        String logSummary = null;
+        try {
+            List<KestraLogEntry> logs = kestraClient.getLogs(item.getExecutionId(), failedTaskId);
+            if (logs != null) {
+                for (int i = logs.size() - 1; i >= 0; i--) {
+                    KestraLogEntry entry = logs.get(i);
+                    if (entry == null || isBlank(entry.message())) {
+                        continue;
+                    }
+                    String level = entry.level() == null ? "" : entry.level().toUpperCase(Locale.ROOT);
+                    if ("ERROR".equals(level) || "FATAL".equals(level) || "WARN".equals(level)) {
+                        logSummary = entry.message().replaceAll("\\s+", " ").trim();
+                        if ("ERROR".equals(level) || "FATAL".equals(level)) {
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException ex) {
+            log.debug("读取补数失败节点日志失败 executionId={}, taskId={}: {}",
+                    item.getExecutionId(), failedTaskId, ex.getMessage());
+        }
+        String message = isBlank(logSummary)
+                ? failedTaskId + " 执行失败（状态: " + effectiveStatus + "）"
+                : failedTaskId + ": " + logSummary;
+        return message.length() > 450 ? message.substring(0, 450) + "…" : message;
     }
 
     private void markItemFailed(WbBackfillItem item, String message, LocalDateTime now) {

@@ -640,6 +640,10 @@
 }
 
 .ops-rule-empty-channel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
     padding: 14px 12px;
     border: 1px dashed var(--color-border);
     border-radius: 9px;

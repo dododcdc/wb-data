@@ -40,6 +40,7 @@ import { CatalogLineageGraph } from './CatalogLineageGraph';
 
 interface CatalogTableDetailDialogProps {
     groupId: number;
+    branch?: string;
     target: Pick<CatalogTableSummary, 'dataSourceId' | 'database' | 'table' | 'dataSourceName' | 'dataSourceType'> | null;
     canUseQuery: boolean;
     canOperateBackfill: boolean;
@@ -126,6 +127,7 @@ function FlowRefSection({
 
 export function CatalogTableDetailDialog({
     groupId,
+    branch,
     target,
     canUseQuery,
     canOperateBackfill,
@@ -144,8 +146,9 @@ export function CatalogTableDetailDialog({
     }, [targetIdentity]);
 
     const detailQuery = useQuery({
-        queryKey: ['catalog-table-detail', groupId, target?.dataSourceId, target?.database ?? '', target?.table ?? ''],
+        queryKey: ['catalog-table-detail', groupId, branch ?? '', target?.dataSourceId, target?.database ?? '', target?.table ?? ''],
         queryFn: () => getCatalogTableDetail(groupId, {
+            branch: branch || undefined,
             dataSourceId: target!.dataSourceId,
             database: target?.database || undefined,
             table: target!.table,
@@ -246,7 +249,11 @@ export function CatalogTableDetailDialog({
                     >
                         <GitFork size={13} />
                         表级血缘
-                        {detail ? <span className="cat-tab-badge">{detail.lineageNodes.length}</span> : null}
+                        {detail ? (
+                            <span className="cat-tab-badge">
+                                {detail.lineageNodes.filter((node) => !node.center).length}
+                            </span>
+                        ) : null}
                     </button>
                     <button
                         type="button"
@@ -311,6 +318,8 @@ export function CatalogTableDetailDialog({
                                     <CatalogLineageGraph
                                         nodes={detail.lineageNodes}
                                         edges={detail.lineageEdges}
+                                        directUpstreamCount={detail.summary.upstreamTableCount}
+                                        directDownstreamCount={detail.summary.downstreamTableCount}
                                         onSelectTable={onSwitchTarget}
                                     />
                                 </div>

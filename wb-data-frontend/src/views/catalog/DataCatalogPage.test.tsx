@@ -254,4 +254,49 @@ describe('DataCatalogPage', () => {
         fireEvent.click(screen.getByRole('button', { name: /查看建表 DDL/ }));
         expect(screen.getByText(/CREATE TABLE dw\.dwd_orders_d/)).toBeTruthy();
     });
+
+    it('shows direct lineage wording, excludes self node from tab badge, and suggests other branches with assets (SIM-008/036)', async () => {
+        apiMocks.listCatalogTables.mockResolvedValueOnce({
+            branch: 'main',
+            availableBranches: ['main', 'feature/daily-user-stats'],
+            otherBranchesWithAssets: [{ branch: 'feature/daily-user-stats', flowCount: 1 }],
+            scannedAt: '2026-12-27T15:00:00',
+            scannedFlowCount: 0,
+            allTableCount: 0,
+            totalTables: 0,
+            producedTables: 0,
+            consumedTables: 0,
+            qualityCoveredTables: 0,
+            alertTables: 0,
+            page: 1,
+            pageSize: 20,
+            records: [],
+        });
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(
+            <QueryClientProvider client={queryClient}>
+                <TooltipProvider>
+                    <MemoryRouter>
+                        <DataCatalogPage />
+                    </MemoryRouter>
+                </TooltipProvider>
+            </QueryClientProvider>,
+        );
+
+        expect(await screen.findByText(/feature\/daily-user-stats: 1 个任务/)).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: '切换到 feature/daily-user-stats' }));
+
+        await waitFor(() => {
+            expect(apiMocks.listCatalogTables).toHaveBeenLastCalledWith(
+                4,
+                expect.objectContaining({ branch: 'feature/daily-user-stats' }),
+            );
+        });
+        expect(await screen.findByText(/直接上游/)).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'dw.dwd_orders_d' }));
+        await waitFor(() => {
+            const tab = screen.getByRole('tab', { name: /表级血缘/ });
+            expect(tab.textContent).toContain('1');
+        });
+    });
 });

@@ -208,6 +208,14 @@ public class OfflineFlowIndexService {
         return querySupport.countFlowsByOwnerInCurrentBranch(groupId);
     }
 
+    public int countFlowsAcrossAllBranches(Long groupId) {
+        if (groupId == null || context.indexMapper == null) {
+            return 0;
+        }
+        List<WbOfflineFlowIndex> rows = context.indexMapper.findByGroup(groupId);
+        return rows == null ? 0 : rows.size();
+    }
+
     public WbOfflineFlowIndexMapper.GroupBranchStats summarizeWorkingTreeStats(Long groupId) {
         return querySupport.summarizeWorkingTreeStats(groupId);
     }

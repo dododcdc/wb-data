@@ -311,6 +311,13 @@ public class WorkspaceSummaryService {
             headCommitAt = snapshotExists ? snapshot.headCommitAt() : null;
         }
 
+        int anyBranchFlowCount = Math.max(flowCount, workingTreeFlowCount);
+        try {
+            anyBranchFlowCount = Math.max(anyBranchFlowCount, offlineFlowIndexService.countFlowsAcrossAllBranches(groupId));
+        } catch (RuntimeException ex) {
+            log.debug("统计全部分支任务数失败 groupId={}: {}", groupId, ex.getMessage());
+        }
+
         OfflineSummary summary = new OfflineSummary(
                 repoInitialized,
                 selectedBranch != null ? selectedBranch : workingTreeBranch,
@@ -324,6 +331,7 @@ public class WorkspaceSummaryService {
                 headCommitMessage,
                 headCommitAt,
                 flowCount,
+                anyBranchFlowCount,
                 scheduledFlowCount,
                 dirtyFlowPaths.size(),
                 recentFlows

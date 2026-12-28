@@ -1189,6 +1189,26 @@ class OperationsExecutionServiceTest {
     }
 
     @Test
+    void forceSuccessActualDurationExcludesHumanWaitTime() {
+        Instant start = Instant.parse("2026-12-27T14:24:46Z");
+        Instant taskFailedEnd = Instant.parse("2026-12-27T14:24:48Z");
+        Instant markedAt = Instant.parse("2026-12-27T14:33:13Z");
+        KestraExecutionSnapshot snapshot = new KestraExecutionSnapshot(
+                "exec-force-1", "wb.g7", "daily_report", "SUCCESS",
+                start, start, start, markedAt,
+                List.of(new KestraTaskRunSnapshot("transfer_node_1", "FAILED", start, taskFailedEnd, 1)),
+                Map.of(),
+                Map.of(
+                        OperationsForceSuccess.LABEL_FORCE_SUCCESS, "true",
+                        OperationsForceSuccess.LABEL_FORCE_SUCCESS_AT, String.valueOf(markedAt.toEpochMilli())
+                ),
+                Map.of(), null, 1, 0
+        );
+        Long inflatedFallback = java.time.Duration.between(start, markedAt).toMillis();
+        assertThat(OperationsForceSuccess.actualDurationMs(snapshot, inflatedFallback)).isEqualTo(2_000L);
+    }
+
+    @Test
     void rerunExecution_killsCreatedExecutionWhenAuditInsertReturnsZero() {
         GitSyncConfigService gitSyncConfigService = Mockito.mock(GitSyncConfigService.class);
         KestraClient kestraClient = Mockito.mock(KestraClient.class);

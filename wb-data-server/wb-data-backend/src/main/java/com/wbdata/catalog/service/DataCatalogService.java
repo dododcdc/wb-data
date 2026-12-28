@@ -15,13 +15,17 @@ import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.plugin.DataSourceConnectionInfoFactory;
 import com.wbdata.datasource.plugin.DataSourcePluginRegistry;
 import com.wbdata.datasource.service.DataSourceService;
+import com.wbdata.catalog.dto.CatalogTableListResponse.BranchAssetCount;
+import com.wbdata.offline.config.OfflineBranchContext;
 import com.wbdata.offline.dto.OfflineFlowDocumentResponse;
 import com.wbdata.offline.dto.OfflineFlowNodeResponse;
 import com.wbdata.offline.dto.OfflineFlowStageResponse;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
 import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
+import com.wbdata.offline.repo.service.GitWorktreeManager;
 import com.wbdata.offline.repo.service.OfflineRepoStatusService;
 import com.wbdata.offline.service.OfflineFlowDocumentService;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.wbdata.offline.transfer.dto.TransferConfig;
 import com.wbdata.offline.transfer.dto.TransferEndpointConfig;
 import com.wbdata.plugin.api.ColumnMetadata;
@@ -81,6 +85,13 @@ public class DataCatalogService {
     private final WbQualityCheckLogMapper qualityLogMapper;
     private final QualityExecutionService qualityExecutionService;
     private final ObjectMapper lenientMapper;
+    @Nullable
+    private GitWorktreeManager worktreeManager;
+
+    @Autowired(required = false)
+    public void setWorktreeManager(@Nullable GitWorktreeManager worktreeManager) {
+        this.worktreeManager = worktreeManager;
+    }
 
     private final Map<String, CachedCatalogSnapshot> snapshotCache = Collections.synchronizedMap(
             new LinkedHashMap<>(32, 0.75f, true) {
@@ -118,7 +129,20 @@ public class DataCatalogService {
                                                boolean refresh,
                                                @Nullable Integer page,
                                                @Nullable Integer pageSize) {
-        CatalogSnapshot snapshot = getOrBuildSnapshot(groupId, refresh);
+        return listTables(groupId, null, keyword, dataSourceId, qualityStatus, refresh, page, pageSize);
+    }
+
+    public CatalogTableListResponse listTables(Long groupId,
+                                               @Nullable String requestedBranch,
+                                               @Nullable String keyword,
+                                               @Nullable Long dataSourceId,
+                                               @Nullable String qualityStatus,
+                                               boolean refresh,
+                                               @Nullable Integer page,
+                                               @Nullable Integer pageSize) {
+        String branch = resolveTargetBranch(groupId, requestedBranch);
+        CatalogSnapshot snapshot = getOrBuildSnapshot(groupId, branch, refresh);
+        BranchDiscovery discovery = discoverBranches(groupId, snapshot.branch());
         int safePage = page == null || page < 1 ? 1 : page;
         int safeSize = pageSize == null || pageSize < 1 ? 20 : Math.min(pageSize, 100);
 
@@ -167,6 +191,8 @@ public class DataCatalogService {
 
         return new CatalogTableListResponse(
                 snapshot.branch(),
+                discovery.availableBranches(),
+                discovery.otherBranchesWithAssets(),
                 snapshot.scannedAt(),
                 snapshot.scannedFlowCount(),
                 all.size(),
@@ -185,10 +211,19 @@ public class DataCatalogService {
                                                      Long dataSourceId,
                                                      @Nullable String database,
                                                      String table) {
+        return getTableDetail(groupId, null, dataSourceId, database, table);
+    }
+
+    public CatalogTableDetailResponse getTableDetail(Long groupId,
+                                                     @Nullable String requestedBranch,
+                                                     Long dataSourceId,
+                                                     @Nullable String database,
+                                                     String table) {
         if (dataSourceId == null || table == null || table.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少有效的数据源或表名");
         }
-        CatalogSnapshot snapshot = getOrBuildSnapshot(groupId, false);
+        String branch = resolveTargetBranch(groupId, requestedBranch);
+        CatalogSnapshot snapshot = getOrBuildSnapshot(groupId, branch, false);
         MutableTableEntry entry = findTableEntry(snapshot.tableEntries(), dataSourceId, database, table);
         if (entry == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "未在当前项目组血缘资产中找到该表");
@@ -256,8 +291,7 @@ public class DataCatalogService {
         }
     }
 
-    private CatalogSnapshot getOrBuildSnapshot(Long groupId, boolean forceRefresh) {
-        String branch = resolveBranch(groupId);
+    private CatalogSnapshot getOrBuildSnapshot(Long groupId, String branch, boolean forceRefresh) {
         List<WbOfflineFlowIndex> indexedFlows = flowIndexMapper.findByGroupAndBranch(groupId, branch);
         List<WbQualityCheckLog> latestQualityLogs = qualityLogMapper.findLatestPerTableByGroup(groupId);
         List<DataSource> groupDataSources = dataSourceService.lambdaQuery()
@@ -301,7 +335,13 @@ public class DataCatalogService {
             }
             OfflineFlowDocumentResponse doc;
             try {
-                doc = flowDocumentService.getFlowDocument(groupId, flowIndex.getFlowPath());
+                java.nio.file.Path worktreePath = worktreeManager == null
+                        ? null
+                        : worktreeManager.findExistingWorktree(groupId, branch).orElse(null);
+                doc = worktreePath != null
+                        ? OfflineBranchContext.withWorkspace(groupId, branch, worktreePath,
+                                () -> flowDocumentService.getFlowDocument(groupId, flowIndex.getFlowPath()))
+                        : flowDocumentService.getFlowDocument(groupId, flowIndex.getFlowPath());
             } catch (RuntimeException ex) {
                 log.debug("扫描血缘跳过无法解析的任务 groupId={}, path={}: {}",
                         groupId, flowIndex.getFlowPath(), ex.getMessage());
@@ -688,6 +728,48 @@ public class DataCatalogService {
             }
         }
         return false;
+    }
+
+    private String resolveTargetBranch(Long groupId, @Nullable String requestedBranch) {
+        if (!isBlank(requestedBranch)) {
+            return requestedBranch.trim();
+        }
+        return resolveBranch(groupId);
+    }
+
+    private record BranchDiscovery(List<String> availableBranches, List<BranchAssetCount> otherBranchesWithAssets) {
+    }
+
+    private BranchDiscovery discoverBranches(Long groupId, String activeBranch) {
+        Set<String> available = new LinkedHashSet<>();
+        String defaultBranch = resolveBranch(groupId);
+        available.add(defaultBranch);
+        available.add(activeBranch);
+        Map<String, Integer> countsByBranch = new LinkedHashMap<>();
+        List<WbOfflineFlowIndex> allRows = flowIndexMapper.findByGroup(groupId);
+        if (allRows != null) {
+            for (WbOfflineFlowIndex row : allRows) {
+                if (row == null || isBlank(row.getBranch())) {
+                    continue;
+                }
+                String rowBranch = row.getBranch().trim();
+                available.add(rowBranch);
+                countsByBranch.merge(rowBranch, 1, Integer::sum);
+            }
+        }
+        List<String> sortedBranches = available.stream()
+                .sorted(Comparator
+                        .comparing((String b) -> !defaultBranch.equals(b))
+                        .thenComparing(String.CASE_INSENSITIVE_ORDER))
+                .toList();
+        List<BranchAssetCount> others = countsByBranch.entrySet().stream()
+                .filter(entry -> !entry.getKey().equals(activeBranch) && entry.getValue() > 0)
+                .map(entry -> new BranchAssetCount(entry.getKey(), entry.getValue()))
+                .sorted(Comparator
+                        .comparingInt(BranchAssetCount::flowCount).reversed()
+                        .thenComparing(BranchAssetCount::branch, String.CASE_INSENSITIVE_ORDER))
+                .toList();
+        return new BranchDiscovery(sortedBranches, others);
     }
 
     private String resolveBranch(Long groupId) {

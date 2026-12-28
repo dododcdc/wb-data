@@ -7,6 +7,7 @@ import {
     ReactFlow,
     ReactFlowProvider,
     type Edge,
+    type EdgeMouseHandler,
     type Node,
     type NodeTypes,
 } from '@xyflow/react';
@@ -25,6 +26,9 @@ export interface ReadOnlyDagCanvasProps<TNodeData extends Record<string, unknown
     backgroundSize?: number;
     backgroundColor?: string;
     emptyOverlay?: ReactNode;
+    onEdgeMouseEnter?: EdgeMouseHandler;
+    onEdgeMouseLeave?: EdgeMouseHandler;
+    onEdgeClick?: EdgeMouseHandler;
 }
 
 function ReadOnlyDagCanvasInner<TNodeData extends Record<string, unknown>>({
@@ -39,6 +43,9 @@ function ReadOnlyDagCanvasInner<TNodeData extends Record<string, unknown>>({
     backgroundSize = DAG_BACKGROUND_DEFAULTS.size,
     backgroundColor = DAG_BACKGROUND_DEFAULTS.color,
     emptyOverlay,
+    onEdgeMouseEnter,
+    onEdgeMouseLeave,
+    onEdgeClick,
 }: ReadOnlyDagCanvasProps<TNodeData>) {
     useDagAutoFit({
         layoutKey,
@@ -60,6 +67,9 @@ function ReadOnlyDagCanvasInner<TNodeData extends Record<string, unknown>>({
                 nodesDraggable={false}
                 nodesConnectable={false}
                 elementsSelectable={false}
+                onEdgeMouseEnter={onEdgeMouseEnter}
+                onEdgeMouseLeave={onEdgeMouseLeave}
+                onEdgeClick={onEdgeClick}
             >
                 <Background
                     variant={BackgroundVariant.Dots}

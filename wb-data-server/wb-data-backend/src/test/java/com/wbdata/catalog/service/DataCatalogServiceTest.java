@@ -200,6 +200,40 @@ class DataCatalogServiceTest {
         assertThat(detail.ddl()).contains("CREATE TABLE dw.ods_orders");
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void supportsExplicitBranchAndReportsOtherBranchesWithAssets() {
+        LambdaQueryChainWrapper<DataSource> dsChain = mock(LambdaQueryChainWrapper.class);
+        when(dataSourceService.lambdaQuery()).thenReturn(dsChain);
+        when(dsChain.eq(any(), eq(7L))).thenReturn(dsChain);
+        when(dsChain.list()).thenReturn(List.of());
+        when(repoStatusService.getCurrentBranch(7L)).thenReturn("main");
+
+        WbOfflineFlowIndex featureRow = new WbOfflineFlowIndex();
+        featureRow.setGroupId(7L);
+        featureRow.setBranch("feature/daily-user-stats");
+        featureRow.setFlowId("sim_daily_user_report");
+        featureRow.setFlowPath("_flows/sim_daily_user_report/flow.yaml");
+        when(flowIndexMapper.findByGroup(7L)).thenReturn(List.of(featureRow));
+        when(flowIndexMapper.findByGroupAndBranch(7L, "main")).thenReturn(List.of());
+        when(flowIndexMapper.findByGroupAndBranch(7L, "feature/daily-user-stats")).thenReturn(List.of(featureRow));
+        when(qualityLogMapper.findLatestPerTableByGroup(7L)).thenReturn(List.of());
+        when(flowDocumentService.getFlowDocument(7L, "_flows/sim_daily_user_report/flow.yaml"))
+                .thenReturn(emptyDoc(7L, "sim_daily_user_report", "_flows/sim_daily_user_report/flow.yaml", "Alice", List.of()));
+
+        CatalogTableListResponse mainRes = service.listTables(7L, null, null, null, false, 1, 20);
+        assertThat(mainRes.branch()).isEqualTo("main");
+        assertThat(mainRes.availableBranches()).containsExactly("main", "feature/daily-user-stats");
+        assertThat(mainRes.otherBranchesWithAssets())
+                .containsExactly(new CatalogTableListResponse.BranchAssetCount("feature/daily-user-stats", 1));
+
+        CatalogTableListResponse featureRes = service.listTables(
+                7L, "feature/daily-user-stats", null, null, null, false, 1, 20);
+        assertThat(featureRes.branch()).isEqualTo("feature/daily-user-stats");
+        assertThat(featureRes.scannedFlowCount()).isEqualTo(1);
+        assertThat(featureRes.otherBranchesWithAssets()).isEmpty();
+    }
+
     private static OfflineFlowDocumentResponse emptyDoc(Long groupId,
                                                         String flowId,
                                                         String path,

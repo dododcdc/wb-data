@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -261,5 +261,25 @@ describe('Operations Alert Panels', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'exec-999' }));
         expect(onOpenExecution).toHaveBeenCalledWith('exec-999');
+    });
+
+    it('guides admins and non-admins appropriately when no notification channels exist (SIM-022)', async () => {
+        const { useAuthStore } = await import('../../utils/auth');
+        vi.mocked(alertApi.listAlertChannels).mockResolvedValue([]);
+        useAuthStore.setState({ systemAdmin: false, permissions: ['offline.read', 'offline.execute'] } as never);
+
+        const nonAdmin = wrap(<AlertRulesPanel groupId={1} canEdit syncedBranches={['main']} />);
+        expect(await screen.findByText(/请联系项目组管理员/)).toBeTruthy();
+        expect(screen.queryByRole('button', { name: '前往配置通知渠道' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: '新建告警规则' }));
+        expect(await screen.findByText(/暂无可用渠道，请联系项目组管理员/)).toBeTruthy();
+        nonAdmin.unmount();
+
+        useAuthStore.setState({ systemAdmin: false, permissions: ['group.settings', 'offline.execute'] } as never);
+        wrap(<AlertRulesPanel groupId={1} canEdit syncedBranches={['main']} />);
+        expect(await screen.findAllByRole('button', { name: '前往配置通知渠道' })).toHaveLength(1);
+        fireEvent.click(screen.getByRole('button', { name: '新建告警规则' }));
+        const dialog = await screen.findByRole('dialog');
+        expect(within(dialog).getByRole('button', { name: '前往配置通知渠道' })).toBeTruthy();
     });
 });

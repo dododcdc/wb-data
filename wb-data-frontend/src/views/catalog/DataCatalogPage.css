@@ -120,6 +120,11 @@
     font-size: 0.8125rem;
 }
 
+.cat-select.is-branch {
+    width: 176px;
+    flex: 0 0 176px;
+}
+
 .cat-select.is-ds {
     width: 170px;
     flex: 0 0 170px;

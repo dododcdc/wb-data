@@ -131,6 +131,14 @@ describe('OperationsTable', () => {
         expect(screen.queryByText('就绪')).toBeNull();
     });
 
+    it('formats durations over an hour using compact hours instead of raw minutes (SIM-021)', () => {
+        renderTable({
+            rows: [{ ...execution, durationMs: (1440 * 60 + 10) * 1000 }],
+        });
+        expect(screen.getByText('24h')).toBeTruthy();
+        expect(screen.queryByText(/1440m/)).toBeNull();
+    });
+
     it('renders loading and initial error states', () => {
         const loading = renderTable({ rows: [], isLoading: true, hasFooter: false });
         expect(loading.container.querySelector('.wb-list-skeleton')).toBeTruthy();

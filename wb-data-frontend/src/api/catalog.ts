@@ -21,8 +21,15 @@ export interface CatalogTableSummary {
     ownerName: string | null;
 }
 
+export interface CatalogBranchAssetCount {
+    branch: string;
+    flowCount: number;
+}
+
 export interface CatalogTableListResponse {
     branch: string;
+    availableBranches?: string[];
+    otherBranchesWithAssets?: CatalogBranchAssetCount[];
     scannedAt: string;
     scannedFlowCount: number;
     allTableCount: number;
@@ -86,6 +93,7 @@ export interface CatalogTableDetailResponse {
 export function listCatalogTables(
     groupId: number,
     params: {
+        branch?: string;
         keyword?: string;
         dataSourceId?: number;
         qualityStatus?: string;
@@ -100,6 +108,7 @@ export function listCatalogTables(
 export function getCatalogTableDetail(
     groupId: number,
     params: {
+        branch?: string;
         dataSourceId: number;
         database?: string;
         table: string;
