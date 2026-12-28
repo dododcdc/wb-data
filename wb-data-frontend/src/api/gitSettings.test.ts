@@ -53,7 +53,10 @@ describe('git settings API group-scoped routes', () => {
             },
         );
         expect(requestMock.delete).toHaveBeenCalledWith('/api/v1/groups/4/git/config');
-        expect(requestMock.get).toHaveBeenCalledWith('/api/v1/groups/4/git/sync-config');
+        expect(requestMock.get).toHaveBeenCalledWith(
+            '/api/v1/groups/4/git/sync-config',
+            { timeout: 60_000 },
+        );
         expect(requestMock.get).toHaveBeenCalledWith('/api/v1/groups/4/git/sync-config?includeBranches=false');
         expect(requestMock.post).toHaveBeenCalledWith(
             '/api/v1/groups/4/git/sync-config',
