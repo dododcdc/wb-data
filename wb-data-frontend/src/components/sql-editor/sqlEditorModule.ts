@@ -9,30 +9,47 @@ let monacoEditorRuntimePromise: Promise<unknown> | null = null;
 
 function loadMonacoEditorPackage() {
     if (!monacoEditorPackagePromise) {
-        monacoEditorPackagePromise = import('@monaco-editor/react');
+        monacoEditorPackagePromise = Promise.all([
+            import('@monaco-editor/react'),
+            import('./monacoLocalRuntime'),
+        ])
+            .then(([reactMod, runtimeMod]) => {
+                // Bind the locally bundled Monaco instance so @monaco-editor/loader never fetches from cdn.jsdelivr.net.
+                const localMonaco = runtimeMod.getLocalMonaco();
+                if (localMonaco) {
+                    reactMod.loader.config({ monaco: localMonaco });
+                }
+                return reactMod;
+            })
+            .catch((error) => {
+                monacoEditorPackagePromise = null;
+                throw error;
+            });
     }
 
     return monacoEditorPackagePromise;
 }
 
 /**
- * Lazy load and memoize @monaco-editor/react
+ * Lazy load and memoize @monaco-editor/react wired to the locally bundled Monaco runtime.
  */
 export function loadSqlEditorModule() {
     if (!monacoEditorModulePromise) {
-        monacoEditorModulePromise = loadMonacoEditorPackage().then((mod) => ({
-            default: mod.default as MonacoEditorComponent,
-        }));
+        monacoEditorModulePromise = loadMonacoEditorPackage()
+            .then((mod) => ({
+                default: mod.default as MonacoEditorComponent,
+            }))
+            .catch((error) => {
+                monacoEditorModulePromise = null;
+                throw error;
+            });
     }
 
     return monacoEditorModulePromise;
 }
 
 /**
- * Preload the React wrapper and initialize Monaco itself.
- * Importing @monaco-editor/react only warms the wrapper chunk; Monaco workers
- * and language services are initialized by the loader on first editor mount
- * unless we explicitly do it ahead of time.
+ * Preload the React wrapper and initialize the locally bundled Monaco runtime ahead of mount.
  */
 export function preloadSqlEditorModule() {
     if (!monacoEditorRuntimePromise) {

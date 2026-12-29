@@ -711,6 +711,15 @@ class OfflineFlowTaskNameConsistencyTest {
                 tasks:
                   - id: node_1
                     type: io.kestra.plugin.scripts.shell.Commands
+                    containerImage: buildpack-deps:jammy-curl
+                    taskRunner:
+                      type: io.kestra.plugin.scripts.runner.docker.Docker
+                      networkMode: bridge
+                      pullPolicy: IF_NOT_PRESENT
+                      cpu:
+                        cpus: 1
+                      memory:
+                        memory: "512Mb"
                     namespaceFiles:
                       enabled: true
                       include:

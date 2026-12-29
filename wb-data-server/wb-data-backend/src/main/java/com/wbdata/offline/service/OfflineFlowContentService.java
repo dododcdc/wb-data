@@ -31,10 +31,24 @@ public class OfflineFlowContentService {
     private final OfflineFlowIndexService offlineFlowIndexService;
     @Nullable
     private com.wbdata.datasource.service.DataSourceService dataSourceService;
+    @Nullable
+    private com.wbdata.offline.config.OfflineTransferProperties transferProperties;
+    @Nullable
+    private com.wbdata.offline.config.OfflineShellProperties shellProperties;
 
     @Autowired(required = false)
     public void setDataSourceService(@Nullable com.wbdata.datasource.service.DataSourceService dataSourceService) {
         this.dataSourceService = dataSourceService;
+    }
+
+    @Autowired(required = false)
+    public void setTransferProperties(@Nullable com.wbdata.offline.config.OfflineTransferProperties transferProperties) {
+        this.transferProperties = transferProperties;
+    }
+
+    @Autowired(required = false)
+    public void setShellProperties(@Nullable com.wbdata.offline.config.OfflineShellProperties shellProperties) {
+        this.shellProperties = shellProperties;
     }
 
     public OfflineFlowContentService(OfflineProperties offlineProperties,
@@ -87,7 +101,14 @@ public class OfflineFlowContentService {
         Path flowPath = resolveFlowPath(repoPath, request.path());
         boolean isNewFile = !Files.exists(flowPath);
         OfflineFlowNameRules.assertValidNewTaskLeaf(flowPath);
-        securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
+        boolean shellEnabled = shellProperties == null || shellProperties.isEnabled();
+        boolean requireDockerShell = transferProperties != null
+                && transferProperties.getRunner() == com.wbdata.offline.config.TransferRunner.DOCKER;
+        String restrictedNetwork = transferProperties == null ? null : transferProperties.getDockerNetwork();
+        securityValidator.validateForGroup(
+                new OfflineFlowSecurityValidator.ValidationContext(
+                        request.groupId(), dataSourceService, shellEnabled, requireDockerShell, restrictedNetwork),
+                request.content());
         if (isNewFile) {
             String flowId = OfflineFlowNameRules.readTopLevelFlowId(request.content());
             String flowIdError = OfflineFlowNameRules.taskNameErrorMessage(flowId);

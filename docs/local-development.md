@@ -64,7 +64,7 @@ docker compose -f docker/docker-compose.kestra.yml up -d --build
 SQL 节点在 Kestra 容器进程内执行，传输节点默认再起一个 SeaTunnel 容器；容器里的 `localhost` 指向容器自身而非宿主机。
 
 1. 推荐数据源 Host 填 `omarchy.local`（或 `192.168.1.5`）：宿主机后端通过 mDNS 直连测试，台式机容器 DNS 已将 `omarchy.local` 与 `host.docker.internal` 解析到容器网关 `172.17.0.1`。
-2. 若数据源 Host 填了 `localhost` / `127.0.0.1` / `::1`：`dev` profile 默认已开启 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE=host.docker.internal`；未开 `dev` 时必须显式传入该变量（生产环境禁止设置）。
+2. 若数据源 Host 填了 `localhost` / `127.0.0.1` / `::1`：仅在 `dev` profile 下受支持（默认已开启 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE=host.docker.internal` 与 `wbdata.datasource.allow-internal-infra=true`）；非 `dev` 环境启动防呆会自动拒绝设置 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE`，请直接填 `omarchy.local` 或可达业务库地址。
 3. **重保存陷阱**：画布调试执行按当前后端配置即时编译草稿；写入 Git 并同步到 Kestra 正式 Flow 的 YAML 是在「保存」时生成的，修改 `containerHostRewrite` 或 `runner` 后必须**重新保存任务**才会更新已持久化的 YAML。
 4. 跑传输节点时，SeaTunnel 子容器需回连宿主机后端：
    - **`dev` profile 默认自动推导回连地址**：未显式设置 `WB_DATA_TRANSFER_INTERNAL_BASE_URL`（`wbdata.offline.transfer.internal-base-url`）时，后端按 `wbdata.offline.kestra.base-url`（其次 `spring.datasource.url` 的 host，默认 `omarchy.local`）做 UDP `connect()` 路由探测取得本机源 IPv4（探测失败再兜底非 loopback 网卡的 site-local IPv4），拼成 `http://<本机局域网IP>:<server.port>` 注入传输节点 `env`，无需手工配置。注意台式机容器里的 `omarchy.local` / `host.docker.internal` 指向台式机网关而非 Mac，因此不能拿它们当 SeaTunnel 回连地址。

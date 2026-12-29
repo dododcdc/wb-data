@@ -16,6 +16,7 @@ import com.wbdata.datasource.event.DataSourceInvalidatedEvent;
 import com.wbdata.datasource.plugin.DataSourceConnectionPoolManager;
 import com.wbdata.datasource.plugin.DataSourcePluginRegistry;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
+import com.wbdata.datasource.service.DataSourceEndpointValidator;
 import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.group.dto.AssetOwnerSummaryResponse;
 import com.wbdata.group.dto.GroupOwnerInfo;
@@ -29,12 +30,10 @@ import com.wbdata.plugin.api.DataSourcePlugin;
 import com.wbdata.plugin.api.DataSourcePluginDescriptor;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
-import io.swagger.v3.oas.annotations.tags.Tag;
-import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -46,7 +45,6 @@ import java.util.Objects;
 @Tag(name = "数据源管理", description = "数据源的增删改查及测试连接")
 @RestController
 @RequestMapping({"/api/v1/datasources", "/api/v1/groups/{groupId}/datasources"})
-@RequiredArgsConstructor
 public class DataSourceController {
 
     private final DataSourceService dataSourceService;
@@ -55,6 +53,35 @@ public class DataSourceController {
     private final AuthorizedDataSourceService authorizedDataSourceService;
     private final GroupOwnerService groupOwnerService;
     private final ApplicationEventPublisher eventPublisher;
+    @Nullable
+    private final DataSourceEndpointValidator endpointValidator;
+
+    @Autowired
+    public DataSourceController(DataSourceService dataSourceService,
+                                DataSourcePluginRegistry pluginRegistry,
+                                DataSourceConnectionPoolManager poolManager,
+                                AuthorizedDataSourceService authorizedDataSourceService,
+                                GroupOwnerService groupOwnerService,
+                                ApplicationEventPublisher eventPublisher,
+                                @Nullable DataSourceEndpointValidator endpointValidator) {
+        this.dataSourceService = dataSourceService;
+        this.pluginRegistry = pluginRegistry;
+        this.poolManager = poolManager;
+        this.authorizedDataSourceService = authorizedDataSourceService;
+        this.groupOwnerService = groupOwnerService;
+        this.eventPublisher = eventPublisher;
+        this.endpointValidator = endpointValidator;
+    }
+
+    DataSourceController(DataSourceService dataSourceService,
+                         DataSourcePluginRegistry pluginRegistry,
+                         DataSourceConnectionPoolManager poolManager,
+                         AuthorizedDataSourceService authorizedDataSourceService,
+                         GroupOwnerService groupOwnerService,
+                         ApplicationEventPublisher eventPublisher) {
+        this(dataSourceService, pluginRegistry, poolManager, authorizedDataSourceService,
+                groupOwnerService, eventPublisher, null);
+    }
 
     @Operation(summary = "数据源插件列表")
     @GetMapping("/plugins")
@@ -271,6 +298,9 @@ public class DataSourceController {
     }
 
     private void validateConnectionConfig(DataSourcePlugin plugin, DataSource dataSource) {
+        if (endpointValidator != null) {
+            endpointValidator.validate(dataSource.getHost(), dataSource.getPort(), dataSource.getConnectionParams());
+        }
         try {
             plugin.validateConnectionInfo(new DataSourceConnectionInfo(
                     dataSource.getId(),

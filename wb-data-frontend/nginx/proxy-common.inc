@@ -17,8 +17,15 @@ location = /nginx-health {
     return 200 "ok\n";
 }
 
-# Never expose internal Spring Boot Actuator endpoints to the public internet.
-location ^~ /actuator/ {
+# Never expose internal Spring Boot Actuator endpoints to the public internet
+# (including matrix-parameter forms like /actuator;x=1/health).
+location ~* ^/actuator(?:[/;]|$) {
+    return 404;
+}
+
+# Never expose internal Kestra-to-backend callback endpoints via public Nginx ingress
+# (including matrix-parameter forms on any path segment like /api/v1;x=1/internal/...).
+location ~* ^/api(?:;[^/]*)?/v1(?:;[^/]*)?/internal(?:[/;]|$) {
     return 404;
 }
 

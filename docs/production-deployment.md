@@ -3,7 +3,7 @@
 本指南对应仓库提供的单机生产打包方案（`MySQL` + `Kestra/PostgreSQL` + `Backend` + `Nginx/SPA`）。仅对外暴露 `nginx` 的 `80/443` 端口，数据库、Kestra 和后端均留在 Docker 内部网络中。
 
 > [!IMPORTANT]
-> 当前架构为**单节点有状态部署**（登录态在内存、Git 仓库和导出文件在本地卷、定时任务无分布式锁），不支持直接将 `backend` 水平扩容为多副本。
+> 当前架构为**单节点有状态部署**（登录会话已持久化至 MySQL `wb_auth_session` 以支持重启无感续期，但 Git 仓库与导出文件仍在本地卷、登录限流与查询结果页仍在内存、定时任务无分布式锁），暂不支持直接将 `backend` 水平扩容为多副本。
 
 ## 1. 前置条件
 
@@ -59,8 +59,8 @@ docker compose --env-file docker/.env.prod -f docker/docker-compose.prod.yml ps
 ```
 
 `nginx` 启动后会代理：
-- `/`：React SPA 静态资源（`index.html` 禁止缓存，发版后客户端遇到旧 chunk 失败会自动触发一次刷新恢复）
-- `/api/`：后端 API（支持长耗时查询与流式导出，`proxy_buffering off`）
+- `/`：React SPA 静态资源（`index.html` 禁止缓存，发版后客户端遇到旧 chunk 失败会自动触发一次刷新恢复；Monaco SQL 编辑器已本地打包，无公网 CDN 依赖；默认附带 `Content-Security-Policy` 等安全响应头）
+- `/api/`：后端 API（支持长耗时查询与流式导出，`proxy_buffering off`；边缘层默认封禁 `/actuator/` 与 `/api/v1/internal/`，并对 `/api/v1/auth/login` 做边缘限流）
 - `/nginx-health`：Nginx 存活检查
 
 ## 5. 升级发版
@@ -109,4 +109,6 @@ scripts/ops/health-monitor.sh --config docker/.env.ops-alert
 - **单机资源与连接池默认值**：[docker-compose.prod.yml](../docker/docker-compose.prod.yml) 已默认配置容器内存上限（`mysql 2g`、`kestra-postgres 1g`、`kestra 4g`、`backend 2g`、`nginx 256m`）、Docker `json-file` 日志轮转（单文件 `50m × 5`），以及后端 HikariCP 连接池上限 `30`（`WB_DATA_DB_POOL_MAX_SIZE`）与 `@Scheduled` 线程池 `4`（`WB_DATA_SCHEDULING_POOL_SIZE`），可通过 `docker/.env.prod` 按宿主机规格调整。
 - `kestra` 容器默认以 `user: root` 运行并挂载 `/var/run/docker.sock`，仅用于 SeaTunnel 的 Docker task runner。如运行环境不接受挂载 Docker socket，可切换 `WB_DATA_TRANSFER_RUNNER=process` 并部署独立 SeaTunnel runner。
 - 默认不暴露 MySQL、PostgreSQL、Kestra 和 Backend 端口到宿主机；排查问题时可通过 `docker compose exec` 或临时 SSH 隧道访问。
-- 生产环境禁止设置 `SPRING_PROFILES_ACTIVE=dev` 或 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE`。
+- 生产环境默认开启 Spring Boot 优雅停机（`server.shutdown=graceful`，25s 宽限期配合 Docker `stop_grace_period: 30s`）、数据源防云元数据与内部基础设施 SSRF 校验（`WB_DATA_DATASOURCE_ALLOW_INTERNAL_INFRA=false`）、以及 Shell 节点 Docker 容器限额（`1 CPU / 512Mb`，普通 Shell 默认走 `bridge` 与平台内网隔离，并可通过 `WB_DATA_OFFLINE_SHELL_ENABLED=false` 全局关闭）。
+- 生产 Compose 默认设置 `WB_DATA_LOGIN_TRUST_PROXY_HEADERS=true`（因 `backend` 严格位于内部 `nginx` 后，且 `nginx` 强制覆写 `X-Real-IP` 并在未开启 Cloudflare 时清空 `CF-Connecting-IP`）；若直接对外暴露 `backend` 端口，请设为 `false`。
+- 生产环境禁止设置 `SPRING_PROFILES_ACTIVE=dev` 或 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE`（非 `dev` 环境启动防呆会自动拦截空密钥、弱长度密钥、`replace-with-*` 模板占位值与 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE`）。

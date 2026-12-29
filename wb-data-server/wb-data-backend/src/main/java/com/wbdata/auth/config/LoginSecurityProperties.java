@@ -30,8 +30,8 @@ public class LoginSecurityProperties {
     private int ipWindowMinutes = 5;
 
     /**
-     * 仅在部署于受信任反向代理（如 Cloudflare Tunnel + Nginx）之后时设为 true，
-     * 允许读取 CF-Connecting-IP / X-Forwarded-For / X-Real-IP。
+     * 仅在部署于受信任反向代理（如内置 Nginx / Cloudflare Tunnel）之后时设为 true，
+     * 按 CF-Connecting-IP -> X-Real-IP -> X-Forwarded-For 最右有效项的顺序解析真实客户端 IP。
      */
     private boolean trustProxyHeaders = false;
 }

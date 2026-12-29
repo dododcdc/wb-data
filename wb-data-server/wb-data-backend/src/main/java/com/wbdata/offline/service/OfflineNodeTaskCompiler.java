@@ -1,6 +1,7 @@
 package com.wbdata.offline.service;
 
 import com.wbdata.datasource.entity.DataSource;
+import com.wbdata.offline.config.OfflineShellProperties;
 import com.wbdata.offline.config.OfflineTransferProperties;
 import com.wbdata.offline.config.TransferRunner;
 import com.wbdata.offline.yaml.KestraNamespaceFiles;
@@ -24,6 +25,7 @@ final class OfflineNodeTaskCompiler {
     static final String HIVE_QUERY_TASK_TYPE = "io.wbdata.kestra.hive.Query";
 
     private final TransferRuntimeSettings transferRuntimeSettings;
+    private final ShellRuntimeSettings shellRuntimeSettings;
     private final TaskAdapter sqlAdapter = new SqlTaskAdapter();
     private final TaskAdapter hiveSqlAdapter = new HiveSqlTaskAdapter();
     private final TaskAdapter shellAdapter = new ShellTaskAdapter();
@@ -31,11 +33,17 @@ final class OfflineNodeTaskCompiler {
     private final TaskAdapter dataQualityAdapter = new DataQualityTaskAdapter();
 
     OfflineNodeTaskCompiler() {
-        this(new OfflineTransferProperties());
+        this(new OfflineTransferProperties(), new OfflineShellProperties());
     }
 
     OfflineNodeTaskCompiler(OfflineTransferProperties transferProperties) {
-        this(new TransferRuntimeSettings(
+        this(transferProperties, new OfflineShellProperties());
+    }
+
+    OfflineNodeTaskCompiler(OfflineTransferProperties transferProperties,
+                            @Nullable OfflineShellProperties shellProperties) {
+        OfflineShellProperties effectiveShell = shellProperties == null ? new OfflineShellProperties() : shellProperties;
+        this.transferRuntimeSettings = new TransferRuntimeSettings(
                 transferProperties.getSeatunnelImage(),
                 transferProperties.getDockerNetwork(),
                 transferProperties.getInternalBaseUrlEnv(),
@@ -45,11 +53,14 @@ final class OfflineNodeTaskCompiler {
                 transferProperties.getRunner(),
                 transferProperties.getSeatunnelHome(),
                 transferProperties.getHiveSqlImage()
-        ));
-    }
-
-    private OfflineNodeTaskCompiler(TransferRuntimeSettings transferRuntimeSettings) {
-        this.transferRuntimeSettings = transferRuntimeSettings;
+        );
+        this.shellRuntimeSettings = new ShellRuntimeSettings(
+                effectiveShell.isEnabled(),
+                effectiveShell.getImage(),
+                effectiveShell.getMemoryLimit(),
+                effectiveShell.getCpuLimit(),
+                effectiveShell.getNetworkMode()
+        );
     }
 
     KestraStandardTask compile(@Nullable KestraStandardTask existingTask,
@@ -113,6 +124,14 @@ final class OfflineNodeTaskCompiler {
         Map<String, String> env = buildTransferEnv();
         if (!env.isEmpty()) {
             task.setEnv(env);
+        }
+        // Parameterized SHELL scripts call backend /api/v1/internal/offline/script/render before running user code,
+        // so attach the configured Docker network when no explicit shell network override was specified.
+        if ("SHELL".equalsIgnoreCase(node.kind())
+                && transferRuntimeSettings.runner() == TransferRunner.DOCKER
+                && task.getTaskRunner() != null
+                && (shellRuntimeSettings.networkMode() == null || shellRuntimeSettings.networkMode().isBlank())) {
+            task.getTaskRunner().setNetworkMode(transferRuntimeSettings.dockerNetwork());
         }
         List<String> existingCommands = task.getCommands() == null ? List.of() : task.getCommands();
         task.setCommands(buildScriptRenderCommands(node, existingCommands));
@@ -316,10 +335,17 @@ final class OfflineNodeTaskCompiler {
         public void compile(KestraStandardTask task,
                             OfflineFlowNode node,
                             Map<Long, DataSource> dataSourceMap) {
+            if (!shellRuntimeSettings.enabled()) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前环境已禁用 Shell 节点");
+            }
             OfflineRepoPaths.validateScriptPath(node.scriptPath());
             clearTaskFields(task);
             task.setType(SHELL_COMMANDS_TASK_TYPE);
             task.setNamespaceFiles(KestraNamespaceFiles.includeSingle(node.scriptPath()));
+            if (transferRuntimeSettings.runner() == TransferRunner.DOCKER) {
+                task.setContainerImage(shellRuntimeSettings.image());
+                task.setTaskRunner(buildShellDockerTaskRunner());
+            }
             task.setCommands(List.of("bash " + shellQuote(node.scriptPath())));
         }
     }
@@ -425,6 +451,29 @@ final class OfflineNodeTaskCompiler {
         }
     }
 
+    private KestraTaskRunner buildShellDockerTaskRunner() {
+        KestraTaskRunner runner = new KestraTaskRunner();
+        runner.setType("io.kestra.plugin.scripts.runner.docker.Docker");
+        String explicitNet = shellRuntimeSettings.networkMode();
+        runner.setNetworkMode(explicitNet != null && !explicitNet.isBlank() ? explicitNet : "bridge");
+        runner.setPullPolicy("IF_NOT_PRESENT");
+        Double cpuLimit = shellRuntimeSettings.cpuLimit();
+        if (cpuLimit != null && cpuLimit > 0) {
+            Number cpuValue;
+            if (cpuLimit == Math.floor(cpuLimit) && !Double.isInfinite(cpuLimit)) {
+                cpuValue = cpuLimit.intValue();
+            } else {
+                cpuValue = cpuLimit;
+            }
+            runner.setCpu(Map.of("cpus", cpuValue));
+        }
+        String memLimit = shellRuntimeSettings.memoryLimit();
+        if (memLimit != null && !memLimit.isBlank()) {
+            runner.setMemory(Map.of("memory", memLimit));
+        }
+        return runner;
+    }
+
     private KestraTaskRunner buildDockerTaskRunner(boolean includeVolumes) {
         KestraTaskRunner runner = new KestraTaskRunner();
         runner.setType("io.kestra.plugin.scripts.runner.docker.Docker");
@@ -506,5 +555,14 @@ final class OfflineNodeTaskCompiler {
         String internalBaseUrl() {
             return internalBaseUrlSupplier.get();
         }
+    }
+
+    private record ShellRuntimeSettings(
+            boolean enabled,
+            String image,
+            String memoryLimit,
+            @Nullable Double cpuLimit,
+            String networkMode
+    ) {
     }
 }

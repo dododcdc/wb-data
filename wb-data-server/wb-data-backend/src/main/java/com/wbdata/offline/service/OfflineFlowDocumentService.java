@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wbdata.group.dto.GroupOwnerInfo;
 import com.wbdata.group.service.GroupOwnerService;
 import com.wbdata.offline.config.OfflineProperties;
+import com.wbdata.offline.config.OfflineShellProperties;
 import com.wbdata.offline.config.OfflineTransferProperties;
 import com.wbdata.offline.dto.OfflineFlowDocumentResponse;
 import com.wbdata.offline.dto.OfflineFlowNodeResponse;
@@ -124,7 +125,6 @@ public class OfflineFlowDocumentService {
         );
     }
 
-    @Autowired
     public OfflineFlowDocumentService(OfflineProperties offlineProperties,
                                       OfflineFlowContentService offlineFlowContentService,
                                       RepoLockManager repoLockManager,
@@ -137,8 +137,39 @@ public class OfflineFlowDocumentService {
                                       OfflineTransferProperties transferProperties,
                                       OfflineHiveConfigStore hiveConfigStore,
                                       @Nullable OfflineFlowIndexService offlineFlowIndexService) {
+        this(
+                offlineProperties,
+                offlineFlowContentService,
+                repoLockManager,
+                kestraFlowFileService,
+                transferConfigFileService,
+                parameterSnapshotStore,
+                parameterBindingAssembler,
+                graphDraftBuilder,
+                executionParameterSnapshotRegistry,
+                transferProperties,
+                hiveConfigStore,
+                offlineFlowIndexService,
+                new OfflineShellProperties()
+        );
+    }
+
+    @Autowired
+    public OfflineFlowDocumentService(OfflineProperties offlineProperties,
+                                      OfflineFlowContentService offlineFlowContentService,
+                                      RepoLockManager repoLockManager,
+                                      OfflineKestraFlowFileService kestraFlowFileService,
+                                      TransferConfigFileService transferConfigFileService,
+                                      FlowParameterSnapshotStore parameterSnapshotStore,
+                                      FlowParameterBindingAssembler parameterBindingAssembler,
+                                      FlowGraphDraftBuilder graphDraftBuilder,
+                                      ExecutionParameterSnapshotRegistry executionParameterSnapshotRegistry,
+                                      OfflineTransferProperties transferProperties,
+                                      OfflineHiveConfigStore hiveConfigStore,
+                                      @Nullable OfflineFlowIndexService offlineFlowIndexService,
+                                      @Nullable OfflineShellProperties shellProperties) {
         this.repoLockManager = repoLockManager;
-        OfflineFlowYamlSupport yamlSupport = new OfflineFlowYamlSupport(transferProperties);
+        OfflineFlowYamlSupport yamlSupport = new OfflineFlowYamlSupport(transferProperties, shellProperties);
         this.parameterCompiler = new FlowParameterCompiler();
         ObjectMapper objectMapper = new ObjectMapper();
         this.store = new OfflineFlowDocumentStore(
@@ -176,7 +207,9 @@ public class OfflineFlowDocumentService {
                 hiveConfigStore,
                 yamlSupport,
                 store,
-                offlineFlowIndexService
+                offlineFlowIndexService,
+                transferProperties,
+                shellProperties
         );
     }
 

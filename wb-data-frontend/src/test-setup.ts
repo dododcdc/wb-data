@@ -11,3 +11,10 @@ global.ResizeObserver = vi.fn().mockImplementation(() => ({
     unobserve: vi.fn(),
     disconnect: vi.fn(),
 }));
+
+// jsdom cannot run Monaco Editor browser workers/canvas; skip loading the full local Monaco ESM
+// bundle in unit tests unless a test explicitly mocks ./monacoLocalRuntime.
+vi.mock('./components/sql-editor/monacoLocalRuntime', () => ({
+    ensureLocalMonacoEnvironment: vi.fn(),
+    getLocalMonaco: vi.fn(() => undefined),
+}));

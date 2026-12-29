@@ -16,19 +16,27 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 校验原始/待执行的 Flow YAML 的项目组隔离边界（基于 Jackson {@link JsonNode} 全树扫描，消除任何 POJO 漏扫盲区）：
+ * 校验原始/待执行的 Flow YAML 的项目组隔离与 Shell 沙箱安全边界（基于 Jackson {@link JsonNode} 全树扫描）：
  * <ul>
- *     <li>任务显式声明的 {@code groupId}、{@code dataSourceId} 与 {@code [wbdata-meta]} 中的 {@code dataSourceId} 必须属于当前授权项目组。</li>
- *     <li>禁止任意节点、变量、输入、未知扩展字段或脚本注入自定义 {@code {{ secret(...) }}} 凭据表达式或调用内部凭据接口。</li>
+ *     <li>任务显式声明的 {@code groupId}、{@code dataSourceId} 与 {@code [wbdata-meta]} 中的 {@code dataSourceId} 必须属于当前授权项目组；</li>
+ *     <li>禁止任意节点、变量、输入、未知扩展字段或脚本注入自定义 {@code {{ secret(...) }}} 凭据表达式或调用内部凭据接口；</li>
+ *     <li>按配置强制执行 Shell 节点总开关与 Docker 沙箱约束（禁止绕过退回 Process、挂载宿主机卷、使用 host 网络或移除资源限额）。</li>
  * </ul>
  */
 final class OfflineFlowSecurityValidator {
 
     private static final Pattern SECRET_CALL_PATTERN = Pattern.compile("\\bsecret\\s*\\(", Pattern.CASE_INSENSITIVE);
     private static final String INTERNAL_CREDENTIALS_PATH = "/api/v1/internal/offline/credentials";
+    private static final String SHELL_SCRIPT_TASK_TYPE = "io.kestra.plugin.scripts.shell.Script";
+    private static final String DOCKER_TASK_RUNNER_TYPE = "io.kestra.plugin.scripts.runner.docker.Docker";
 
     private static final Set<String> WB_QUERY_ALLOWED_SECRET_FIELDS = Set.of("internalToken");
+    private static final Set<String> FORBIDDEN_SHELL_RUNNER_FIELDS = Set.of(
+            "privileged", "capAdd", "devices", "pidMode", "ipcMode", "networkModeHost"
+    );
     private static final Pattern ENV_VAR_NAME_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+    private static final Pattern PLACEHOLDER_NO_DATASOURCE_COMMAND = Pattern.compile(
+            "^cat '([^'\\r\\n]+)' # No data source selected$");
     private static final Pattern TRANSFER_PRINTF_COMMAND = Pattern.compile(
             "^\\{ printf '%s' '\\{\"config\":'; cat '[^'\\r\\n]+'; printf '%s' ',\"parameters\":'; "
                     + "cat 'wb-data-transfer-parameters\\.json'; printf '%s' '\\}'; \\} > "
@@ -37,11 +45,16 @@ final class OfflineFlowSecurityValidator {
             "^\\{ printf '%s' '\\{\"kind\":\"(?:SHELL|HIVE_SQL)\",\"script\":\"'; base64 -w 0 '[^'\\r\\n]+'; "
                     + "printf '%s' '\",\"parameters\":'; cat 'wb-data-script-parameters\\.json'; printf '%s' '\\}'; \\} > "
                     + "'/tmp/wb-data-script/[a-zA-Z0-9_]+-request\\.json'$");
-    private static final Pattern INTERNAL_RENDER_CURL_COMMAND = Pattern.compile(
+    private static final Pattern TRANSFER_INTERNAL_CURL_COMMAND = Pattern.compile(
             "^curl --fail --show-error --silent -H \"X-WB-Data-Internal-Token: \\$\\{[A-Za-z_][A-Za-z0-9_]*\\}\" "
-                    + "-H 'Content-Type: application/json' --data-binary @'/tmp/wb-data-(?:script|transfer)/[a-zA-Z0-9_]+-request\\.json' "
-                    + "\"\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}/api/v1/internal/offline/(?:script/render|transfer/(?:render|pre-sql|post-sql))\""
-                    + "(?: -o '?/tmp/wb-data-(?:script|transfer)/[^'\\s;\"`$&|<>\\r\\n]+'?)?$");
+                    + "-H 'Content-Type: application/json' --data-binary @'/tmp/wb-data-transfer/[a-zA-Z0-9_]+-request\\.json' "
+                    + "\"\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}/api/v1/internal/offline/transfer/(?:render|pre-sql|post-sql)\""
+                    + "(?: -o '?/tmp/wb-data-transfer/[^'\\s;\"`$&|<>\\r\\n]+'?)?$");
+    private static final Pattern SCRIPT_INTERNAL_CURL_COMMAND = Pattern.compile(
+            "^curl --fail --show-error --silent -H \"X-WB-Data-Internal-Token: \\$\\{[A-Za-z_][A-Za-z0-9_]*\\}\" "
+                    + "-H 'Content-Type: application/json' --data-binary @'/tmp/wb-data-script/[a-zA-Z0-9_]+-request\\.json' "
+                    + "\"\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}/api/v1/internal/offline/script/render\""
+                    + "(?: -o '?/tmp/wb-data-script/[^'\\s;\"`$&|<>\\r\\n]+'?)?$");
     private static final Pattern UNSET_COMMAND = Pattern.compile("^unset [A-Za-z_][A-Za-z0-9_]*$");
     private static final Pattern SEATUNNEL_COMMAND = Pattern.compile(
             "^[^\\s;'\"`$&|<>\\r\\n]+/bin/seatunnel\\.sh --config /tmp/wb-data-transfer/[a-zA-Z0-9_]+\\.conf -m local$");
@@ -68,10 +81,30 @@ final class OfflineFlowSecurityValidator {
         this.yaml = yaml;
     }
 
+    record ValidationContext(
+            Long authorizedGroupId,
+            @Nullable DataSourceService dataSourceService,
+            boolean shellEnabled,
+            boolean requireDockerShellSandbox,
+            @Nullable String restrictedDockerNetwork
+    ) {
+    }
+
     void validateForGroup(Long authorizedGroupId,
                           String yamlContent,
                           @Nullable DataSourceService dataSourceService) {
-        if (authorizedGroupId == null || authorizedGroupId <= 0) {
+        validateForGroup(new ValidationContext(authorizedGroupId, dataSourceService, true, false, null), yamlContent);
+    }
+
+    void validateForGroup(Long authorizedGroupId,
+                          String yamlContent,
+                          @Nullable DataSourceService dataSourceService,
+                          boolean shellEnabled) {
+        validateForGroup(new ValidationContext(authorizedGroupId, dataSourceService, shellEnabled, false, null), yamlContent);
+    }
+
+    void validateForGroup(ValidationContext ctx, String yamlContent) {
+        if (ctx.authorizedGroupId() == null || ctx.authorizedGroupId() <= 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少有效的项目组 ID");
         }
         JsonNode root = yaml.parseTree(yamlContent);
@@ -86,22 +119,18 @@ final class OfflineFlowSecurityValidator {
             rejectSecretsInNode(entry.getValue());
         }
 
-        validateTaskList(authorizedGroupId, root.get("tasks"), dataSourceService);
-        validateOptionalTaskList(authorizedGroupId, root.get("errors"), dataSourceService);
-        validateOptionalTaskList(authorizedGroupId, root.get("finally"), dataSourceService);
+        validateTaskList(ctx, root.get("tasks"));
+        validateOptionalTaskList(ctx, root.get("errors"));
+        validateOptionalTaskList(ctx, root.get("finally"));
     }
 
-    private void validateOptionalTaskList(Long authorizedGroupId,
-                                          @Nullable JsonNode rawTasks,
-                                          @Nullable DataSourceService dataSourceService) {
+    private void validateOptionalTaskList(ValidationContext ctx, @Nullable JsonNode rawTasks) {
         if (rawTasks != null && !rawTasks.isNull()) {
-            validateTaskList(authorizedGroupId, rawTasks, dataSourceService);
+            validateTaskList(ctx, rawTasks);
         }
     }
 
-    private void validateTaskList(Long authorizedGroupId,
-                                  @Nullable JsonNode rawTasks,
-                                  @Nullable DataSourceService dataSourceService) {
+    private void validateTaskList(ValidationContext ctx, @Nullable JsonNode rawTasks) {
         if (rawTasks == null || rawTasks.isNull()) {
             return;
         }
@@ -112,16 +141,14 @@ final class OfflineFlowSecurityValidator {
             if (item == null || !item.isObject()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Flow YAML tasks 定义不合法");
             }
-            validateTask(authorizedGroupId, item, dataSourceService);
+            validateTask(ctx, item);
         }
     }
 
-    private void validateTask(Long authorizedGroupId,
-                              JsonNode task,
-                              @Nullable DataSourceService dataSourceService) {
+    private void validateTask(ValidationContext ctx, JsonNode task) {
         String taskType = readOptionalString(task, "type");
-        validateTaskOwnership(authorizedGroupId, task, taskType, dataSourceService);
-        validateTaskSecretsAndCommands(authorizedGroupId, task, taskType, dataSourceService);
+        validateTaskOwnership(ctx, task, taskType);
+        validateTaskSecretsAndCommands(ctx, task, taskType);
 
         JsonNode childTasks = task.get("tasks");
         if (childTasks != null && !childTasks.isNull()) {
@@ -143,21 +170,19 @@ final class OfflineFlowSecurityValidator {
                     }
                     JsonNode inner = wrapper.get("task");
                     if (inner != null && inner.isObject()) {
-                        validateTask(authorizedGroupId, inner, dataSourceService);
+                        validateTask(ctx, inner);
                     }
                 }
             } else {
-                validateTaskList(authorizedGroupId, childTasks, dataSourceService);
+                validateTaskList(ctx, childTasks);
             }
         }
-        validateOptionalTaskList(authorizedGroupId, task.get("errors"), dataSourceService);
-        validateOptionalTaskList(authorizedGroupId, task.get("finally"), dataSourceService);
+        validateOptionalTaskList(ctx, task.get("errors"));
+        validateOptionalTaskList(ctx, task.get("finally"));
     }
 
-    private void validateTaskOwnership(Long authorizedGroupId,
-                                       JsonNode task,
-                                       @Nullable String taskType,
-                                       @Nullable DataSourceService dataSourceService) {
+    private void validateTaskOwnership(ValidationContext ctx, JsonNode task, @Nullable String taskType) {
+        Long authorizedGroupId = ctx.authorizedGroupId();
         Long explicitGroupId = parseOptionalLong(task.get("groupId"), "任务 groupId 不合法");
         if (explicitGroupId != null && !authorizedGroupId.equals(explicitGroupId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "任务引用的项目组与当前项目组不一致");
@@ -168,36 +193,39 @@ final class OfflineFlowSecurityValidator {
             if (isWbDataQueryTaskType(taskType) && explicitGroupId == null) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "查询节点缺少有效的项目组归属");
             }
-            assertDataSourceOwnedByGroup(authorizedGroupId, explicitDataSourceId, dataSourceService);
+            assertDataSourceOwnedByGroup(ctx, explicitDataSourceId);
         }
 
         String description = readOptionalString(task, "description");
         if (description != null) {
             OfflineTaskMetadataCodec.ParsedTaskMetadata meta = OfflineTaskMetadataCodec.parse(description);
             if (meta.dataSourceId() != null) {
-                assertDataSourceOwnedByGroup(authorizedGroupId, meta.dataSourceId(), dataSourceService);
+                assertDataSourceOwnedByGroup(ctx, meta.dataSourceId());
             }
         }
     }
 
-    private void assertDataSourceOwnedByGroup(Long authorizedGroupId,
-                                              Long dataSourceId,
-                                              @Nullable DataSourceService dataSourceService) {
-        if (dataSourceService == null) {
+    private void assertDataSourceOwnedByGroup(ValidationContext ctx, Long dataSourceId) {
+        if (ctx.dataSourceService() == null) {
             return;
         }
-        DataSource dataSource = dataSourceService.getById(dataSourceId);
-        if (dataSource == null || !authorizedGroupId.equals(dataSource.getGroupId())) {
+        DataSource dataSource = ctx.dataSourceService().getById(dataSourceId);
+        if (dataSource == null || !ctx.authorizedGroupId().equals(dataSource.getGroupId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "任务引用的数据源不属于当前项目组");
         }
     }
 
-    private void validateTaskSecretsAndCommands(Long authorizedGroupId,
-                                              JsonNode task,
-                                              @Nullable String taskType,
-                                              @Nullable DataSourceService dataSourceService) {
+    private void validateTaskSecretsAndCommands(ValidationContext ctx, JsonNode task, @Nullable String taskType) {
+        if (isUserShellTask(ctx, task, taskType)) {
+            if (!ctx.shellEnabled()) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前环境已禁用 Shell 节点");
+            }
+            if (ctx.requireDockerShellSandbox()) {
+                validateDockerShellSandbox(ctx, task);
+            }
+        }
         boolean queryTask = isWbDataQueryTaskType(taskType);
-        boolean compilerShellCommands = isAllowedCompilerCommandsTask(authorizedGroupId, task, taskType, dataSourceService);
+        boolean compilerShellCommands = isAllowedCompilerCommandsTask(ctx, task, taskType);
 
         Iterator<Map.Entry<String, JsonNode>> fields = task.fields();
         while (fields.hasNext()) {
@@ -209,7 +237,7 @@ final class OfflineFlowSecurityValidator {
             }
             if (queryTask && WB_QUERY_ALLOWED_SECRET_FIELDS.contains(field)) {
                 Long explicitGroupId = parseOptionalLong(task.get("groupId"), "任务 groupId 不合法");
-                if (!authorizedGroupId.equals(explicitGroupId)) {
+                if (!ctx.authorizedGroupId().equals(explicitGroupId)) {
                     throw new ResponseStatusException(HttpStatus.FORBIDDEN, "任务引用的项目组与当前项目组不一致");
                 }
                 continue;
@@ -223,10 +251,113 @@ final class OfflineFlowSecurityValidator {
         rejectInternalCredentialCalls(task.get("commands"));
     }
 
-    private boolean isAllowedCompilerCommandsTask(Long authorizedGroupId,
-                                                  JsonNode task,
-                                                  @Nullable String taskType,
-                                                  @Nullable DataSourceService dataSourceService) {
+    private boolean isUserShellTask(ValidationContext ctx, JsonNode task, @Nullable String taskType) {
+        if (taskType == null) {
+            return false;
+        }
+        if (SHELL_SCRIPT_TASK_TYPE.equals(taskType)) {
+            return true;
+        }
+        if (!OfflineNodeTaskCompiler.SHELL_COMMANDS_TASK_TYPE.equals(taskType)) {
+            return false;
+        }
+        JsonNode commands = task.get("commands");
+        if (commands == null || !commands.isArray() || commands.isEmpty()) {
+            return !isManagedTransferMetadataOnlyStub(task);
+        }
+        if (isAllowedQualityCommandsTask(ctx, commands)) {
+            return false;
+        }
+        if (isTransferWrapperCommands(commands)) {
+            return false;
+        }
+        // Strict placeholder check for unbound SQL/HiveSQL/DataQuality draft nodes:
+        // must match exact single-file cat under scripts/ and must NOT declare any custom taskRunner (e.g. Process).
+        if (commands.size() == 1 && commands.get(0).isTextual()
+                && isSafePlaceholderNoDataSourceTask(task, commands.get(0).asText())) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isSafePlaceholderNoDataSourceTask(JsonNode task, String command) {
+        JsonNode taskRunner = task.get("taskRunner");
+        if (taskRunner != null && !taskRunner.isNull()) {
+            return false;
+        }
+        Matcher matcher = PLACEHOLDER_NO_DATASOURCE_COMMAND.matcher(command);
+        if (!matcher.matches()) {
+            return false;
+        }
+        try {
+            OfflineRepoPaths.validateScriptPath(matcher.group(1));
+            return true;
+        } catch (ResponseStatusException ex) {
+            return false;
+        }
+    }
+
+    private static boolean isManagedTransferMetadataOnlyStub(JsonNode task) {
+        String description = readOptionalString(task, "description");
+        if (description == null) {
+            return false;
+        }
+        OfflineTaskMetadataCodec.ParsedTaskMetadata meta = OfflineTaskMetadataCodec.parse(description);
+        return "TRANSFER".equalsIgnoreCase(meta.nodeKind()) && meta.transferConfigPath() != null;
+    }
+
+    private void validateDockerShellSandbox(ValidationContext ctx, JsonNode task) {
+        String containerImage = readOptionalString(task, "containerImage");
+        if (containerImage == null) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Docker 沙箱模式下 Shell 节点必须声明 containerImage");
+        }
+        JsonNode taskRunner = task.get("taskRunner");
+        if (taskRunner == null || !taskRunner.isObject()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Docker 沙箱模式下 Shell 节点必须配置 Docker taskRunner");
+        }
+        String runnerType = readOptionalString(taskRunner, "type");
+        if (!DOCKER_TASK_RUNNER_TYPE.equals(runnerType)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Docker 沙箱模式下 Shell 节点禁止使用非 Docker taskRunner");
+        }
+        for (String forbiddenField : FORBIDDEN_SHELL_RUNNER_FIELDS) {
+            JsonNode value = taskRunner.get(forbiddenField);
+            if (value != null && !value.isNull() && !(value.isBoolean() && !value.asBoolean())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                        "Shell 节点禁止配置高危容器权限参数: " + forbiddenField);
+            }
+        }
+        JsonNode volumes = taskRunner.get("volumes");
+        if (volumes != null && !volumes.isNull() && (!volumes.isArray() || !volumes.isEmpty())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Shell 节点禁止挂载宿主机或容器卷（volumes）");
+        }
+        String networkMode = readOptionalString(taskRunner, "networkMode");
+        if (networkMode != null) {
+            String lowered = networkMode.trim().toLowerCase(Locale.ROOT);
+            if ("host".equals(lowered) || lowered.startsWith("container:")) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                        "Shell 节点禁止使用 host 或 container 共享网络模式");
+            }
+            if (ctx.restrictedDockerNetwork() != null && !ctx.restrictedDockerNetwork().isBlank()
+                    && lowered.equals(ctx.restrictedDockerNetwork().trim().toLowerCase(Locale.ROOT))
+                    && !isParameterizedScriptRenderCommands(task.get("commands"))) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                        "普通 Shell 节点禁止接入平台内部容器网络: " + networkMode);
+            }
+        }
+        JsonNode cpu = taskRunner.get("cpu");
+        JsonNode cpus = cpu != null && cpu.isObject() ? cpu.get("cpus") : null;
+        if (cpus == null || !cpus.isNumber() || cpus.asDouble() <= 0) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Docker 沙箱模式下 Shell 节点必须配置有效的 cpu.cpus 上限");
+        }
+        JsonNode memory = taskRunner.get("memory");
+        String memoryLimit = memory != null && memory.isObject() ? readOptionalString(memory, "memory") : null;
+        if (memoryLimit == null) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Docker 沙箱模式下 Shell 节点必须配置有效的 memory.memory 上限");
+        }
+    }
+
+    private boolean isAllowedCompilerCommandsTask(ValidationContext ctx, JsonNode task, @Nullable String taskType) {
         if (!OfflineNodeTaskCompiler.SHELL_COMMANDS_TASK_TYPE.equals(taskType)) {
             return false;
         }
@@ -248,31 +379,74 @@ final class OfflineFlowSecurityValidator {
             }
         }
         if (hasQualityCommand) {
-            return isAllowedQualityCommandsTask(authorizedGroupId, commands, dataSourceService);
+            return isAllowedQualityCommandsTask(ctx, commands);
         }
+        return isTransferWrapperCommands(commands) || isParameterizedScriptRenderCommands(commands);
+    }
 
+    private static boolean isTransferWrapperCommands(@Nullable JsonNode commands) {
+        if (commands == null || !commands.isArray() || commands.isEmpty()) {
+            return false;
+        }
+        boolean hasTransferSignal = false;
+        for (JsonNode item : commands) {
+            if (item == null || !item.isTextual()) {
+                return false;
+            }
+            String cmd = item.asText();
+            if (cmd.toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
+                return false;
+            }
+            if (TRANSFER_PRINTF_COMMAND.matcher(cmd).matches()
+                    || TRANSFER_INTERNAL_CURL_COMMAND.matcher(cmd).matches()
+                    || SEATUNNEL_COMMAND.matcher(cmd).matches()) {
+                hasTransferSignal = true;
+                continue;
+            }
+            if ("set -eu".equals(cmd) || "mkdir -p /tmp/wb-data-transfer".equals(cmd)) {
+                continue;
+            }
+            return false;
+        }
+        return hasTransferSignal;
+    }
+
+    private static boolean isParameterizedScriptRenderCommands(@Nullable JsonNode commands) {
+        if (commands == null || !commands.isArray() || commands.isEmpty()) {
+            return false;
+        }
         boolean hasRenderCurl = false;
         for (JsonNode item : commands) {
-            String command = item.asText();
-            if (command.toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
+            if (item == null || !item.isTextual()) {
                 return false;
             }
-            if (!isAllowedCompilerCommandLine(command)) {
+            String cmd = item.asText();
+            if (cmd.toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
                 return false;
             }
-            if (INTERNAL_RENDER_CURL_COMMAND.matcher(command).matches()) {
+            if (SCRIPT_INTERNAL_CURL_COMMAND.matcher(cmd).matches()) {
                 hasRenderCurl = true;
+                continue;
             }
+            if ("set -eu".equals(cmd)
+                    || "mkdir -p /tmp/wb-data-script".equals(cmd)
+                    || SCRIPT_PRINTF_COMMAND.matcher(cmd).matches()
+                    || UNSET_COMMAND.matcher(cmd).matches()
+                    || RENDERED_BASH_COMMAND.matcher(cmd).matches()) {
+                continue;
+            }
+            return false;
         }
         return hasRenderCurl;
     }
 
-    private boolean isAllowedQualityCommandsTask(Long authorizedGroupId,
-                                                 JsonNode commands,
-                                                 @Nullable DataSourceService dataSourceService) {
+    private boolean isAllowedQualityCommandsTask(ValidationContext ctx, JsonNode commands) {
         boolean hasPrintf = false;
         boolean hasCurl = false;
         for (JsonNode item : commands) {
+            if (item == null || !item.isTextual()) {
+                return false;
+            }
             String command = item.asText();
             if (command.toLowerCase(Locale.ROOT).contains(INTERNAL_CREDENTIALS_PATH)) {
                 return false;
@@ -281,10 +455,10 @@ final class OfflineFlowSecurityValidator {
             if (dqMatcher.matches()) {
                 long embeddedGroupId = Long.parseLong(dqMatcher.group(1));
                 long embeddedDsId = Long.parseLong(dqMatcher.group(2));
-                if (!authorizedGroupId.equals(embeddedGroupId)) {
+                if (!ctx.authorizedGroupId().equals(embeddedGroupId)) {
                     throw new ResponseStatusException(HttpStatus.FORBIDDEN, "质量校验节点引用的项目组与当前项目组不一致");
                 }
-                assertDataSourceOwnedByGroup(authorizedGroupId, embeddedDsId, dataSourceService);
+                assertDataSourceOwnedByGroup(ctx, embeddedDsId);
                 hasPrintf = true;
                 continue;
             }
@@ -302,18 +476,6 @@ final class OfflineFlowSecurityValidator {
             return false;
         }
         return hasPrintf && hasCurl;
-    }
-
-    private boolean isAllowedCompilerCommandLine(String command) {
-        return "set -eu".equals(command)
-                || "mkdir -p /tmp/wb-data-transfer".equals(command)
-                || "mkdir -p /tmp/wb-data-script".equals(command)
-                || TRANSFER_PRINTF_COMMAND.matcher(command).matches()
-                || SCRIPT_PRINTF_COMMAND.matcher(command).matches()
-                || INTERNAL_RENDER_CURL_COMMAND.matcher(command).matches()
-                || UNSET_COMMAND.matcher(command).matches()
-                || SEATUNNEL_COMMAND.matcher(command).matches()
-                || RENDERED_BASH_COMMAND.matcher(command).matches();
     }
 
     private boolean isValidEnvSecretMap(@Nullable JsonNode envValue) {
@@ -446,7 +608,7 @@ final class OfflineFlowSecurityValidator {
     }
 
     @Nullable
-    private String readOptionalString(JsonNode object, String key) {
+    private static String readOptionalString(JsonNode object, String key) {
         JsonNode value = object.get(key);
         if (value != null && value.isTextual()) {
             String text = value.asText();
@@ -456,7 +618,7 @@ final class OfflineFlowSecurityValidator {
     }
 
     @Nullable
-    private Long parseOptionalLong(@Nullable JsonNode raw, String errorMessage) {
+    private static Long parseOptionalLong(@Nullable JsonNode raw, String errorMessage) {
         if (raw == null || raw.isNull()) {
             return null;
         }

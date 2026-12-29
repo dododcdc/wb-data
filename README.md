@@ -110,7 +110,7 @@ flowchart LR
 
 关键工程边界：
 - **凭据不落盘**：Flow YAML 与 Git 同步流不含明文密码或 PAT，运行期凭 `{{ secret('WB_DATA_INTERNAL_TOKEN') }}` 回调后端实时解析（常量时间比对）。
-- **生产防线**：Nginx 默认屏蔽 `/actuator/` 并对 `/api/v1/auth/login` 做边缘限流；后端内置 `RequestTraceFilter`（`X-Request-Id` / MDC）、JSON 结构化日志、独立 `AUDIT` 审计日志与非 `dev` 启动占位密钥防呆校验。
+- **生产防线**：Nginx 默认屏蔽 `/actuator/` 与 `/api/v1/internal/`、注入 `Content-Security-Policy` 等安全响应头并对 `/api/v1/auth/login` 做边缘限流；后端内置 `RequestTraceFilter`（`X-Request-Id` / MDC）、JSON 结构化日志、独立 `AUDIT` 审计日志、优雅停机、数据源防 SSRF 校验、Shell 节点容器资源限额及非 `dev` 启动防呆校验。
 - **插件隔离**：MySQL / PostgreSQL / Hive / ClickHouse 驱动打包为独立 shaded JAR，避免依赖冲突。
 
 ---
@@ -192,7 +192,7 @@ cd wb-data-server && mvn clean verify
 
 ## 当前边界与文档
 
-> **坦诚说明当前定位**：WB Data 目前适合**中小团队单机自托管部署**。当前架构仍为单节点有状态（登录态在 Caffeine 内存、Git 仓库与导出文件在本地卷、定时任务无分布式锁），暂不支持直接将后端水平扩容为多副本。
+> **坦诚说明当前定位**：WB Data 目前适合**中小团队单机自托管部署**。登录会话已持久化至 MySQL（重启不踢人），但 Git 仓库与导出文件仍在本地卷、登录限流与查询分页缓存在内存、定时任务无分布式锁，暂不支持直接将后端水平扩容为多副本。
 
 - [生产部署指南（docs/production-deployment.md）](docs/production-deployment.md)：Docker Compose 部署、HTTPS、升级与密钥备份
 - [本地开发指南（docs/local-development.md）](docs/local-development.md)：多组件组合启动、远端/本机 Docker 拓扑与 host 改写

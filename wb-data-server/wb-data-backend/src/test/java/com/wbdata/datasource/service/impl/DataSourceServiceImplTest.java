@@ -4,24 +4,31 @@ import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wbdata.common.crypto.SecretCryptoService;
+import com.wbdata.datasource.config.DataSourceSecurityProperties;
 import com.wbdata.datasource.dto.DataSourceSearchQuery;
+import com.wbdata.datasource.dto.TestConnectionRequest;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.mapper.DataSourceMapper;
 import com.wbdata.datasource.plugin.DataSourceConnectionInfoFactory;
 import com.wbdata.datasource.plugin.DataSourceConnectionPoolManager;
 import com.wbdata.datasource.plugin.DataSourcePluginRegistry;
+import com.wbdata.datasource.service.DataSourceEndpointValidator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class DataSourceServiceImplTest {
@@ -147,5 +154,42 @@ class DataSourceServiceImplTest {
         when(mapper.selectList(any(Wrapper.class))).thenReturn(List.of(listRow));
 
         assertThat(service.list()).extracting(DataSource::getPassword).containsExactly("list-secret-3");
+    }
+
+    @Test
+    void testConnectionRejectsSsrfTargetsBeforeInvokingPlugin() {
+        DataSourcePluginRegistry pluginRegistry = Mockito.mock(DataSourcePluginRegistry.class);
+        DataSourceSecurityProperties secProps = new DataSourceSecurityProperties();
+        secProps.setAllowInternalInfra(false);
+        DataSourceEndpointValidator validator = new DataSourceEndpointValidator(
+                secProps, "jdbc:mysql://mysql:3306/wb_data", "http://kestra:8080");
+        DataSourceServiceImpl guardedService = new DataSourceServiceImpl(
+                pluginRegistry,
+                Mockito.mock(DataSourceConnectionPoolManager.class),
+                Mockito.mock(DataSourceConnectionInfoFactory.class),
+                cryptoService,
+                validator
+        );
+        ReflectionTestUtils.setField(guardedService, "baseMapper", mapper);
+
+        TestConnectionRequest probe = new TestConnectionRequest();
+        probe.setType("MYSQL");
+        probe.setHost("169.254.169.254");
+        probe.setPort(3306);
+        assertThatThrownBy(() -> guardedService.testConnection(probe))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+
+        DataSource stored = new DataSource();
+        stored.setId(9L);
+        stored.setType("MYSQL");
+        stored.setHost("kestra-postgres");
+        stored.setPort(5432);
+        when(mapper.selectById(9L)).thenReturn(stored);
+        assertThatThrownBy(() -> guardedService.testConnection(9L))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+
+        verifyNoInteractions(pluginRegistry);
     }
 }
