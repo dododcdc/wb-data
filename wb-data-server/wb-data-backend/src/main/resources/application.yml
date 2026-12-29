@@ -100,6 +100,14 @@ wbdata:
       username: ${WB_DATA_KESTRA_USERNAME}
       password: ${WB_DATA_KESTRA_PASSWORD}
       debug-namespace-prefix: ${WB_DATA_KESTRA_DEBUG_NAMESPACE_PREFIX:wb-debug-g}
+      purge:
+        enabled: ${WB_DATA_KESTRA_PURGE_ENABLED:true}
+        namespace: ${WB_DATA_KESTRA_PURGE_NAMESPACE:system}
+        flow-id: ${WB_DATA_KESTRA_PURGE_FLOW_ID:wb-data-kestra-purge}
+        cron: "${WB_DATA_KESTRA_PURGE_CRON:50 3 * * *}"
+        retention-days: ${WB_DATA_KESTRA_PURGE_RETENTION_DAYS:90}
+        system-retention-days: ${WB_DATA_KESTRA_PURGE_SYSTEM_RETENTION_DAYS:14}
+        batch-size: ${WB_DATA_KESTRA_PURGE_BATCH_SIZE:100}
 
 springdoc:
   api-docs:
