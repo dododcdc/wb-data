@@ -409,5 +409,14 @@ describe('Layout', () => {
             fireEvent.click(screen.getByRole('menuitem', { name: '修改密码' }));
             expect(screen.getByRole('heading', { name: '修改密码' })).toBeTruthy();
         });
+
+        it('forces password change dialog and pauses outlet rendering when mustChangePassword is true', () => {
+            useAuthStore.setState({
+                userInfo: { id: 1, username: 'alice', displayName: 'Alice', systemRole: 'USER', mustChangePassword: true },
+            });
+            renderOfflineLayout();
+            expect(screen.getByRole('heading', { name: '请先修改初始密码' })).toBeTruthy();
+            expect(screen.queryByText('offline page')).toBeNull();
+        });
     });
 });

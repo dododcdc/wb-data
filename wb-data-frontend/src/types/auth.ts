@@ -3,6 +3,7 @@ export interface CurrentUser {
     username: string;
     displayName: string;
     systemRole: string;
+    mustChangePassword?: boolean;
 }
 
 export interface ProjectGroupContextItem {

@@ -106,7 +106,7 @@ export default function ResetPasswordDialog(props: ResetPasswordDialogProps) {
                 <DialogHeader>
                     <DialogTitle>重置密码</DialogTitle>
                     <DialogDescription>
-                        为用户 <strong>{user?.username ?? '--'}</strong> 设置新密码
+                        为用户 <strong>{user?.username ?? '--'}</strong> 设置新密码。重置后该用户下次登录将被要求先修改密码。
                     </DialogDescription>
                 </DialogHeader>
 

@@ -94,4 +94,33 @@ describe('ChangePasswordDialog', () => {
         expect((await screen.findByRole('alert')).textContent).toContain('当前密码不正确');
         expect(onOpenChange).not.toHaveBeenCalledWith(false);
     });
+
+    it('renders non-dismissible forced mode and clears mustChangePassword on success', async () => {
+        useAuthStore.setState({
+            token: 'old-token',
+            userInfo: { id: 7, username: 'alice', displayName: 'Alice', systemRole: 'USER', mustChangePassword: true },
+        });
+        vi.mocked(changePassword).mockResolvedValueOnce({
+            accessToken: 'fresh-token',
+            tokenType: 'Bearer',
+            expiresAt: '2026-12-30T00:00:00Z',
+            user: { id: 7, username: 'alice', displayName: 'Alice', systemRole: 'USER', mustChangePassword: false },
+        });
+        const onOpenChange = vi.fn();
+        const onLogout = vi.fn();
+        render(<ChangePasswordDialog open forced onOpenChange={onOpenChange} onLogout={onLogout} />);
+
+        expect(screen.getByRole('heading', { name: '请先修改初始密码' })).toBeTruthy();
+        expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '关闭' })).toBeNull();
+        expect(screen.getByRole('button', { name: '退出登录' })).toBeTruthy();
+
+        fireEvent.change(screen.getByLabelText(/^当前密码/, { selector: 'input' }), { target: { value: 'TempPass123' } });
+        fireEvent.change(screen.getByLabelText(/^新密码/, { selector: 'input' }), { target: { value: 'MyStrongPass9' } });
+        fireEvent.change(screen.getByLabelText(/^确认新密码/, { selector: 'input' }), { target: { value: 'MyStrongPass9' } });
+        fireEvent.click(screen.getByRole('button', { name: '确认修改' }));
+
+        await waitFor(() => expect(useAuthStore.getState().userInfo?.mustChangePassword).toBe(false));
+        expect(useAuthStore.getState().token).toBe('fresh-token');
+    });
 });

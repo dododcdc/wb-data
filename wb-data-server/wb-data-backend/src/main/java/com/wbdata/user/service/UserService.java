@@ -83,6 +83,7 @@ public class UserService {
         user.setPasswordHash(passwordEncoder.encode(req.getPassword()));
         user.setSystemRole(role);
         user.setStatus("ACTIVE");
+        user.setMustChangePassword(true);
         user.setCreatedBy(operatorId);
         user.setUpdatedBy(operatorId);
         userMapper.insert(user);
@@ -178,6 +179,7 @@ public class UserService {
         WbUser update = new WbUser();
         update.setId(userId);
         update.setPasswordHash(passwordEncoder.encode(req.getNewPassword()));
+        update.setMustChangePassword(true);
         update.setUpdatedBy(operatorId);
         userMapper.updateById(update);
         userMapper.incrementAuthVersion(userId);

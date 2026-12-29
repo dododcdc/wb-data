@@ -27,6 +27,9 @@ public class InitialAdminInitializer implements ApplicationRunner {
     @Value("${INIT_ADMIN_PASSWORD:}")
     private String initAdminPassword;
 
+    @Value("${wbdata.security.force-initial-admin-password-change:true}")
+    private boolean forceInitialAdminPasswordChange = true;
+
     @Override
     public void run(ApplicationArguments args) {
         Long userCount = wbUserMapper.selectCount(Wrappers.emptyWrapper());
@@ -46,6 +49,7 @@ public class InitialAdminInitializer implements ApplicationRunner {
         admin.setDisplayName(initAdminUsername.trim());
         admin.setSystemRole("SYSTEM_ADMIN");
         admin.setStatus("ACTIVE");
+        admin.setMustChangePassword(forceInitialAdminPasswordChange);
 
         wbUserMapper.insert(admin);
         log.info("已初始化首个 SYSTEM_ADMIN 账号: {}", initAdminUsername);

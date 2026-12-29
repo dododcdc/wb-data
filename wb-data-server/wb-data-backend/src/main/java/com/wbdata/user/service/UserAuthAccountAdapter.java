@@ -65,6 +65,7 @@ public class UserAuthAccountAdapter implements AuthUserAccountPort {
         WbUser update = new WbUser();
         update.setId(userId);
         update.setPasswordHash(encodedNewPasswordSupplier.get());
+        update.setMustChangePassword(false);
         update.setUpdatedBy(userId);
         userMapper.updateById(update);
         userMapper.incrementAuthVersion(userId);
@@ -81,7 +82,8 @@ public class UserAuthAccountAdapter implements AuthUserAccountPort {
                 user.getPasswordHash(),
                 user.getSystemRole(),
                 user.getStatus(),
-                version
+                version,
+                Boolean.TRUE.equals(user.getMustChangePassword())
         );
     }
 }

@@ -29,6 +29,8 @@ public class WbUser {
     @JsonIgnore
     private Long authVersion;
 
+    private Boolean mustChangePassword;
+
     private LocalDateTime lastLoginAt;
 
     private Long createdBy;

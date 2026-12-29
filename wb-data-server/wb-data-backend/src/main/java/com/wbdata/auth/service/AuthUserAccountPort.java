@@ -17,8 +17,20 @@ public interface AuthUserAccountPort {
             String passwordHash,
             String systemRole,
             String status,
-            long authVersion
-    ) {}
+            long authVersion,
+            boolean mustChangePassword
+    ) {
+        public AuthUserAccount(
+                Long id,
+                String username,
+                String displayName,
+                String passwordHash,
+                String systemRole,
+                String status,
+                long authVersion) {
+            this(id, username, displayName, passwordHash, systemRole, status, authVersion, false);
+        }
+    }
 
     enum PasswordChangeStatus {
         UPDATED,

@@ -10,13 +10,18 @@ public record AuthSession(
         String username,
         String displayName,
         String systemRole,
-        Instant expiresAt
+        Instant expiresAt,
+        boolean mustChangePassword
 ) {
+    public AuthSession(Long id, String username, String displayName, String systemRole, Instant expiresAt) {
+        this(id, username, displayName, systemRole, expiresAt, false);
+    }
+
     public boolean isSystemAdmin() {
         return SystemRole.SYSTEM_ADMIN.name().equals(systemRole);
     }
 
     public CurrentUserResponse toCurrentUserResponse() {
-        return new CurrentUserResponse(id, username, displayName, systemRole);
+        return new CurrentUserResponse(id, username, displayName, systemRole, mustChangePassword);
     }
 }

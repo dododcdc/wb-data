@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, ShieldAlert } from 'lucide-react';
 import { changePassword } from '../api/auth';
 import { useAuthStore } from '../utils/auth';
 import { getErrorMessage } from '../utils/error';
@@ -18,6 +18,8 @@ import {
 interface ChangePasswordDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
+    forced?: boolean;
+    onLogout?: () => void;
 }
 
 type FormField = 'currentPassword' | 'newPassword' | 'confirmPassword';
@@ -79,8 +81,14 @@ function PasswordField({
     );
 }
 
-export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialogProps) {
-    const username = useAuthStore((s) => s.userInfo?.username);
+export function ChangePasswordDialog({
+    open,
+    onOpenChange,
+    forced = false,
+    onLogout,
+}: ChangePasswordDialogProps) {
+    const userInfo = useAuthStore((s) => s.userInfo);
+    const username = userInfo?.username;
     const replaceToken = useAuthStore((s) => s.replaceToken);
     const { showFeedback } = useOperationFeedback();
 
@@ -155,7 +163,10 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
         try {
             const response = await changePassword({ currentPassword, newPassword });
             if (response?.accessToken) {
-                replaceToken(response.accessToken);
+                const updatedUser = response.user
+                    ? { ...response.user, mustChangePassword: Boolean(response.user.mustChangePassword) }
+                    : (userInfo ? { ...userInfo, mustChangePassword: false } : undefined);
+                replaceToken(response.accessToken, updatedUser);
             }
             onOpenChange(false);
             showFeedback({
@@ -171,10 +182,28 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
     };
 
     return (
-        <Dialog open={open} onOpenChange={(nextOpen) => { if (!saving) onOpenChange(nextOpen); }}>
-            <DialogContent style={{ maxWidth: '460px' }}>
+        <Dialog
+            open={open}
+            onOpenChange={(nextOpen) => {
+                if (forced && !nextOpen) return;
+                if (!saving) onOpenChange(nextOpen);
+            }}
+        >
+            <DialogContent
+                style={{ maxWidth: '460px' }}
+                hideClose={forced}
+                onEscapeKeyDown={(e) => {
+                    if (forced) e.preventDefault();
+                }}
+                onPointerDownOutside={(e) => {
+                    if (forced) e.preventDefault();
+                }}
+                onInteractOutside={(e) => {
+                    if (forced) e.preventDefault();
+                }}
+            >
                 <DialogHeader>
-                    <DialogTitle>修改密码</DialogTitle>
+                    <DialogTitle>{forced ? '请先修改初始密码' : '修改密码'}</DialogTitle>
                     <DialogDescription>
                         为账号 <strong>{username ?? '--'}</strong> 设置新密码。修改后其他设备将自动退出登录。
                     </DialogDescription>
@@ -182,6 +211,16 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
 
                 <form onSubmit={(e) => { void handleSubmit(e); }} noValidate>
                     <div className="px-6 py-4 space-y-4">
+                        {forced ? (
+                            <div
+                                role="status"
+                                className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+                            >
+                                <ShieldAlert size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+                                <span>首次登录或密码已被管理员重置，完成密码修改后即可继续使用平台功能。</span>
+                            </div>
+                        ) : null}
+
                         <PasswordField
                             id="self-current-password"
                             label="当前密码"
@@ -229,14 +268,27 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
                     </div>
 
                     <DialogFooter>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => onOpenChange(false)}
-                            disabled={saving}
-                        >
-                            取消
-                        </Button>
+                        {forced ? (
+                            onLogout ? (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    onClick={onLogout}
+                                    disabled={saving}
+                                >
+                                    退出登录
+                                </Button>
+                            ) : null
+                        ) : (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => onOpenChange(false)}
+                                disabled={saving}
+                            >
+                                取消
+                            </Button>
+                        )}
                         <Button type="submit" disabled={saving}>
                             {saving ? '保存中...' : '确认修改'}
                         </Button>

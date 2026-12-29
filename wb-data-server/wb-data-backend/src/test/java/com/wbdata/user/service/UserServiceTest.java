@@ -89,6 +89,7 @@ class UserServiceTest {
         WbUser inserted = captor.getValue();
         assertThat(inserted.getSystemRole()).isEqualTo("USER");
         assertThat(inserted.getStatus()).isEqualTo("ACTIVE");
+        assertThat(inserted.getMustChangePassword()).isTrue();
         assertThat(inserted.getPasswordHash()).isEqualTo("encoded-pass");
         assertThat(inserted.getCreatedBy()).isEqualTo(7L);
     }
@@ -285,6 +286,22 @@ class UserServiceTest {
 
         verify(userMapper, never()).updateById(any(WbUser.class));
         verify(userMapper, never()).incrementAuthVersion(anyLong());
+    }
+
+    @Test
+    void resetPasswordForcesUserToChangePasswordOnNextLogin() {
+        when(userMapper.selectForUpdate(5L)).thenReturn(new WbUser());
+        when(passwordEncoder.encode("TempPass123")).thenReturn("encoded-temp");
+        ResetPasswordRequest req = new ResetPasswordRequest();
+        req.setNewPassword("TempPass123");
+
+        service.resetPassword(5L, req, 7L);
+
+        ArgumentCaptor<WbUser> captor = ArgumentCaptor.forClass(WbUser.class);
+        verify(userMapper).updateById(captor.capture());
+        assertThat(captor.getValue().getMustChangePassword()).isTrue();
+        assertThat(captor.getValue().getPasswordHash()).isEqualTo("encoded-temp");
+        verify(userMapper).incrementAuthVersion(5L);
     }
 
     private static CreateUserRequest createRequest() {
