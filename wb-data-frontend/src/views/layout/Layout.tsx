@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import type { LucideIcon } from 'lucide-react';
-import { Activity, Braces, ChevronDown, Database, FolderOpen, Globe, Home, KeyRound, Layers, LogOut, Search, Settings, Shield, Table2, Users } from 'lucide-react';
+import { Activity, Braces, ChevronDown, Database, FolderOpen, Globe, Home, KeyRound, Layers, LogOut, ScrollText, Search, Settings, Shield, Table2, Users } from 'lucide-react';
 import { useAuthStore } from '../../utils/auth';
 import { logout } from '../../api/auth';
 import { selectAuthGroup } from '../../hooks/useAuthContext';
@@ -30,6 +30,7 @@ import {
     loadUserListModule,
     loadSystemEnvironmentPageModule,
     loadSystemParameterGroupPageModule,
+    loadSystemAuditLogPageModule,
 } from '../../router/routeModules';
 import { useDelayedBusy } from '../../hooks/useDelayedBusy';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
@@ -112,6 +113,7 @@ export default function Layout() {
                     { path: '/groups', label: '项目组管理', icon: FolderOpen },
                     { path: '/system/environments', label: '环境管理', icon: Globe },
                     { path: '/system/parameters', label: '公共参数组', icon: Braces },
+                    { path: '/system/audit-logs', label: '安全审计', icon: ScrollText },
                 ],
             });
         }
@@ -166,7 +168,8 @@ export default function Layout() {
         || location.pathname === '/parameters'
         || location.pathname === '/users'
         || location.pathname === '/groups'
-        || location.pathname === '/group-settings';
+        || location.pathname === '/group-settings'
+        || location.pathname === '/system/audit-logs';
     const [routeIntent, setRouteIntent] = useState<string | null>(null);
 
     const routeBusy = Boolean(routeIntent && routeIntent !== location.pathname);
@@ -295,6 +298,11 @@ export default function Layout() {
 
             if (path === '/system/parameters') {
                 prefetchModule(loadSystemParameterGroupPageModule);
+                return;
+            }
+
+            if (path === '/system/audit-logs') {
+                prefetchModule(loadSystemAuditLogPageModule);
             }
         };
     }, [currentGroup?.id, queryClient]);

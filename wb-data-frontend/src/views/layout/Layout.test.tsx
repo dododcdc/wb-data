@@ -45,6 +45,7 @@ vi.mock('../../router/routeModules', () => ({
     loadUserListModule: vi.fn(),
     loadSystemEnvironmentPageModule: vi.fn(),
     loadSystemParameterGroupPageModule: vi.fn(),
+    loadSystemAuditLogPageModule: vi.fn(),
 }));
 
 vi.mock('../../components/sql-editor/sqlEditorModule', () => ({

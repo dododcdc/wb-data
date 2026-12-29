@@ -39,6 +39,9 @@ wbdata:
   security:
     secret-key: ${WB_DATA_SECRET_KEY:${WB_DATA_GIT_TOKEN_KEY:}}
     legacy-git-token-key: ${WB_DATA_GIT_TOKEN_KEY:}
+    audit:
+      retention-days: ${WB_DATA_AUDIT_LOG_RETENTION_DAYS:180}
+      cleanup-cron: "${WB_DATA_AUDIT_LOG_CLEANUP_CRON:0 45 3 * * *}"
     login:
       max-failures-per-username: ${WB_DATA_LOGIN_MAX_FAILURES_PER_USER:5}
       username-lock-minutes: ${WB_DATA_LOGIN_LOCK_MINUTES:15}
