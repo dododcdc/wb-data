@@ -1,5 +1,6 @@
 package com.wbdata.audit.controller;
 
+import com.wbdata.audit.dto.SecurityAuditFilter;
 import com.wbdata.audit.dto.SecurityAuditLogResponse;
 import com.wbdata.audit.dto.SecurityAuditQuery;
 import com.wbdata.audit.service.SecurityAuditQueryService;
@@ -62,9 +63,9 @@ public class SystemAuditLogController {
             @RequestParam(required = false) String startTime,
             @RequestParam(required = false) String endTime) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        SecurityAuditQuery query = new SecurityAuditQuery(
-                event, result, actorUserId, actorKeyword, keyword, startTime, endTime, 1, 100);
-        byte[] csvBytes = auditQueryService.exportCsv(query);
+        SecurityAuditFilter filter = new SecurityAuditFilter(
+                event, result, actorUserId, actorKeyword, keyword, startTime, endTime);
+        byte[] csvBytes = auditQueryService.exportCsv(filter);
         SecurityAuditLogger.record(
                 "AUDIT_LOG_EXPORT",
                 operator.id(),

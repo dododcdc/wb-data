@@ -5,7 +5,7 @@ import { AxiosError } from 'axios';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { getAuthContext } from '../api/auth';
+import { changePassword, getAuthContext, logout } from '../api/auth';
 import type { AuthContextResponse } from '../types/auth';
 import { useAuthStore } from '../utils/auth';
 import { AuthGuard, withRouteSuspense } from './AuthGuard';
@@ -13,6 +13,8 @@ import { AuthGuard, withRouteSuspense } from './AuthGuard';
 vi.mock('../api/auth', () => ({
     getAuthContext: vi.fn(),
     selectGroupContext: vi.fn(),
+    logout: vi.fn(),
+    changePassword: vi.fn(),
 }));
 
 const group = { id: 1, name: 'Alpha', role: 'GROUP_ADMIN', description: '' };
@@ -178,6 +180,64 @@ describe('AuthGuard', () => {
         );
         expect(screen.getByText('login')).toBeTruthy();
         expect(stateLocation).toEqual({ from: expect.objectContaining({ pathname: '/workspace/subpath' }) });
+    });
+
+    it('blocks standalone routes with forced password change dialog until password is updated', async () => {
+        const mustChangeContext: AuthContextResponse = {
+            ...context,
+            user: { ...context.user, mustChangePassword: true },
+        };
+        useAuthStore.getState().setAuthContext(mustChangeContext);
+        vi.mocked(getAuthContext)
+            .mockResolvedValueOnce(mustChangeContext)
+            .mockResolvedValue({ ...context, user: { ...context.user, mustChangePassword: false } });
+        vi.mocked(changePassword).mockResolvedValueOnce({
+            accessToken: 'rotated-token',
+            tokenType: 'Bearer',
+            expiresAt: '2099-01-01T00:00:00Z',
+            user: { ...context.user, mustChangePassword: false },
+        });
+
+        client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(
+            <QueryClientProvider client={client}>
+                <MemoryRouter initialEntries={['/operations/instances']}>
+                    <Routes>
+                        <Route path="/login" element={<div>login</div>} />
+                        <Route element={<AuthGuard />}>
+                            <Route path="/operations/instances" element={<div>standalone instances page</div>} />
+                        </Route>
+                    </Routes>
+                </MemoryRouter>
+            </QueryClientProvider>,
+        );
+
+        expect(screen.getByRole('heading', { name: '请先修改初始密码' })).toBeTruthy();
+        expect(screen.queryByText('standalone instances page')).toBeNull();
+
+        fireEvent.change(screen.getByLabelText(/^当前密码/), { target: { value: 'OldPass1!' } });
+        fireEvent.change(screen.getByLabelText(/^新密码/), { target: { value: 'NewStrongPass9!' } });
+        fireEvent.change(screen.getByLabelText(/^确认新密码/), { target: { value: 'NewStrongPass9!' } });
+        fireEvent.click(screen.getByRole('button', { name: '确认修改' }));
+
+        expect(await screen.findByText('standalone instances page')).toBeTruthy();
+        expect(useAuthStore.getState().userInfo?.mustChangePassword).toBe(false);
+    });
+
+    it('allows logging out from forced password change gate', async () => {
+        const mustChangeContext: AuthContextResponse = {
+            ...context,
+            user: { ...context.user, mustChangePassword: true },
+        };
+        useAuthStore.getState().setAuthContext(mustChangeContext);
+        vi.mocked(getAuthContext).mockResolvedValue(mustChangeContext);
+        vi.mocked(logout).mockResolvedValueOnce(undefined);
+
+        renderGuard();
+
+        fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+        expect(await screen.findByText('login')).toBeTruthy();
+        expect(logout).toHaveBeenCalledTimes(1);
     });
 });
 

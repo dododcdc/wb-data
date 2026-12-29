@@ -126,7 +126,6 @@ export default function Layout() {
     const userMenuRef = useRef<HTMLDivElement>(null);
     const [userMenuOpen, setUserMenuOpen] = useState(false);
     const [changePasswordOpen, setChangePasswordOpen] = useState(false);
-    const mustChangePassword = Boolean(userInfo?.mustChangePassword);
     const navigate = useNavigate();
 
     const handleGroupChange = useCallback(async (groupId: number) => {
@@ -588,20 +587,12 @@ export default function Layout() {
             </header>
             <OperationFeedback />
             <ChangePasswordDialog
-                open={mustChangePassword || changePasswordOpen}
-                forced={mustChangePassword}
-                onLogout={() => { void handleLogout(); }}
+                open={changePasswordOpen}
                 onOpenChange={setChangePasswordOpen}
             />
             <main className="main-content">
                 <div className={`content-area ${isFullBleedPage ? 'full-bleed' : isListViewportPage ? 'list-viewport' : ''}`.trim()}>
-                    {mustChangePassword ? (
-                        <div className="flex h-full min-h-[320px] items-center justify-center text-sm text-muted-foreground">
-                            请先完成密码修改以继续使用系统。
-                        </div>
-                    ) : (
-                        <Outlet />
-                    )}
+                    <Outlet />
                 </div>
             </main>
         </div>

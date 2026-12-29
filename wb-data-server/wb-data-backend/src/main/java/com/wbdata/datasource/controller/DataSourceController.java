@@ -130,6 +130,13 @@ public class DataSourceController {
                 targetOwner.effectiveName(),
                 context.user().id()
         );
+        SecurityAuditLogger.record(
+                "DATASOURCE_TRANSFER_OWNER",
+                context.user().id(),
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "to=" + targetOwner.userId() + " updated=" + updated
+        );
         return Result.success(new TransferOwnerResponse(
                 updated,
                 targetOwner.userId(),

@@ -254,12 +254,11 @@ public class OfflineRepoController {
                 request.commitSha(),
                 Boolean.TRUE.equals(request.includePendingDeletions())
         );
-        SecurityAuditLogger.record(
+        recordPushAudit(
                 "OFFLINE_FLOW_PUSH",
-                context.user() != null ? context.user().id() : null,
+                context.user().id(),
                 "group:" + context.groupId() + "/flow:" + request.flowPath(),
-                result != null && result.success() ? "SUCCESS" : "FAILED",
-                result != null ? ("branch=" + result.branch() + " sha=" + result.afterSha() + " pushed=" + result.pushed()) : "-"
+                result
         );
         return Result.success(toPushResponse(result));
     }
@@ -285,13 +284,7 @@ public class OfflineRepoController {
             @Valid @RequestBody PushRequest request
     ) {
         GitCommandService.PushResult result = gitCommandService.push(context.groupId(), context.user().id());
-        SecurityAuditLogger.record(
-                "OFFLINE_REPO_PUSH",
-                context.user() != null ? context.user().id() : null,
-                "group:" + context.groupId(),
-                result != null && result.success() ? "SUCCESS" : "FAILED",
-                result != null ? ("branch=" + result.branch() + " sha=" + result.afterSha() + " pushed=" + result.pushed()) : "-"
-        );
+        recordPushAudit("OFFLINE_REPO_PUSH", context.user().id(), "group:" + context.groupId(), result);
         return Result.success(toPushResponse(result));
     }
 
@@ -301,14 +294,20 @@ public class OfflineRepoController {
             @RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context
     ) {
         GitCommandService.PushResult result = gitCommandService.rebuild(context.groupId(), context.user().id());
-        SecurityAuditLogger.record(
-                "OFFLINE_REPO_REBUILD",
-                context.user() != null ? context.user().id() : null,
-                "group:" + context.groupId(),
-                result != null && result.success() ? "SUCCESS" : "FAILED",
-                result != null ? ("branch=" + result.branch() + " sha=" + result.afterSha()) : "-"
-        );
+        recordPushAudit("OFFLINE_REPO_REBUILD", context.user().id(), "group:" + context.groupId(), result);
         return Result.success(toPushResponse(result));
+    }
+
+    private static void recordPushAudit(String event, Long actorUserId, String target, GitCommandService.PushResult result) {
+        SecurityAuditLogger.record(
+                event,
+                actorUserId,
+                target,
+                result != null && result.success() ? "SUCCESS" : "FAILED",
+                result != null
+                        ? ("branch=" + result.branch() + " sha=" + result.afterSha() + " pushed=" + result.pushed())
+                        : "-"
+        );
     }
 
     private PushResponse toPushResponse(GitCommandService.PushResult result) {
@@ -344,6 +343,13 @@ public class OfflineRepoController {
             offlineFlowDependencyService.assertFolderDeletionAllowed(
                     context.groupId(), request.path(), authContextService.listAccessibleGroups(context.user()));
             offlineRepoTreeService.deleteFolder(context.groupId(), request.path());
+            SecurityAuditLogger.record(
+                    "OFFLINE_FOLDER_DELETE",
+                    context.user() != null ? context.user().id() : null,
+                    "group:" + context.groupId() + "/folder:" + request.path(),
+                    "SUCCESS",
+                    "-"
+            );
             return Result.success(null);
         });
     }

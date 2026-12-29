@@ -3,6 +3,7 @@ package com.wbdata.audit.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.wbdata.audit.dto.SecurityAuditFilter;
 import com.wbdata.audit.dto.SecurityAuditLogResponse;
 import com.wbdata.audit.dto.SecurityAuditQuery;
 import com.wbdata.audit.entity.WbSecurityAuditLog;
@@ -15,11 +16,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -42,8 +41,6 @@ public class SecurityAuditQueryService {
     static final int EXPORT_BATCH_SIZE = 1_000;
     static final int MAX_EXPORT_ROWS = 10_000;
 
-    private static final String UTF8_BOM = "\uFEFF";
-    private static final DateTimeFormatter CSV_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final Set<String> ALLOWED_RESULTS = Set.of("SUCCESS", "FAILED", "DENIED", "BLOCKED");
 
     private final WbSecurityAuditLogMapper auditLogMapper;
@@ -53,7 +50,7 @@ public class SecurityAuditQueryService {
         int safePage = Math.max(query.page(), 1);
         int safeSize = query.size() <= 0 ? DEFAULT_PAGE_SIZE : Math.min(query.size(), MAX_PAGE_SIZE);
 
-        Optional<LambdaQueryWrapper<WbSecurityAuditLog>> maybeWrapper = buildFilterWrapper(query);
+        Optional<LambdaQueryWrapper<WbSecurityAuditLog>> maybeWrapper = buildFilterWrapper(query.toFilter());
         if (maybeWrapper.isEmpty()) {
             PageResult<SecurityAuditLogResponse> empty = new PageResult<>();
             empty.setRecords(List.of());
@@ -71,20 +68,21 @@ public class SecurityAuditQueryService {
         return PageResult.of(rawPage).convert(entity -> toResponse(entity, usersById));
     }
 
-    public byte[] exportCsv(SecurityAuditQuery query) {
-        Optional<LambdaQueryWrapper<WbSecurityAuditLog>> maybeWrapper = buildFilterWrapper(query);
-        StringBuilder csv = new StringBuilder(4096);
-        csv.append(UTF8_BOM);
-        csv.append("ID,时间,事件类型,操作人ID,操作人账号,操作人姓名,目标资源,结果,详情,Trace ID\r\n");
+    public byte[] exportCsv(SecurityAuditFilter filter) {
+        return exportCsv(filter, MAX_EXPORT_ROWS);
+    }
 
-        if (maybeWrapper.isEmpty()) {
-            return csv.toString().getBytes(StandardCharsets.UTF_8);
+    byte[] exportCsv(SecurityAuditFilter filter, int maxRows) {
+        Optional<LambdaQueryWrapper<WbSecurityAuditLog>> maybeWrapper = buildFilterWrapper(filter);
+        StringBuilder csv = SecurityAuditCsvExporter.newBuilder();
+        if (maybeWrapper.isEmpty() || maxRows <= 0) {
+            return SecurityAuditCsvExporter.toBytes(csv);
         }
 
         int exported = 0;
         int page = 1;
-        while (exported < MAX_EXPORT_ROWS) {
-            int remaining = MAX_EXPORT_ROWS - exported;
+        while (exported < maxRows) {
+            int remaining = maxRows - exported;
             int batchSize = Math.min(EXPORT_BATCH_SIZE, remaining);
             Page<WbSecurityAuditLog> batch = auditLogMapper.selectPage(
                     new Page<>(page, batchSize, false),
@@ -95,18 +93,10 @@ public class SecurityAuditQueryService {
             }
             Map<Long, WbUser> usersById = resolveActors(rows);
             for (WbSecurityAuditLog entity : rows) {
-                SecurityAuditLogResponse item = toResponse(entity, usersById);
-                csv.append(csvCell(item.id() == null ? "" : String.valueOf(item.id()))).append(',')
-                        .append(csvCell(item.createdAt() == null ? "" : CSV_TIME_FORMATTER.format(item.createdAt()))).append(',')
-                        .append(csvCell(item.event())).append(',')
-                        .append(csvCell(item.actorUserId() == null ? "" : String.valueOf(item.actorUserId()))).append(',')
-                        .append(csvCell(item.actorUsername())).append(',')
-                        .append(csvCell(item.actorDisplayName())).append(',')
-                        .append(csvCell(item.target())).append(',')
-                        .append(csvCell(item.result())).append(',')
-                        .append(csvCell(item.detail())).append(',')
-                        .append(csvCell(item.traceId()))
-                        .append("\r\n");
+                if (exported >= maxRows) {
+                    break;
+                }
+                SecurityAuditCsvExporter.appendRow(csv, toResponse(entity, usersById));
                 exported++;
             }
             if (rows.size() < batchSize) {
@@ -114,17 +104,17 @@ public class SecurityAuditQueryService {
             }
             page++;
         }
-        return csv.toString().getBytes(StandardCharsets.UTF_8);
+        return SecurityAuditCsvExporter.toBytes(csv);
     }
 
-    private Optional<LambdaQueryWrapper<WbSecurityAuditLog>> buildFilterWrapper(SecurityAuditQuery query) {
-        String event = query.event();
-        String result = query.result();
-        Long actorUserId = query.actorUserId();
-        String actorKeyword = query.actorKeyword();
-        String keyword = query.keyword();
-        String startTime = query.startTime();
-        String endTime = query.endTime();
+    private Optional<LambdaQueryWrapper<WbSecurityAuditLog>> buildFilterWrapper(SecurityAuditFilter filter) {
+        String event = filter.event();
+        String result = filter.result();
+        Long actorUserId = filter.actorUserId();
+        String actorKeyword = filter.actorKeyword();
+        String keyword = filter.keyword();
+        String startTime = filter.startTime();
+        String endTime = filter.endTime();
 
         LambdaQueryWrapper<WbSecurityAuditLog> wrapper = new LambdaQueryWrapper<>();
 
@@ -234,36 +224,6 @@ public class SecurityAuditQueryService {
             }
         }
         return map;
-    }
-
-    static String csvCell(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return "";
-        }
-        String safe = neutralizeCsvFormula(raw);
-        boolean needsQuotes = false;
-        for (int i = 0; i < safe.length(); i++) {
-            char c = safe.charAt(i);
-            if (c == ',' || c == '"' || c == '\n' || c == '\r') {
-                needsQuotes = true;
-                break;
-            }
-        }
-        if (!needsQuotes) {
-            return safe;
-        }
-        return "\"" + safe.replace("\"", "\"\"") + "\"";
-    }
-
-    private static String neutralizeCsvFormula(String value) {
-        char first = value.charAt(0);
-        if (first == '=' || first == '+' || first == '@' || first == '\t' || first == '\r') {
-            return "'" + value;
-        }
-        if (first == '-' && value.length() > 1) {
-            return "'" + value;
-        }
-        return value;
     }
 
     static LocalDateTime parseDateTimeParam(String raw, String fieldName) {

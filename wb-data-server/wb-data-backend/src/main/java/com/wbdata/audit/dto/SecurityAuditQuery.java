@@ -22,4 +22,8 @@ public record SecurityAuditQuery(
             int size) {
         this(event, result, actorUserId, null, keyword, startTime, endTime, page, size);
     }
+
+    public SecurityAuditFilter toFilter() {
+        return new SecurityAuditFilter(event, result, actorUserId, actorKeyword, keyword, startTime, endTime);
+    }
 }

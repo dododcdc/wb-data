@@ -119,14 +119,23 @@ class AuthFilterTest {
         AuthFilter filter = new AuthFilter(tokens);
         String token = tokens.issueToken(user).accessToken();
 
-        MockHttpServletRequest blocked = new MockHttpServletRequest("GET", "/api/v1/datasources");
-        blocked.addHeader("Authorization", "Bearer " + token);
-        MockHttpServletResponse blockedResponse = new MockHttpServletResponse();
-        filter.doFilter(blocked, blockedResponse, (req, res) -> {
-            throw new AssertionError("Business API should be blocked before password change");
-        });
-        assertThat(blockedResponse.getStatus()).isEqualTo(403);
-        assertThat(blockedResponse.getContentAsString()).contains("PASSWORD_CHANGE_REQUIRED");
+        for (String[] blockedCase : new String[][]{
+                {"GET", "/api/v1/datasources"},
+                {"POST", "/api/v1/auth/context"},
+                {"GET", "/api/v1/auth/logout"},
+                {"GET", "/api/v1/auth/context/../users"},
+        }) {
+            MockHttpServletRequest blocked = new MockHttpServletRequest(blockedCase[0], blockedCase[1]);
+            blocked.addHeader("Authorization", "Bearer " + token);
+            MockHttpServletResponse blockedResponse = new MockHttpServletResponse();
+            filter.doFilter(blocked, blockedResponse, (req, res) -> {
+                throw new AssertionError("Should be blocked before password change: " + blockedCase[0] + " " + blockedCase[1]);
+            });
+            assertThat(blockedResponse.getStatus())
+                    .as("Expected 403 for %s %s", blockedCase[0], blockedCase[1])
+                    .isEqualTo(403);
+            assertThat(blockedResponse.getContentAsString()).contains("PASSWORD_CHANGE_REQUIRED");
+        }
 
         for (String[] allowedCase : new String[][]{
                 {"GET", "/api/v1/auth/me"},

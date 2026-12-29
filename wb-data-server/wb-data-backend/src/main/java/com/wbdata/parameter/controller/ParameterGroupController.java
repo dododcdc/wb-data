@@ -93,8 +93,16 @@ public class ParameterGroupController {
     public Result<TransferOwnerResponse> transferOwner(
             @RequireGroupAuth(Permission.PARAMETER_WRITE) GroupAuthContext context,
             @Valid @RequestBody TransferOwnerRequest request) {
-        return Result.success(parameterGroupService.transferOwner(
-                context.groupId(), context.user().id(), request));
+        TransferOwnerResponse response = parameterGroupService.transferOwner(
+                context.groupId(), context.user().id(), request);
+        SecurityAuditLogger.record(
+                "GROUP_PARAM_TRANSFER_OWNER",
+                context.user().id(),
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "to=" + request.targetOwnerUserId() + " updated=" + (response != null ? response.updatedCount() : 0)
+        );
+        return Result.success(response);
     }
 
     @Operation(summary = "创建参数组")

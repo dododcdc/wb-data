@@ -1,5 +1,6 @@
 package com.wbdata.audit.controller;
 
+import com.wbdata.audit.dto.SecurityAuditFilter;
 import com.wbdata.audit.dto.SecurityAuditLogResponse;
 import com.wbdata.audit.dto.SecurityAuditQuery;
 import com.wbdata.audit.service.SecurityAuditQueryService;
@@ -84,7 +85,9 @@ class SystemAuditLogControllerTest {
     void exportCsvStreamsAttachmentAndRecordsAuditEvent() {
         AuthContext.set(new AuthSession(1L, "admin", "Admin", "SYSTEM_ADMIN", Instant.now().plusSeconds(300)));
         byte[] payload = "\uFEFFID\r\n1\r\n".getBytes(StandardCharsets.UTF_8);
-        when(queryService.exportCsv(any())).thenReturn(payload);
+        SecurityAuditFilter expectedFilter = new SecurityAuditFilter(
+                "LOGIN_FAILED", "FAILED", null, "alice", null, null, null);
+        when(queryService.exportCsv(expectedFilter)).thenReturn(payload);
         List<SecurityAuditRecord> captured = new ArrayList<>();
         SecurityAuditLogger.registerSink(captured::add);
 
@@ -95,6 +98,7 @@ class SystemAuditLogControllerTest {
         assertThat(response.getBody()).isEqualTo(payload);
         assertThat(response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION))
                 .contains("attachment", "wb-data-audit-logs-", ".csv");
+        verify(queryService).exportCsv(expectedFilter);
         assertThat(captured).singleElement().satisfies(rec -> {
             assertThat(rec.event()).isEqualTo("AUDIT_LOG_EXPORT");
             assertThat(rec.actorUserId()).isEqualTo(1L);

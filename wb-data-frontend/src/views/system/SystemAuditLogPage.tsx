@@ -38,6 +38,7 @@ const EVENT_LABELS: Record<string, string> = {
     DATASOURCE_UPDATE: '编辑数据源',
     DATASOURCE_DELETE: '删除数据源',
     DATASOURCE_STATUS_CHANGE: '数据源状态变更',
+    DATASOURCE_TRANSFER_OWNER: '转移数据源负责人',
     QUERY_WRITE_EXECUTE: '自助查询写语句执行',
     QUERY_HIGH_RISK_PROMPTED: '高危 SQL 拦截提示',
     QUERY_READONLY_BLOCKED: '只读数据源写拦截',
@@ -58,6 +59,8 @@ const EVENT_LABELS: Record<string, string> = {
     OFFLINE_BRANCH_DELETE: '离线仓库分支删除',
     OFFLINE_FLOW_ROLLBACK: '离线任务版本回滚',
     OFFLINE_FLOW_DELETE: '删除离线任务',
+    OFFLINE_FOLDER_DELETE: '删除离线目录',
+    OFFLINE_FLOW_TRANSFER_OWNER: '转移离线任务负责人',
     GIT_CONFIG_SAVE: '保存 Git 凭据配置',
     GIT_CONFIG_DELETE: '删除 Git 凭据配置',
     GIT_SYNC_CREATE: '新增 Git 同步配置',
@@ -87,6 +90,7 @@ const EVENT_LABELS: Record<string, string> = {
     GROUP_PARAM_UPDATE: '编辑项目组参数组',
     GROUP_PARAM_STATUS_CHANGE: '项目组参数组状态变更',
     GROUP_PARAM_SHARING_UPDATE: '更新参数组共享配置',
+    GROUP_PARAM_TRANSFER_OWNER: '转移参数组负责人',
     AUDIT_LOG_EXPORT: '导出安全审计日志',
 };
 
@@ -126,6 +130,19 @@ function getResultBadge(result: string): { label: string; tone: ComponentProps<t
     }
 }
 
+function useDebouncedTrimmed(rawValue: string, delayMs = 300): [string, (value: string) => void] {
+    const [debounced, setDebounced] = useState(() => rawValue.trim());
+    useEffect(() => {
+        const trimmed = rawValue.trim();
+        if (trimmed === debounced) return;
+        const timer = window.setTimeout(() => {
+            setDebounced(trimmed);
+        }, delayMs);
+        return () => window.clearTimeout(timer);
+    }, [debounced, delayMs, rawValue]);
+    return [debounced, setDebounced];
+}
+
 export default function SystemAuditLogPage() {
     const { showFeedback } = useOperationFeedback();
     const [page, setPage] = useState(1);
@@ -135,45 +152,39 @@ export default function SystemAuditLogPage() {
     const [startTime, setStartTime] = useState('');
     const [endTime, setEndTime] = useState('');
     const [actorInput, setActorInput] = useState('');
-    const [actorKeyword, setActorKeyword] = useState('');
     const [keywordInput, setKeywordInput] = useState('');
-    const [keyword, setKeyword] = useState('');
+    const [actorKeyword, setActorKeyword] = useDebouncedTrimmed(actorInput);
+    const [keyword, setKeyword] = useDebouncedTrimmed(keywordInput);
     const [exporting, setExporting] = useState(false);
     const [detailItem, setDetailItem] = useState<SecurityAuditLogItem | null>(null);
 
     useEffect(() => {
-        const trimmed = keywordInput.trim();
-        if (trimmed === keyword) return;
-        const timer = window.setTimeout(() => {
-            setKeyword(trimmed);
-            setPage(1);
-        }, 300);
-        return () => window.clearTimeout(timer);
-    }, [keyword, keywordInput]);
+        setPage(1);
+    }, [actorKeyword, keyword]);
 
-    useEffect(() => {
-        const trimmed = actorInput.trim();
-        if (trimmed === actorKeyword) return;
-        const timer = window.setTimeout(() => {
-            setActorKeyword(trimmed);
-            setPage(1);
-        }, 300);
-        return () => window.clearTimeout(timer);
-    }, [actorInput, actorKeyword]);
+    const hasActiveFilters = Boolean(
+        eventFilter || resultFilter || actorInput.trim() || keywordInput.trim() || startTime || endTime,
+    );
 
-    const hasActiveFilters = Boolean(eventFilter || resultFilter || actorKeyword || keyword || startTime || endTime);
+    const buildFilterParams = (liveText: boolean) => {
+        const effectiveActor = liveText ? actorInput.trim() : actorKeyword;
+        const effectiveKeyword = liveText ? keywordInput.trim() : keyword;
+        return {
+            event: eventFilter || undefined,
+            result: resultFilter || undefined,
+            actorKeyword: effectiveActor || undefined,
+            keyword: effectiveKeyword || undefined,
+            startTime: startTime || undefined,
+            endTime: endTime || undefined,
+        };
+    };
 
     const logsQuery = useQuery({
         queryKey: ['system-audit-logs', { page, pageSize, eventFilter, resultFilter, actorKeyword, keyword, startTime, endTime }],
         queryFn: () => getSecurityAuditLogs({
             page,
             size: pageSize,
-            event: eventFilter || undefined,
-            result: resultFilter || undefined,
-            actorKeyword: actorKeyword || undefined,
-            keyword: keyword || undefined,
-            startTime: startTime || undefined,
-            endTime: endTime || undefined,
+            ...buildFilterParams(false),
         }),
         placeholderData: (prev) => prev,
     });
@@ -194,14 +205,7 @@ export default function SystemAuditLogPage() {
         if (exporting) return;
         setExporting(true);
         try {
-            const blob = await exportSecurityAuditLogsCsv({
-                event: eventFilter || undefined,
-                result: resultFilter || undefined,
-                actorKeyword: actorKeyword || undefined,
-                keyword: keyword || undefined,
-                startTime: startTime || undefined,
-                endTime: endTime || undefined,
-            });
+            const blob = await exportSecurityAuditLogsCsv(buildFilterParams(true));
             const url = URL.createObjectURL(blob);
             const anchor = document.createElement('a');
             const now = new Date();

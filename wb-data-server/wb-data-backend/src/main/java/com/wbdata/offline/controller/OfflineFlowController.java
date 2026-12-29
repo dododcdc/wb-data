@@ -314,7 +314,15 @@ public class OfflineFlowController {
         if (offlineFlowOwnerService == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "负责人转移服务未启用");
         }
-        return Result.success(offlineFlowOwnerService.transferFlowOwners(context.groupId(), request, context));
+        TransferOwnerResponse response = offlineFlowOwnerService.transferFlowOwners(context.groupId(), request, context);
+        SecurityAuditLogger.record(
+                "OFFLINE_FLOW_TRANSFER_OWNER",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "to=" + request.targetOwnerUserId() + " updated=" + (response != null ? response.updatedCount() : 0)
+        );
+        return Result.success(response);
     }
 
 }

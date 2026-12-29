@@ -138,4 +138,38 @@ describe('SystemAuditLogPage', () => {
             URL.revokeObjectURL = origRevoke;
         }
     });
+
+    it('exports with live actor/keyword input even when clicked before debounce completes', async () => {
+        vi.mocked(getSecurityAuditLogs).mockResolvedValue({
+            records: [],
+            total: 0,
+            size: 30,
+            current: 1,
+            pages: 0,
+        });
+
+        renderPage();
+        await waitFor(() => expect(getSecurityAuditLogs).toHaveBeenCalledTimes(1));
+
+        const origCreate = URL.createObjectURL;
+        const origRevoke = URL.revokeObjectURL;
+        URL.createObjectURL = vi.fn(() => 'blob:mock-live-csv');
+        URL.revokeObjectURL = vi.fn();
+        try {
+            vi.mocked(exportSecurityAuditLogsCsv).mockResolvedValueOnce(new Blob(['ID\n'], { type: 'text/csv' }));
+            fireEvent.change(screen.getByLabelText('筛选操作人'), { target: { value: '  bob  ' } });
+            fireEvent.change(screen.getByLabelText('搜索审计日志'), { target: { value: '  env:uat  ' } });
+            fireEvent.click(screen.getByRole('button', { name: '导出 CSV' }));
+
+            await waitFor(() => expect(exportSecurityAuditLogsCsv).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    actorKeyword: 'bob',
+                    keyword: 'env:uat',
+                }),
+            ));
+        } finally {
+            URL.createObjectURL = origCreate;
+            URL.revokeObjectURL = origRevoke;
+        }
+    });
 });

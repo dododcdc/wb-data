@@ -52,12 +52,44 @@ public class GitConfigController {
         );
         SecurityAuditLogger.record(
                 "GIT_CONFIG_SAVE",
-                context.user() != null ? context.user().id() : null,
+                context.user().id(),
                 "group:" + context.groupId(),
                 "SUCCESS",
-                "provider=" + request.provider() + " username=" + request.username() + " baseUrl=" + request.baseUrl()
+                "provider=" + request.provider()
+                        + " username=" + request.username()
+                        + " baseUrl=" + sanitizeUrlForAudit(request.baseUrl())
         );
         return Result.success(null);
+    }
+
+    private static String sanitizeUrlForAudit(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return "-";
+        }
+        String trimmed = rawUrl.trim();
+        try {
+            java.net.URI uri = java.net.URI.create(trimmed);
+            if (uri.getRawUserInfo() != null) {
+                return new java.net.URI(
+                        uri.getScheme(),
+                        null,
+                        uri.getHost(),
+                        uri.getPort(),
+                        uri.getRawPath(),
+                        null,
+                        null
+                ).toString();
+            }
+            return trimmed;
+        } catch (Exception ex) {
+            // 避免将无法解析或内嵌凭据的 URL 原样写入审计日志
+            int atIdx = trimmed.indexOf('@');
+            int schemeIdx = trimmed.indexOf("://");
+            if (atIdx > schemeIdx && schemeIdx >= 0) {
+                return trimmed.substring(0, schemeIdx + 3) + "***@" + trimmed.substring(atIdx + 1);
+            }
+            return trimmed;
+        }
     }
 
     @DeleteMapping

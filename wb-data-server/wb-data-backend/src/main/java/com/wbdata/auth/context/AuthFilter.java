@@ -40,17 +40,12 @@ public class AuthFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        String contextPath = request.getContextPath();
-        if (StringUtils.hasText(contextPath) && path.startsWith(contextPath)) {
-            path = path.substring(contextPath.length());
-        }
+        String path = normalizePath(request);
         log.debug("AuthFilter checking path: {}", path);
         if (!path.startsWith("/api/")) {
             return true;
         }
-        final String finalPath = path;
-        boolean excluded = excludedPaths.stream().anyMatch(p -> pathMatcher.match(p, finalPath));
+        boolean excluded = excludedPaths.stream().anyMatch(p -> pathMatcher.match(p, path));
         if (excluded) {
             log.debug("AuthFilter excluding path: {}", path);
         }
