@@ -14,10 +14,12 @@ import com.wbdata.datasource.mapper.DataSourceMapper;
 import com.wbdata.datasource.plugin.DataSourceConnectionInfoFactory;
 import com.wbdata.datasource.plugin.DataSourceConnectionPoolManager;
 import com.wbdata.datasource.plugin.DataSourcePluginRegistry;
+import com.wbdata.datasource.service.DataSourceEndpointValidator;
 import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.plugin.api.ConnectionTestResult;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -29,7 +31,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-@RequiredArgsConstructor
 @Service
 public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSource> implements DataSourceService {
 
@@ -37,6 +38,28 @@ public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSou
     private final DataSourceConnectionPoolManager poolManager;
     private final DataSourceConnectionInfoFactory connectionInfoFactory;
     private final SecretCryptoService secretCryptoService;
+    @Nullable
+    private final DataSourceEndpointValidator endpointValidator;
+
+    @Autowired
+    public DataSourceServiceImpl(DataSourcePluginRegistry pluginRegistry,
+                                 DataSourceConnectionPoolManager poolManager,
+                                 DataSourceConnectionInfoFactory connectionInfoFactory,
+                                 SecretCryptoService secretCryptoService,
+                                 @Nullable DataSourceEndpointValidator endpointValidator) {
+        this.pluginRegistry = pluginRegistry;
+        this.poolManager = poolManager;
+        this.connectionInfoFactory = connectionInfoFactory;
+        this.secretCryptoService = secretCryptoService;
+        this.endpointValidator = endpointValidator;
+    }
+
+    DataSourceServiceImpl(DataSourcePluginRegistry pluginRegistry,
+                          DataSourceConnectionPoolManager poolManager,
+                          DataSourceConnectionInfoFactory connectionInfoFactory,
+                          SecretCryptoService secretCryptoService) {
+        this(pluginRegistry, poolManager, connectionInfoFactory, secretCryptoService, null);
+    }
 
     @Override
     public boolean save(DataSource entity) {
@@ -110,6 +133,9 @@ public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSou
         if (request.getType() == null || request.getType().isBlank()) {
             return ConnectionTestResult.failure("请选择数据源类型");
         }
+        if (endpointValidator != null) {
+            endpointValidator.validate(request.getHost(), request.getPort(), request.getConnectionParams());
+        }
 
         DataSource probe = new DataSource();
         probe.setType(request.getType());
@@ -130,6 +156,9 @@ public class DataSourceServiceImpl extends ServiceImpl<DataSourceMapper, DataSou
         DataSource ds = this.getById(id);
         if (ds == null) {
             return ConnectionTestResult.failure("数据源不存在或已删除");
+        }
+        if (endpointValidator != null) {
+            endpointValidator.validate(ds.getHost(), ds.getPort(), ds.getConnectionParams());
         }
         return pluginRegistry.getPlugin(ds.getType())
                 .map(plugin -> plugin.testConnectionDetailed(connectionInfoFactory.bypassingPool(ds)))

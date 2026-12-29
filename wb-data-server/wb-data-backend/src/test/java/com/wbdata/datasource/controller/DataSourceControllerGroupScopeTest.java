@@ -4,12 +4,14 @@ import com.wbdata.auth.enums.Permission;
 
 import com.wbdata.auth.context.GroupAuthContext;
 import com.wbdata.auth.service.AuthSession;
+import com.wbdata.datasource.config.DataSourceSecurityProperties;
 import com.wbdata.datasource.dto.DataSourceResponse;
 import com.wbdata.datasource.dto.DataSourceSaveDTO;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.plugin.DataSourceConnectionPoolManager;
 import com.wbdata.datasource.plugin.DataSourcePluginRegistry;
+import com.wbdata.datasource.service.DataSourceEndpointValidator;
 import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.group.dto.GroupOwnerInfo;
 import com.wbdata.group.dto.TransferOwnerRequest;
@@ -223,6 +225,66 @@ class DataSourceControllerGroupScopeTest {
         ArgumentCaptor<DataSource> updateCaptor = ArgumentCaptor.forClass(DataSource.class);
         verify(dataSourceService).updateById(updateCaptor.capture());
         assertThat(updateCaptor.getValue().getQueryReadOnly()).isTrue();
+    }
+
+    @Test
+    void saveAndUpdateRejectBlockedSsrfEndpointsBeforePersisting() {
+        DataSourceService dataSourceService = mock(DataSourceService.class);
+        DataSourcePluginRegistry pluginRegistry = mock(DataSourcePluginRegistry.class);
+        AuthorizedDataSourceService authorizedDataSourceService = mock(AuthorizedDataSourceService.class);
+        GroupOwnerService groupOwnerService = mock(GroupOwnerService.class);
+        DataSourcePlugin plugin = mock(DataSourcePlugin.class);
+        when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
+        when(groupOwnerService.requireAssignableOwner(4L, 1L))
+                .thenReturn(new GroupOwnerInfo(1L, "admin", "管理员", "ACTIVE"));
+
+        DataSourceSecurityProperties secProps = new DataSourceSecurityProperties();
+        secProps.setAllowInternalInfra(false);
+        DataSourceEndpointValidator endpointValidator = new DataSourceEndpointValidator(
+                secProps, "jdbc:mysql://mysql:3306/wb_data", "http://kestra:8080");
+
+        DataSourceController controller = new DataSourceController(
+                dataSourceService,
+                pluginRegistry,
+                mock(DataSourceConnectionPoolManager.class),
+                authorizedDataSourceService,
+                groupOwnerService,
+                mock(ApplicationEventPublisher.class),
+                endpointValidator
+        );
+
+        DataSourceSaveDTO ssrfSave = new DataSourceSaveDTO();
+        ssrfSave.setName("imds");
+        ssrfSave.setType("MYSQL");
+        ssrfSave.setHost("169.254.169.254");
+        ssrfSave.setPort(3306);
+        ssrfSave.setDatabaseName("demo");
+        ssrfSave.setUsername("root");
+
+        ResponseStatusException saveEx = assertThrows(ResponseStatusException.class,
+                () -> controller.save(context(4L), ssrfSave));
+        assertThat(saveEx.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        verify(dataSourceService, never()).save(any());
+
+        DataSource existing = new DataSource();
+        existing.setId(77L);
+        existing.setGroupId(4L);
+        existing.setOwnerUserId(1L);
+        existing.setOwner("管理员");
+        when(authorizedDataSourceService.requireDataSource(77L, Permission.DATASOURCE_WRITE)).thenReturn(existing);
+
+        DataSourceSaveDTO ssrfUpdate = new DataSourceSaveDTO();
+        ssrfUpdate.setName("meta-probe");
+        ssrfUpdate.setType("MYSQL");
+        ssrfUpdate.setHost("mysql");
+        ssrfUpdate.setPort(3306);
+        ssrfUpdate.setDatabaseName("wb_data");
+        ssrfUpdate.setUsername("wbdata");
+
+        ResponseStatusException updateEx = assertThrows(ResponseStatusException.class,
+                () -> controller.update(context(4L), 77L, ssrfUpdate));
+        assertThat(updateEx.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        verify(dataSourceService, never()).updateById(any());
     }
 
     private GroupAuthContext context(Long groupId) {

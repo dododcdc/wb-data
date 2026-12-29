@@ -1,5 +1,6 @@
 package com.wbdata.alert.sender;
 
+import com.wbdata.common.security.CloudMetadataAddressGuard;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -7,7 +8,6 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.Locale;
-import java.util.Set;
 
 /**
  * 校验并脱敏告警通知 Webhook 地址：
@@ -16,15 +16,6 @@ import java.util.Set;
  * - 当 allowPrivateNetwork=false 时拦截环回、链路本地、内网私有 IPv4/IPv6（含 IPv6 ULA fc00::/7）。
  */
 public final class AlertEndpointValidator {
-
-    private static final Set<String> BLOCKED_METADATA_HOSTS = Set.of(
-            "169.254.169.254",
-            "169.254.170.2",
-            "metadata.google.internal",
-            "metadata.goog",
-            "100.100.100.200",
-            "fd00:ec2::254"
-    );
 
     private AlertEndpointValidator() {
     }
@@ -55,8 +46,8 @@ public final class AlertEndpointValidator {
         if (host == null || host.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Webhook 地址缺少有效主机名");
         }
-        String normalizedHost = stripIpv6Brackets(host).toLowerCase(Locale.ROOT);
-        if (BLOCKED_METADATA_HOSTS.contains(normalizedHost)) {
+        String normalizedHost = CloudMetadataAddressGuard.normalizeHost(host);
+        if (CloudMetadataAddressGuard.isBlockedMetadataHost(normalizedHost)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "禁止将云元数据地址作为告警 Webhook");
         }
         if (!allowPrivateNetwork && ("localhost".equals(normalizedHost) || normalizedHost.endsWith(".local"))) {
@@ -86,47 +77,7 @@ public final class AlertEndpointValidator {
     }
 
     static boolean isBlockedMetadataAddress(InetAddress address) {
-        if (address == null) {
-            return false;
-        }
-        String hostAddress = address.getHostAddress().toLowerCase(Locale.ROOT);
-        if (BLOCKED_METADATA_HOSTS.contains(hostAddress)) {
-            return true;
-        }
-        byte[] bytes = address.getAddress();
-        byte[] ipv4 = extractIpv4Bytes(bytes);
-        if (ipv4 != null) {
-            int b0 = Byte.toUnsignedInt(ipv4[0]);
-            int b1 = Byte.toUnsignedInt(ipv4[1]);
-            int b2 = Byte.toUnsignedInt(ipv4[2]);
-            int b3 = Byte.toUnsignedInt(ipv4[3]);
-            // AWS/GCP/Azure 169.254.169.254, ECS 169.254.170.2, Aliyun 100.100.100.200
-            if ((b0 == 169 && b1 == 254 && b2 == 169 && b3 == 254)
-                    || (b0 == 169 && b1 == 254 && b2 == 170 && b3 == 2)
-                    || (b0 == 100 && b1 == 100 && b2 == 100 && b3 == 200)) {
-                return true;
-            }
-        }
-        // AWS EC2 IPv6 IMDS: fd00:ec2::254
-        if (bytes.length == 16
-                && Byte.toUnsignedInt(bytes[0]) == 0xfd
-                && Byte.toUnsignedInt(bytes[1]) == 0x00
-                && Byte.toUnsignedInt(bytes[2]) == 0x0e
-                && Byte.toUnsignedInt(bytes[3]) == 0xc2
-                && Byte.toUnsignedInt(bytes[14]) == 0x02
-                && Byte.toUnsignedInt(bytes[15]) == 0x54) {
-            boolean middleZeros = true;
-            for (int i = 4; i < 14; i++) {
-                if (bytes[i] != 0) {
-                    middleZeros = false;
-                    break;
-                }
-            }
-            if (middleZeros) {
-                return true;
-            }
-        }
-        return false;
+        return CloudMetadataAddressGuard.isBlockedMetadataAddress(address);
     }
 
     static boolean isPrivateOrLocalAddress(InetAddress address) {
@@ -143,7 +94,7 @@ public final class AlertEndpointValidator {
             return true;
         }
         // IPv4-mapped IPv6 address (::ffff:a.b.c.d)
-        byte[] mappedIpv4 = extractIpv4Bytes(bytes);
+        byte[] mappedIpv4 = CloudMetadataAddressGuard.extractIpv4Bytes(bytes);
         if (mappedIpv4 != null && bytes.length == 16) {
             try {
                 InetAddress inner = InetAddress.getByAddress(mappedIpv4);
@@ -157,30 +108,6 @@ public final class AlertEndpointValidator {
             }
         }
         return false;
-    }
-
-    private static byte[] extractIpv4Bytes(byte[] bytes) {
-        if (bytes.length == 4) {
-            return bytes;
-        }
-        if (bytes.length == 16) {
-            for (int i = 0; i < 10; i++) {
-                if (bytes[i] != 0) {
-                    return null;
-                }
-            }
-            if ((bytes[10] & 0xff) == 0xff && (bytes[11] & 0xff) == 0xff) {
-                return new byte[]{bytes[12], bytes[13], bytes[14], bytes[15]};
-            }
-        }
-        return null;
-    }
-
-    private static String stripIpv6Brackets(String host) {
-        if (host.startsWith("[") && host.endsWith("]") && host.length() > 2) {
-            return host.substring(1, host.length() - 1);
-        }
-        return host;
     }
 
     public static String maskEndpointUrl(String rawUrl) {
