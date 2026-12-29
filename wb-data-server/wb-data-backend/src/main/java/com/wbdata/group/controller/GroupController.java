@@ -6,6 +6,7 @@ import com.wbdata.auth.service.AuthSession;
 import com.wbdata.common.Result;
 import com.wbdata.common.dto.PageQuery;
 import com.wbdata.common.dto.PageResult;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.group.dto.CreateGroupRequest;
 import com.wbdata.group.dto.GroupDetailResponse;
 import com.wbdata.group.dto.UpdateGroupRequest;
@@ -50,14 +51,23 @@ public class GroupController {
     public Result<GroupDetailResponse> create(
             @Validated @RequestBody CreateGroupRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(groupService.createGroup(request, operator.id()));
+        GroupDetailResponse created = groupService.createGroup(request, operator.id());
+        SecurityAuditLogger.record(
+                "GROUP_CREATE",
+                operator.id(),
+                created != null && created.getId() != null ? "group:" + created.getId() : "group:new",
+                "SUCCESS",
+                "name=" + request.getName()
+        );
+        return Result.success(created);
     }
 
     @Operation(summary = "删除项目组")
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable Long id) {
-        AuthContext.requireSystemAdmin();
+        AuthSession operator = AuthContext.requireSystemAdmin();
         groupService.deleteGroup(id);
+        SecurityAuditLogger.record("GROUP_DELETE", operator.id(), "group:" + id, "SUCCESS", "-");
         return Result.success(null);
     }
 
@@ -67,20 +77,32 @@ public class GroupController {
             @PathVariable Long id,
             @Validated @RequestBody UpdateGroupRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(groupService.updateGroup(id, request, operator.id()));
+        GroupDetailResponse updated = groupService.updateGroup(id, request, operator.id());
+        SecurityAuditLogger.record(
+                "GROUP_UPDATE",
+                operator.id(),
+                "group:" + id,
+                "SUCCESS",
+                "name=" + request.name()
+        );
+        return Result.success(updated);
     }
 
     @Operation(summary = "禁用项目组")
     @PatchMapping("/{id}/disable")
     public Result<GroupDetailResponse> disable(@PathVariable Long id) {
-        AuthContext.requireSystemAdmin();
-        return Result.success(groupService.disableGroup(id));
+        AuthSession operator = AuthContext.requireSystemAdmin();
+        GroupDetailResponse updated = groupService.disableGroup(id);
+        SecurityAuditLogger.record("GROUP_STATUS_CHANGE", operator.id(), "group:" + id, "SUCCESS", "status=DISABLED");
+        return Result.success(updated);
     }
 
     @Operation(summary = "启用项目组")
     @PatchMapping("/{id}/enable")
     public Result<GroupDetailResponse> enable(@PathVariable Long id) {
-        AuthContext.requireSystemAdmin();
-        return Result.success(groupService.enableGroup(id));
+        AuthSession operator = AuthContext.requireSystemAdmin();
+        GroupDetailResponse updated = groupService.enableGroup(id);
+        SecurityAuditLogger.record("GROUP_STATUS_CHANGE", operator.id(), "group:" + id, "SUCCESS", "status=ACTIVE");
+        return Result.success(updated);
     }
 }

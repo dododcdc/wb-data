@@ -586,7 +586,10 @@ export default function Layout() {
                 </div>
             </header>
             <OperationFeedback />
-            <ChangePasswordDialog open={changePasswordOpen} onOpenChange={setChangePasswordOpen} />
+            <ChangePasswordDialog
+                open={changePasswordOpen}
+                onOpenChange={setChangePasswordOpen}
+            />
             <main className="main-content">
                 <div className={`content-area ${isFullBleedPage ? 'full-bleed' : isListViewportPage ? 'list-viewport' : ''}`.trim()}>
                     <Outlet />

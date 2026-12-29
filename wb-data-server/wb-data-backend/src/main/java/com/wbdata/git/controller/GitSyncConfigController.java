@@ -4,6 +4,7 @@ import com.wbdata.auth.context.GroupAuthContext;
 import com.wbdata.auth.context.RequireGroupAuth;
 import com.wbdata.auth.enums.Permission;
 import com.wbdata.common.Result;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.git.dto.AddAllGitSyncConfigsResponse;
 import com.wbdata.git.dto.CreateGitSyncConfigRequest;
 import com.wbdata.git.dto.GitSyncConfigListResponse;
@@ -41,53 +42,100 @@ public class GitSyncConfigController {
     @PostMapping
     public Result<GitSyncConfigResponse> create(@RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context,
                                                 @Valid @RequestBody CreateGitSyncConfigRequest request) {
-        return Result.success(gitSyncConfigService.create(
+        GitSyncConfigResponse response = gitSyncConfigService.create(
                 context.groupId(),
                 request.branch(),
                 request.envCode(),
                 Boolean.TRUE.equals(request.replaceExisting())
-        ));
+        );
+        SecurityAuditLogger.record(
+                "GIT_SYNC_CREATE",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId() + "/branch:" + request.branch(),
+                "SUCCESS",
+                "env=" + (request.envCode() != null ? request.envCode() : "-")
+        );
+        return Result.success(response);
     }
 
     @PostMapping("/all-known-branches")
     public Result<AddAllGitSyncConfigsResponse> createAllKnownBranches(@RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context) {
-        return Result.success(gitSyncConfigService.createAllKnownBranches(context.groupId()));
+        AddAllGitSyncConfigsResponse response = gitSyncConfigService.createAllKnownBranches(context.groupId());
+        SecurityAuditLogger.record(
+                "GIT_SYNC_CREATE_ALL",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId(),
+                "SUCCESS",
+                response != null ? "created=" + response.created() : "-"
+        );
+        return Result.success(response);
     }
 
     @PatchMapping("/{id}/status")
     public Result<GitSyncConfigResponse> updateStatus(@RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context,
                                                       @PathVariable Long id,
                                                       @Valid @RequestBody UpdateGitSyncConfigStatusRequest request) {
-        return Result.success(gitSyncConfigService.setEnabled(
+        GitSyncConfigResponse response = gitSyncConfigService.setEnabled(
                 context.groupId(),
                 id,
                 request.enabled(),
                 Boolean.TRUE.equals(request.replaceExisting())
-        ));
+        );
+        SecurityAuditLogger.record(
+                "GIT_SYNC_STATUS_CHANGE",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId() + "/sync:" + id,
+                "SUCCESS",
+                "enabled=" + request.enabled()
+        );
+        return Result.success(response);
     }
 
     @PatchMapping("/{id}/env")
     public Result<GitSyncConfigResponse> updateEnv(@RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context,
                                                    @PathVariable Long id,
                                                    @Valid @RequestBody UpdateGitSyncConfigEnvRequest request) {
-        return Result.success(gitSyncConfigService.updateEnv(
+        GitSyncConfigResponse response = gitSyncConfigService.updateEnv(
                 context.groupId(),
                 id,
                 request.envCode(),
                 Boolean.TRUE.equals(request.replaceExisting())
-        ));
+        );
+        SecurityAuditLogger.record(
+                "GIT_SYNC_ENV_CHANGE",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId() + "/sync:" + id,
+                "SUCCESS",
+                "env=" + request.envCode()
+        );
+        return Result.success(response);
     }
 
     @PostMapping("/{id}/trigger")
     public Result<TriggerGitSyncResponse> trigger(@RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context,
                                                   @PathVariable Long id) {
-        return Result.success(gitSyncConfigService.trigger(context.groupId(), id));
+        TriggerGitSyncResponse response = gitSyncConfigService.trigger(context.groupId(), id);
+        SecurityAuditLogger.record(
+                "GIT_SYNC_TRIGGER",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId() + "/sync:" + id,
+                "SUCCESS",
+                response != null && response.executionId() != null ? "executionId=" + response.executionId() : "-"
+        );
+        return Result.success(response);
     }
 
     @DeleteMapping("/{id}")
     public Result<Void> delete(@RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context,
                                @PathVariable Long id) {
         gitSyncConfigService.delete(context.groupId(), id);
+        SecurityAuditLogger.record(
+                "GIT_SYNC_DELETE",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId() + "/sync:" + id,
+                "SUCCESS",
+                "-"
+        );
         return Result.success(null);
     }
 }

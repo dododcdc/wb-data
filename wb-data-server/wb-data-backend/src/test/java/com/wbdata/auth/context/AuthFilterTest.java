@@ -109,6 +109,49 @@ class AuthFilterTest {
         assertThat(meResponse.getStatus()).isEqualTo(401);
     }
 
+    @Test
+    void mustChangePasswordBlocksBusinessApisButAllowsAuthSelfServiceEndpoints() throws Exception {
+        AuthUserAccountPort accounts = mock(AuthUserAccountPort.class);
+        AuthUserAccountPort.AuthUserAccount user = new AuthUserAccountPort.AuthUserAccount(
+                9L, "bob", "Bob", "hash", "USER", "ACTIVE", 0L, true);
+        when(accounts.findById(9L)).thenReturn(Optional.of(user));
+        AuthTokenService tokens = new AuthTokenService(accounts);
+        AuthFilter filter = new AuthFilter(tokens);
+        String token = tokens.issueToken(user).accessToken();
+
+        for (String[] blockedCase : new String[][]{
+                {"GET", "/api/v1/datasources"},
+                {"POST", "/api/v1/auth/context"},
+                {"GET", "/api/v1/auth/logout"},
+                {"GET", "/api/v1/auth/context/../users"},
+        }) {
+            MockHttpServletRequest blocked = new MockHttpServletRequest(blockedCase[0], blockedCase[1]);
+            blocked.addHeader("Authorization", "Bearer " + token);
+            MockHttpServletResponse blockedResponse = new MockHttpServletResponse();
+            filter.doFilter(blocked, blockedResponse, (req, res) -> {
+                throw new AssertionError("Should be blocked before password change: " + blockedCase[0] + " " + blockedCase[1]);
+            });
+            assertThat(blockedResponse.getStatus())
+                    .as("Expected 403 for %s %s", blockedCase[0], blockedCase[1])
+                    .isEqualTo(403);
+            assertThat(blockedResponse.getContentAsString()).contains("PASSWORD_CHANGE_REQUIRED");
+        }
+
+        for (String[] allowedCase : new String[][]{
+                {"GET", "/api/v1/auth/me"},
+                {"GET", "/api/v1/auth/context"},
+                {"POST", "/api/v1/auth/change-password"},
+                {"POST", "/api/v1/auth/logout"},
+        }) {
+            MockHttpServletRequest req = new MockHttpServletRequest(allowedCase[0], allowedCase[1]);
+            req.addHeader("Authorization", "Bearer " + token);
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            boolean[] reached = {false};
+            filter.doFilter(req, res, (r, s) -> reached[0] = true);
+            assertThat(reached[0]).as("Expected allowed: %s %s", allowedCase[0], allowedCase[1]).isTrue();
+        }
+    }
+
     private static final class TestableAuthFilter extends AuthFilter {
         private TestableAuthFilter() {
             super(mock(AuthTokenService.class));

@@ -7,6 +7,7 @@ import com.wbdata.auth.enums.Permission;
 import com.wbdata.auth.service.AuthContextService;
 import com.wbdata.auth.service.AuthSession;
 import com.wbdata.common.Result;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.offline.config.OfflineBranchContext;
 import com.wbdata.offline.config.OfflineBranchGuard;
 import com.wbdata.offline.repo.dto.SyncBranchResponse;
@@ -184,6 +185,13 @@ public class OfflineRepoController {
             @Valid @RequestBody MergeBranchRequest request
     ) {
         gitCommandService.mergeBranch(context.groupId(), request.source(), request.target());
+        SecurityAuditLogger.record(
+                "OFFLINE_BRANCH_MERGE",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "source=" + request.source() + " target=" + request.target()
+        );
         return Result.success(null);
     }
 
@@ -194,6 +202,13 @@ public class OfflineRepoController {
             @Valid @RequestBody DeleteBranchRequest request
     ) {
         gitCommandService.deleteBranch(context.groupId(), request.name(), request.force());
+        SecurityAuditLogger.record(
+                "OFFLINE_BRANCH_DELETE",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "branch=" + request.name() + " force=" + request.force()
+        );
         return Result.success(null);
     }
 
@@ -239,6 +254,12 @@ public class OfflineRepoController {
                 request.commitSha(),
                 Boolean.TRUE.equals(request.includePendingDeletions())
         );
+        recordPushAudit(
+                "OFFLINE_FLOW_PUSH",
+                context.user().id(),
+                "group:" + context.groupId() + "/flow:" + request.flowPath(),
+                result
+        );
         return Result.success(toPushResponse(result));
     }
 
@@ -263,6 +284,7 @@ public class OfflineRepoController {
             @Valid @RequestBody PushRequest request
     ) {
         GitCommandService.PushResult result = gitCommandService.push(context.groupId(), context.user().id());
+        recordPushAudit("OFFLINE_REPO_PUSH", context.user().id(), "group:" + context.groupId(), result);
         return Result.success(toPushResponse(result));
     }
 
@@ -272,7 +294,20 @@ public class OfflineRepoController {
             @RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context
     ) {
         GitCommandService.PushResult result = gitCommandService.rebuild(context.groupId(), context.user().id());
+        recordPushAudit("OFFLINE_REPO_REBUILD", context.user().id(), "group:" + context.groupId(), result);
         return Result.success(toPushResponse(result));
+    }
+
+    private static void recordPushAudit(String event, Long actorUserId, String target, GitCommandService.PushResult result) {
+        SecurityAuditLogger.record(
+                event,
+                actorUserId,
+                target,
+                result != null && result.success() ? "SUCCESS" : "FAILED",
+                result != null
+                        ? ("branch=" + result.branch() + " sha=" + result.afterSha() + " pushed=" + result.pushed())
+                        : "-"
+        );
     }
 
     private PushResponse toPushResponse(GitCommandService.PushResult result) {
@@ -308,6 +343,13 @@ public class OfflineRepoController {
             offlineFlowDependencyService.assertFolderDeletionAllowed(
                     context.groupId(), request.path(), authContextService.listAccessibleGroups(context.user()));
             offlineRepoTreeService.deleteFolder(context.groupId(), request.path());
+            SecurityAuditLogger.record(
+                    "OFFLINE_FOLDER_DELETE",
+                    context.user() != null ? context.user().id() : null,
+                    "group:" + context.groupId() + "/folder:" + request.path(),
+                    "SUCCESS",
+                    "-"
+            );
             return Result.success(null);
         });
     }

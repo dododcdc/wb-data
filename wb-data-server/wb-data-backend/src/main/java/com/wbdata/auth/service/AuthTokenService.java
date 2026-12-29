@@ -65,7 +65,8 @@ public class AuthTokenService {
                 user.username(),
                 user.displayName(),
                 user.systemRole(),
-                expiresAt
+                expiresAt,
+                user.mustChangePassword()
         );
         if (sessionStore != null) {
             sessionStore.save(new AuthSessionStore.PersistedSession(
@@ -123,7 +124,8 @@ public class AuthTokenService {
                 user.username(),
                 user.displayName(),
                 user.systemRole(),
-                expiresAt
+                expiresAt,
+                user.mustChangePassword()
         );
         if (cached == null || !currentSession.equals(cached.session())) {
             sessions.put(token, new CachedSession(currentSession, user.authVersion()));

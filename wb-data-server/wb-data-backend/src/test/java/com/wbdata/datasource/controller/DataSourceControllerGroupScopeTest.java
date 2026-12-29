@@ -4,6 +4,8 @@ import com.wbdata.auth.enums.Permission;
 
 import com.wbdata.auth.context.GroupAuthContext;
 import com.wbdata.auth.service.AuthSession;
+import com.wbdata.common.observability.SecurityAuditLogger;
+import com.wbdata.common.observability.SecurityAuditRecord;
 import com.wbdata.datasource.config.DataSourceSecurityProperties;
 import com.wbdata.datasource.dto.DataSourceResponse;
 import com.wbdata.datasource.dto.DataSourceSaveDTO;
@@ -26,6 +28,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -158,13 +162,24 @@ class DataSourceControllerGroupScopeTest {
         assertThat(captor.getValue().getOwnerUserId()).isEqualTo(8L);
         assertThat(captor.getValue().getOwner()).isEqualTo("小红");
 
-        TransferOwnerResponse response = controller.transferOwner(
-                context(4L),
-                new TransferOwnerRequest(null, 7L, 8L)
-        ).getData();
-        assertThat(response.updatedCount()).isEqualTo(10);
-        assertThat(response.targetOwnerUserId()).isEqualTo(8L);
-        assertThat(response.targetOwnerName()).isEqualTo("小红");
+        List<SecurityAuditRecord> captured = new ArrayList<>();
+        SecurityAuditLogger.registerSink(captured::add);
+        try {
+            TransferOwnerResponse response = controller.transferOwner(
+                    context(4L),
+                    new TransferOwnerRequest(null, 7L, 8L)
+            ).getData();
+            assertThat(response.updatedCount()).isEqualTo(10);
+            assertThat(response.targetOwnerUserId()).isEqualTo(8L);
+            assertThat(response.targetOwnerName()).isEqualTo("小红");
+            assertThat(captured).singleElement().satisfies(rec -> {
+                assertThat(rec.event()).isEqualTo("DATASOURCE_TRANSFER_OWNER");
+                assertThat(rec.target()).isEqualTo("group:4");
+                assertThat(rec.detail()).contains("to=8", "updated=10");
+            });
+        } finally {
+            SecurityAuditLogger.clearSink();
+        }
     }
 
     @Test

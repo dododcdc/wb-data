@@ -100,6 +100,7 @@ class UserAuthAccountAdapterTest {
         ArgumentCaptor<WbUser> updateCaptor = ArgumentCaptor.forClass(WbUser.class);
         verify(userMapper).updateById(updateCaptor.capture());
         assertThat(updateCaptor.getValue().getPasswordHash()).isEqualTo("new-hash");
+        assertThat(updateCaptor.getValue().getMustChangePassword()).isFalse();
         assertThat(updateCaptor.getValue().getUpdatedBy()).isEqualTo(7L);
     }
 

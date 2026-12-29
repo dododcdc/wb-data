@@ -22,7 +22,7 @@ interface AuthState {
     switchingGroup: boolean;
 
     setToken: (token: string) => void;
-    replaceToken: (token: string) => void;
+    replaceToken: (token: string, userInfo?: CurrentUser) => void;
     setUserInfo: (user: CurrentUser) => void;
     setAuthContext: (ctx: AuthContextResponse) => void;
     clearAuth: () => void;
@@ -54,9 +54,12 @@ export const useAuthStore = create<AuthState>((set) => ({
         }));
     },
 
-    replaceToken: (token: string) => {
+    replaceToken: (token: string, userInfo?: CurrentUser) => {
         localStorage.setItem(TOKEN_KEY, token);
-        set({ token });
+        set((state) => ({
+            token,
+            userInfo: userInfo ?? state.userInfo,
+        }));
     },
 
     setUserInfo: (userInfo: CurrentUser) => {

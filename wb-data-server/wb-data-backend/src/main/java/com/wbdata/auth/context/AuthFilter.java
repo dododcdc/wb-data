@@ -40,17 +40,12 @@ public class AuthFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        String contextPath = request.getContextPath();
-        if (StringUtils.hasText(contextPath) && path.startsWith(contextPath)) {
-            path = path.substring(contextPath.length());
-        }
+        String path = normalizePath(request);
         log.debug("AuthFilter checking path: {}", path);
         if (!path.startsWith("/api/")) {
             return true;
         }
-        final String finalPath = path;
-        boolean excluded = excludedPaths.stream().anyMatch(p -> pathMatcher.match(p, finalPath));
+        boolean excluded = excludedPaths.stream().anyMatch(p -> pathMatcher.match(p, path));
         if (excluded) {
             log.debug("AuthFilter excluding path: {}", path);
         }
@@ -80,12 +75,45 @@ public class AuthFilter extends OncePerRequestFilter {
             sendError(response, HttpStatus.UNAUTHORIZED, "登录状态已失效，请重新登录");
             return;
         }
+        String normalizedPath = normalizePath(request);
+        if (session.mustChangePassword() && !isAllowedDuringForcedPasswordChange(request.getMethod(), normalizedPath)) {
+            log.debug("AuthFilter: Blocking request until user {} changes password: {} {}",
+                    session.id(), request.getMethod(), normalizedPath);
+            sendPasswordChangeRequired(response);
+            return;
+        }
         try {
             AuthContext.set(session);
             filterChain.doFilter(request, response);
         } finally {
             AuthContext.clear();
         }
+    }
+
+    private String normalizePath(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        String contextPath = request.getContextPath();
+        if (StringUtils.hasText(contextPath) && path.startsWith(contextPath)) {
+            path = path.substring(contextPath.length());
+        }
+        return path;
+    }
+
+    private boolean isAllowedDuringForcedPasswordChange(String method, String path) {
+        if ("GET".equalsIgnoreCase(method)) {
+            return "/api/v1/auth/me".equals(path) || "/api/v1/auth/context".equals(path);
+        }
+        if ("POST".equalsIgnoreCase(method)) {
+            return "/api/v1/auth/change-password".equals(path) || "/api/v1/auth/logout".equals(path);
+        }
+        return false;
+    }
+
+    private void sendPasswordChangeRequired(HttpServletResponse response) throws IOException {
+        response.setStatus(HttpStatus.FORBIDDEN.value());
+        response.setContentType("application/json;charset=UTF-8");
+        response.getWriter().write(
+                "{\"code\":403,\"message\":\"首次登录或密码已重置，请先修改密码\",\"data\":{\"code\":\"PASSWORD_CHANGE_REQUIRED\"}}");
     }
 
     private void sendError(HttpServletResponse response, HttpStatus status, String message) throws IOException {

@@ -7,6 +7,7 @@ import com.wbdata.auth.enums.Permission;
 import com.wbdata.auth.service.AuthContextService;
 import com.wbdata.auth.service.AuthSession;
 import com.wbdata.common.Result;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.offline.config.OfflineBranchGuard;
 import com.wbdata.group.dto.AssetOwnerSummaryResponse;
 import com.wbdata.group.dto.TransferOwnerResponse;
@@ -255,6 +256,13 @@ public class OfflineFlowController {
                     : normalizedRequest.path();
             offlineRecentFlowService.recordRecentFlow(context.user().id(), context.groupId(), recordedPath);
         }
+        SecurityAuditLogger.record(
+                "OFFLINE_FLOW_ROLLBACK",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId() + "/flow:" + normalizedRequest.path(),
+                "SUCCESS",
+                "revision=" + normalizedRequest.revision()
+        );
         return Result.success(response);
     }
 
@@ -267,6 +275,13 @@ public class OfflineFlowController {
             offlineFlowDependencyService.assertDeletionAllowed(
                     context.groupId(), request.path(), authContextService.listAccessibleGroups(context.user()));
             offlineFlowContentService.deleteFlow(context.groupId(), request.path());
+            SecurityAuditLogger.record(
+                    "OFFLINE_FLOW_DELETE",
+                    context.user() != null ? context.user().id() : null,
+                    "group:" + context.groupId() + "/flow:" + request.path(),
+                    "SUCCESS",
+                    "-"
+            );
             return Result.success(null);
         });
     }
@@ -299,7 +314,15 @@ public class OfflineFlowController {
         if (offlineFlowOwnerService == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "负责人转移服务未启用");
         }
-        return Result.success(offlineFlowOwnerService.transferFlowOwners(context.groupId(), request, context));
+        TransferOwnerResponse response = offlineFlowOwnerService.transferFlowOwners(context.groupId(), request, context);
+        SecurityAuditLogger.record(
+                "OFFLINE_FLOW_TRANSFER_OWNER",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "to=" + request.targetOwnerUserId() + " updated=" + (response != null ? response.updatedCount() : 0)
+        );
+        return Result.success(response);
     }
 
 }

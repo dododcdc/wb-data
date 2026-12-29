@@ -6,6 +6,7 @@ import com.wbdata.auth.enums.Permission;
 import com.wbdata.common.Result;
 import com.wbdata.common.dto.PageQuery;
 import com.wbdata.common.dto.PageResult;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.group.dto.AssetOwnerSummaryResponse;
 import com.wbdata.group.dto.TransferOwnerRequest;
 import com.wbdata.group.dto.TransferOwnerResponse;
@@ -92,8 +93,16 @@ public class ParameterGroupController {
     public Result<TransferOwnerResponse> transferOwner(
             @RequireGroupAuth(Permission.PARAMETER_WRITE) GroupAuthContext context,
             @Valid @RequestBody TransferOwnerRequest request) {
-        return Result.success(parameterGroupService.transferOwner(
-                context.groupId(), context.user().id(), request));
+        TransferOwnerResponse response = parameterGroupService.transferOwner(
+                context.groupId(), context.user().id(), request);
+        SecurityAuditLogger.record(
+                "GROUP_PARAM_TRANSFER_OWNER",
+                context.user().id(),
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "to=" + request.targetOwnerUserId() + " updated=" + (response != null ? response.updatedCount() : 0)
+        );
+        return Result.success(response);
     }
 
     @Operation(summary = "创建参数组")
@@ -101,8 +110,16 @@ public class ParameterGroupController {
     public Result<ParameterGroupResponse> create(
             @RequireGroupAuth(Permission.PARAMETER_WRITE) GroupAuthContext context,
             @Valid @RequestBody CreateParameterGroupRequest request) {
-        return Result.success(parameterGroupService.create(
-                context.groupId(), context.user().id(), request));
+        ParameterGroupResponse created = parameterGroupService.create(
+                context.groupId(), context.user().id(), request);
+        SecurityAuditLogger.record(
+                "GROUP_PARAM_CREATE",
+                context.user().id(),
+                "group:" + context.groupId() + "/param:" + request.code(),
+                "SUCCESS",
+                "name=" + request.name()
+        );
+        return Result.success(created);
     }
 
     @Operation(summary = "获取参数组详情（含授权跨组与系统公共）")
@@ -119,8 +136,16 @@ public class ParameterGroupController {
             @RequireGroupAuth(Permission.PARAMETER_WRITE) GroupAuthContext context,
             @PathVariable Long id,
             @Valid @RequestBody UpdateParameterGroupRequest request) {
-        return Result.success(parameterGroupService.update(
-                context.groupId(), id, context.user().id(), request));
+        ParameterGroupResponse updated = parameterGroupService.update(
+                context.groupId(), id, context.user().id(), request);
+        SecurityAuditLogger.record(
+                "GROUP_PARAM_UPDATE",
+                context.user().id(),
+                "group:" + context.groupId() + "/param:" + id,
+                "SUCCESS",
+                "name=" + request.name()
+        );
+        return Result.success(updated);
     }
 
     @Operation(summary = "归档参数组")
@@ -128,8 +153,16 @@ public class ParameterGroupController {
     public Result<ParameterGroupResponse> archive(
             @RequireGroupAuth(Permission.PARAMETER_WRITE) GroupAuthContext context,
             @PathVariable Long id) {
-        return Result.success(parameterGroupService.archive(
-                context.groupId(), id, context.user().id()));
+        ParameterGroupResponse updated = parameterGroupService.archive(
+                context.groupId(), id, context.user().id());
+        SecurityAuditLogger.record(
+                "GROUP_PARAM_STATUS_CHANGE",
+                context.user().id(),
+                "group:" + context.groupId() + "/param:" + id,
+                "SUCCESS",
+                "status=ARCHIVED"
+        );
+        return Result.success(updated);
     }
 
     @Operation(summary = "恢复参数组")
@@ -137,8 +170,16 @@ public class ParameterGroupController {
     public Result<ParameterGroupResponse> restore(
             @RequireGroupAuth(Permission.PARAMETER_WRITE) GroupAuthContext context,
             @PathVariable Long id) {
-        return Result.success(parameterGroupService.restore(
-                context.groupId(), id, context.user().id()));
+        ParameterGroupResponse updated = parameterGroupService.restore(
+                context.groupId(), id, context.user().id());
+        SecurityAuditLogger.record(
+                "GROUP_PARAM_STATUS_CHANGE",
+                context.user().id(),
+                "group:" + context.groupId() + "/param:" + id,
+                "SUCCESS",
+                "status=ACTIVE"
+        );
+        return Result.success(updated);
     }
 
     @Operation(summary = "获取参数组共享配置")
@@ -155,8 +196,17 @@ public class ParameterGroupController {
             @RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context,
             @PathVariable Long id,
             @Valid @RequestBody UpdateParameterGroupSharingRequest request) {
-        return Result.success(parameterGroupService.updateSharing(
-                context.groupId(), id, context.user().id(), request));
+        ParameterGroupSharingResponse updated = parameterGroupService.updateSharing(
+                context.groupId(), id, context.user().id(), request);
+        int sharedCount = request.sharedGroupIds() != null ? request.sharedGroupIds().size() : 0;
+        SecurityAuditLogger.record(
+                "GROUP_PARAM_SHARING_UPDATE",
+                context.user().id(),
+                "group:" + context.groupId() + "/param:" + id,
+                "SUCCESS",
+                "visibility=" + request.visibility() + " sharedGroups=" + sharedCount
+        );
+        return Result.success(updated);
     }
 
     @Operation(summary = "参数组绑定引用统计")

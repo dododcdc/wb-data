@@ -1,10 +1,15 @@
 /* eslint-disable react-refresh/only-export-components */
-import { Suspense, type ReactNode } from 'react';
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Suspense, useRef, type ReactNode } from 'react';
+import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { LogOut, RefreshCw } from 'lucide-react';
 
+import { logout } from '../api/auth';
+import { ChangePasswordDialog } from '../components/ChangePasswordDialog';
+import { OperationFeedback } from '../components/OperationFeedback';
 import { useAuthContext } from '../hooks/useAuthContext';
+import { useOperationFeedback } from '../hooks/useOperationFeedback';
 import { useAuthStore } from '../utils/auth';
 import { getErrorMessage } from '../utils/error';
 import '../views/core/RouteState.css';
@@ -52,10 +57,35 @@ function getAuthErrorCopy(error: unknown) {
 
 export function AuthGuard() {
     const location = useLocation();
+    const navigate = useNavigate();
+    const queryClient = useQueryClient();
     const token = useAuthStore((s) => s.token);
     const contextLoaded = useAuthStore((s) => s.contextLoaded);
+    const userInfo = useAuthStore((s) => s.userInfo);
     const clearAuth = useAuthStore((s) => s.clearAuth);
+    const { showFeedback } = useOperationFeedback();
+    const logoutPendingRef = useRef(false);
     const contextQuery = useAuthContext();
+
+    const handleForcedLogout = async () => {
+        if (logoutPendingRef.current) return;
+        logoutPendingRef.current = true;
+        try {
+            await logout();
+            clearAuth();
+            queryClient.clear();
+            navigate('/login', { replace: true, state: null });
+        } catch (error) {
+            if (isAxiosError(error) && error.response?.status === 401) return;
+            showFeedback({
+                tone: 'error',
+                title: '退出失败',
+                detail: '请稍后重试',
+            });
+        } finally {
+            logoutPendingRef.current = false;
+        }
+    };
 
     if (!token) return <Navigate to="/login" state={{ from: location }} replace />;
     if (!contextLoaded) {
@@ -96,6 +126,22 @@ export function AuthGuard() {
             <div role="status">
                 <span className="sr-only">正在进入工作台</span>
             </div>
+        );
+    }
+    if (userInfo?.mustChangePassword) {
+        return (
+            <>
+                <OperationFeedback />
+                <ChangePasswordDialog
+                    open
+                    forced
+                    onLogout={() => { void handleForcedLogout(); }}
+                    onOpenChange={() => undefined}
+                />
+                <div className="flex min-h-screen items-center justify-center bg-background px-4 text-sm text-muted-foreground">
+                    请先完成密码修改以继续使用系统。
+                </div>
+            </>
         );
     }
     return <Outlet />;

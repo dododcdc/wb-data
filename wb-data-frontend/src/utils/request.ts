@@ -75,7 +75,8 @@ request.interceptors.response.use(
         } else if (isCurrentSession && scope.groupId === state.currentGroup?.id
             && error.response?.status === 403
             && !url.includes('/auth/context')
-            && error.response?.data?.data?.code !== 'QUERY_READ_ONLY_BLOCKED') {
+            && error.response?.data?.data?.code !== 'QUERY_READ_ONLY_BLOCKED'
+            && !(error.response?.data?.data?.code === 'PASSWORD_CHANGE_REQUIRED' && state.userInfo?.mustChangePassword)) {
             // Refresh the active query once; do not replay the forbidden operation.
             window.dispatchEvent(new Event(AUTH_CONTEXT_REFRESH_EVENT));
         }

@@ -1,7 +1,12 @@
 import { useEffect, useState, type ComponentProps } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Copy, Eye, RefreshCw, RotateCcw, Search } from 'lucide-react';
-import { getSecurityAuditLogs, type SecurityAuditLogItem, type SecurityAuditResult } from '../../api/auditLog';
+import { Copy, Download, Eye, RefreshCw, RotateCcw, Search, User } from 'lucide-react';
+import {
+    exportSecurityAuditLogsCsv,
+    getSecurityAuditLogs,
+    type SecurityAuditLogItem,
+    type SecurityAuditResult,
+} from '../../api/auditLog';
 import { SimpleSelect } from '../../components/SimpleSelect';
 import { Button } from '../../components/ui/button';
 import {
@@ -33,6 +38,7 @@ const EVENT_LABELS: Record<string, string> = {
     DATASOURCE_UPDATE: '编辑数据源',
     DATASOURCE_DELETE: '删除数据源',
     DATASOURCE_STATUS_CHANGE: '数据源状态变更',
+    DATASOURCE_TRANSFER_OWNER: '转移数据源负责人',
     QUERY_WRITE_EXECUTE: '自助查询写语句执行',
     QUERY_HIGH_RISK_PROMPTED: '高危 SQL 拦截提示',
     QUERY_READONLY_BLOCKED: '只读数据源写拦截',
@@ -46,6 +52,46 @@ const EVENT_LABELS: Record<string, string> = {
     'alert.rule.update': '编辑告警规则',
     'alert.rule.toggle': '启停告警规则',
     'alert.rule.delete': '删除告警规则',
+    OFFLINE_FLOW_PUSH: '离线任务推送发布',
+    OFFLINE_REPO_PUSH: '离线仓库整库推送',
+    OFFLINE_REPO_REBUILD: '离线远程仓库重建推送',
+    OFFLINE_BRANCH_MERGE: '离线仓库分支合并',
+    OFFLINE_BRANCH_DELETE: '离线仓库分支删除',
+    OFFLINE_FLOW_ROLLBACK: '离线任务版本回滚',
+    OFFLINE_FLOW_DELETE: '删除离线任务',
+    OFFLINE_FOLDER_DELETE: '删除离线目录',
+    OFFLINE_FLOW_TRANSFER_OWNER: '转移离线任务负责人',
+    GIT_CONFIG_SAVE: '保存 Git 凭据配置',
+    GIT_CONFIG_DELETE: '删除 Git 凭据配置',
+    GIT_SYNC_CREATE: '新增 Git 同步配置',
+    GIT_SYNC_CREATE_ALL: '批量新增分支同步配置',
+    GIT_SYNC_STATUS_CHANGE: '启停 Git 同步配置',
+    GIT_SYNC_ENV_CHANGE: '修改 Git 同步环境',
+    GIT_SYNC_TRIGGER: '手动触发 Git 同步',
+    GIT_SYNC_DELETE: '删除 Git 同步配置',
+    GROUP_CREATE: '新增项目组',
+    GROUP_UPDATE: '编辑项目组',
+    GROUP_STATUS_CHANGE: '项目组状态变更',
+    GROUP_DELETE: '删除项目组',
+    GROUP_SETTINGS_UPDATE: '更新项目组信息',
+    GROUP_MEMBER_ADD: '添加项目组成员',
+    GROUP_MEMBER_BATCH_ADD: '批量添加项目组成员',
+    GROUP_MEMBER_ROLE_CHANGE: '修改项目组成员角色',
+    GROUP_MEMBER_REMOVE: '移除项目组成员',
+    ASSET_HANDOVER_GROUP: '项目组资产交接',
+    ASSET_HANDOVER_USER: '跨组用户资产交接',
+    ENV_CREATE: '新增运行环境',
+    ENV_UPDATE: '编辑运行环境',
+    ENV_STATUS_CHANGE: '运行环境状态变更',
+    SYSTEM_PARAM_CREATE: '新增系统公共参数组',
+    SYSTEM_PARAM_UPDATE: '编辑系统公共参数组',
+    SYSTEM_PARAM_STATUS_CHANGE: '系统公共参数组状态变更',
+    GROUP_PARAM_CREATE: '新增项目组参数组',
+    GROUP_PARAM_UPDATE: '编辑项目组参数组',
+    GROUP_PARAM_STATUS_CHANGE: '项目组参数组状态变更',
+    GROUP_PARAM_SHARING_UPDATE: '更新参数组共享配置',
+    GROUP_PARAM_TRANSFER_OWNER: '转移参数组负责人',
+    AUDIT_LOG_EXPORT: '导出安全审计日志',
 };
 
 const EVENT_FILTER_OPTIONS = [
@@ -84,6 +130,19 @@ function getResultBadge(result: string): { label: string; tone: ComponentProps<t
     }
 }
 
+function useDebouncedTrimmed(rawValue: string, delayMs = 300): [string, (value: string) => void] {
+    const [debounced, setDebounced] = useState(() => rawValue.trim());
+    useEffect(() => {
+        const trimmed = rawValue.trim();
+        if (trimmed === debounced) return;
+        const timer = window.setTimeout(() => {
+            setDebounced(trimmed);
+        }, delayMs);
+        return () => window.clearTimeout(timer);
+    }, [debounced, delayMs, rawValue]);
+    return [debounced, setDebounced];
+}
+
 export default function SystemAuditLogPage() {
     const { showFeedback } = useOperationFeedback();
     const [page, setPage] = useState(1);
@@ -92,32 +151,40 @@ export default function SystemAuditLogPage() {
     const [resultFilter, setResultFilter] = useState<SecurityAuditResult | ''>('');
     const [startTime, setStartTime] = useState('');
     const [endTime, setEndTime] = useState('');
+    const [actorInput, setActorInput] = useState('');
     const [keywordInput, setKeywordInput] = useState('');
-    const [keyword, setKeyword] = useState('');
+    const [actorKeyword, setActorKeyword] = useDebouncedTrimmed(actorInput);
+    const [keyword, setKeyword] = useDebouncedTrimmed(keywordInput);
+    const [exporting, setExporting] = useState(false);
     const [detailItem, setDetailItem] = useState<SecurityAuditLogItem | null>(null);
 
     useEffect(() => {
-        const trimmed = keywordInput.trim();
-        if (trimmed === keyword) return;
-        const timer = window.setTimeout(() => {
-            setKeyword(trimmed);
-            setPage(1);
-        }, 300);
-        return () => window.clearTimeout(timer);
-    }, [keyword, keywordInput]);
+        setPage(1);
+    }, [actorKeyword, keyword]);
 
-    const hasActiveFilters = Boolean(eventFilter || resultFilter || keyword || startTime || endTime);
+    const hasActiveFilters = Boolean(
+        eventFilter || resultFilter || actorInput.trim() || keywordInput.trim() || startTime || endTime,
+    );
+
+    const buildFilterParams = (liveText: boolean) => {
+        const effectiveActor = liveText ? actorInput.trim() : actorKeyword;
+        const effectiveKeyword = liveText ? keywordInput.trim() : keyword;
+        return {
+            event: eventFilter || undefined,
+            result: resultFilter || undefined,
+            actorKeyword: effectiveActor || undefined,
+            keyword: effectiveKeyword || undefined,
+            startTime: startTime || undefined,
+            endTime: endTime || undefined,
+        };
+    };
 
     const logsQuery = useQuery({
-        queryKey: ['system-audit-logs', { page, pageSize, eventFilter, resultFilter, keyword, startTime, endTime }],
+        queryKey: ['system-audit-logs', { page, pageSize, eventFilter, resultFilter, actorKeyword, keyword, startTime, endTime }],
         queryFn: () => getSecurityAuditLogs({
             page,
             size: pageSize,
-            event: eventFilter || undefined,
-            result: resultFilter || undefined,
-            keyword: keyword || undefined,
-            startTime: startTime || undefined,
-            endTime: endTime || undefined,
+            ...buildFilterParams(false),
         }),
         placeholderData: (prev) => prev,
     });
@@ -127,9 +194,38 @@ export default function SystemAuditLogPage() {
         setResultFilter('');
         setStartTime('');
         setEndTime('');
+        setActorInput('');
+        setActorKeyword('');
         setKeywordInput('');
         setKeyword('');
         setPage(1);
+    };
+
+    const handleExportCsv = async () => {
+        if (exporting) return;
+        setExporting(true);
+        try {
+            const blob = await exportSecurityAuditLogsCsv(buildFilterParams(true));
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            const now = new Date();
+            const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+            anchor.href = url;
+            anchor.download = `wb-data-audit-logs-${stamp}.csv`;
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            URL.revokeObjectURL(url);
+            showFeedback({ tone: 'success', title: '导出成功', detail: '安全审计日志 CSV 已开始下载（单次上限 10,000 条）。' }, 2500);
+        } catch (error) {
+            showFeedback({
+                tone: 'error',
+                title: '导出失败',
+                detail: error instanceof Error && error.message ? error.message : '导出安全审计日志失败，请稍后重试。',
+            }, 3000);
+        } finally {
+            setExporting(false);
+        }
     };
 
     const handleCopyText = async (label: string, text: string) => {
@@ -273,6 +369,20 @@ export default function SystemAuditLogPage() {
                             className="pl-8 h-8 text-sm"
                         />
                     </div>
+                    <div className="relative w-44 max-w-full">
+                        <User
+                            size={14}
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                        />
+                        <Input
+                            aria-label="筛选操作人"
+                            value={actorInput}
+                            onChange={(e) => setActorInput(e.target.value)}
+                            placeholder="操作人账号/姓名"
+                            className="pl-8 h-8 text-sm"
+                        />
+                    </div>
                     <div className="w-56">
                         <SimpleSelect
                             value={eventFilter}
@@ -324,6 +434,16 @@ export default function SystemAuditLogPage() {
                     ) : null}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={exporting}
+                        onClick={() => { void handleExportCsv(); }}
+                    >
+                        <Download size={14} className="mr-1.5" aria-hidden="true" />
+                        {exporting ? '导出中...' : '导出 CSV'}
+                    </Button>
                     <Button
                         type="button"
                         size="sm"

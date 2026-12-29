@@ -5,6 +5,7 @@ import com.wbdata.auth.service.AuthSession;
 import com.wbdata.common.Result;
 import com.wbdata.common.dto.PageQuery;
 import com.wbdata.common.dto.PageResult;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.parameter.dto.CreateParameterGroupRequest;
 import com.wbdata.parameter.dto.ParameterGroupReferencesResponse;
 import com.wbdata.parameter.dto.ParameterGroupResponse;
@@ -57,7 +58,9 @@ public class SystemParameterGroupController {
     @PostMapping
     public Result<ParameterGroupResponse> create(@Valid @RequestBody CreateParameterGroupRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(parameterGroupService.createGlobal(operator.id(), request));
+        ParameterGroupResponse created = parameterGroupService.createGlobal(operator.id(), request);
+        SecurityAuditLogger.record("SYSTEM_PARAM_CREATE", operator.id(), "param:" + request.code(), "SUCCESS", "name=" + request.name());
+        return Result.success(created);
     }
 
     @Operation(summary = "更新系统公共参数组")
@@ -66,21 +69,27 @@ public class SystemParameterGroupController {
             @PathVariable Long id,
             @Valid @RequestBody UpdateParameterGroupRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(parameterGroupService.updateGlobal(id, operator.id(), request));
+        ParameterGroupResponse updated = parameterGroupService.updateGlobal(id, operator.id(), request);
+        SecurityAuditLogger.record("SYSTEM_PARAM_UPDATE", operator.id(), "param:" + id, "SUCCESS", "name=" + request.name());
+        return Result.success(updated);
     }
 
     @Operation(summary = "归档系统公共参数组")
     @PostMapping("/{id}/archive")
     public Result<ParameterGroupResponse> archive(@PathVariable Long id) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(parameterGroupService.archiveGlobal(id, operator.id()));
+        ParameterGroupResponse updated = parameterGroupService.archiveGlobal(id, operator.id());
+        SecurityAuditLogger.record("SYSTEM_PARAM_STATUS_CHANGE", operator.id(), "param:" + id, "SUCCESS", "status=ARCHIVED");
+        return Result.success(updated);
     }
 
     @Operation(summary = "恢复系统公共参数组")
     @PostMapping("/{id}/restore")
     public Result<ParameterGroupResponse> restore(@PathVariable Long id) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(parameterGroupService.restoreGlobal(id, operator.id()));
+        ParameterGroupResponse updated = parameterGroupService.restoreGlobal(id, operator.id());
+        SecurityAuditLogger.record("SYSTEM_PARAM_STATUS_CHANGE", operator.id(), "param:" + id, "SUCCESS", "status=ACTIVE");
+        return Result.success(updated);
     }
 
     @Operation(summary = "系统公共参数组绑定引用统计")
