@@ -84,16 +84,21 @@ public class LoginRateLimiter {
             if (cfIp != null) {
                 return cfIp;
             }
-            String forwarded = request.getHeader("X-Forwarded-For");
-            if (forwarded != null && !forwarded.isBlank()) {
-                String first = sanitizeIp(forwarded.split(",")[0]);
-                if (first != null) {
-                    return first;
-                }
-            }
+            // Prefer X-Real-IP (unconditionally overwritten by our Nginx edge) over X-Forwarded-For
+            // so attackers cannot bypass IP rate limits by prepending spoofed X-Forwarded-For entries.
             String realIp = sanitizeIp(request.getHeader("X-Real-IP"));
             if (realIp != null) {
                 return realIp;
+            }
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (forwarded != null && !forwarded.isBlank()) {
+                String[] parts = forwarded.split(",");
+                for (int i = parts.length - 1; i >= 0; i--) {
+                    String candidate = sanitizeIp(parts[i]);
+                    if (candidate != null) {
+                        return candidate;
+                    }
+                }
             }
         }
         String remote = sanitizeIp(request.getRemoteAddr());

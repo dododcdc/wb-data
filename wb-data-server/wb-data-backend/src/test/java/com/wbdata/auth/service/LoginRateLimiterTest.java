@@ -117,4 +117,24 @@ class LoginRateLimiterTest {
         badHeader.addHeader("CF-Connecting-IP", "not-an-ip\nbad");
         assertThat(new LoginRateLimiter(trusted).resolveClientIp(badHeader)).isEqualTo("10.0.0.3");
     }
+
+    @Test
+    void prefersXRealIpAndRightmostXForwardedForToPreventSpoofing() {
+        LoginSecurityProperties trusted = new LoginSecurityProperties();
+        trusted.setTrustProxyHeaders(true);
+        LoginRateLimiter limiter = new LoginRateLimiter(trusted);
+
+        // Attacker prepends a spoofed IP to X-Forwarded-For; Nginx overwrites X-Real-IP with real peer IP.
+        MockHttpServletRequest behindNginx = new MockHttpServletRequest();
+        behindNginx.setRemoteAddr("172.18.0.6");
+        behindNginx.addHeader("X-Forwarded-For", "1.1.1.1, 203.0.113.42");
+        behindNginx.addHeader("X-Real-IP", "203.0.113.42");
+        assertThat(limiter.resolveClientIp(behindNginx)).isEqualTo("203.0.113.42");
+
+        // Without X-Real-IP, rightmost valid X-Forwarded-For entry wins over attacker-prepended leftmost IP.
+        MockHttpServletRequest xffOnly = new MockHttpServletRequest();
+        xffOnly.setRemoteAddr("172.18.0.6");
+        xffOnly.addHeader("X-Forwarded-For", "1.1.1.1, 198.51.100.99");
+        assertThat(limiter.resolveClientIp(xffOnly)).isEqualTo("198.51.100.99");
+    }
 }
