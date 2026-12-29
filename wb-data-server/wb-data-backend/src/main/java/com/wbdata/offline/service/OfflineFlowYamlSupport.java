@@ -1,7 +1,9 @@
 package com.wbdata.offline.service;
 
 import com.wbdata.datasource.entity.DataSource;
+import com.wbdata.offline.config.OfflineShellProperties;
 import com.wbdata.offline.config.OfflineTransferProperties;
+import org.springframework.lang.Nullable;
 import com.wbdata.offline.enums.OfflineCrossGroupDependency;
 import com.wbdata.offline.enums.OfflineFailurePolicy;
 import com.wbdata.offline.enums.OfflineSchedulePeriod;
@@ -40,6 +42,11 @@ final class OfflineFlowYamlSupport {
 
     OfflineFlowYamlSupport(OfflineTransferProperties transferProperties) {
         this(new OfflineNodeTaskCompiler(transferProperties));
+    }
+
+    OfflineFlowYamlSupport(OfflineTransferProperties transferProperties,
+                           @Nullable OfflineShellProperties shellProperties) {
+        this(new OfflineNodeTaskCompiler(transferProperties, shellProperties));
     }
 
     private OfflineFlowYamlSupport(OfflineNodeTaskCompiler nodeTaskCompiler) {

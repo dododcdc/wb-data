@@ -459,6 +459,15 @@ class OfflineExecutionServiceBranchTest {
                         tasks:
                           - id: sh_1
                             type: io.kestra.plugin.scripts.shell.Commands
+                            containerImage: buildpack-deps:jammy-curl
+                            taskRunner:
+                              type: io.kestra.plugin.scripts.runner.docker.Docker
+                              networkMode: bridge
+                              pullPolicy: IF_NOT_PRESENT
+                              cpu:
+                                cpus: 1
+                              memory:
+                                memory: "512Mb"
                             namespaceFiles:
                               enabled: true
                               include:
@@ -1432,6 +1441,15 @@ class OfflineExecutionServiceBranchTest {
                         tasks:
                           - id: run_sh
                             type: io.kestra.plugin.scripts.shell.Commands
+                            containerImage: buildpack-deps:jammy-curl
+                            taskRunner:
+                              type: io.kestra.plugin.scripts.runner.docker.Docker
+                              networkMode: bridge
+                              pullPolicy: IF_NOT_PRESENT
+                              cpu:
+                                cpus: 1
+                              memory:
+                                memory: "512Mb"
                             namespaceFiles:
                               enabled: true
                               include:
@@ -1517,6 +1535,15 @@ class OfflineExecutionServiceBranchTest {
                         tasks:
                           - id: sh1
                             type: io.kestra.plugin.scripts.shell.Commands
+                            containerImage: buildpack-deps:jammy-curl
+                            taskRunner:
+                              type: io.kestra.plugin.scripts.runner.docker.Docker
+                              networkMode: bridge
+                              pullPolicy: IF_NOT_PRESENT
+                              cpu:
+                                cpus: 1
+                              memory:
+                                memory: "512Mb"
                             namespaceFiles:
                               enabled: true
                               include:
@@ -1681,6 +1708,15 @@ class OfflineExecutionServiceBranchTest {
                 tasks:
                   - id: query
                     type: io.kestra.plugin.scripts.shell.Commands
+                    containerImage: buildpack-deps:jammy-curl
+                    taskRunner:
+                      type: io.kestra.plugin.scripts.runner.docker.Docker
+                      networkMode: bridge
+                      pullPolicy: IF_NOT_PRESENT
+                      cpu:
+                        cpus: 1
+                      memory:
+                        memory: "512Mb"
                     namespaceFiles:
                       enabled: true
                       include:

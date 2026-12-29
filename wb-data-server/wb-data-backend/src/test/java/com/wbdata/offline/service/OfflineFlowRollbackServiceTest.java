@@ -6,6 +6,7 @@ import com.wbdata.auth.service.PermissionService;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.offline.config.OfflineProperties;
+import com.wbdata.offline.config.OfflineShellProperties;
 import com.wbdata.offline.config.OfflineTransferProperties;
 import com.wbdata.offline.dto.NodePosition;
 import com.wbdata.offline.dto.OfflineFlowDocumentResponse;
@@ -370,6 +371,27 @@ class OfflineFlowRollbackServiceTest {
                 });
     }
 
+    @Test
+    void rollbackRejectsHistoricalShellFlowWhenShellDisabled() throws Exception {
+        RollbackFixture f = new RollbackFixture();
+        f.registerMysql(10L, GROUP_ID);
+        f.save(GROUP_ID, "shell_hist", List.of(node("s1")), List.of(), Map.of(), null, null, null);
+        String v1WithShell = f.commit(GROUP_ID, "v1 with shell");
+
+        f.save(GROUP_ID, "shell_hist",
+                List.of(new SaveOfflineFlowNodeRequest("q1", "SELECT 1", "MYSQL", "scripts/shell_hist/q1.sql", 10L, "MYSQL", null, null)),
+                List.of(), Map.of(), null, null, null);
+        f.commit(GROUP_ID, "v2 sql only");
+
+        f.shellProperties.setEnabled(false);
+
+        assertThatThrownBy(() -> f.rollback(GROUP_ID, "_flows/shell_hist/flow.yaml", v1WithShell))
+                .isInstanceOfSatisfying(ResponseStatusException.class, ex -> {
+                    assertThat(ex.getStatusCode().value()).isEqualTo(403);
+                    assertThat(ex.getReason()).contains("Shell");
+                });
+    }
+
     private SaveOfflineFlowNodeRequest node(String taskId) {
         return new SaveOfflineFlowNodeRequest(taskId, "echo " + taskId, "SHELL", "scripts/node/" + taskId + ".sh", null, null, null, null);
     }
@@ -382,6 +404,7 @@ class OfflineFlowRollbackServiceTest {
         final DataSourceService dataSourceService = mock(DataSourceService.class);
         final ParameterGroupService parameterGroupService = mock(ParameterGroupService.class);
         final ExecutionParameterSnapshotRegistry snapshotRegistry = mock(ExecutionParameterSnapshotRegistry.class);
+        final OfflineShellProperties shellProperties = new OfflineShellProperties();
         final OfflineFlowDocumentService documents;
         final OfflineFlowContentService content;
         final OfflineFlowDependencyService dependencies;
@@ -409,7 +432,8 @@ class OfflineFlowRollbackServiceTest {
                     snapshotRegistry,
                     new OfflineTransferProperties(),
                     new OfflineHiveConfigStore(new ObjectMapper()),
-                    indexFixture.indexService
+                    indexFixture.indexService,
+                    shellProperties
             );
             dependencies = new OfflineFlowDependencyService(
                     properties, content, locks, new PermissionService(), indexFixture.indexService);

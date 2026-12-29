@@ -96,6 +96,8 @@ public class OfflineExecutionService {
     private com.wbdata.environment.service.RuntimeEnvironmentService runtimeEnvironmentService;
     @org.springframework.lang.Nullable
     private com.wbdata.datasource.service.DataSourceService dataSourceService;
+    @org.springframework.lang.Nullable
+    private com.wbdata.offline.config.OfflineShellProperties shellProperties;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setRuntimeEnvironmentService(
@@ -109,6 +111,12 @@ public class OfflineExecutionService {
         this.dataSourceService = dataSourceService;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setShellProperties(
+            @org.springframework.lang.Nullable com.wbdata.offline.config.OfflineShellProperties shellProperties) {
+        this.shellProperties = shellProperties;
+    }
+
     public OfflineExecutionResponse createDebugExecution(DebugExecutionRequest request, Long requestedBy) {
         return createDebugExecution(request, Collections.emptyMap(), requestedBy);
     }
@@ -116,7 +124,14 @@ public class OfflineExecutionService {
     public OfflineExecutionResponse createDebugExecution(DebugExecutionRequest request,
                                                          Map<String, String> namespaceFileOverrides,
                                                          Long requestedBy) {
-        securityValidator.validateForGroup(request.groupId(), request.content(), dataSourceService);
+        boolean shellEnabled = shellProperties == null || shellProperties.isEnabled();
+        boolean requireDockerShell = transferProperties != null
+                && transferProperties.getRunner() == com.wbdata.offline.config.TransferRunner.DOCKER;
+        String restrictedNetwork = transferProperties == null ? null : transferProperties.getDockerNetwork();
+        securityValidator.validateForGroup(
+                new OfflineFlowSecurityValidator.ValidationContext(
+                        request.groupId(), dataSourceService, shellEnabled, requireDockerShell, restrictedNetwork),
+                request.content());
         OfflineFlowYamlSupport.FlowIdentity identity = yamlSupport.parseIdentity(request.content());
         OfflineFlowNameRules.assertValidExecutionFlowId(identity.flowId());
         String snapshotId = yamlSupport.readLabel(

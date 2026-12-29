@@ -14,12 +14,18 @@ import java.util.Map;
  * Kestra 任务 Docker {@code taskRunner} 配置模型。
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-@JsonPropertyOrder({"type", "networkMode", "pullPolicy", "volumes"})
+@JsonPropertyOrder({"type", "networkMode", "pullPolicy", "cpu", "memory", "volumes"})
 public final class KestraTaskRunner {
 
     private String type;
     private String networkMode;
     private String pullPolicy;
+
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, Object> cpu;
+
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> memory;
 
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     private List<String> volumes;
@@ -51,6 +57,22 @@ public final class KestraTaskRunner {
 
     public void setPullPolicy(String pullPolicy) {
         this.pullPolicy = pullPolicy;
+    }
+
+    public Map<String, Object> getCpu() {
+        return cpu;
+    }
+
+    public void setCpu(Map<String, Object> cpu) {
+        this.cpu = cpu == null ? null : new LinkedHashMap<>(cpu);
+    }
+
+    public Map<String, String> getMemory() {
+        return memory;
+    }
+
+    public void setMemory(Map<String, String> memory) {
+        this.memory = memory == null ? null : new LinkedHashMap<>(memory);
     }
 
     public List<String> getVolumes() {

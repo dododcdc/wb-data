@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wbdata.datasource.entity.DataSource;
+import com.wbdata.offline.config.OfflineShellProperties;
 import com.wbdata.offline.config.OfflineTransferProperties;
 import com.wbdata.offline.config.TransferRunner;
 import com.wbdata.offline.yaml.KestraStandardTask;
@@ -308,6 +309,14 @@ class OfflineNodeTaskCompilerTest {
         assertThat(shellTask).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "id", "shell_1",
                 "type", "io.kestra.plugin.scripts.shell.Commands",
+                "containerImage", OfflineShellProperties.DEFAULT_IMAGE,
+                "taskRunner", Map.of(
+                        "type", "io.kestra.plugin.scripts.runner.docker.Docker",
+                        "networkMode", "bridge",
+                        "pullPolicy", "IF_NOT_PRESENT",
+                        "cpu", Map.of("cpus", 1),
+                        "memory", Map.of("memory", OfflineShellProperties.DEFAULT_MEMORY_LIMIT)
+                ),
                 "namespaceFiles", Map.of("enabled", true, "include", List.of("scripts/shell_1.sh")),
                 "commands", List.of("bash 'scripts/shell_1.sh'")
         ));
@@ -337,7 +346,12 @@ class OfflineNodeTaskCompilerTest {
         assertThat(shellCommands).contains(
                 "base64 -w 0 'scripts/shell_1.sh'",
                 "bash '/tmp/wb-data-script/shell_1.sh'");
-        assertThat(shellTask).doesNotContainKey("containerImage");
+        assertThat(shellTask).containsEntry("containerImage", OfflineShellProperties.DEFAULT_IMAGE);
+        Map<String, Object> shellRunner = (Map<String, Object>) shellTask.get("taskRunner");
+        assertThat(shellRunner).containsEntry("networkMode", "wb-data_default");
+        assertThat(shellRunner).containsEntry("pullPolicy", "IF_NOT_PRESENT");
+        assertThat(shellRunner).containsEntry("cpu", Map.of("cpus", 1));
+        assertThat(shellRunner).containsEntry("memory", Map.of("memory", OfflineShellProperties.DEFAULT_MEMORY_LIMIT));
 
         Map<String, Object> cleared = toMap(compiler.compile(compiledHiveTask, hiveNode, Map.of(2L, hive), null, true));
         assertThat(cleared).doesNotContainKeys("parameters", "inputFiles", "commands");
@@ -373,6 +387,14 @@ class OfflineNodeTaskCompilerTest {
                 "id", "task_1",
                 "type", "io.kestra.plugin.scripts.shell.Commands",
                 "description", "用户说明",
+                "containerImage", OfflineShellProperties.DEFAULT_IMAGE,
+                "taskRunner", Map.of(
+                        "type", "io.kestra.plugin.scripts.runner.docker.Docker",
+                        "networkMode", "bridge",
+                        "pullPolicy", "IF_NOT_PRESENT",
+                        "cpu", Map.of("cpus", 1),
+                        "memory", Map.of("memory", OfflineShellProperties.DEFAULT_MEMORY_LIMIT)
+                ),
                 "namespaceFiles", Map.of("enabled", true, "include", List.of("scripts/task_1.sh")),
                 "commands", List.of("bash 'scripts/task_1.sh'")
         ));
@@ -484,6 +506,40 @@ class OfflineNodeTaskCompilerTest {
                 .contains(".wb-data-quality/dq_orders-request.json")
                 .contains(".wb-data-quality/dq_orders-response.txt")
                 .doesNotContain("/tmp/wb-data-quality");
+    }
+
+    @Test
+    void compile_rejectsShellNodeWhenDisabledAndAppliesCustomSandboxLimits() {
+        OfflineShellProperties disabledShell = new OfflineShellProperties();
+        disabledShell.setEnabled(false);
+        OfflineNodeTaskCompiler disabledCompiler = new OfflineNodeTaskCompiler(
+                new OfflineTransferProperties(), disabledShell);
+
+        assertThatThrownBy(() -> disabledCompiler.compile(null, new OfflineFlowNode(
+                "shell_1", "SHELL", "scripts/shell_1.sh", null, null, null
+        ), Map.of()))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("已禁用 Shell 节点");
+
+        OfflineShellProperties customShell = new OfflineShellProperties();
+        customShell.setImage("registry.internal/base-shell:1.0");
+        customShell.setMemoryLimit("256Mb");
+        customShell.setCpuLimit(0.5);
+        customShell.setNetworkMode("none");
+        OfflineNodeTaskCompiler customCompiler = new OfflineNodeTaskCompiler(
+                new OfflineTransferProperties(), customShell);
+
+        Map<String, Object> shellTask = toMap(customCompiler.compile(null, new OfflineFlowNode(
+                "shell_1", "SHELL", "scripts/shell_1.sh", null, null, null
+        ), Map.of()));
+        assertThat(shellTask).containsEntry("containerImage", "registry.internal/base-shell:1.0");
+        assertThat(shellTask).containsEntry("taskRunner", Map.of(
+                "type", "io.kestra.plugin.scripts.runner.docker.Docker",
+                "networkMode", "none",
+                "pullPolicy", "IF_NOT_PRESENT",
+                "cpu", Map.of("cpus", 0.5),
+                "memory", Map.of("memory", "256Mb")
+        ));
     }
 
     private DataSource dataSource(Long id, String type) {

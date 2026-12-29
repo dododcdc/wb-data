@@ -1,6 +1,9 @@
 package com.wbdata.offline.service;
 
 import com.wbdata.offline.config.OfflineProperties;
+import com.wbdata.offline.config.OfflineShellProperties;
+import com.wbdata.offline.config.OfflineTransferProperties;
+import com.wbdata.offline.config.TransferRunner;
 import com.wbdata.offline.dto.OfflineFlowDocumentResponse;
 import com.wbdata.offline.dto.OfflineFlowNodeResponse;
 import com.wbdata.offline.dto.OfflineFlowStageResponse;
@@ -50,6 +53,11 @@ final class OfflineFlowDocumentRollback {
     private final OfflineFlowDocumentStore store;
     @Nullable
     private final OfflineFlowIndexService offlineFlowIndexService;
+    private final OfflineFlowSecurityValidator securityValidator = new OfflineFlowSecurityValidator(new FlowYamlCodec());
+    @Nullable
+    private final OfflineTransferProperties transferProperties;
+    @Nullable
+    private final OfflineShellProperties shellProperties;
 
     OfflineFlowDocumentRollback(OfflineProperties offlineProperties,
                                 OfflineKestraFlowFileService kestraFlowFileService,
@@ -61,7 +69,9 @@ final class OfflineFlowDocumentRollback {
                                 OfflineHiveConfigStore hiveConfigStore,
                                 OfflineFlowYamlSupport yamlSupport,
                                 OfflineFlowDocumentStore store,
-                                @Nullable OfflineFlowIndexService offlineFlowIndexService) {
+                                @Nullable OfflineFlowIndexService offlineFlowIndexService,
+                                @Nullable OfflineTransferProperties transferProperties,
+                                @Nullable OfflineShellProperties shellProperties) {
         this.offlineProperties = offlineProperties;
         this.kestraFlowFileService = kestraFlowFileService;
         this.transferConfigFileService = transferConfigFileService;
@@ -73,6 +83,8 @@ final class OfflineFlowDocumentRollback {
         this.yamlSupport = yamlSupport;
         this.store = store;
         this.offlineFlowIndexService = offlineFlowIndexService;
+        this.transferProperties = transferProperties;
+        this.shellProperties = shellProperties;
     }
 
     RollbackOfflineFlowResponse rollbackUnlocked(RollbackOfflineFlowRequest request,
@@ -94,6 +106,15 @@ final class OfflineFlowDocumentRollback {
 
             DocumentSnapshot targetSnapshot = store.readSnapshot(request.groupId(), request.path(), revisionAccess);
             String targetFlowContent = revisionAccess.readString(repoPath, request.path());
+
+            boolean shellEnabled = shellProperties == null || shellProperties.isEnabled();
+            boolean requireDockerShell = transferProperties != null
+                    && transferProperties.getRunner() == TransferRunner.DOCKER;
+            String restrictedNetwork = transferProperties == null ? null : transferProperties.getDockerNetwork();
+            securityValidator.validateForGroup(
+                    new OfflineFlowSecurityValidator.ValidationContext(
+                            request.groupId(), null, shellEnabled, requireDockerShell, restrictedNetwork),
+                    targetFlowContent);
 
             List<String> warnings = new ArrayList<>(dependencyValidator.validate(targetFlowContent));
 
