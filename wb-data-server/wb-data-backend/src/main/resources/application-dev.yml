@@ -7,6 +7,10 @@ spring:
     password: ${DB_PASSWORD:1111}
 
 wbdata:
+  alert:
+    allow-private-network: ${WB_DATA_ALERT_ALLOW_PRIVATE_NETWORK:true}
+  datasource:
+    allow-internal-infra: ${WB_DATA_DATASOURCE_ALLOW_INTERNAL_INFRA:true}
   security:
     # 仅限本地 dev profile 使用；生产部署务必通过 WB_DATA_SECRET_KEY 显式注入强密钥
     secret-key: ${WB_DATA_SECRET_KEY:${WB_DATA_GIT_TOKEN_KEY:wb-data-local-dev-secret-key-do-not-use-in-prod}}

@@ -6,7 +6,7 @@
 
 - 日常开发为「宿主机跑前后端 + 局域网台式机 `omarchy.local`（`192.168.1.5`，Docker Context 为 `pc`）跑全套 Docker 容器（MySQL、Kestra、Hive、ClickHouse、SeaTunnel）」。
 - 界面录入数据源时，Host 填 **`omarchy.local`**（或 `192.168.1.5`；本机 Docker 填 `localhost`），**不要**填 `host.docker.internal`（宿主机「测试连接」会失败）。
-- 未开 `dev` profile 且数据源填 `localhost` 跑画布执行 / 传输时，后端必须设置 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE=host.docker.internal`（生产不要设），否则容器内 SQL / 传输节点连 `localhost` 会 `Connection refused`。详情见 [离线任务怎么连库](docs/local-development.md#离线任务怎么连库)。
+- `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE=host.docker.internal` 仅允许在 `dev` profile 下启用（`dev` 已默认开启，非 `dev` 环境启动防呆会自动拦截该变量）；未开 `dev` 且需要跑画布执行 / 传输时，数据源 Host 请直接填 `omarchy.local` 或业务库真实可达地址，不要填 `localhost`。详情见 [离线任务怎么连库](docs/local-development.md#离线任务怎么连库)。
 
 ## 代码约定
 

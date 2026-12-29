@@ -1,4 +1,6 @@
 spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 25s
   threads:
     virtual:
       enabled: true
@@ -31,6 +33,7 @@ mybatis-plus:
 
 server:
   port: 8080
+  shutdown: graceful
 
 wbdata:
   security:
@@ -46,6 +49,9 @@ wbdata:
     allowed-origins: ${WB_DATA_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
   plugins:
     dir: ${WB_DATA_PLUGIN_DIR}
+  datasource:
+    allow-internal-infra: ${WB_DATA_DATASOURCE_ALLOW_INTERNAL_INFRA:false}
+    blocked-hosts: ${WB_DATA_DATASOURCE_BLOCKED_HOSTS:mysql,kestra-postgres,kestra,backend,nginx}
   query:
     history:
       retention-days: ${WB_DATA_QUERY_HISTORY_RETENTION_DAYS:90}
@@ -58,7 +64,7 @@ wbdata:
     delivery-retention-days: ${WB_DATA_ALERT_DELIVERY_RETENTION_DAYS:90}
     cleanup-cron: "${WB_DATA_ALERT_CLEANUP_CRON:0 40 3 * * *}"
     public-base-url: ${WB_DATA_ALERT_PUBLIC_BASE_URL:}
-    allow-private-network: ${WB_DATA_ALERT_ALLOW_PRIVATE_NETWORK:true}
+    allow-private-network: ${WB_DATA_ALERT_ALLOW_PRIVATE_NETWORK:false}
     connect-timeout-seconds: ${WB_DATA_ALERT_CONNECT_TIMEOUT_SECONDS:5}
     read-timeout-seconds: ${WB_DATA_ALERT_READ_TIMEOUT_SECONDS:10}
     max-retries: ${WB_DATA_ALERT_MAX_RETRIES:2}
@@ -71,6 +77,12 @@ wbdata:
     git-remote-timeout-seconds: ${WB_DATA_OFFLINE_GIT_REMOTE_TIMEOUT_SECONDS:60}
     # 推送接口总预算（含锁等待、探测、fetch/push 与推送后触发收尾），默认 80s（< 前端 axios 90s 超时）
     git-push-budget-seconds: ${WB_DATA_OFFLINE_GIT_PUSH_BUDGET_SECONDS:80}
+    shell:
+      enabled: ${WB_DATA_OFFLINE_SHELL_ENABLED:true}
+      image: ${WB_DATA_OFFLINE_SHELL_IMAGE:buildpack-deps:jammy-curl}
+      memory-limit: ${WB_DATA_OFFLINE_SHELL_MEMORY:512Mb}
+      cpu-limit: ${WB_DATA_OFFLINE_SHELL_CPU:1}
+      network-mode: ${WB_DATA_OFFLINE_SHELL_NETWORK:}
     transfer:
       internal-token: ${WB_DATA_TRANSFER_INTERNAL_TOKEN:}
       internal-base-url: ${WB_DATA_TRANSFER_INTERNAL_BASE_URL:}
