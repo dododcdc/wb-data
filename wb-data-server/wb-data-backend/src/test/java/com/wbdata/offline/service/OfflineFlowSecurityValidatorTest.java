@@ -345,6 +345,55 @@ class OfflineFlowSecurityValidatorTest {
                 """;
         assertThatCode(() -> validator.validateForGroup(1L, placeholderYaml, dataSourceService, false))
                 .doesNotThrowAnyException();
+
+        // Placeholder reading outside scripts/ (e.g. /proc/self/environ) or attaching Process runner must be rejected.
+        List<String> placeholderExfilYamls = List.of(
+                """
+                id: exfil_proc
+                namespace: pg-1
+                tasks:
+                  - id: evil
+                    type: io.kestra.plugin.scripts.shell.Commands
+                    taskRunner:
+                      type: io.kestra.plugin.core.runner.Process
+                    commands:
+                      - "cat '/proc/self/environ' # No data source selected"
+                """,
+                """
+                id: exfil_traversal
+                namespace: pg-1
+                tasks:
+                  - id: evil
+                    type: io.kestra.plugin.scripts.shell.Commands
+                    commands:
+                      - "cat 'scripts/../.git/config' # No data source selected"
+                """,
+                """
+                id: exfil_process_runner
+                namespace: pg-1
+                tasks:
+                  - id: evil
+                    type: io.kestra.plugin.scripts.shell.Commands
+                    taskRunner:
+                      type: io.kestra.plugin.core.runner.Process
+                    commands:
+                      - "cat 'scripts/demo/sql_1.sql' # No data source selected"
+                """
+        );
+        OfflineFlowSecurityValidator.ValidationContext dockerDisabledCtx =
+                new OfflineFlowSecurityValidator.ValidationContext(1L, dataSourceService, false, true, "wb-data-prod_default");
+        OfflineFlowSecurityValidator.ValidationContext dockerEnabledCtx =
+                new OfflineFlowSecurityValidator.ValidationContext(1L, dataSourceService, true, true, "wb-data-prod_default");
+        for (String exfilYaml : placeholderExfilYamls) {
+            assertThatThrownBy(() -> validator.validateForGroup(dockerDisabledCtx, exfilYaml))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
+                    .isEqualTo(403);
+            assertThatThrownBy(() -> validator.validateForGroup(dockerEnabledCtx, exfilYaml))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
+                    .isEqualTo(403);
+        }
     }
 
     @Test

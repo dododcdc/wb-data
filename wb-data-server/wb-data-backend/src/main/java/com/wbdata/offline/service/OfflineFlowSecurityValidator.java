@@ -36,7 +36,7 @@ final class OfflineFlowSecurityValidator {
     );
     private static final Pattern ENV_VAR_NAME_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
     private static final Pattern PLACEHOLDER_NO_DATASOURCE_COMMAND = Pattern.compile(
-            "^cat '[^'\\r\\n]+' # No data source selected$");
+            "^cat '([^'\\r\\n]+)' # No data source selected$");
     private static final Pattern TRANSFER_PRINTF_COMMAND = Pattern.compile(
             "^\\{ printf '%s' '\\{\"config\":'; cat '[^'\\r\\n]+'; printf '%s' ',\"parameters\":'; "
                     + "cat 'wb-data-transfer-parameters\\.json'; printf '%s' '\\}'; \\} > "
@@ -45,11 +45,6 @@ final class OfflineFlowSecurityValidator {
             "^\\{ printf '%s' '\\{\"kind\":\"(?:SHELL|HIVE_SQL)\",\"script\":\"'; base64 -w 0 '[^'\\r\\n]+'; "
                     + "printf '%s' '\",\"parameters\":'; cat 'wb-data-script-parameters\\.json'; printf '%s' '\\}'; \\} > "
                     + "'/tmp/wb-data-script/[a-zA-Z0-9_]+-request\\.json'$");
-    private static final Pattern INTERNAL_RENDER_CURL_COMMAND = Pattern.compile(
-            "^curl --fail --show-error --silent -H \"X-WB-Data-Internal-Token: \\$\\{[A-Za-z_][A-Za-z0-9_]*\\}\" "
-                    + "-H 'Content-Type: application/json' --data-binary @'/tmp/wb-data-(?:script|transfer)/[a-zA-Z0-9_]+-request\\.json' "
-                    + "\"\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}/api/v1/internal/offline/(?:script/render|transfer/(?:render|pre-sql|post-sql))\""
-                    + "(?: -o '?/tmp/wb-data-(?:script|transfer)/[^'\\s;\"`$&|<>\\r\\n]+'?)?$");
     private static final Pattern TRANSFER_INTERNAL_CURL_COMMAND = Pattern.compile(
             "^curl --fail --show-error --silent -H \"X-WB-Data-Internal-Token: \\$\\{[A-Za-z_][A-Za-z0-9_]*\\}\" "
                     + "-H 'Content-Type: application/json' --data-binary @'/tmp/wb-data-transfer/[a-zA-Z0-9_]+-request\\.json' "
@@ -276,12 +271,30 @@ final class OfflineFlowSecurityValidator {
         if (isTransferWrapperCommands(commands)) {
             return false;
         }
-        // Strict regex for unbound SQL/HiveSQL/DataQuality draft placeholders — never match arbitrary command suffixes.
+        // Strict placeholder check for unbound SQL/HiveSQL/DataQuality draft nodes:
+        // must match exact single-file cat under scripts/ and must NOT declare any custom taskRunner (e.g. Process).
         if (commands.size() == 1 && commands.get(0).isTextual()
-                && PLACEHOLDER_NO_DATASOURCE_COMMAND.matcher(commands.get(0).asText()).matches()) {
+                && isSafePlaceholderNoDataSourceTask(task, commands.get(0).asText())) {
             return false;
         }
         return true;
+    }
+
+    private static boolean isSafePlaceholderNoDataSourceTask(JsonNode task, String command) {
+        JsonNode taskRunner = task.get("taskRunner");
+        if (taskRunner != null && !taskRunner.isNull()) {
+            return false;
+        }
+        Matcher matcher = PLACEHOLDER_NO_DATASOURCE_COMMAND.matcher(command);
+        if (!matcher.matches()) {
+            return false;
+        }
+        try {
+            OfflineRepoPaths.validateScriptPath(matcher.group(1));
+            return true;
+        } catch (ResponseStatusException ex) {
+            return false;
+        }
     }
 
     private static boolean isManagedTransferMetadataOnlyStub(JsonNode task) {
