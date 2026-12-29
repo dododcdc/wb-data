@@ -175,6 +175,83 @@ class AuthTokenServiceTest {
         verify(userAccounts, times(1)).findById(1L);
     }
 
+    @Test
+    void persistedSessionSurvivesBackendRestartStoresOnlyHashAndRevokesCleanly() {
+        AtomicReference<Instant> currentTime = new AtomicReference<>(Instant.parse("2026-12-29T00:00:00Z"));
+        Clock mutableClock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return currentTime.get();
+            }
+        };
+        java.util.Map<String, AuthSessionStore.PersistedSession> db = new java.util.concurrent.ConcurrentHashMap<>();
+        AuthSessionStore store = new AuthSessionStore() {
+            @Override
+            public void save(PersistedSession session) {
+                db.put(session.tokenHash(), session);
+            }
+
+            @Override
+            public Optional<PersistedSession> findByTokenHash(String tokenHash) {
+                return Optional.ofNullable(db.get(tokenHash));
+            }
+
+            @Override
+            public void deleteByTokenHash(String tokenHash) {
+                db.remove(tokenHash);
+            }
+
+            @Override
+            public int deleteExpired(Instant cutoff) {
+                int before = db.size();
+                db.entrySet().removeIf(e -> !e.getValue().expiresAt().isAfter(cutoff));
+                return before - db.size();
+            }
+        };
+
+        AuthUserAccountPort.AuthUserAccount user = user(1L, 2L);
+        when(userAccounts.findById(1L)).thenReturn(Optional.of(user));
+
+        AuthTokenService beforeRestart = new AuthTokenService(userAccounts, store, mutableClock);
+        String token = beforeRestart.issueToken(user).accessToken();
+
+        // Raw bearer token is never stored in DB — only its 64-char SHA-256 hex digest.
+        assertThat(db).doesNotContainKey(token);
+        assertThat(db).hasSize(1);
+        String storedHash = db.keySet().iterator().next();
+        assertThat(storedHash).hasSize(64).isEqualTo(AuthTokenService.hashToken(token));
+
+        // Fresh AuthTokenService (empty Caffeine cache simulating restart) still resolves the session.
+        AuthTokenService afterRestart = new AuthTokenService(userAccounts, store, mutableClock);
+        AuthSession resolved = afterRestart.resolveToken(token);
+        assertThat(resolved).isNotNull();
+        assertThat(resolved.id()).isEqualTo(1L);
+        assertThat(resolved.username()).isEqualTo("user-1");
+
+        // Logout purges both memory cache and persistent store.
+        afterRestart.invalidateToken(token);
+        assertThat(db).isEmpty();
+        assertThat(new AuthTokenService(userAccounts, store, mutableClock).resolveToken(token)).isNull();
+
+        // Expired rows are cleaned up on schedule.
+        String expiringToken = afterRestart.issueToken(user).accessToken();
+        assertThat(db).hasSize(1);
+        currentTime.set(currentTime.get().plus(Duration.ofHours(13)));
+        afterRestart.cleanupExpiredSessions();
+        assertThat(db).isEmpty();
+        assertThat(afterRestart.resolveToken(expiringToken)).isNull();
+    }
+
     private static AuthUserAccountPort.AuthUserAccount user(long id, long version) {
         return new AuthUserAccountPort.AuthUserAccount(
                 id, "user-" + id, "User " + id, "hash", "SYSTEM_ADMIN", "ACTIVE", version);

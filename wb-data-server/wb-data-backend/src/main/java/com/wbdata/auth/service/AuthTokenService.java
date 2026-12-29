@@ -4,21 +4,31 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.wbdata.auth.dto.CurrentUserResponse;
 import com.wbdata.auth.dto.LoginResponse;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.UUID;
 
+@Slf4j
 @Service
 public class AuthTokenService {
     private static final Duration TOKEN_TTL = Duration.ofHours(12);
 
     private final AuthUserAccountPort userAccountPort;
+    @Nullable
+    private final AuthSessionStore sessionStore;
     private final Clock clock;
     private final Cache<String, CachedSession> sessions = Caffeine.newBuilder()
             .expireAfterWrite(TOKEN_TTL)
@@ -26,12 +36,24 @@ public class AuthTokenService {
             .build();
 
     @Autowired
+    public AuthTokenService(AuthUserAccountPort userAccountPort,
+                            @Nullable AuthSessionStore sessionStore) {
+        this(userAccountPort, sessionStore, Clock.systemUTC());
+    }
+
     public AuthTokenService(AuthUserAccountPort userAccountPort) {
-        this(userAccountPort, Clock.systemUTC());
+        this(userAccountPort, null, Clock.systemUTC());
     }
 
     AuthTokenService(AuthUserAccountPort userAccountPort, Clock clock) {
+        this(userAccountPort, null, clock);
+    }
+
+    AuthTokenService(AuthUserAccountPort userAccountPort,
+                     @Nullable AuthSessionStore sessionStore,
+                     Clock clock) {
         this.userAccountPort = userAccountPort;
+        this.sessionStore = sessionStore;
         this.clock = clock;
     }
 
@@ -45,6 +67,14 @@ public class AuthTokenService {
                 user.systemRole(),
                 expiresAt
         );
+        if (sessionStore != null) {
+            sessionStore.save(new AuthSessionStore.PersistedSession(
+                    hashToken(token),
+                    user.id(),
+                    user.authVersion(),
+                    expiresAt
+            ));
+        }
         sessions.put(token, new CachedSession(session, user.authVersion()));
         return new LoginResponse(token, "Bearer", expiresAt, session.toCurrentUserResponse());
     }
@@ -57,18 +87,35 @@ public class AuthTokenService {
         if (token == null || token.isBlank()) {
             return null;
         }
+        Instant now = Instant.now(clock);
         CachedSession cached = sessions.getIfPresent(token);
-        if (cached == null) {
+        Long userId;
+        long sessionAuthVersion;
+        Instant expiresAt;
+        if (cached != null) {
+            userId = cached.session().id();
+            sessionAuthVersion = cached.authVersion();
+            expiresAt = cached.session().expiresAt();
+        } else if (sessionStore != null) {
+            AuthSessionStore.PersistedSession persisted = sessionStore.findByTokenHash(hashToken(token)).orElse(null);
+            if (persisted == null) {
+                return null;
+            }
+            userId = persisted.userId();
+            sessionAuthVersion = persisted.authVersion();
+            expiresAt = persisted.expiresAt();
+        } else {
             return null;
         }
-        if (!cached.session().expiresAt().isAfter(Instant.now(clock))) {
-            sessions.invalidate(token);
+
+        if (!expiresAt.isAfter(now)) {
+            invalidateToken(token);
             return null;
         }
-        AuthUserAccountPort.AuthUserAccount user = userAccountPort.findById(cached.session().id()).orElse(null);
+        AuthUserAccountPort.AuthUserAccount user = userAccountPort.findById(userId).orElse(null);
         if (user == null || !"ACTIVE".equalsIgnoreCase(user.status())
-                || user.authVersion() != cached.authVersion()) {
-            sessions.invalidate(token);
+                || user.authVersion() != sessionAuthVersion) {
+            invalidateToken(token);
             return null;
         }
         AuthSession currentSession = new AuthSession(
@@ -76,9 +123,9 @@ public class AuthTokenService {
                 user.username(),
                 user.displayName(),
                 user.systemRole(),
-                cached.session().expiresAt()
+                expiresAt
         );
-        if (!currentSession.equals(cached.session())) {
+        if (cached == null || !currentSession.equals(cached.session())) {
             sessions.put(token, new CachedSession(currentSession, user.authVersion()));
         }
         return currentSession;
@@ -87,8 +134,37 @@ public class AuthTokenService {
     private record CachedSession(AuthSession session, long authVersion) {}
 
     public void invalidateToken(String token) {
-        if (token != null) {
-            sessions.invalidate(token);
+        if (token == null || token.isBlank()) {
+            return;
+        }
+        sessions.invalidate(token);
+        if (sessionStore != null) {
+            sessionStore.deleteByTokenHash(hashToken(token));
+        }
+    }
+
+    @Scheduled(cron = "${wbdata.security.session-cleanup-cron:0 15 * * * *}")
+    public void cleanupExpiredSessions() {
+        if (sessionStore == null) {
+            return;
+        }
+        try {
+            int deleted = sessionStore.deleteExpired(Instant.now(clock));
+            if (deleted > 0) {
+                log.info("已清理过期登录会话记录: count={}", deleted);
+            }
+        } catch (RuntimeException ex) {
+            log.warn("清理过期登录会话失败: {}", ex.getMessage());
+        }
+    }
+
+    static String hashToken(String rawToken) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(rawToken.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 算法不可用", ex);
         }
     }
 
