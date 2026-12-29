@@ -185,7 +185,7 @@ export default function Query() {
         activeSavedResult, hasCurrentResultTab,
         displayedResult, displayedQueryError, currentResultCanPin,
         pendingDangerousExecution, confirmDangerousExecution, cancelDangerousExecution,
-        handleRunQuery, handleFormat,
+        handleRunQuery, handleCancelQuery, handleFormat,
         handleResultPageChange, handleResultPageSizeChange,
         handlePinCurrentResult,
         handleCloseSavedResult, handleToggleSavedResultPin, handleFillSavedSql,
@@ -600,6 +600,8 @@ export default function Query() {
                         dbKeyword={dbKeyword}
                         handleFormat={handleFormat}
                         handleRunQuery={handleRunQuery}
+                        handleCancelQuery={handleCancelQuery}
+                        loadingQuery={loadingQuery}
                         queryLoadingVisible={queryLoadingVisible}
                     />
 

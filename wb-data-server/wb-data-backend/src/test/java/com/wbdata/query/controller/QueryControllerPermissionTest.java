@@ -1,5 +1,6 @@
 package com.wbdata.query.controller;
 
+import com.wbdata.auth.context.AuthContext;
 import com.wbdata.auth.context.GroupAuthContext;
 import com.wbdata.auth.context.RequireGroupAuth;
 import com.wbdata.auth.enums.Permission;
@@ -7,12 +8,15 @@ import com.wbdata.auth.service.AuthSession;
 import com.wbdata.common.dto.PageResult;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.query.dto.HighRiskSqlConfirmationPayload;
+import com.wbdata.query.dto.QueryCancelResponse;
 import com.wbdata.query.dto.QueryExportCreateRequest;
 import com.wbdata.query.dto.QueryHistoryItemResponse;
 import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.enums.ExportFormat;
 import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
+import com.wbdata.query.exception.QueryCancelledException;
 import com.wbdata.query.exception.QueryReadOnlyBlockedException;
+import com.wbdata.query.service.ActiveQueryRegistry;
 import com.wbdata.query.service.MetadataService;
 import com.wbdata.query.service.QueryExportService;
 import com.wbdata.query.service.QueryHistoryService;
@@ -39,14 +43,16 @@ class QueryControllerPermissionTest {
     private final QueryExportService queryExportService = Mockito.mock(QueryExportService.class);
     private final QueryHistoryService queryHistoryService = Mockito.mock(QueryHistoryService.class);
     private final AuthorizedDataSourceService authorizedDataSourceService = Mockito.mock(AuthorizedDataSourceService.class);
+    private final ActiveQueryRegistry activeQueryRegistry = Mockito.mock(ActiveQueryRegistry.class);
     private final QueryController controller = new QueryController(
-            metadataService, queryResultPageService, queryExportService, queryHistoryService, authorizedDataSourceService);
+            metadataService, queryResultPageService, queryExportService, queryHistoryService,
+            authorizedDataSourceService, activeQueryRegistry);
 
     @Test
     void executeRequiresQueryUsePermission() {
         QueryPageResponse result = new QueryPageResponse(
                 "r1", List.of(), List.of(), 1L, "OK", false, 5000, 1, 100, 0, 0, false, false);
-        when(queryResultPageService.executePagedQuery(1L, "select 1", "db", null, 100, false)).thenReturn(result);
+        when(queryResultPageService.executePagedQuery(1L, "select 1", "db", null, 100, false, null)).thenReturn(result);
 
         assertThat(controller.execute(1L, new QueryRequest("select 1", "db", null, 100)).getData()).isSameAs(result);
         verify(authorizedDataSourceService).requireEnabledDataSource(1L, Permission.QUERY_USE);
@@ -56,7 +62,7 @@ class QueryControllerPermissionTest {
     void executeForwardsConfirmHighRiskAndMapsConflictResponse() {
         QueryPageResponse result = new QueryPageResponse(
                 null, List.of(), List.of(), 5L, "OK", false, 5000, 1, 100, 0, 0, false, false);
-        when(queryResultPageService.executePagedQuery(1L, "DROP TABLE tmp_x", "db", 1, 100, true)).thenReturn(result);
+        when(queryResultPageService.executePagedQuery(1L, "DROP TABLE tmp_x", "db", 1, 100, true, null)).thenReturn(result);
 
         assertThat(controller.execute(1L, new QueryRequest("DROP TABLE tmp_x", "db", 1, 100, true)).getData())
                 .isSameAs(result);
@@ -76,6 +82,26 @@ class QueryControllerPermissionTest {
         assertThat(roResponse.getBody()).isNotNull();
         assertThat(roResponse.getBody().getCode()).isEqualTo(403);
         assertThat(roResponse.getBody().getData()).containsEntry("code", QueryReadOnlyBlockedException.ERROR_CODE);
+
+        var cancelExResponse = controller.handleQueryCancelled(new QueryCancelledException("q-1"));
+        assertThat(cancelExResponse.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(cancelExResponse.getBody()).isNotNull();
+        assertThat(cancelExResponse.getBody().getData())
+                .containsEntry("code", QueryCancelledException.ERROR_CODE)
+                .containsEntry("queryId", "q-1");
+    }
+
+    @Test
+    void cancelDelegatesWithCurrentAuthenticatedUser() {
+        AuthContext.set(new AuthSession(7L, "alice", "Alice", "USER", Instant.now().plusSeconds(300)));
+        try {
+            QueryCancelResponse expected = new QueryCancelResponse("q-cancel-1", true, "CANCELLED");
+            when(activeQueryRegistry.cancel("q-cancel-1", 7L, false)).thenReturn(expected);
+
+            assertThat(controller.cancel("q-cancel-1").getData()).isSameAs(expected);
+        } finally {
+            AuthContext.clear();
+        }
     }
 
     @Test

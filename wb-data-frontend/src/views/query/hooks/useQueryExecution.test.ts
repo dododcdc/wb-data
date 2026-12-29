@@ -6,6 +6,7 @@ import { useQueryExecution } from './useQueryExecution';
 
 const {
     executeQueryMock,
+    cancelQueryExecutionMock,
     getQueryResultPageMock,
     createQueryExportTaskMock,
     listQueryExportTasksMock,
@@ -14,6 +15,7 @@ const {
     requestMock,
 } = vi.hoisted(() => ({
     executeQueryMock: vi.fn(),
+    cancelQueryExecutionMock: vi.fn().mockResolvedValue({ queryId: 'q', cancelled: true, status: 'CANCELLED' }),
     getQueryResultPageMock: vi.fn(),
     createQueryExportTaskMock: vi.fn(),
     listQueryExportTasksMock: vi.fn(),
@@ -24,6 +26,7 @@ const {
 
 vi.mock('../../../api/query', () => ({
     executeQuery: executeQueryMock,
+    cancelQueryExecution: cancelQueryExecutionMock,
     getQueryResultPage: getQueryResultPageMock,
     createQueryExportTask: createQueryExportTaskMock,
     listQueryExportTasks: listQueryExportTasksMock,
@@ -551,5 +554,67 @@ describe('useQueryExecution download feedback', () => {
         expect(cancelQueryExportTaskMock).toHaveBeenCalledWith('exp-1');
         expect(result.current.exportTasks[0].status).toBe('FAILED');
         expect(result.current.exportTasks[0].errorMessage).toBe('导出任务已取消');
+    });
+
+    it('sends queryId and cancels both AbortController and backend execution via handleCancelQuery', async () => {
+        listQueryExportTasksMock.mockResolvedValue([]);
+        cancelQueryExecutionMock.mockReset().mockResolvedValue({
+            queryId: 'q',
+            cancelled: true,
+            status: 'CANCELLED',
+        });
+        let capturedSignal: AbortSignal | undefined;
+        let capturedQueryId: string | undefined;
+        let resolveLate: ((value: QueryResult) => void) | undefined;
+
+        executeQueryMock.mockImplementationOnce((_dsId, _sql, _db, options) => {
+            capturedSignal = options?.signal;
+            capturedQueryId = options?.queryId;
+            return new Promise<QueryResult>((resolve) => {
+                resolveLate = resolve;
+            });
+        });
+
+        const setLoadingQuery = vi.fn();
+        const setQueryError = vi.fn();
+        const setResult = vi.fn();
+        const { result } = renderHook(() => useQueryExecution(createHookParams({
+            setLoadingQuery,
+            setQueryError,
+            setResult,
+        })));
+
+        let runPromise: Promise<void>;
+        act(() => {
+            runPromise = result.current.handleRunQuery('SELECT SLEEP(30)');
+        });
+
+        expect(capturedQueryId).toBeTruthy();
+        expect(capturedSignal?.aborted).toBe(false);
+
+        act(() => {
+            result.current.handleCancelQuery();
+        });
+
+        expect(capturedSignal?.aborted).toBe(true);
+        expect(cancelQueryExecutionMock).toHaveBeenCalledWith(capturedQueryId);
+        expect(setLoadingQuery).toHaveBeenLastCalledWith(false);
+        expect(setQueryError).toHaveBeenLastCalledWith('查询已手动停止。');
+
+        // Late resolution after cancel must be ignored
+        setResult.mockClear();
+        await act(async () => {
+            resolveLate?.({
+                resultId: 'late',
+                columns: [],
+                rows: [],
+                executionTimeMs: 5000,
+                message: 'OK',
+                truncated: false,
+                rowLimit: 5000,
+            });
+            await runPromise!;
+        });
+        expect(setResult).not.toHaveBeenCalled();
     });
 });

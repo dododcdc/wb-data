@@ -8,9 +8,14 @@ public record QueryRequest(
         String database,
         Integer page,
         Integer pageSize,
-        Boolean confirmHighRisk
+        Boolean confirmHighRisk,
+        String queryId
 ) {
     public QueryRequest(String sql, String database, Integer page, Integer pageSize) {
-        this(sql, database, page, pageSize, false);
+        this(sql, database, page, pageSize, false, null);
+    }
+
+    public QueryRequest(String sql, String database, Integer page, Integer pageSize, Boolean confirmHighRisk) {
+        this(sql, database, page, pageSize, confirmHighRisk, null);
     }
 }

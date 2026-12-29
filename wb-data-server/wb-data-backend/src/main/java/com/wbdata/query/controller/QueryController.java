@@ -1,21 +1,26 @@
 package com.wbdata.query.controller;
 
+import com.wbdata.auth.context.AuthContext;
 import com.wbdata.auth.context.GroupAuthContext;
 import com.wbdata.auth.context.RequireGroupAuth;
 import com.wbdata.auth.enums.Permission;
+import com.wbdata.auth.service.AuthSession;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.common.Result;
 import com.wbdata.plugin.api.ColumnMetadata;
 import com.wbdata.plugin.api.PageResult;
 import com.wbdata.plugin.api.TableSummary;
 import com.wbdata.query.dto.HighRiskSqlConfirmationPayload;
+import com.wbdata.query.dto.QueryCancelResponse;
 import com.wbdata.query.dto.QueryExportCreateRequest;
 import com.wbdata.query.dto.QueryExportTaskResponse;
 import com.wbdata.query.dto.QueryHistoryItemResponse;
 import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.enums.ExportFormat;
 import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
+import com.wbdata.query.exception.QueryCancelledException;
 import com.wbdata.query.exception.QueryReadOnlyBlockedException;
+import com.wbdata.query.service.ActiveQueryRegistry;
 import com.wbdata.query.service.MetadataService;
 import com.wbdata.query.service.QueryExportService;
 import com.wbdata.query.service.QueryHistoryService;
@@ -51,6 +56,7 @@ public class QueryController {
     private final QueryExportService queryExportService;
     private final QueryHistoryService queryHistoryService;
     private final AuthorizedDataSourceService authorizedDataSourceService;
+    private final ActiveQueryRegistry activeQueryRegistry;
 
     /**
      * 获取数据源下的所有数据库列表
@@ -107,7 +113,25 @@ public class QueryController {
                 request.database(),
                 request.page(),
                 request.pageSize(),
-                Boolean.TRUE.equals(request.confirmHighRisk())));
+                Boolean.TRUE.equals(request.confirmHighRisk()),
+                request.queryId()));
+    }
+
+    @Operation(summary = "主动取消正在执行的交互式 SQL 查询")
+    @PostMapping("/cancel/{queryId}")
+    public Result<QueryCancelResponse> cancel(@PathVariable String queryId) {
+        AuthSession session = AuthContext.require();
+        return Result.success(activeQueryRegistry.cancel(queryId, session.id(), session.isSystemAdmin()));
+    }
+
+    @ExceptionHandler(QueryCancelledException.class)
+    public ResponseEntity<Result<Map<String, String>>> handleQueryCancelled(QueryCancelledException ex) {
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(Result.error(
+                        HttpStatus.CONFLICT.value(),
+                        ex.getMessage(),
+                        Map.of("code", QueryCancelledException.ERROR_CODE, "queryId", ex.getQueryId())));
     }
 
     @ExceptionHandler(HighRiskSqlConfirmationRequiredException.class)

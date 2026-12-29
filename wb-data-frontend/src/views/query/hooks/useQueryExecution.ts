@@ -6,7 +6,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
 import type { DataSource } from '../../../api/datasource';
-import { executeQuery, type HighRiskConfirmationPayload, type QueryResult } from '../../../api/query';
+import {
+    cancelQueryExecution,
+    executeQuery,
+    type HighRiskConfirmationPayload,
+    type QueryResult,
+} from '../../../api/query';
 import type { FeedbackPayload } from '../../../hooks/useOperationFeedback';
 import { QUERY_EXECUTION_TIMEOUT_MS } from '../queryConstants';
 import {
@@ -68,6 +73,13 @@ interface UseQueryExecutionParams {
     onQuerySettled?: () => void;
 }
 
+function createClientQueryId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+    }
+    return `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function resolveFormatterLanguage(dataSourceType?: string): 'mysql' | 'postgresql' | 'hive' | 'sql' {
     switch (dataSourceType?.trim().toUpperCase()) {
         case 'MYSQL':
@@ -115,8 +127,16 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
     const prevGroupIdRef = useRef(groupId);
     const queryRequestSeqRef = useRef(0);
     const queryAbortControllerRef = useRef<AbortController | null>(null);
+    const activeQueryIdRef = useRef<string | null>(null);
     const exportMenuCloseRef = useRef<() => void>(() => undefined);
     const exportMenusCloseRef = useRef<() => void>(() => undefined);
+
+    const requestServerQueryCancel = useCallback((queryId: string | null) => {
+        if (!queryId) return;
+        void Promise.resolve(cancelQueryExecution(queryId)).catch(() => {
+            // Query may already have completed or connection dropped; cancellation is best-effort.
+        });
+    }, []);
 
     const handleCloseExportMenu = useCallback(() => {
         exportMenuCloseRef.current();
@@ -229,9 +249,16 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         const prevResultCollapsed = resultCollapsed;
 
         prepareForNewQuery();
+        const previousQueryId = activeQueryIdRef.current;
+        if (previousQueryId) {
+            activeQueryIdRef.current = null;
+            requestServerQueryCancel(previousQueryId);
+        }
         queryAbortControllerRef.current?.abort();
         const controller = new AbortController();
         queryAbortControllerRef.current = controller;
+        const clientQueryId = createClientQueryId();
+        activeQueryIdRef.current = clientQueryId;
         const reqSeq = ++queryRequestSeqRef.current;
 
         setResult(null);
@@ -248,6 +275,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
                 pageSize: resultPageSize,
                 signal: controller.signal,
                 confirmHighRisk: Boolean(options?.skipRiskCheck),
+                queryId: clientQueryId,
             });
             if (reqSeq !== queryRequestSeqRef.current) {
                 return;
@@ -306,6 +334,9 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
             setResultPanelState(false);
             onQuerySettled?.();
         } finally {
+            if (activeQueryIdRef.current === clientQueryId) {
+                activeQueryIdRef.current = null;
+            }
             if (reqSeq === queryRequestSeqRef.current) {
                 setLoadingQuery(false);
                 if (queryAbortControllerRef.current === controller) {
@@ -323,6 +354,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         onSchemaChanged,
         prepareForNewQuery,
         queryError,
+        requestServerQueryCancel,
         result,
         resultAutoOpen,
         resultCollapsed,
@@ -336,6 +368,26 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         showExportFeedback,
         sql,
     ]);
+
+    const handleCancelQuery = useCallback(() => {
+        const targetQueryId = activeQueryIdRef.current;
+        if (!targetQueryId && !queryAbortControllerRef.current) {
+            return;
+        }
+        activeQueryIdRef.current = null;
+        queryRequestSeqRef.current += 1;
+        queryAbortControllerRef.current?.abort();
+        queryAbortControllerRef.current = null;
+        setLoadingQuery(false);
+        setQueryError('查询已手动停止。');
+        setResultPanelState(false);
+        requestServerQueryCancel(targetQueryId);
+        showFeedback({
+            tone: 'info',
+            title: '已发送停止查询请求',
+            detail: '正在通知数据源中断当前 SQL 执行。',
+        }, 2500);
+    }, [requestServerQueryCancel, setLoadingQuery, setQueryError, setResultPanelState, showFeedback]);
 
     const cancelDangerousExecution = useCallback(() => {
         setPendingDangerousExecution(null);
@@ -366,10 +418,15 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
 
     useEffect(() => {
         return () => {
+            const activeId = activeQueryIdRef.current;
+            activeQueryIdRef.current = null;
+            if (activeId) {
+                requestServerQueryCancel(activeId);
+            }
             queryAbortControllerRef.current?.abort();
             queryAbortControllerRef.current = null;
         };
-    }, []);
+    }, [requestServerQueryCancel]);
 
     useEffect(() => {
         if (prevGroupIdRef.current === groupId) {
@@ -377,6 +434,11 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         }
         prevGroupIdRef.current = groupId;
         queryRequestSeqRef.current += 1;
+        const activeId = activeQueryIdRef.current;
+        activeQueryIdRef.current = null;
+        if (activeId) {
+            requestServerQueryCancel(activeId);
+        }
         queryAbortControllerRef.current?.abort();
         queryAbortControllerRef.current = null;
         setLoadingQuery(false);
@@ -391,6 +453,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         resetExportForGroupChange();
     }, [
         groupId,
+        requestServerQueryCancel,
         resetExportForGroupChange,
         resetTabsForGroupChange,
         setLoadingQuery,
@@ -436,6 +499,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
 
         // Actions
         handleRunQuery,
+        handleCancelQuery,
         confirmDangerousExecution,
         cancelDangerousExecution,
         handleFormat,

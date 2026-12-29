@@ -83,6 +83,7 @@ vi.mock('./hooks/useQueryExecution', () => ({
         displayedQueryError: null,
         currentResultCanPin: false,
         handleRunQuery: vi.fn(),
+        handleCancelQuery: vi.fn(),
         handleFormat: vi.fn(),
         handleResultPageChange: vi.fn(),
         handleResultPageSizeChange: vi.fn(),

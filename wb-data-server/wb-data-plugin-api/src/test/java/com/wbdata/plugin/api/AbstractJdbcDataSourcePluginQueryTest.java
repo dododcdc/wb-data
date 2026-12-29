@@ -126,6 +126,31 @@ class AbstractJdbcDataSourcePluginQueryTest {
     }
 
     @Test
+    void notifiesExecutionListenerAroundStatementLifecycle() {
+        stubState.columns = List.of(new StubColumn("ok", "ok", "INT"));
+        stubState.rows = List.of(List.of(1));
+        List<String> events = new ArrayList<>();
+
+        QueryExecutionListener listener = new QueryExecutionListener() {
+            @Override
+            public void onStatementCreated(Statement statement) {
+                events.add("created:" + (statement != null));
+            }
+
+            @Override
+            public void onStatementClosed(Statement statement) {
+                events.add("closed:" + (statement != null));
+            }
+        };
+
+        QueryResult result = plugin.executeQuery(new QueryRequest(
+                connectionInfo("analytics"), "SELECT 1", 10, null, false, listener));
+
+        assertEquals(1, result.rows().size());
+        assertEquals(List.of("created:true", "closed:true"), events);
+    }
+
+    @Test
     void streamQueryEmitsRowsIncrementallyHonorsLimitWithNullValuesAndRestoresCatalog() {
         stubState.initialCatalog = "default_db";
         stubState.columns = List.of(

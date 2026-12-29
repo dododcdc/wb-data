@@ -1,5 +1,5 @@
 
-import { Play, Loader2, PanelLeftClose, PanelLeft, Star, Wand2, RefreshCw, Lock } from 'lucide-react';
+import { Play, Square, Loader2, PanelLeftClose, PanelLeft, Star, Wand2, RefreshCw, Lock } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../../components/ui/tooltip';
 import { DataSourceSelect, type DataSourceOption } from '../../../components/DataSourceSelect';
 import type { DataSource } from '../../../api/datasource';
@@ -40,6 +40,8 @@ export interface QueryToolbarProps {
     // Toolbar - Actions
     handleFormat: () => void;
     handleRunQuery: () => void;
+    handleCancelQuery?: () => void;
+    loadingQuery?: boolean;
     queryLoadingVisible: boolean;
 
 }
@@ -73,6 +75,8 @@ export function QueryToolbar({
     dbKeyword,
     handleFormat,
     handleRunQuery,
+    handleCancelQuery,
+    loadingQuery = false,
     queryLoadingVisible,
 }: QueryToolbarProps) {
     return (
@@ -214,6 +218,24 @@ export function QueryToolbar({
                                 格式化 <kbd>{isMac ? '⌘' : 'Ctrl'}+⇧+F</kbd>
                             </TooltipContent>
                         </Tooltip>
+                        {loadingQuery && handleCancelQuery ? (
+                            <Tooltip>
+                                <TooltipTrigger asChild>
+                                    <button
+                                        type="button"
+                                        className="stop-query-button"
+                                        onClick={handleCancelQuery}
+                                        aria-label="停止执行"
+                                    >
+                                        <Square size={12} fill="currentColor" aria-hidden="true" />
+                                        <span>停止</span>
+                                    </button>
+                                </TooltipTrigger>
+                                <TooltipContent className="tooltip-content" side="bottom">
+                                    停止当前 SQL 执行
+                                </TooltipContent>
+                            </Tooltip>
+                        ) : null}
                         <Tooltip>
                             <TooltipTrigger asChild>
                                 <button

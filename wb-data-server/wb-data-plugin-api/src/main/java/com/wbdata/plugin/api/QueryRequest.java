@@ -5,13 +5,23 @@ public record QueryRequest(
     String sql,
     Integer rowLimit,
     Integer timeoutSeconds,
-    boolean readOnly
+    boolean readOnly,
+    QueryExecutionListener executionListener
 ) {
     public QueryRequest(
             DataSourceConnectionInfo connectionInfo,
             String sql,
             Integer rowLimit,
             Integer timeoutSeconds) {
-        this(connectionInfo, sql, rowLimit, timeoutSeconds, false);
+        this(connectionInfo, sql, rowLimit, timeoutSeconds, false, null);
+    }
+
+    public QueryRequest(
+            DataSourceConnectionInfo connectionInfo,
+            String sql,
+            Integer rowLimit,
+            Integer timeoutSeconds,
+            boolean readOnly) {
+        this(connectionInfo, sql, rowLimit, timeoutSeconds, readOnly, null);
     }
 }
