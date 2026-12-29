@@ -146,6 +146,13 @@ export interface ExecuteQueryOptions {
     pageSize?: number;
     signal?: AbortSignal;
     confirmHighRisk?: boolean;
+    queryId?: string;
+}
+
+export interface QueryCancelResponse {
+    queryId: string;
+    cancelled: boolean;
+    status: string;
 }
 
 export const executeQuery = (
@@ -164,6 +171,7 @@ export const executeQuery = (
         ...(options.page !== undefined ? { page: options.page } : {}),
         ...(options.pageSize !== undefined ? { pageSize: options.pageSize } : {}),
         ...(options.confirmHighRisk ? { confirmHighRisk: true } : {}),
+        ...(options.queryId ? { queryId: options.queryId } : {}),
     }, {
         timeout: 65_000,
         ...(options.signal ? { signal: options.signal } : {}),
@@ -171,6 +179,12 @@ export const executeQuery = (
             'Content-Type': 'application/json',
         },
     });
+};
+
+export const cancelQueryExecution = (queryId: string) => {
+    return request.post<unknown, QueryCancelResponse>(
+        `/api/v1/query/cancel/${encodeURIComponent(queryId)}`,
+    );
 };
 
 export const getQueryResultPage = (

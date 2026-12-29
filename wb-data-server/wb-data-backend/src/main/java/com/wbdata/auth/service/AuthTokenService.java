@@ -143,6 +143,16 @@ public class AuthTokenService {
         }
     }
 
+    public void invalidateUserSessions(Long userId) {
+        if (userId == null) {
+            return;
+        }
+        sessions.asMap().entrySet().removeIf(entry -> userId.equals(entry.getValue().session().id()));
+        if (sessionStore != null) {
+            sessionStore.deleteByUserId(userId);
+        }
+    }
+
     @Scheduled(cron = "${wbdata.security.session-cleanup-cron:0 15 * * * *}")
     public void cleanupExpiredSessions() {
         if (sessionStore == null) {

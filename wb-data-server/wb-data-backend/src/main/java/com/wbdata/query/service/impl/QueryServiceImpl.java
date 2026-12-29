@@ -6,6 +6,7 @@ import com.wbdata.datasource.plugin.DataSourcePluginRegistry;
 import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.plugin.api.DataSourceConnectionInfo;
 import com.wbdata.plugin.api.DataSourcePlugin;
+import com.wbdata.plugin.api.QueryExecutionListener;
 import com.wbdata.plugin.api.QueryRequest;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.plugin.api.QueryRowHandler;
@@ -55,6 +56,16 @@ public class QueryServiceImpl implements QueryService {
 
     @Override
     public QueryResult executeQuery(Long dataSourceId, String sql, String database, Integer rowLimit, boolean confirmHighRisk) {
+        return executeQuery(dataSourceId, sql, database, rowLimit, confirmHighRisk, null);
+    }
+
+    @Override
+    public QueryResult executeQuery(Long dataSourceId,
+                                    String sql,
+                                    String database,
+                                    Integer rowLimit,
+                                    boolean confirmHighRisk,
+                                    QueryExecutionListener executionListener) {
         PluginTarget target = resolvePluginTarget(dataSourceId);
         QuerySqlInspector.Inspection inspection = QuerySqlInspector.inspect(sql, target.dataSource().getType());
         if (!inspection.singleStatement()) {
@@ -79,7 +90,13 @@ public class QueryServiceImpl implements QueryService {
         DataSourceConnectionInfo connectionInfo = inspection.sessionMutating()
                 ? connectionInfoFactory.bypassingPool(target.dataSource(), database)
                 : connectionInfoFactory.pooled(target.dataSource(), database);
-        QueryResult result = target.plugin().executeQuery(new QueryRequest(connectionInfo, inspection.executableSql(), rowLimit, null));
+        QueryResult result = target.plugin().executeQuery(new QueryRequest(
+                connectionInfo,
+                inspection.executableSql(),
+                rowLimit,
+                null,
+                false,
+                executionListener));
         if (inspection.ddlStatement() && metadataService != null) {
             metadataService.invalidate(dataSourceId);
         }

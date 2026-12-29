@@ -17,5 +17,8 @@ public interface AuthSessionStore {
 
     void deleteByTokenHash(String tokenHash);
 
+    default void deleteByUserId(Long userId) {
+    }
+
     int deleteExpired(Instant cutoff);
 }

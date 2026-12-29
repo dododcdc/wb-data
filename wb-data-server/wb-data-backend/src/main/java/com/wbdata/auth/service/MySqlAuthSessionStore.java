@@ -48,6 +48,13 @@ public class MySqlAuthSessionStore implements AuthSessionStore {
     }
 
     @Override
+    public void deleteByUserId(Long userId) {
+        if (userId != null) {
+            sessionMapper.deleteByUserId(userId);
+        }
+    }
+
+    @Override
     public int deleteExpired(Instant cutoff) {
         return sessionMapper.deleteExpired(LocalDateTime.ofInstant(cutoff, ZoneOffset.UTC));
     }

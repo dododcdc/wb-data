@@ -10,10 +10,13 @@ import com.wbdata.datasource.event.DataSourceInvalidatedEvent;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.plugin.api.ColumnMetadata;
+import com.wbdata.plugin.api.QueryExecutionListener;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
+import com.wbdata.query.exception.QueryCancelledException;
 import com.wbdata.query.exception.QueryReadOnlyBlockedException;
+import com.wbdata.query.service.ActiveQueryRegistry;
 import com.wbdata.query.service.QueryHistoryService;
 import com.wbdata.query.service.QueryService;
 import com.wbdata.sql.QuerySqlInspector;
@@ -280,6 +283,48 @@ class QueryResultPageServiceImplTest {
                 .isInstanceOf(QueryReadOnlyBlockedException.class);
 
         Mockito.verifyNoInteractions(historyService);
+    }
+
+    @Test
+    void activeQueryCancellationConvertsRuntimeErrorToCancelledRecordsHistoryAndCleansUpRegistry() throws Exception {
+        ActiveQueryRegistry registry = new ActiveQueryRegistry();
+        QueryHistoryService historyService = Mockito.mock(QueryHistoryService.class);
+        service.setActiveQueryRegistry(registry);
+        service.setQueryHistoryService(historyService);
+        java.sql.Statement statement = Mockito.mock(java.sql.Statement.class);
+
+        when(queryService.executeQuery(
+                Mockito.eq(1L),
+                Mockito.eq("SELECT SLEEP(30)"),
+                Mockito.eq("db"),
+                Mockito.eq(QueryResultPageServiceImpl.INTERACTIVE_FETCH_LIMIT),
+                Mockito.eq(false),
+                Mockito.any(QueryExecutionListener.class)))
+                .thenAnswer(invocation -> {
+                    QueryExecutionListener listener = invocation.getArgument(5);
+                    listener.onStatementCreated(statement);
+                    try {
+                        registry.cancel("q-live-cancel", 1L, false);
+                        throw new IllegalStateException("MySQLStatementCancelledException");
+                    } finally {
+                        listener.onStatementClosed(statement);
+                    }
+                });
+
+        assertThatThrownBy(() -> service.executePagedQuery(1L, "SELECT SLEEP(30)", "db", 1, 50, false, "q-live-cancel"))
+                .isInstanceOf(QueryCancelledException.class)
+                .hasMessage("查询已被用户取消");
+
+        verify(statement).cancel();
+        assertThat(registry.activeCount()).isZero();
+        verify(historyService).recordFailure(
+                Mockito.eq(10L),
+                Mockito.eq(1L),
+                Mockito.same(dataSource),
+                Mockito.eq("db"),
+                Mockito.eq("SELECT SLEEP(30)"),
+                Mockito.anyLong(),
+                Mockito.eq("查询已被用户取消"));
     }
 
     private static List<Map<String, Object>> rows(int count) {

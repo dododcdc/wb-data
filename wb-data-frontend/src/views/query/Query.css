@@ -838,6 +838,35 @@
     }
 }
 
+.stop-query-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 32px;
+    padding: 0 10px;
+    background: var(--color-error-bg, rgba(180, 35, 24, 0.1));
+    color: var(--color-error, #b42318);
+    border: 1px solid var(--color-error-border, rgba(180, 35, 24, 0.28));
+    border-radius: var(--radius-sm);
+    font-weight: 500;
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: all var(--transition-fast);
+    white-space: nowrap;
+}
+
+.stop-query-button:hover {
+    background: var(--color-error, #b42318);
+    border-color: var(--color-error, #b42318);
+    color: white;
+}
+
+.stop-query-button:focus-visible {
+    outline: 2px solid var(--color-error, #b42318);
+    outline-offset: 2px;
+}
+
 .run-button {
     display: flex;
     align-items: center;

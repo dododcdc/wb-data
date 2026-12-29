@@ -417,21 +417,31 @@ public abstract class AbstractJdbcDataSourcePlugin implements DataSourcePlugin {
                     // 某些驱动不支持切换 autoCommit
                 }
             }
+            QueryExecutionListener executionListener = request.executionListener();
             try (Statement statement = streaming
                     ? createStreamingStatement(connection)
                     : connection.createStatement()) {
-                applyQueryTimeout(statement, timeoutSeconds);
-                int fetchRowLimit = rowLimit < Integer.MAX_VALUE ? rowLimit + 1 : rowLimit;
-                statement.setMaxRows(fetchRowLimit);
-                if (streaming) {
-                    try {
-                        configureStreamingStatement(statement);
-                    } catch (Exception ignored) {
-                        // mock 或部分驱动不支持自定义 fetchSize 时继续执行
+                if (executionListener != null) {
+                    executionListener.onStatementCreated(statement);
+                }
+                try {
+                    applyQueryTimeout(statement, timeoutSeconds);
+                    int fetchRowLimit = rowLimit < Integer.MAX_VALUE ? rowLimit + 1 : rowLimit;
+                    statement.setMaxRows(fetchRowLimit);
+                    if (streaming) {
+                        try {
+                            configureStreamingStatement(statement);
+                        } catch (Exception ignored) {
+                            // mock 或部分驱动不支持自定义 fetchSize 时继续执行
+                        }
+                    }
+                    boolean hasResultSet = statement.execute(prepareQuerySql(request.sql()));
+                    return handler.handle(statement, hasResultSet);
+                } finally {
+                    if (executionListener != null) {
+                        executionListener.onStatementClosed(statement);
                     }
                 }
-                boolean hasResultSet = statement.execute(prepareQuerySql(request.sql()));
-                return handler.handle(statement, hasResultSet);
             } finally {
                 if (autoCommitChangedForStreaming) {
                     try {

@@ -107,6 +107,8 @@ scripts/ops/health-monitor.sh --config docker/.env.ops-alert
 ## 7. 资源基线、安全与运行边界提醒
 
 - **单机资源与连接池默认值**：[docker-compose.prod.yml](../docker/docker-compose.prod.yml) 已默认配置容器内存上限（`mysql 2g`、`kestra-postgres 1g`、`kestra 4g`、`backend 2g`、`nginx 256m`）、Docker `json-file` 日志轮转（单文件 `50m × 5`），以及后端 HikariCP 连接池上限 `30`（`WB_DATA_DB_POOL_MAX_SIZE`）与 `@Scheduled` 线程池 `4`（`WB_DATA_SCHEDULING_POOL_SIZE`），可通过 `docker/.env.prod` 按宿主机规格调整。
+- **Kestra 历史执行与存储自动清理（Purge）**：后端默认启用 `WB_DATA_KESTRA_PURGE_ENABLED=true`，启动后自动将定时维护流 `system/wb-data-kestra-purge` 同步到 Kestra（默认每天 03:50，清理超过 14 天的 `system` 命名空间高频同步记录与超过 90 天的全量历史执行、日志、指标与 `/app/storage` 文件），防止 PostgreSQL 与存储卷无限膨胀；可通过 `WB_DATA_KESTRA_PURGE_*` 调整周期与保留天数。
+- **持久化安全审计日志**：所有通过 `SecurityAuditLogger` 记录的关键操作（登录/登出/改密、用户与数据源变更、写 SQL 与高危拦截、告警配置等）在输出 `AUDIT` 结构化日志的同时，通过有界异步队列落库至 `wb_security_audit_log`（默认保留 180 天，可通过 `WB_DATA_AUDIT_LOG_RETENTION_DAYS` 调整）；系统管理员可在「系统管理 -> 安全审计」分页筛选并追溯 `traceId`。
 - `kestra` 容器默认以 `user: root` 运行并挂载 `/var/run/docker.sock`，仅用于 SeaTunnel 的 Docker task runner。如运行环境不接受挂载 Docker socket，可切换 `WB_DATA_TRANSFER_RUNNER=process` 并部署独立 SeaTunnel runner。
 - 默认不暴露 MySQL、PostgreSQL、Kestra 和 Backend 端口到宿主机；排查问题时可通过 `docker compose exec` 或临时 SSH 隧道访问。
 - 生产环境默认开启 Spring Boot 优雅停机（`server.shutdown=graceful`，25s 宽限期配合 Docker `stop_grace_period: 30s`）、数据源防云元数据与内部基础设施 SSRF 校验（`WB_DATA_DATASOURCE_ALLOW_INTERNAL_INFRA=false`）、以及 Shell 节点 Docker 容器限额（`1 CPU / 512Mb`，普通 Shell 默认走 `bridge` 与平台内网隔离，并可通过 `WB_DATA_OFFLINE_SHELL_ENABLED=false` 全局关闭）。

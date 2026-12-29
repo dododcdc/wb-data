@@ -45,6 +45,7 @@ vi.mock('../../router/routeModules', () => ({
     loadUserListModule: vi.fn(),
     loadSystemEnvironmentPageModule: vi.fn(),
     loadSystemParameterGroupPageModule: vi.fn(),
+    loadSystemAuditLogPageModule: vi.fn(),
 }));
 
 vi.mock('../../components/sql-editor/sqlEditorModule', () => ({
@@ -62,6 +63,7 @@ vi.mock('../../api/auth', () => ({
     getAuthContext: vi.fn(),
     selectGroupContext: vi.fn(),
     logout: vi.fn(),
+    changePassword: vi.fn(),
 }));
 
 vi.mock('../../components/ui/select', () => ({
@@ -399,6 +401,13 @@ describe('Layout', () => {
             expect(useAuthStore.getState().token).toBeNull();
             expect(localStorage.getItem('wb_access_token')).toBeNull();
             expect(showFeedbackSpy).not.toHaveBeenCalled();
+        });
+
+        it('opens the self-service change password dialog from the account menu', () => {
+            renderOfflineLayout();
+            fireEvent.click(screen.getByRole('button', { name: '打开账户菜单' }));
+            fireEvent.click(screen.getByRole('menuitem', { name: '修改密码' }));
+            expect(screen.getByRole('heading', { name: '修改密码' })).toBeTruthy();
         });
     });
 });

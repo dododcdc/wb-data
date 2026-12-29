@@ -9,11 +9,14 @@ import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.event.DataSourceInvalidatedEvent;
 import com.wbdata.datasource.service.AuthorizedDataSourceService;
 import com.wbdata.plugin.api.ColumnMetadata;
+import com.wbdata.plugin.api.QueryExecutionListener;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
+import com.wbdata.query.exception.QueryCancelledException;
 import com.wbdata.query.exception.QueryReadOnlyBlockedException;
 import com.wbdata.query.mapper.WbDatasourceQueryDailyMapper;
+import com.wbdata.query.service.ActiveQueryRegistry;
 import com.wbdata.query.service.QueryHistoryService;
 import com.wbdata.query.service.QueryResultPageService;
 import com.wbdata.query.service.QueryService;
@@ -53,6 +56,8 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
     private WbDatasourceQueryDailyMapper queryDailyMapper;
     @Nullable
     private QueryHistoryService queryHistoryService;
+    @Nullable
+    private ActiveQueryRegistry activeQueryRegistry;
 
     @Autowired(required = false)
     public void setQueryDailyMapper(@Nullable WbDatasourceQueryDailyMapper queryDailyMapper) {
@@ -62,6 +67,11 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
     @Autowired(required = false)
     public void setQueryHistoryService(@Nullable QueryHistoryService queryHistoryService) {
         this.queryHistoryService = queryHistoryService;
+    }
+
+    @Autowired(required = false)
+    public void setActiveQueryRegistry(@Nullable ActiveQueryRegistry activeQueryRegistry) {
+        this.activeQueryRegistry = activeQueryRegistry;
     }
 
     @Autowired
@@ -117,6 +127,17 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
                                              Integer requestedPage,
                                              Integer requestedPageSize,
                                              boolean confirmHighRisk) {
+        return executePagedQuery(dataSourceId, sql, database, requestedPage, requestedPageSize, confirmHighRisk, null);
+    }
+
+    @Override
+    public QueryPageResponse executePagedQuery(Long dataSourceId,
+                                             String sql,
+                                             String database,
+                                             Integer requestedPage,
+                                             Integer requestedPageSize,
+                                             boolean confirmHighRisk,
+                                             @Nullable String queryId) {
         Long ownerId = AuthContext.require().id();
         DataSource dataSource = authorizedDataSourceService.requireEnabledDataSource(dataSourceId, Permission.QUERY_USE);
         int pageSize = normalizePageSize(requestedPageSize);
@@ -126,16 +147,36 @@ public class QueryResultPageServiceImpl implements QueryResultPageService {
 
         long startNanos = System.nanoTime();
         QueryResult raw;
-        try {
-            raw = queryService.executeQuery(dataSourceId, sql, database, interactiveFetchLimit, confirmHighRisk);
+        ActiveQueryRegistry.ActiveQueryHandle activeHandle = activeQueryRegistry != null
+                ? activeQueryRegistry.register(queryId, ownerId, dataSourceId)
+                : null;
+        try (ActiveQueryRegistry.ActiveQueryHandle ignored = activeHandle) {
+            if (activeHandle != null) {
+                QueryExecutionListener listener = activeHandle.asExecutionListener();
+                raw = queryService.executeQuery(dataSourceId, sql, database, interactiveFetchLimit, confirmHighRisk, listener);
+                if (activeHandle.isCancelled()) {
+                    throw new QueryCancelledException(activeHandle.queryId());
+                }
+            } else {
+                raw = queryService.executeQuery(dataSourceId, sql, database, interactiveFetchLimit, confirmHighRisk);
+            }
         } catch (HighRiskSqlConfirmationRequiredException ex) {
             recordWriteAudit("QUERY_HIGH_RISK_PROMPTED", "BLOCKED", auditCtx);
             throw ex;
         } catch (QueryReadOnlyBlockedException ex) {
             recordWriteAudit("QUERY_READONLY_BLOCKED", "DENIED", auditCtx);
             throw ex;
+        } catch (QueryCancelledException ex) {
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - startNanos));
+            recordHistoryFailure(dataSource, ownerId, database, sql, elapsedMs, ex);
+            throw ex;
         } catch (RuntimeException ex) {
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - startNanos));
+            if (activeHandle != null && activeHandle.isCancelled()) {
+                QueryCancelledException cancelled = new QueryCancelledException(activeHandle.queryId());
+                recordHistoryFailure(dataSource, ownerId, database, sql, elapsedMs, cancelled);
+                throw cancelled;
+            }
             recordHistoryFailure(dataSource, ownerId, database, sql, elapsedMs, ex);
             if (!inspection.singleStatement()) {
                 recordWriteAudit("QUERY_MULTI_STATEMENT_BLOCKED", "DENIED", auditCtx);

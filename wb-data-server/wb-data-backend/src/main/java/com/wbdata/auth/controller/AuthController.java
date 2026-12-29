@@ -2,6 +2,7 @@ package com.wbdata.auth.controller;
 
 import com.wbdata.auth.context.AuthContext;
 import com.wbdata.auth.dto.AuthContextResponse;
+import com.wbdata.auth.dto.ChangePasswordRequest;
 import com.wbdata.auth.dto.CurrentUserResponse;
 import com.wbdata.auth.dto.LoginRequest;
 import com.wbdata.auth.dto.LoginResponse;
@@ -71,5 +72,13 @@ public class AuthController {
             SecurityAuditLogger.record("LOGOUT", session.id(), session.username(), "SUCCESS", "-");
         }
         return Result.success(null);
+    }
+
+    @Operation(summary = "自助修改密码")
+    @PostMapping("/change-password")
+    public Result<LoginResponse> changePassword(@Valid @RequestBody ChangePasswordRequest request,
+                                                HttpServletRequest httpRequest) {
+        AuthSession session = AuthContext.require();
+        return Result.success(authService.changePassword(session, request, authService.resolveClientIp(httpRequest)));
     }
 }

@@ -1,5 +1,5 @@
 import request from '@/utils/request';
-import type { LoginRequest, LoginResponse, AuthContextResponse } from '@/types/auth';
+import type { LoginRequest, LoginResponse, AuthContextResponse, ChangePasswordRequest } from '@/types/auth';
 
 export const login = (data: LoginRequest) => {
     return request.post<unknown, LoginResponse>('/api/v1/auth/login', data);
@@ -7,6 +7,10 @@ export const login = (data: LoginRequest) => {
 
 export const logout = () => {
     return request.post<unknown, void>('/api/v1/auth/logout');
+};
+
+export const changePassword = (data: ChangePasswordRequest) => {
+    return request.post<unknown, LoginResponse>('/api/v1/auth/change-password', data);
 };
 
 export const getAuthContext = (groupId?: number, signal?: AbortSignal) => {

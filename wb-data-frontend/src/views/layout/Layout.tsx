@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import type { LucideIcon } from 'lucide-react';
-import { Activity, Braces, ChevronDown, Database, FolderOpen, Globe, Home, Layers, LogOut, Search, Settings, Shield, Table2, Users } from 'lucide-react';
+import { Activity, Braces, ChevronDown, Database, FolderOpen, Globe, Home, KeyRound, Layers, LogOut, ScrollText, Search, Settings, Shield, Table2, Users } from 'lucide-react';
 import { useAuthStore } from '../../utils/auth';
 import { logout } from '../../api/auth';
 import { selectAuthGroup } from '../../hooks/useAuthContext';
@@ -30,12 +30,14 @@ import {
     loadUserListModule,
     loadSystemEnvironmentPageModule,
     loadSystemParameterGroupPageModule,
+    loadSystemAuditLogPageModule,
 } from '../../router/routeModules';
 import { useDelayedBusy } from '../../hooks/useDelayedBusy';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
 import { OperationFeedback } from '../../components/OperationFeedback';
 import { loadSqlEditorModule } from '../../components/sql-editor/sqlEditorModule';
 import { BrandLogo } from '../../components/BrandLogo';
+import { ChangePasswordDialog } from '../../components/ChangePasswordDialog';
 import './Layout.css';
 import { TooltipProvider } from '../../components/ui/tooltip';
 
@@ -111,6 +113,7 @@ export default function Layout() {
                     { path: '/groups', label: '项目组管理', icon: FolderOpen },
                     { path: '/system/environments', label: '环境管理', icon: Globe },
                     { path: '/system/parameters', label: '公共参数组', icon: Braces },
+                    { path: '/system/audit-logs', label: '安全审计', icon: ScrollText },
                 ],
             });
         }
@@ -122,6 +125,7 @@ export default function Layout() {
     const dropdownRef = useRef<HTMLDivElement>(null);
     const userMenuRef = useRef<HTMLDivElement>(null);
     const [userMenuOpen, setUserMenuOpen] = useState(false);
+    const [changePasswordOpen, setChangePasswordOpen] = useState(false);
     const navigate = useNavigate();
 
     const handleGroupChange = useCallback(async (groupId: number) => {
@@ -164,7 +168,8 @@ export default function Layout() {
         || location.pathname === '/parameters'
         || location.pathname === '/users'
         || location.pathname === '/groups'
-        || location.pathname === '/group-settings';
+        || location.pathname === '/group-settings'
+        || location.pathname === '/system/audit-logs';
     const [routeIntent, setRouteIntent] = useState<string | null>(null);
 
     const routeBusy = Boolean(routeIntent && routeIntent !== location.pathname);
@@ -293,6 +298,11 @@ export default function Layout() {
 
             if (path === '/system/parameters') {
                 prefetchModule(loadSystemParameterGroupPageModule);
+                return;
+            }
+
+            if (path === '/system/audit-logs') {
+                prefetchModule(loadSystemAuditLogPageModule);
             }
         };
     }, [currentGroup?.id, queryClient]);
@@ -549,6 +559,19 @@ export default function Layout() {
                                 </div>
                                 <div className="user-menu-divider" />
                                 <button
+                                    type="button"
+                                    className="user-menu-item"
+                                    role="menuitem"
+                                    onClick={() => {
+                                        setUserMenuOpen(false);
+                                        setChangePasswordOpen(true);
+                                    }}
+                                >
+                                    <KeyRound size={15} />
+                                    <span>修改密码</span>
+                                </button>
+                                <button
+                                    type="button"
                                     className="user-menu-item"
                                     role="menuitem"
                                     disabled={loggingOut}
@@ -563,6 +586,7 @@ export default function Layout() {
                 </div>
             </header>
             <OperationFeedback />
+            <ChangePasswordDialog open={changePasswordOpen} onOpenChange={setChangePasswordOpen} />
             <main className="main-content">
                 <div className={`content-area ${isFullBleedPage ? 'full-bleed' : isListViewportPage ? 'list-viewport' : ''}`.trim()}>
                     <Outlet />

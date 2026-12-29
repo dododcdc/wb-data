@@ -26,6 +26,7 @@ import {
     loadGroupListModule,
     loadSystemEnvironmentPageModule,
     loadSystemParameterGroupPageModule,
+    loadSystemAuditLogPageModule,
     loadGroupSettingsModule,
 } from './routeModules';
 
@@ -43,6 +44,7 @@ const UserList = lazy(loadUserListModule);
 const GroupList = lazy(loadGroupListModule);
 const SystemEnvironmentPage = lazy(loadSystemEnvironmentPageModule);
 const SystemParameterGroupPage = lazy(loadSystemParameterGroupPageModule);
+const SystemAuditLogPage = lazy(loadSystemAuditLogPageModule);
 const GroupSettings = lazy(loadGroupSettingsModule);
 const NotFound = lazy(loadNotFoundModule);
 const NoGroupState = lazy(loadNoGroupStateModule);
@@ -224,6 +226,16 @@ const router = createBrowserRouter([
                             {
                                 index: true,
                                 element: withRouteSuspense(<SystemParameterGroupPage />),
+                            },
+                        ],
+                    },
+                    {
+                        path: 'system/audit-logs',
+                        element: <RequireSystemAdmin />,
+                        children: [
+                            {
+                                index: true,
+                                element: withRouteSuspense(<SystemAuditLogPage />),
                             },
                         ],
                     },
