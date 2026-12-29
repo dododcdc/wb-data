@@ -3,6 +3,7 @@ package com.wbdata.environment.controller;
 import com.wbdata.auth.context.AuthContext;
 import com.wbdata.auth.service.AuthSession;
 import com.wbdata.common.Result;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.environment.dto.CreateRuntimeEnvironmentRequest;
 import com.wbdata.environment.dto.RuntimeEnvironmentResponse;
 import com.wbdata.environment.dto.UpdateRuntimeEnvironmentRequest;
@@ -42,7 +43,9 @@ public class RuntimeEnvironmentController {
     @ResponseStatus(HttpStatus.CREATED)
     public Result<RuntimeEnvironmentResponse> create(@Valid @RequestBody CreateRuntimeEnvironmentRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(environmentService.create(operator.id(), request));
+        RuntimeEnvironmentResponse created = environmentService.create(operator.id(), request);
+        SecurityAuditLogger.record("ENV_CREATE", operator.id(), "env:" + request.code(), "SUCCESS", "name=" + request.name());
+        return Result.success(created);
     }
 
     @Operation(summary = "更新运行环境信息")
@@ -51,20 +54,26 @@ public class RuntimeEnvironmentController {
             @PathVariable Long id,
             @Valid @RequestBody UpdateRuntimeEnvironmentRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(environmentService.update(id, operator.id(), request));
+        RuntimeEnvironmentResponse updated = environmentService.update(id, operator.id(), request);
+        SecurityAuditLogger.record("ENV_UPDATE", operator.id(), "env:" + id, "SUCCESS", "name=" + request.name());
+        return Result.success(updated);
     }
 
     @Operation(summary = "归档测试运行环境")
     @PostMapping("/api/v1/system/environments/{id}/archive")
     public Result<RuntimeEnvironmentResponse> archive(@PathVariable Long id) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(environmentService.archive(id, operator.id()));
+        RuntimeEnvironmentResponse updated = environmentService.archive(id, operator.id());
+        SecurityAuditLogger.record("ENV_STATUS_CHANGE", operator.id(), "env:" + id, "SUCCESS", "status=ARCHIVED");
+        return Result.success(updated);
     }
 
     @Operation(summary = "恢复测试运行环境")
     @PostMapping("/api/v1/system/environments/{id}/restore")
     public Result<RuntimeEnvironmentResponse> restore(@PathVariable Long id) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(environmentService.restore(id, operator.id()));
+        RuntimeEnvironmentResponse updated = environmentService.restore(id, operator.id());
+        SecurityAuditLogger.record("ENV_STATUS_CHANGE", operator.id(), "env:" + id, "SUCCESS", "status=ACTIVE");
+        return Result.success(updated);
     }
 }

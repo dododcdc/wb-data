@@ -6,6 +6,7 @@ import com.wbdata.auth.context.RequireGroupAuth;
 import com.wbdata.auth.enums.Permission;
 import com.wbdata.auth.service.AuthSession;
 import com.wbdata.common.Result;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.ownership.dto.GroupAssetHandoverRequest;
 import com.wbdata.ownership.dto.GroupAssetHandoverResponse;
 import com.wbdata.ownership.dto.GroupMemberAssetSummaryResponse;
@@ -50,12 +51,20 @@ public class AssetHandoverController {
             @RequireGroupAuth(Permission.MEMBER_MANAGE) GroupAuthContext context,
             @PathVariable Long userId,
             @Valid @RequestBody GroupAssetHandoverRequest request) {
-        return Result.success(handoverService.handoverGroupMemberAssets(
+        GroupAssetHandoverResponse response = handoverService.handoverGroupMemberAssets(
                 context.groupId(),
                 userId,
                 request.targetOwnerUserId(),
                 context.user().id()
-        ));
+        );
+        SecurityAuditLogger.record(
+                "ASSET_HANDOVER_GROUP",
+                context.user().id(),
+                "group:" + context.groupId() + "/from:" + userId,
+                "SUCCESS",
+                "to=" + request.targetOwnerUserId()
+        );
+        return Result.success(response);
     }
 
     @Operation(summary = "查询用户跨全部项目组名下的资产汇总（SYSTEM_ADMIN）")
@@ -71,6 +80,15 @@ public class AssetHandoverController {
             @PathVariable Long userId,
             @Valid @RequestBody UserAssetHandoverRequest request) {
         AuthSession operator = AuthContext.requireSystemAdmin();
-        return Result.success(handoverService.handoverUserAssets(userId, request, operator.id()));
+        UserAssetHandoverResponse response = handoverService.handoverUserAssets(userId, request, operator.id());
+        int planCount = request.transfers() != null ? request.transfers().size() : 0;
+        SecurityAuditLogger.record(
+                "ASSET_HANDOVER_USER",
+                operator.id(),
+                "user:" + userId,
+                "SUCCESS",
+                "groups=" + planCount
+        );
+        return Result.success(response);
     }
 }

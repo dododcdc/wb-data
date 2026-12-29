@@ -14,6 +14,7 @@ import com.wbdata.auth.enums.Permission;
 import com.wbdata.common.Result;
 import com.wbdata.common.dto.PageQuery;
 import com.wbdata.common.dto.PageResult;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.group.dto.*;
 import com.wbdata.group.service.GroupOwnerService;
 import com.wbdata.group.service.GroupSettingsService;
@@ -48,8 +49,16 @@ public class GroupSettingsController {
     public Result<GroupSettingsResponse> updateGroupInfo(
             @RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context,
             @Validated @RequestBody UpdateGroupSettingsRequest req) {
-        return Result.success(groupSettingsService.updateGroupInfo(
-                context.groupId(), req, context.user().id()));
+        GroupSettingsResponse response = groupSettingsService.updateGroupInfo(
+                context.groupId(), req, context.user().id());
+        SecurityAuditLogger.record(
+                "GROUP_SETTINGS_UPDATE",
+                context.user().id(),
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "-"
+        );
+        return Result.success(response);
     }
 
     @Operation(summary = "成员列表")
@@ -82,8 +91,16 @@ public class GroupSettingsController {
     public Result<MemberResponse> addMember(
             @RequireGroupAuth(Permission.MEMBER_MANAGE) GroupAuthContext context,
             @Validated @RequestBody AddMemberRequest req) {
-        return Result.success(groupSettingsService.addMember(
-                context.groupId(), req, context.user().id()));
+        MemberResponse member = groupSettingsService.addMember(
+                context.groupId(), req, context.user().id());
+        SecurityAuditLogger.record(
+                "GROUP_MEMBER_ADD",
+                context.user().id(),
+                "group:" + context.groupId() + "/user:" + req.getUserId(),
+                "SUCCESS",
+                "role=" + req.getRole()
+        );
+        return Result.success(member);
     }
 
     @Operation(summary = "批量添加成员")
@@ -92,6 +109,14 @@ public class GroupSettingsController {
             @RequireGroupAuth(Permission.MEMBER_MANAGE) GroupAuthContext context,
             @Validated @RequestBody AddMembersRequest req) {
         groupSettingsService.addMembers(context.groupId(), req, context.user().id());
+        int count = req.getUserIds() != null ? req.getUserIds().size() : 0;
+        SecurityAuditLogger.record(
+                "GROUP_MEMBER_BATCH_ADD",
+                context.user().id(),
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "count=" + count + " role=" + req.getRole()
+        );
         return Result.success(null);
     }
 
@@ -102,6 +127,13 @@ public class GroupSettingsController {
             @PathVariable Long id,
             @Validated @RequestBody UpdateMemberRoleRequest req) {
         groupSettingsService.updateMemberRole(context.groupId(), id, req, context.user().id());
+        SecurityAuditLogger.record(
+                "GROUP_MEMBER_ROLE_CHANGE",
+                context.user().id(),
+                "group:" + context.groupId() + "/member:" + id,
+                "SUCCESS",
+                "role=" + req.getRole()
+        );
         return Result.success(null);
     }
 
@@ -111,6 +143,13 @@ public class GroupSettingsController {
             @RequireGroupAuth(Permission.MEMBER_MANAGE) GroupAuthContext context,
             @PathVariable Long id) {
         groupSettingsService.removeMember(context.groupId(), id, context.user().id());
+        SecurityAuditLogger.record(
+                "GROUP_MEMBER_REMOVE",
+                context.user().id(),
+                "group:" + context.groupId() + "/member:" + id,
+                "SUCCESS",
+                "-"
+        );
         return Result.success(null);
     }
 

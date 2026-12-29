@@ -4,6 +4,7 @@ import com.wbdata.auth.context.RequireGroupAuth;
 import com.wbdata.auth.context.GroupAuthContext;
 import com.wbdata.auth.enums.Permission;
 import com.wbdata.common.Result;
+import com.wbdata.common.observability.SecurityAuditLogger;
 import com.wbdata.git.dto.GitConfigResponse;
 import com.wbdata.git.dto.SaveGitConfigRequest;
 import com.wbdata.git.entity.WbGitConfig;
@@ -49,12 +50,26 @@ public class GitConfigController {
                 request.baseUrl(),
                 context.user().id()
         );
+        SecurityAuditLogger.record(
+                "GIT_CONFIG_SAVE",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "provider=" + request.provider() + " username=" + request.username() + " baseUrl=" + request.baseUrl()
+        );
         return Result.success(null);
     }
 
     @DeleteMapping
     public Result<Void> deleteConfig(@RequireGroupAuth(Permission.GROUP_SETTINGS) GroupAuthContext context) {
         gitConfigService.deleteConfig(context.groupId());
+        SecurityAuditLogger.record(
+                "GIT_CONFIG_DELETE",
+                context.user() != null ? context.user().id() : null,
+                "group:" + context.groupId(),
+                "SUCCESS",
+                "-"
+        );
         return Result.success(null);
     }
 
