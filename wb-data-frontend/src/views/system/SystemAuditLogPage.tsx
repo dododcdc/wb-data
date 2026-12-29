@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentProps } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Copy, Eye, RefreshCw, RotateCcw, Search } from 'lucide-react';
 import { getSecurityAuditLogs, type SecurityAuditLogItem } from '../../api/auditLog';
@@ -15,7 +15,7 @@ import {
 import { Input } from '../../components/ui/input';
 import { DataList, type DataListColumn } from '../../components/ui/list/DataList';
 import { ListPagination } from '../../components/ui/list/ListPagination';
-import { StatusPill, type StatusPillTone } from '../../components/ui/list/StatusPill';
+import { StatusPill } from '../../components/ui/list/StatusPill';
 import { useOperationFeedback } from '../../hooks/useOperationFeedback';
 
 const EVENT_LABELS: Record<string, string> = {
@@ -68,7 +68,7 @@ function formatAuditTime(raw: string | null | undefined): string {
     return raw.replace('T', ' ').replace(/\.\d+$/, '');
 }
 
-function getResultBadge(result: string): { label: string; tone: StatusPillTone } {
+function getResultBadge(result: string): { label: string; tone: ComponentProps<typeof StatusPill>['tone'] } {
     switch (result?.toUpperCase()) {
         case 'SUCCESS':
             return { label: '成功', tone: 'success' };
