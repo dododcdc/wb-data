@@ -92,4 +92,58 @@ class SecurityAuditQueryServiceTest {
                 .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
     }
+
+    @Test
+    void listLogs_actorKeywordWithNoMatchedUsersShortCircuitsEmptyPage() {
+        WbSecurityAuditLogMapper logMapper = mock(WbSecurityAuditLogMapper.class);
+        WbUserMapper userMapper = mock(WbUserMapper.class);
+        SecurityAuditQueryService service = new SecurityAuditQueryService(logMapper, userMapper);
+
+        when(userMapper.selectList(any())).thenReturn(List.of());
+
+        PageResult<SecurityAuditLogResponse> result = service.listLogs(new SecurityAuditQuery(
+                null, null, null, "nobody", null, null, null, 1, 30));
+
+        assertThat(result.getRecords()).isEmpty();
+        assertThat(result.getTotal()).isZero();
+        verifyNoInteractions(logMapper);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void exportCsv_writesUtf8BomAndNeutralizesFormulaInjection() {
+        WbSecurityAuditLogMapper logMapper = mock(WbSecurityAuditLogMapper.class);
+        WbUserMapper userMapper = mock(WbUserMapper.class);
+        SecurityAuditQueryService service = new SecurityAuditQueryService(logMapper, userMapper);
+
+        WbSecurityAuditLog row = new WbSecurityAuditLog();
+        row.setId(77L);
+        row.setEvent("QUERY_WRITE_EXECUTE");
+        row.setActorUserId(5L);
+        row.setTarget("=HYPERLINK(\"http://evil\")");
+        row.setResult("SUCCESS");
+        row.setDetail("sql=\"DROP\", -1+1");
+        row.setTraceId("trace-csv-1");
+        row.setCreatedAt(LocalDateTime.of(2026, 12, 30, 1, 2, 3));
+
+        Page<WbSecurityAuditLog> page = new Page<>(1, 1000, false);
+        page.setRecords(List.of(row));
+        when(logMapper.selectPage(any(Page.class), any())).thenReturn(page);
+
+        WbUser user = new WbUser();
+        user.setId(5L);
+        user.setUsername("alice");
+        user.setDisplayName("+Admin");
+        when(userMapper.selectBatchIds(any())).thenReturn(List.of(user));
+
+        String csv = new String(
+                service.exportCsv(new SecurityAuditQuery(null, null, null, null, null, null, null, 1, 100)),
+                java.nio.charset.StandardCharsets.UTF_8);
+
+        assertThat(csv).startsWith("\uFEFFID,时间,事件类型");
+        assertThat(csv).contains("'+Admin");
+        assertThat(csv).contains("\"'=HYPERLINK(\"\"http://evil\"\")\"");
+        assertThat(csv).contains("\"sql=\"\"DROP\"\", -1+1\"");
+        assertThat(csv).contains("trace-csv-1");
+    }
 }

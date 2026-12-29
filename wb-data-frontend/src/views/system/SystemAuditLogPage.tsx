@@ -1,7 +1,12 @@
 import { useEffect, useState, type ComponentProps } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Copy, Eye, RefreshCw, RotateCcw, Search } from 'lucide-react';
-import { getSecurityAuditLogs, type SecurityAuditLogItem, type SecurityAuditResult } from '../../api/auditLog';
+import { Copy, Download, Eye, RefreshCw, RotateCcw, Search, User } from 'lucide-react';
+import {
+    exportSecurityAuditLogsCsv,
+    getSecurityAuditLogs,
+    type SecurityAuditLogItem,
+    type SecurityAuditResult,
+} from '../../api/auditLog';
 import { SimpleSelect } from '../../components/SimpleSelect';
 import { Button } from '../../components/ui/button';
 import {
@@ -129,8 +134,11 @@ export default function SystemAuditLogPage() {
     const [resultFilter, setResultFilter] = useState<SecurityAuditResult | ''>('');
     const [startTime, setStartTime] = useState('');
     const [endTime, setEndTime] = useState('');
+    const [actorInput, setActorInput] = useState('');
+    const [actorKeyword, setActorKeyword] = useState('');
     const [keywordInput, setKeywordInput] = useState('');
     const [keyword, setKeyword] = useState('');
+    const [exporting, setExporting] = useState(false);
     const [detailItem, setDetailItem] = useState<SecurityAuditLogItem | null>(null);
 
     useEffect(() => {
@@ -143,15 +151,26 @@ export default function SystemAuditLogPage() {
         return () => window.clearTimeout(timer);
     }, [keyword, keywordInput]);
 
-    const hasActiveFilters = Boolean(eventFilter || resultFilter || keyword || startTime || endTime);
+    useEffect(() => {
+        const trimmed = actorInput.trim();
+        if (trimmed === actorKeyword) return;
+        const timer = window.setTimeout(() => {
+            setActorKeyword(trimmed);
+            setPage(1);
+        }, 300);
+        return () => window.clearTimeout(timer);
+    }, [actorInput, actorKeyword]);
+
+    const hasActiveFilters = Boolean(eventFilter || resultFilter || actorKeyword || keyword || startTime || endTime);
 
     const logsQuery = useQuery({
-        queryKey: ['system-audit-logs', { page, pageSize, eventFilter, resultFilter, keyword, startTime, endTime }],
+        queryKey: ['system-audit-logs', { page, pageSize, eventFilter, resultFilter, actorKeyword, keyword, startTime, endTime }],
         queryFn: () => getSecurityAuditLogs({
             page,
             size: pageSize,
             event: eventFilter || undefined,
             result: resultFilter || undefined,
+            actorKeyword: actorKeyword || undefined,
             keyword: keyword || undefined,
             startTime: startTime || undefined,
             endTime: endTime || undefined,
@@ -164,9 +183,45 @@ export default function SystemAuditLogPage() {
         setResultFilter('');
         setStartTime('');
         setEndTime('');
+        setActorInput('');
+        setActorKeyword('');
         setKeywordInput('');
         setKeyword('');
         setPage(1);
+    };
+
+    const handleExportCsv = async () => {
+        if (exporting) return;
+        setExporting(true);
+        try {
+            const blob = await exportSecurityAuditLogsCsv({
+                event: eventFilter || undefined,
+                result: resultFilter || undefined,
+                actorKeyword: actorKeyword || undefined,
+                keyword: keyword || undefined,
+                startTime: startTime || undefined,
+                endTime: endTime || undefined,
+            });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            const now = new Date();
+            const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+            anchor.href = url;
+            anchor.download = `wb-data-audit-logs-${stamp}.csv`;
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            URL.revokeObjectURL(url);
+            showFeedback({ tone: 'success', title: '导出成功', detail: '安全审计日志 CSV 已开始下载（单次上限 10,000 条）。' }, 2500);
+        } catch (error) {
+            showFeedback({
+                tone: 'error',
+                title: '导出失败',
+                detail: error instanceof Error && error.message ? error.message : '导出安全审计日志失败，请稍后重试。',
+            }, 3000);
+        } finally {
+            setExporting(false);
+        }
     };
 
     const handleCopyText = async (label: string, text: string) => {
@@ -310,6 +365,20 @@ export default function SystemAuditLogPage() {
                             className="pl-8 h-8 text-sm"
                         />
                     </div>
+                    <div className="relative w-44 max-w-full">
+                        <User
+                            size={14}
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                        />
+                        <Input
+                            aria-label="筛选操作人"
+                            value={actorInput}
+                            onChange={(e) => setActorInput(e.target.value)}
+                            placeholder="操作人账号/姓名"
+                            className="pl-8 h-8 text-sm"
+                        />
+                    </div>
                     <div className="w-56">
                         <SimpleSelect
                             value={eventFilter}
@@ -361,6 +430,16 @@ export default function SystemAuditLogPage() {
                     ) : null}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={exporting}
+                        onClick={() => { void handleExportCsv(); }}
+                    >
+                        <Download size={14} className="mr-1.5" aria-hidden="true" />
+                        {exporting ? '导出中...' : '导出 CSV'}
+                    </Button>
                     <Button
                         type="button"
                         size="sm"
