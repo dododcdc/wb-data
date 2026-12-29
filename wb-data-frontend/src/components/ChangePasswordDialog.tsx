@@ -24,6 +24,61 @@ type FormField = 'currentPassword' | 'newPassword' | 'confirmPassword';
 
 const PASSWORD_PATTERN = /^(?=.*[a-zA-Z])(?=.*\d).{8,64}$/;
 
+interface PasswordFieldProps {
+    id: string;
+    label: string;
+    value: string;
+    visible: boolean;
+    autoComplete: string;
+    placeholder?: string;
+    toggleLabel: string;
+    error?: string;
+    onChange: (value: string) => void;
+    onToggleVisible: () => void;
+}
+
+function PasswordField({
+    id,
+    label,
+    value,
+    visible,
+    autoComplete,
+    placeholder,
+    toggleLabel,
+    error,
+    onChange,
+    onToggleVisible,
+}: PasswordFieldProps) {
+    return (
+        <div className="space-y-1.5">
+            <label htmlFor={id} className="block text-sm font-medium text-foreground">
+                {label} <span className="text-destructive">*</span>
+            </label>
+            <div className="relative flex items-center">
+                <Input
+                    id={id}
+                    type={visible ? 'text' : 'password'}
+                    autoComplete={autoComplete}
+                    value={value}
+                    placeholder={placeholder}
+                    onChange={(e) => onChange(e.target.value)}
+                    aria-invalid={Boolean(error)}
+                    className="pr-9"
+                />
+                <button
+                    type="button"
+                    className="absolute right-2.5 inline-flex items-center justify-center text-muted-foreground hover:text-foreground"
+                    aria-label={visible ? `隐藏${toggleLabel}` : `显示${toggleLabel}`}
+                    onClick={onToggleVisible}
+                >
+                    {visible ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+            </div>
+            {error ? <p className="text-xs text-destructive">{error}</p> : null}
+        </div>
+    );
+}
+
 export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialogProps) {
     const username = useAuthStore((s) => s.userInfo?.username);
     const replaceToken = useAuthStore((s) => s.replaceToken);
@@ -127,90 +182,40 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
 
                 <form onSubmit={(e) => { void handleSubmit(e); }} noValidate>
                     <div className="px-6 py-4 space-y-4">
-                        <div className="space-y-1.5">
-                            <label htmlFor="self-current-password" className="block text-sm font-medium text-foreground">
-                                当前密码 <span className="text-destructive">*</span>
-                            </label>
-                            <div className="relative flex items-center">
-                                <Input
-                                    id="self-current-password"
-                                    type={currentVisible ? 'text' : 'password'}
-                                    autoComplete="current-password"
-                                    value={currentPassword}
-                                    onChange={(e) => handleFieldChange('currentPassword', e.target.value)}
-                                    aria-invalid={Boolean(fieldErrors.currentPassword)}
-                                    className="pr-9"
-                                />
-                                <button
-                                    type="button"
-                                    className="absolute right-2.5 inline-flex items-center justify-center text-muted-foreground hover:text-foreground"
-                                    aria-label={currentVisible ? '隐藏当前密码' : '显示当前密码'}
-                                    onClick={() => setCurrentVisible((v) => !v)}
-                                >
-                                    {currentVisible ? <EyeOff size={16} /> : <Eye size={16} />}
-                                </button>
-                            </div>
-                            {fieldErrors.currentPassword ? (
-                                <p className="text-xs text-destructive">{fieldErrors.currentPassword}</p>
-                            ) : null}
-                        </div>
-
-                        <div className="space-y-1.5">
-                            <label htmlFor="self-new-password" className="block text-sm font-medium text-foreground">
-                                新密码 <span className="text-destructive">*</span>
-                            </label>
-                            <div className="relative flex items-center">
-                                <Input
-                                    id="self-new-password"
-                                    type={newVisible ? 'text' : 'password'}
-                                    autoComplete="new-password"
-                                    value={newPassword}
-                                    placeholder="8-64 位，至少包含字母和数字"
-                                    onChange={(e) => handleFieldChange('newPassword', e.target.value)}
-                                    aria-invalid={Boolean(fieldErrors.newPassword)}
-                                    className="pr-9"
-                                />
-                                <button
-                                    type="button"
-                                    className="absolute right-2.5 inline-flex items-center justify-center text-muted-foreground hover:text-foreground"
-                                    aria-label={newVisible ? '隐藏新密码' : '显示新密码'}
-                                    onClick={() => setNewVisible((v) => !v)}
-                                >
-                                    {newVisible ? <EyeOff size={16} /> : <Eye size={16} />}
-                                </button>
-                            </div>
-                            {fieldErrors.newPassword ? (
-                                <p className="text-xs text-destructive">{fieldErrors.newPassword}</p>
-                            ) : null}
-                        </div>
-
-                        <div className="space-y-1.5">
-                            <label htmlFor="self-confirm-password" className="block text-sm font-medium text-foreground">
-                                确认新密码 <span className="text-destructive">*</span>
-                            </label>
-                            <div className="relative flex items-center">
-                                <Input
-                                    id="self-confirm-password"
-                                    type={confirmVisible ? 'text' : 'password'}
-                                    autoComplete="new-password"
-                                    value={confirmPassword}
-                                    onChange={(e) => handleFieldChange('confirmPassword', e.target.value)}
-                                    aria-invalid={Boolean(fieldErrors.confirmPassword)}
-                                    className="pr-9"
-                                />
-                                <button
-                                    type="button"
-                                    className="absolute right-2.5 inline-flex items-center justify-center text-muted-foreground hover:text-foreground"
-                                    aria-label={confirmVisible ? '隐藏确认密码' : '显示确认密码'}
-                                    onClick={() => setConfirmVisible((v) => !v)}
-                                >
-                                    {confirmVisible ? <EyeOff size={16} /> : <Eye size={16} />}
-                                </button>
-                            </div>
-                            {fieldErrors.confirmPassword ? (
-                                <p className="text-xs text-destructive">{fieldErrors.confirmPassword}</p>
-                            ) : null}
-                        </div>
+                        <PasswordField
+                            id="self-current-password"
+                            label="当前密码"
+                            toggleLabel="当前密码"
+                            autoComplete="current-password"
+                            value={currentPassword}
+                            visible={currentVisible}
+                            error={fieldErrors.currentPassword}
+                            onChange={(v) => handleFieldChange('currentPassword', v)}
+                            onToggleVisible={() => setCurrentVisible((v) => !v)}
+                        />
+                        <PasswordField
+                            id="self-new-password"
+                            label="新密码"
+                            toggleLabel="新密码"
+                            autoComplete="new-password"
+                            placeholder="8-64 位，至少包含字母和数字"
+                            value={newPassword}
+                            visible={newVisible}
+                            error={fieldErrors.newPassword}
+                            onChange={(v) => handleFieldChange('newPassword', v)}
+                            onToggleVisible={() => setNewVisible((v) => !v)}
+                        />
+                        <PasswordField
+                            id="self-confirm-password"
+                            label="确认新密码"
+                            toggleLabel="确认密码"
+                            autoComplete="new-password"
+                            value={confirmPassword}
+                            visible={confirmVisible}
+                            error={fieldErrors.confirmPassword}
+                            onChange={(v) => handleFieldChange('confirmPassword', v)}
+                            onToggleVisible={() => setConfirmVisible((v) => !v)}
+                        />
 
                         {saveError ? (
                             <div

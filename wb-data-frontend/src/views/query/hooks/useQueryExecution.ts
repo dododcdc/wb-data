@@ -138,6 +138,18 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         });
     }, []);
 
+    const abortAndCancelActiveQuery = useCallback(() => {
+        const activeId = activeQueryIdRef.current;
+        activeQueryIdRef.current = null;
+        const controller = queryAbortControllerRef.current;
+        queryAbortControllerRef.current = null;
+        controller?.abort();
+        if (activeId) {
+            requestServerQueryCancel(activeId);
+        }
+        return Boolean(activeId || controller);
+    }, [requestServerQueryCancel]);
+
     const handleCloseExportMenu = useCallback(() => {
         exportMenuCloseRef.current();
     }, []);
@@ -249,12 +261,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         const prevResultCollapsed = resultCollapsed;
 
         prepareForNewQuery();
-        const previousQueryId = activeQueryIdRef.current;
-        if (previousQueryId) {
-            activeQueryIdRef.current = null;
-            requestServerQueryCancel(previousQueryId);
-        }
-        queryAbortControllerRef.current?.abort();
+        abortAndCancelActiveQuery();
         const controller = new AbortController();
         queryAbortControllerRef.current = controller;
         const clientQueryId = createClientQueryId();
@@ -345,6 +352,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
             }
         }
     }, [
+        abortAndCancelActiveQuery,
         closeExportMenus,
         editorRef,
         ensureCurrentResultTab,
@@ -354,7 +362,6 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         onSchemaChanged,
         prepareForNewQuery,
         queryError,
-        requestServerQueryCancel,
         result,
         resultAutoOpen,
         resultCollapsed,
@@ -370,24 +377,20 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
     ]);
 
     const handleCancelQuery = useCallback(() => {
-        const targetQueryId = activeQueryIdRef.current;
-        if (!targetQueryId && !queryAbortControllerRef.current) {
+        if (!activeQueryIdRef.current && !queryAbortControllerRef.current) {
             return;
         }
-        activeQueryIdRef.current = null;
         queryRequestSeqRef.current += 1;
-        queryAbortControllerRef.current?.abort();
-        queryAbortControllerRef.current = null;
+        abortAndCancelActiveQuery();
         setLoadingQuery(false);
         setQueryError('查询已手动停止。');
         setResultPanelState(false);
-        requestServerQueryCancel(targetQueryId);
         showFeedback({
             tone: 'info',
             title: '已发送停止查询请求',
             detail: '正在通知数据源中断当前 SQL 执行。',
         }, 2500);
-    }, [requestServerQueryCancel, setLoadingQuery, setQueryError, setResultPanelState, showFeedback]);
+    }, [abortAndCancelActiveQuery, setLoadingQuery, setQueryError, setResultPanelState, showFeedback]);
 
     const cancelDangerousExecution = useCallback(() => {
         setPendingDangerousExecution(null);
@@ -418,15 +421,9 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
 
     useEffect(() => {
         return () => {
-            const activeId = activeQueryIdRef.current;
-            activeQueryIdRef.current = null;
-            if (activeId) {
-                requestServerQueryCancel(activeId);
-            }
-            queryAbortControllerRef.current?.abort();
-            queryAbortControllerRef.current = null;
+            abortAndCancelActiveQuery();
         };
-    }, [requestServerQueryCancel]);
+    }, [abortAndCancelActiveQuery]);
 
     useEffect(() => {
         if (prevGroupIdRef.current === groupId) {
@@ -434,13 +431,7 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         }
         prevGroupIdRef.current = groupId;
         queryRequestSeqRef.current += 1;
-        const activeId = activeQueryIdRef.current;
-        activeQueryIdRef.current = null;
-        if (activeId) {
-            requestServerQueryCancel(activeId);
-        }
-        queryAbortControllerRef.current?.abort();
-        queryAbortControllerRef.current = null;
+        abortAndCancelActiveQuery();
         setLoadingQuery(false);
         setResult(null);
         setQueryError('');
@@ -452,8 +443,8 @@ export function useQueryExecution(params: UseQueryExecutionParams) {
         resetTabsForGroupChange();
         resetExportForGroupChange();
     }, [
+        abortAndCancelActiveQuery,
         groupId,
-        requestServerQueryCancel,
         resetExportForGroupChange,
         resetTabsForGroupChange,
         setLoadingQuery,

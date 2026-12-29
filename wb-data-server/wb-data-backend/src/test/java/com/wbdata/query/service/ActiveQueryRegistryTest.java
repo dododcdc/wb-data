@@ -1,6 +1,7 @@
 package com.wbdata.query.service;
 
 import com.wbdata.query.dto.QueryCancelResponse;
+import com.wbdata.query.enums.QueryCancelStatus;
 import com.wbdata.query.exception.QueryCancelledException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -25,13 +26,13 @@ class ActiveQueryRegistryTest {
 
             QueryCancelResponse first = registry.cancel("q-1001", 42L, false);
             assertThat(first.cancelled()).isTrue();
-            assertThat(first.status()).isEqualTo("CANCELLED");
+            assertThat(first.status()).isEqualTo(QueryCancelStatus.CANCELLED);
             assertThat(handle.isCancelled()).isTrue();
             verify(statement, times(1)).cancel();
 
             QueryCancelResponse second = registry.cancel("q-1001", 42L, false);
             assertThat(second.cancelled()).isTrue();
-            assertThat(second.status()).isEqualTo("ALREADY_CANCELLED");
+            assertThat(second.status()).isEqualTo(QueryCancelStatus.ALREADY_CANCELLED);
 
             handle.asExecutionListener().onStatementClosed(statement);
         }
@@ -39,7 +40,26 @@ class ActiveQueryRegistryTest {
         assertThat(registry.activeCount()).isZero();
         QueryCancelResponse afterClose = registry.cancel("q-1001", 42L, false);
         assertThat(afterClose.cancelled()).isFalse();
-        assertThat(afterClose.status()).isEqualTo("NOT_FOUND");
+        assertThat(afterClose.status()).isEqualTo(QueryCancelStatus.NOT_FOUND);
+    }
+
+    @Test
+    void cancelAfterStatementClosedReturnsNotFoundAndDoesNotInterruptThread() throws Exception {
+        ActiveQueryRegistry registry = new ActiveQueryRegistry();
+        Statement statement = mock(Statement.class);
+
+        try (ActiveQueryRegistry.ActiveQueryHandle handle = registry.register("q-post-close", 42L, 7L)) {
+            var listener = handle.asExecutionListener();
+            listener.onStatementCreated(statement);
+            listener.onStatementClosed(statement);
+
+            QueryCancelResponse response = registry.cancel("q-post-close", 42L, false);
+            assertThat(response.cancelled()).isFalse();
+            assertThat(response.status()).isEqualTo(QueryCancelStatus.NOT_FOUND);
+            assertThat(handle.isCancelled()).isFalse();
+            assertThat(Thread.currentThread().isInterrupted()).isFalse();
+            verify(statement, never()).cancel();
+        }
     }
 
     @Test
@@ -58,24 +78,26 @@ class ActiveQueryRegistryTest {
 
             QueryCancelResponse adminCancel = registry.cancel("q-owned", 99L, true);
             assertThat(adminCancel.cancelled()).isTrue();
+            assertThat(adminCancel.status()).isEqualTo(QueryCancelStatus.CANCELLED);
             verify(statement, times(1)).cancel();
         }
     }
 
     @Test
-    void cancelBeforeStatementCreationImmediatelyCancelsAndAbortsOnStatementCreated() throws Exception {
+    void cancelBeforeStatementCreationImmediatelyCancelsAndClearsInterruptOnClose() throws Exception {
         ActiveQueryRegistry registry = new ActiveQueryRegistry();
         Statement statement = mock(Statement.class);
 
         try (ActiveQueryRegistry.ActiveQueryHandle handle = registry.register("q-early", 42L, 7L)) {
             QueryCancelResponse response = registry.cancel("q-early", 42L, false);
             assertThat(response.cancelled()).isTrue();
-            assertThat(Thread.interrupted()).isTrue();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
 
             assertThatThrownBy(() -> handle.asExecutionListener().onStatementCreated(statement))
                     .isInstanceOf(QueryCancelledException.class);
             verify(statement, times(1)).cancel();
         }
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
     }
 
     @Test
@@ -88,8 +110,9 @@ class ActiveQueryRegistryTest {
             handle.asExecutionListener().onStatementCreated(statement);
             QueryCancelResponse response = registry.cancel("q-nosupport", 42L, false);
             assertThat(response.cancelled()).isTrue();
-            assertThat(Thread.interrupted()).isTrue();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
         }
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
     }
 
     @Test

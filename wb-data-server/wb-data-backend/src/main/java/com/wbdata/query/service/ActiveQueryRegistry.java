@@ -2,6 +2,7 @@ package com.wbdata.query.service;
 
 import com.wbdata.plugin.api.QueryExecutionListener;
 import com.wbdata.query.dto.QueryCancelResponse;
+import com.wbdata.query.enums.QueryCancelStatus;
 import com.wbdata.query.exception.QueryCancelledException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -42,31 +43,36 @@ public class ActiveQueryRegistry {
         String queryId = requireValidQueryId(rawQueryId);
         ActiveQueryEntry entry = activeQueries.get(queryId);
         if (entry == null) {
-            return new QueryCancelResponse(queryId, false, "NOT_FOUND");
+            return new QueryCancelResponse(queryId, false, QueryCancelStatus.NOT_FOUND);
         }
         if (!Objects.equals(entry.ownerId, requesterUserId) && !systemAdmin) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权取消其他用户的查询");
         }
 
-        boolean firstCancel = entry.cancelled.compareAndSet(false, true);
         Statement activeStatement;
+        boolean firstCancel;
         synchronized (entry.lock) {
-            activeStatement = entry.closed ? null : entry.statement;
+            if (entry.handleClosed || entry.statementClosed) {
+                return new QueryCancelResponse(queryId, false, QueryCancelStatus.NOT_FOUND);
+            }
+            firstCancel = entry.cancelled.compareAndSet(false, true);
+            activeStatement = entry.statement;
+            if (activeStatement == null) {
+                // 尚未创建 Statement（仍在建连或排队阶段），在锁内中断执行线程，确保严格先于 close() 的中断位清理。
+                entry.executingThread.interrupt();
+            }
         }
 
         if (activeStatement != null) {
             cancelStatementQuietly(activeStatement, entry);
-        } else {
-            // 尚未创建 Statement（仍在建连或排队阶段），通过中断执行线程尽快退出
-            entry.executingThread.interrupt();
         }
 
         if (firstCancel) {
             log.info("用户 {} 主动取消交互式查询: queryId={}, dataSourceId={}",
                     requesterUserId, queryId, entry.dataSourceId);
-            return new QueryCancelResponse(queryId, true, "CANCELLED");
+            return new QueryCancelResponse(queryId, true, QueryCancelStatus.CANCELLED);
         }
-        return new QueryCancelResponse(queryId, true, "ALREADY_CANCELLED");
+        return new QueryCancelResponse(queryId, true, QueryCancelStatus.ALREADY_CANCELLED);
     }
 
     public int activeCount() {
@@ -78,7 +84,11 @@ public class ActiveQueryRegistry {
             statement.cancel();
         } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ex) {
             log.debug("JDBC 驱动不支持 Statement.cancel，回退中断执行线程: queryId={}", entry.queryId);
-            entry.executingThread.interrupt();
+            synchronized (entry.lock) {
+                if (!entry.handleClosed && !entry.statementClosed) {
+                    entry.executingThread.interrupt();
+                }
+            }
         } catch (Throwable ex) {
             log.debug("调用 Statement.cancel 异常，已忽略: queryId={}, error={}", entry.queryId, ex.getMessage());
         }
@@ -123,9 +133,10 @@ public class ActiveQueryRegistry {
                 public void onStatementCreated(Statement statement) {
                     boolean alreadyCancelled;
                     synchronized (entry.lock) {
-                        alreadyCancelled = entry.cancelled.get();
+                        alreadyCancelled = entry.cancelled.get() || entry.handleClosed;
                         if (!alreadyCancelled) {
                             entry.statement = statement;
+                            entry.statementClosed = false;
                         }
                     }
                     if (alreadyCancelled) {
@@ -140,7 +151,7 @@ public class ActiveQueryRegistry {
                         if (entry.statement == statement) {
                             entry.statement = null;
                         }
-                        entry.closed = true;
+                        entry.statementClosed = true;
                     }
                 }
             };
@@ -150,10 +161,11 @@ public class ActiveQueryRegistry {
         public void close() {
             synchronized (entry.lock) {
                 entry.statement = null;
-                entry.closed = true;
+                entry.statementClosed = true;
+                entry.handleClosed = true;
             }
             activeQueries.remove(entry.queryId, entry);
-            // 若在取消阶段触发了线程中断，在请求结束前清除中断位，避免污染后续复用线程
+            // handleClosed 已在锁内可见，后续 cancel() 不会再中断执行线程；此时安全清除残留中断位。
             if (entry.cancelled.get() && Thread.currentThread() == entry.executingThread) {
                 Thread.interrupted();
             }
@@ -168,7 +180,8 @@ public class ActiveQueryRegistry {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         final Object lock = new Object();
         Statement statement;
-        boolean closed;
+        boolean statementClosed;
+        boolean handleClosed;
 
         ActiveQueryEntry(String queryId, Long ownerId, Long dataSourceId, Thread executingThread) {
             this.queryId = queryId;

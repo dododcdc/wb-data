@@ -79,11 +79,24 @@ class AuthServiceTest {
         AuthUserAccountPort.AuthUserAccount updated = new AuthUserAccountPort.AuthUserAccount(
                 42L, "alice", "Alice", "new-hash", "USER", "ACTIVE", 2L);
 
-        when(accounts.findById(42L)).thenReturn(Optional.of(existing), Optional.of(updated));
+        when(accounts.findById(42L)).thenReturn(Optional.of(updated));
         when(encoder.matches("OldPass123", "old-hash")).thenReturn(true);
         when(encoder.matches("NewPass456", "old-hash")).thenReturn(false);
         when(encoder.encode("NewPass456")).thenReturn("new-hash");
-        when(accounts.updatePasswordAndBumpAuthVersion(42L, "new-hash")).thenReturn(updated);
+        when(accounts.changePasswordIfVerified(
+                org.mockito.ArgumentMatchers.eq(42L),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> {
+                    java.util.function.Predicate<String> matchesCurrent = inv.getArgument(1);
+                    java.util.function.Predicate<String> sameAsCurrent = inv.getArgument(2);
+                    java.util.function.Supplier<String> encodedSupplier = inv.getArgument(3);
+                    assertThat(matchesCurrent.test("old-hash")).isTrue();
+                    assertThat(sameAsCurrent.test("old-hash")).isFalse();
+                    assertThat(encodedSupplier.get()).isEqualTo("new-hash");
+                    return AuthUserAccountPort.PasswordChangeResult.updated(updated);
+                });
 
         LoginResponse oldLogin = tokens.issueToken(existing);
         AuthSession session = new AuthSession(42L, "alice", "Alice", "USER", Instant.now().plusSeconds(3600));
@@ -106,10 +119,13 @@ class AuthServiceTest {
         AuthTokenService tokens = new AuthTokenService(accounts);
         AuthService service = new AuthService(accounts, encoder, tokens);
 
-        AuthUserAccountPort.AuthUserAccount existing = new AuthUserAccountPort.AuthUserAccount(
-                42L, "alice", "Alice", "old-hash", "USER", "ACTIVE", 1L);
-        when(accounts.findById(42L)).thenReturn(Optional.of(existing));
-        when(encoder.matches("WrongPass1", "old-hash")).thenReturn(false);
+        when(accounts.changePasswordIfVerified(
+                org.mockito.ArgumentMatchers.eq(42L),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(AuthUserAccountPort.PasswordChangeResult.failed(
+                        AuthUserAccountPort.PasswordChangeStatus.WRONG_CURRENT_PASSWORD));
         AuthSession session = new AuthSession(42L, "alice", "Alice", "USER", Instant.now().plusSeconds(3600));
 
         assertThatThrownBy(() -> service.changePassword(
@@ -128,10 +144,13 @@ class AuthServiceTest {
         AuthTokenService tokens = new AuthTokenService(accounts);
         AuthService service = new AuthService(accounts, encoder, tokens);
 
-        AuthUserAccountPort.AuthUserAccount existing = new AuthUserAccountPort.AuthUserAccount(
-                42L, "alice", "Alice", "old-hash", "USER", "ACTIVE", 1L);
-        when(accounts.findById(42L)).thenReturn(Optional.of(existing));
-        when(encoder.matches("SamePass123", "old-hash")).thenReturn(true);
+        when(accounts.changePasswordIfVerified(
+                org.mockito.ArgumentMatchers.eq(42L),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(AuthUserAccountPort.PasswordChangeResult.failed(
+                        AuthUserAccountPort.PasswordChangeStatus.SAME_AS_CURRENT));
         AuthSession session = new AuthSession(42L, "alice", "Alice", "USER", Instant.now().plusSeconds(3600));
 
         assertThatThrownBy(() -> service.changePassword(
@@ -141,5 +160,50 @@ class AuthServiceTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void changePasswordRateLimitAuditsUnderUserChangePasswordWithActorId() {
+        AuthUserAccountPort accounts = mock(AuthUserAccountPort.class);
+        PasswordEncoder encoder = mock(PasswordEncoder.class);
+        AuthTokenService tokens = new AuthTokenService(accounts);
+        com.wbdata.auth.config.LoginSecurityProperties props = new com.wbdata.auth.config.LoginSecurityProperties();
+        props.setMaxFailuresPerUsername(1);
+        LoginRateLimiter limiter = new LoginRateLimiter(props);
+        AuthService service = new AuthService(accounts, encoder, tokens, limiter);
+
+        when(accounts.changePasswordIfVerified(
+                org.mockito.ArgumentMatchers.eq(42L),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(AuthUserAccountPort.PasswordChangeResult.failed(
+                        AuthUserAccountPort.PasswordChangeStatus.WRONG_CURRENT_PASSWORD));
+        AuthSession session = new AuthSession(42L, "alice", "Alice", "USER", Instant.now().plusSeconds(3600));
+
+        assertThatThrownBy(() -> service.changePassword(
+                session, new ChangePasswordRequest("WrongPass1", "NewPass456"), "10.0.0.5"))
+                .isInstanceOf(ResponseStatusException.class);
+
+        java.util.List<com.wbdata.common.observability.SecurityAuditRecord> captured = new java.util.ArrayList<>();
+        com.wbdata.common.observability.SecurityAuditLogger.registerSink(captured::add);
+        try {
+            assertThatThrownBy(() -> service.changePassword(
+                    session, new ChangePasswordRequest("WrongPass1", "NewPass456"), "10.0.0.5"))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(ex -> {
+                        ResponseStatusException rse = (ResponseStatusException) ex;
+                        assertThat(rse.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+                        assertThat(rse.getReason()).contains("密码修改尝试过于频繁");
+                    });
+            assertThat(captured).singleElement().satisfies(rec -> {
+                assertThat(rec.event()).isEqualTo("USER_CHANGE_PASSWORD");
+                assertThat(rec.actorUserId()).isEqualTo(42L);
+                assertThat(rec.result()).isEqualTo("DENIED");
+                assertThat(rec.detail()).contains("reason=rate_limited");
+            });
+        } finally {
+            com.wbdata.common.observability.SecurityAuditLogger.clearSink();
+        }
     }
 }

@@ -5,6 +5,7 @@ import com.wbdata.datasource.plugin.DataSourceConnectionInfoFactory;
 import com.wbdata.datasource.plugin.DataSourcePluginRegistry;
 import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.plugin.api.DataSourcePlugin;
+import com.wbdata.plugin.api.QueryExecutionListener;
 import com.wbdata.plugin.api.QueryRequest;
 import com.wbdata.plugin.api.QueryResult;
 import com.wbdata.plugin.api.QueryRowHandler;
@@ -241,6 +242,18 @@ class QueryServiceImplTest {
         ArgumentCaptor<QueryRequest> streamCaptor = ArgumentCaptor.forClass(QueryRequest.class);
         verify(plugin).streamQuery(streamCaptor.capture(), Mockito.same(handler));
         assertThat(streamCaptor.getValue().sql()).isEqualTo("SELECT * FROM dm_crm.t");
+    }
+
+    @Test
+    void forwardsExecutionListenerToPluginQueryRequest() {
+        when(dataSourceService.getById(1L)).thenReturn(dataSource());
+        when(pluginRegistry.getPlugin("MYSQL")).thenReturn(Optional.of(plugin));
+        when(plugin.executeQuery(any())).thenReturn(new QueryResult(List.of(), List.of(), 1L, "OK", false, 10));
+        QueryExecutionListener listener = Mockito.mock(QueryExecutionListener.class);
+
+        service.executeQuery(1L, "SELECT 1", "default_db", 10, false, listener);
+
+        assertThat(capturedRequest().executionListener()).isSameAs(listener);
     }
 
     private QueryRequest capturedRequest() {

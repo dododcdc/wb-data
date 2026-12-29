@@ -25,7 +25,7 @@ export interface SecurityAuditLogPage {
 
 export interface GetSecurityAuditLogsParams {
     event?: string;
-    result?: string;
+    result?: SecurityAuditResult | '';
     actorUserId?: number;
     keyword?: string;
     startTime?: string;

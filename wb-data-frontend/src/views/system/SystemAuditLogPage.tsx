@@ -1,7 +1,7 @@
 import { useEffect, useState, type ComponentProps } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Copy, Eye, RefreshCw, RotateCcw, Search } from 'lucide-react';
-import { getSecurityAuditLogs, type SecurityAuditLogItem } from '../../api/auditLog';
+import { getSecurityAuditLogs, type SecurityAuditLogItem, type SecurityAuditResult } from '../../api/auditLog';
 import { SimpleSelect } from '../../components/SimpleSelect';
 import { Button } from '../../components/ui/button';
 import {
@@ -37,6 +37,7 @@ const EVENT_LABELS: Record<string, string> = {
     QUERY_HIGH_RISK_PROMPTED: '高危 SQL 拦截提示',
     QUERY_READONLY_BLOCKED: '只读数据源写拦截',
     QUERY_MULTI_STATEMENT_BLOCKED: '多语句执行拦截',
+    QUERY_EXPORT_NON_READONLY_BLOCKED: '非只读 SQL 导出拦截',
     'alert.channel.create': '新增告警渠道',
     'alert.channel.update': '编辑告警渠道',
     'alert.channel.delete': '删除告警渠道',
@@ -88,7 +89,9 @@ export default function SystemAuditLogPage() {
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(30);
     const [eventFilter, setEventFilter] = useState('');
-    const [resultFilter, setResultFilter] = useState('');
+    const [resultFilter, setResultFilter] = useState<SecurityAuditResult | ''>('');
+    const [startTime, setStartTime] = useState('');
+    const [endTime, setEndTime] = useState('');
     const [keywordInput, setKeywordInput] = useState('');
     const [keyword, setKeyword] = useState('');
     const [detailItem, setDetailItem] = useState<SecurityAuditLogItem | null>(null);
@@ -103,16 +106,18 @@ export default function SystemAuditLogPage() {
         return () => window.clearTimeout(timer);
     }, [keyword, keywordInput]);
 
-    const hasActiveFilters = Boolean(eventFilter || resultFilter || keyword);
+    const hasActiveFilters = Boolean(eventFilter || resultFilter || keyword || startTime || endTime);
 
     const logsQuery = useQuery({
-        queryKey: ['system-audit-logs', { page, pageSize, eventFilter, resultFilter, keyword }],
+        queryKey: ['system-audit-logs', { page, pageSize, eventFilter, resultFilter, keyword, startTime, endTime }],
         queryFn: () => getSecurityAuditLogs({
             page,
             size: pageSize,
             event: eventFilter || undefined,
             result: resultFilter || undefined,
             keyword: keyword || undefined,
+            startTime: startTime || undefined,
+            endTime: endTime || undefined,
         }),
         placeholderData: (prev) => prev,
     });
@@ -120,6 +125,8 @@ export default function SystemAuditLogPage() {
     const handleResetFilters = () => {
         setEventFilter('');
         setResultFilter('');
+        setStartTime('');
+        setEndTime('');
         setKeywordInput('');
         setKeyword('');
         setPage(1);
@@ -281,11 +288,34 @@ export default function SystemAuditLogPage() {
                             value={resultFilter}
                             options={RESULT_FILTER_OPTIONS}
                             onChange={(val) => {
-                                setResultFilter(val);
+                                setResultFilter(val as SecurityAuditResult | '');
                                 setPage(1);
                             }}
                         />
                     </div>
+                    <Input
+                        type="datetime-local"
+                        aria-label="开始时间"
+                        title="开始时间"
+                        value={startTime}
+                        onChange={(e) => {
+                            setStartTime(e.target.value);
+                            setPage(1);
+                        }}
+                        className="h-8 w-44 text-xs"
+                    />
+                    <span className="text-xs text-muted-foreground" aria-hidden="true">至</span>
+                    <Input
+                        type="datetime-local"
+                        aria-label="结束时间"
+                        title="结束时间"
+                        value={endTime}
+                        onChange={(e) => {
+                            setEndTime(e.target.value);
+                            setPage(1);
+                        }}
+                        className="h-8 w-44 text-xs"
+                    />
                     {hasActiveFilters ? (
                         <Button type="button" size="sm" variant="ghost" onClick={handleResetFilters}>
                             <RotateCcw size={14} className="mr-1" aria-hidden="true" />

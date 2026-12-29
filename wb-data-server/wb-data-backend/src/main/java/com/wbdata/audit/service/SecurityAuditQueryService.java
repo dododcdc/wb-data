@@ -3,6 +3,7 @@ package com.wbdata.audit.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wbdata.audit.dto.SecurityAuditLogResponse;
+import com.wbdata.audit.dto.SecurityAuditQuery;
 import com.wbdata.audit.entity.WbSecurityAuditLog;
 import com.wbdata.audit.mapper.WbSecurityAuditLogMapper;
 import com.wbdata.common.dto.PageResult;
@@ -38,16 +39,15 @@ public class SecurityAuditQueryService {
     private final WbSecurityAuditLogMapper auditLogMapper;
     private final WbUserMapper userMapper;
 
-    public PageResult<SecurityAuditLogResponse> listLogs(String event,
-                                                         String result,
-                                                         Long actorUserId,
-                                                         String keyword,
-                                                         String startTime,
-                                                         String endTime,
-                                                         int page,
-                                                         int size) {
-        int safePage = Math.max(page, 1);
-        int safeSize = size <= 0 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE);
+    public PageResult<SecurityAuditLogResponse> listLogs(SecurityAuditQuery query) {
+        String event = query.event();
+        String result = query.result();
+        Long actorUserId = query.actorUserId();
+        String keyword = query.keyword();
+        String startTime = query.startTime();
+        String endTime = query.endTime();
+        int safePage = Math.max(query.page(), 1);
+        int safeSize = query.size() <= 0 ? DEFAULT_PAGE_SIZE : Math.min(query.size(), MAX_PAGE_SIZE);
 
         LambdaQueryWrapper<WbSecurityAuditLog> wrapper = new LambdaQueryWrapper<>();
 

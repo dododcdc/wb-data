@@ -5,16 +5,16 @@ import com.wbdata.auth.service.AuthUserAccountPort;
 import com.wbdata.user.entity.WbUser;
 import com.wbdata.user.mapper.WbUserMapper;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
- * auth 域用户账号端口的适配器：将认证查询与登录时间更新委托给 {@link WbUserMapper}。
+ * auth 域用户账号端口的适配器：将认证查询、登录时间更新与行锁内改密委托给 {@link WbUserMapper}。
  */
 @Service
 @RequiredArgsConstructor
@@ -46,19 +46,30 @@ public class UserAuthAccountAdapter implements AuthUserAccountPort {
 
     @Override
     @Transactional
-    public AuthUserAccount updatePasswordAndBumpAuthVersion(Long userId, String encodedPassword) {
+    public PasswordChangeResult changePasswordIfVerified(
+            Long userId,
+            Predicate<String> currentPasswordMatches,
+            Predicate<String> sameAsCurrent,
+            Supplier<String> encodedNewPasswordSupplier) {
         WbUser existing = userMapper.selectForUpdate(userId);
-        if (existing == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在");
+        if (existing == null || !"ACTIVE".equalsIgnoreCase(existing.getStatus())) {
+            return PasswordChangeResult.failed(PasswordChangeStatus.ACCOUNT_UNAVAILABLE);
         }
+        if (!currentPasswordMatches.test(existing.getPasswordHash())) {
+            return PasswordChangeResult.failed(PasswordChangeStatus.WRONG_CURRENT_PASSWORD);
+        }
+        if (sameAsCurrent.test(existing.getPasswordHash())) {
+            return PasswordChangeResult.failed(PasswordChangeStatus.SAME_AS_CURRENT);
+        }
+
         WbUser update = new WbUser();
         update.setId(userId);
-        update.setPasswordHash(encodedPassword);
+        update.setPasswordHash(encodedNewPasswordSupplier.get());
         update.setUpdatedBy(userId);
         userMapper.updateById(update);
         userMapper.incrementAuthVersion(userId);
         WbUser refreshed = userMapper.selectById(userId);
-        return toAuthUserAccount(refreshed != null ? refreshed : existing);
+        return PasswordChangeResult.updated(toAuthUserAccount(refreshed != null ? refreshed : existing));
     }
 
     public static AuthUserAccount toAuthUserAccount(WbUser user) {

@@ -54,8 +54,21 @@ public class LoginRateLimiter {
         String userKey = normalizeKey(username);
         String ipKey = normalizeKey(clientIp);
 
-        checkState(usernameFailures.getIfPresent(userKey), now, "登录失败次数过多，账号已临时锁定", userKey, clientIp);
-        checkState(ipFailures.getIfPresent(ipKey), now, "当前网络登录尝试过于频繁", userKey, clientIp);
+        checkState(usernameFailures.getIfPresent(userKey), now, "登录失败次数过多，账号已临时锁定",
+                "LOGIN_RATE_LIMITED", null, userKey, clientIp, "");
+        checkState(ipFailures.getIfPresent(ipKey), now, "当前网络登录尝试过于频繁",
+                "LOGIN_RATE_LIMITED", null, userKey, clientIp, "");
+    }
+
+    public void checkChangePasswordAllowed(Long actorUserId, String username, String clientIp) {
+        Instant now = Instant.now(clock);
+        String userKey = normalizeKey(username);
+        String ipKey = normalizeKey(clientIp);
+
+        checkState(usernameFailures.getIfPresent(userKey), now, "密码修改尝试过于频繁",
+                "USER_CHANGE_PASSWORD", actorUserId, userKey, clientIp, "reason=rate_limited ");
+        checkState(ipFailures.getIfPresent(ipKey), now, "当前网络密码修改尝试过于频繁",
+                "USER_CHANGE_PASSWORD", actorUserId, userKey, clientIp, "reason=rate_limited ");
     }
 
     public void recordFailure(String username, String clientIp) {
@@ -105,7 +118,14 @@ public class LoginRateLimiter {
         return remote != null ? remote : "unknown";
     }
 
-    private void checkState(FailureState state, Instant now, String prefix, String userKey, String clientIp) {
+    private void checkState(FailureState state,
+                            Instant now,
+                            String prefix,
+                            String auditEvent,
+                            Long actorUserId,
+                            String userKey,
+                            String clientIp,
+                            String detailPrefix) {
         if (state == null || state.lockedUntil() == null || !state.lockedUntil().isAfter(now)) {
             return;
         }
@@ -113,8 +133,8 @@ public class LoginRateLimiter {
         String waitText = waitSeconds >= 60
                 ? ((waitSeconds + 59) / 60) + " 分钟"
                 : waitSeconds + " 秒";
-        SecurityAuditLogger.record("LOGIN_RATE_LIMITED", null, userKey, "DENIED",
-                "ip=" + clientIp + " retryAfterSeconds=" + waitSeconds);
+        SecurityAuditLogger.record(auditEvent, actorUserId, userKey, "DENIED",
+                detailPrefix + "ip=" + clientIp + " retryAfterSeconds=" + waitSeconds);
         throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, prefix + "，请 " + waitText + " 后再试");
     }
 

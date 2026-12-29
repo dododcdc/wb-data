@@ -39,6 +39,7 @@ class KestraPurgeFlowBuilderTest {
         assertEquals("io.kestra.plugin.core.execution.PurgeExecutions", systemExec.get("type"));
         assertEquals("system", systemExec.get("namespace"));
         assertEquals("{{ now() | dateAdd(-14, 'DAYS') }}", systemExec.get("endDate"));
+        assertEquals(KestraPurgeFlowBuilder.TERMINATED_STATES, systemExec.get("states"));
         assertEquals(Boolean.FALSE, systemExec.get("purgeLog"));
         assertEquals(Boolean.TRUE, systemExec.get("purgeStorage"));
         assertEquals(100, systemExec.get("batchSize"));
@@ -52,12 +53,26 @@ class KestraPurgeFlowBuilderTest {
         Map<String, Object> allExec = tasks.get(2);
         assertEquals("purge_all_executions", allExec.get("id"));
         assertNull(allExec.get("namespace"));
+        assertEquals(KestraPurgeFlowBuilder.TERMINATED_STATES, allExec.get("states"));
         assertEquals("{{ now() | dateAdd(-90, 'DAYS') }}", allExec.get("endDate"));
 
         Map<String, Object> allLogs = tasks.get(3);
         assertEquals("purge_all_logs", allLogs.get("id"));
         assertNull(allLogs.get("namespace"));
         assertEquals("{{ now() | dateAdd(-90, 'DAYS') }}", allLogs.get("endDate"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void build_keepsShortWindowTargetedAtSystemEvenWhenFlowNamespaceIsCustomized() {
+        KestraPurgeProperties props = new KestraPurgeProperties();
+        props.setNamespace("ops.maintenance");
+
+        Map<String, Object> parsed = new Yaml().load(KestraPurgeFlowBuilder.build(props));
+        assertEquals("ops.maintenance", parsed.get("namespace"));
+        List<Map<String, Object>> tasks = (List<Map<String, Object>>) parsed.get("tasks");
+        assertEquals("system", tasks.get(0).get("namespace"));
+        assertEquals("system", tasks.get(1).get("namespace"));
     }
 
     @Test

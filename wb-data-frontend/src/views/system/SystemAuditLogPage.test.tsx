@@ -100,5 +100,17 @@ describe('SystemAuditLogPage', () => {
         await waitFor(() => expect(getSecurityAuditLogs).toHaveBeenLastCalledWith(
             expect.objectContaining({ keyword: 'datasource:5', page: 1 }),
         ));
+
+        fireEvent.change(screen.getByLabelText('开始时间'), { target: { value: '2026-12-29T00:00' } });
+        fireEvent.change(screen.getByLabelText('结束时间'), { target: { value: '2026-12-29T23:59' } });
+
+        await waitFor(() => expect(getSecurityAuditLogs).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                keyword: 'datasource:5',
+                startTime: '2026-12-29T00:00',
+                endTime: '2026-12-29T23:59',
+                page: 1,
+            }),
+        ));
     });
 });

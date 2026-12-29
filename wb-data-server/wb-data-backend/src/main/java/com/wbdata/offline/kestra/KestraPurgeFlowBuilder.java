@@ -1,7 +1,9 @@
 package com.wbdata.offline.kestra;
 
 import com.wbdata.offline.config.KestraPurgeProperties;
+import org.springframework.lang.Nullable;
 
+import java.util.List;
 import java.util.regex.Pattern;
 
 /**
@@ -12,6 +14,23 @@ import java.util.regex.Pattern;
  * 2) 对全租户所有命名空间（含运维任务 {@code g*-*} 与调试执行 {@code wb-debug-*}）采用全局保留期（默认 90 天）。
  */
 public final class KestraPurgeFlowBuilder {
+
+    static final String SYSTEM_NAMESPACE = "system";
+
+    /**
+     * 覆盖 Kestra 1.3.x {@code State.Type.isTerminated()} 的全部终态，
+     * 避免启用 retry 的流程在 {@code RETRIED / SKIPPED / RESUBMITTED} 状态下永久堆积。
+     */
+    static final List<String> TERMINATED_STATES = List.of(
+            "SUCCESS",
+            "WARNING",
+            "FAILED",
+            "KILLED",
+            "CANCELLED",
+            "RETRIED",
+            "SKIPPED",
+            "RESUBMITTED"
+    );
 
     private static final Pattern KESTRA_IDENTIFIER = Pattern.compile("^[A-Za-z0-9._-]{1,150}$");
     private static final Pattern SAFE_CRON_TOKEN = Pattern.compile("^[0-9A-Za-z*/?,#-]+$");
@@ -49,50 +68,40 @@ public final class KestraPurgeFlowBuilder {
                 """.formatted(cron));
 
         if (systemRetentionDays < retentionDays) {
-            yaml.append("""
-                      - id: purge_system_executions
-                        type: io.kestra.plugin.core.execution.PurgeExecutions
-                        namespace: %s
-                        endDate: "{{ now() | dateAdd(-%d, 'DAYS') }}"
-                        states:
-                          - SUCCESS
-                          - WARNING
-                          - FAILED
-                          - KILLED
-                          - CANCELLED
-                        purgeExecution: true
-                        purgeLog: false
-                        purgeMetric: true
-                        purgeStorage: true
-                        batchSize: %d
-                      - id: purge_system_logs
-                        type: io.kestra.plugin.core.log.PurgeLogs
-                        namespace: %s
-                        endDate: "{{ now() | dateAdd(-%d, 'DAYS') }}"
-                    """.formatted(namespace, systemRetentionDays, batchSize, namespace, systemRetentionDays));
+            appendPurgePair(yaml, "system", SYSTEM_NAMESPACE, systemRetentionDays, batchSize);
         }
-
-        yaml.append("""
-                  - id: purge_all_executions
-                    type: io.kestra.plugin.core.execution.PurgeExecutions
-                    endDate: "{{ now() | dateAdd(-%d, 'DAYS') }}"
-                    states:
-                      - SUCCESS
-                      - WARNING
-                      - FAILED
-                      - KILLED
-                      - CANCELLED
-                    purgeExecution: true
-                    purgeLog: false
-                    purgeMetric: true
-                    purgeStorage: true
-                    batchSize: %d
-                  - id: purge_all_logs
-                    type: io.kestra.plugin.core.log.PurgeLogs
-                    endDate: "{{ now() | dateAdd(-%d, 'DAYS') }}"
-                """.formatted(retentionDays, batchSize, retentionDays));
+        appendPurgePair(yaml, "all", null, retentionDays, batchSize);
 
         return yaml.toString();
+    }
+
+    private static void appendPurgePair(StringBuilder yaml,
+                                        String suffix,
+                                        @Nullable String targetNamespace,
+                                        int retentionDays,
+                                        int batchSize) {
+        yaml.append("  - id: purge_").append(suffix).append("_executions\n");
+        yaml.append("    type: io.kestra.plugin.core.execution.PurgeExecutions\n");
+        if (targetNamespace != null) {
+            yaml.append("    namespace: ").append(targetNamespace).append('\n');
+        }
+        yaml.append("    endDate: \"{{ now() | dateAdd(-").append(retentionDays).append(", 'DAYS') }}\"\n");
+        yaml.append("    states:\n");
+        for (String state : TERMINATED_STATES) {
+            yaml.append("      - ").append(state).append('\n');
+        }
+        yaml.append("    purgeExecution: true\n");
+        yaml.append("    purgeLog: false\n");
+        yaml.append("    purgeMetric: true\n");
+        yaml.append("    purgeStorage: true\n");
+        yaml.append("    batchSize: ").append(batchSize).append('\n');
+
+        yaml.append("  - id: purge_").append(suffix).append("_logs\n");
+        yaml.append("    type: io.kestra.plugin.core.log.PurgeLogs\n");
+        if (targetNamespace != null) {
+            yaml.append("    namespace: ").append(targetNamespace).append('\n');
+        }
+        yaml.append("    endDate: \"{{ now() | dateAdd(-").append(retentionDays).append(", 'DAYS') }}\"\n");
     }
 
     private static void validateIdentifier(String value, String fieldName) {

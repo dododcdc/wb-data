@@ -2,6 +2,7 @@ package com.wbdata.audit.service;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wbdata.audit.dto.SecurityAuditLogResponse;
+import com.wbdata.audit.dto.SecurityAuditQuery;
 import com.wbdata.audit.entity.WbSecurityAuditLog;
 import com.wbdata.audit.mapper.WbSecurityAuditLogMapper;
 import com.wbdata.common.dto.PageResult;
@@ -58,8 +59,8 @@ class SecurityAuditQueryServiceTest {
         alice.setDisplayName("Alice Chen");
         when(userMapper.selectBatchIds(any())).thenReturn(List.of(alice));
 
-        PageResult<SecurityAuditLogResponse> result = service.listLogs(
-                null, "success", null, "alice", "2026-12-29T00:00:00", "2026-12-29T23:59:59", 1, 30);
+        PageResult<SecurityAuditLogResponse> result = service.listLogs(new SecurityAuditQuery(
+                null, "success", null, "alice", "2026-12-29T00:00:00", "2026-12-29T23:59:59", 1, 30));
 
         assertThat(result.getTotal()).isEqualTo(2);
         assertThat(result.getRecords()).hasSize(2);
@@ -75,18 +76,18 @@ class SecurityAuditQueryServiceTest {
         WbUserMapper userMapper = mock(WbUserMapper.class);
         SecurityAuditQueryService service = new SecurityAuditQueryService(logMapper, userMapper);
 
-        assertThatThrownBy(() -> service.listLogs(null, "BOGUS", null, null, null, null, 1, 30))
+        assertThatThrownBy(() -> service.listLogs(new SecurityAuditQuery(null, "BOGUS", null, null, null, null, 1, 30)))
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
 
-        assertThatThrownBy(() -> service.listLogs(
-                null, null, null, null, "2026-12-30T00:00:00", "2026-12-29T00:00:00", 1, 30))
+        assertThatThrownBy(() -> service.listLogs(new SecurityAuditQuery(
+                null, null, null, null, "2026-12-30T00:00:00", "2026-12-29T00:00:00", 1, 30)))
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
 
-        assertThatThrownBy(() -> service.listLogs(null, null, null, null, "not-a-date", null, 1, 30))
+        assertThatThrownBy(() -> service.listLogs(new SecurityAuditQuery(null, null, null, null, "not-a-date", null, 1, 30)))
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);

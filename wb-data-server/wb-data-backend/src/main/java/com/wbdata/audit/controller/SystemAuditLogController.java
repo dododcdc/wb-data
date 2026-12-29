@@ -1,6 +1,7 @@
 package com.wbdata.audit.controller;
 
 import com.wbdata.audit.dto.SecurityAuditLogResponse;
+import com.wbdata.audit.dto.SecurityAuditQuery;
 import com.wbdata.audit.service.SecurityAuditQueryService;
 import com.wbdata.auth.context.AuthContext;
 import com.wbdata.common.Result;
@@ -33,7 +34,7 @@ public class SystemAuditLogController {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "30") int size) {
         AuthContext.requireSystemAdmin();
-        return Result.success(auditQueryService.listLogs(
-                event, result, actorUserId, keyword, startTime, endTime, page, size));
+        return Result.success(auditQueryService.listLogs(new SecurityAuditQuery(
+                event, result, actorUserId, keyword, startTime, endTime, page, size)));
     }
 }

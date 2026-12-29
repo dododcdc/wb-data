@@ -13,6 +13,7 @@ import com.wbdata.query.dto.QueryExportCreateRequest;
 import com.wbdata.query.dto.QueryHistoryItemResponse;
 import com.wbdata.query.dto.QueryPageResponse;
 import com.wbdata.query.enums.ExportFormat;
+import com.wbdata.query.enums.QueryCancelStatus;
 import com.wbdata.query.exception.HighRiskSqlConfirmationRequiredException;
 import com.wbdata.query.exception.QueryCancelledException;
 import com.wbdata.query.exception.QueryReadOnlyBlockedException;
@@ -95,7 +96,7 @@ class QueryControllerPermissionTest {
     void cancelDelegatesWithCurrentAuthenticatedUser() {
         AuthContext.set(new AuthSession(7L, "alice", "Alice", "USER", Instant.now().plusSeconds(300)));
         try {
-            QueryCancelResponse expected = new QueryCancelResponse("q-cancel-1", true, "CANCELLED");
+            QueryCancelResponse expected = new QueryCancelResponse("q-cancel-1", true, QueryCancelStatus.CANCELLED);
             when(activeQueryRegistry.cancel("q-cancel-1", 7L, false)).thenReturn(expected);
 
             assertThat(controller.cancel("q-cancel-1").getData()).isSameAs(expected);

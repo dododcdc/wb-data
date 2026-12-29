@@ -67,15 +67,8 @@ public final class SecurityAuditLogger {
     }
 
     static String sanitize(String value, int maxLength) {
-        if (value == null || value.isBlank()) {
-            return "-";
-        }
-        String cleaned = value
-                .replace('\r', ' ')
-                .replace('\n', ' ')
-                .replace('\t', ' ')
-                .trim();
-        return cleaned.length() > maxLength ? cleaned.substring(0, maxLength) : cleaned;
+        String cleaned = sanitizeNullable(value, maxLength);
+        return cleaned == null ? "-" : cleaned;
     }
 
     private static String sanitizeNullable(String value, int maxLength) {
