@@ -27,7 +27,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
         config.setAllowedHeaders(List.of(
                 HttpHeaders.CONTENT_TYPE,
                 HttpHeaders.AUTHORIZATION,
-                "X-Request-Id"
+                "X-Request-Id",
+                "X-Offline-Branch"
         ));
         config.setExposedHeaders(List.of("X-Request-Id"));
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"));
