@@ -11,4 +11,7 @@ public interface WbAuthSessionMapper extends BaseMapper<WbAuthSession> {
 
     @Delete("DELETE FROM wb_auth_session WHERE expires_at <= #{cutoffUtc}")
     int deleteExpired(@Param("cutoffUtc") LocalDateTime cutoffUtc);
+
+    @Delete("DELETE FROM wb_auth_session WHERE user_id = #{userId}")
+    int deleteByUserId(@Param("userId") Long userId);
 }

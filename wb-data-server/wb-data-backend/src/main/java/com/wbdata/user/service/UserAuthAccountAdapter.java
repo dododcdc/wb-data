@@ -5,7 +5,10 @@ import com.wbdata.auth.service.AuthUserAccountPort;
 import com.wbdata.user.entity.WbUser;
 import com.wbdata.user.mapper.WbUserMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -39,6 +42,23 @@ public class UserAuthAccountAdapter implements AuthUserAccountPort {
         update.setId(userId);
         update.setLastLoginAt(lastLoginAt);
         userMapper.updateById(update);
+    }
+
+    @Override
+    @Transactional
+    public AuthUserAccount updatePasswordAndBumpAuthVersion(Long userId, String encodedPassword) {
+        WbUser existing = userMapper.selectForUpdate(userId);
+        if (existing == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在");
+        }
+        WbUser update = new WbUser();
+        update.setId(userId);
+        update.setPasswordHash(encodedPassword);
+        update.setUpdatedBy(userId);
+        userMapper.updateById(update);
+        userMapper.incrementAuthVersion(userId);
+        WbUser refreshed = userMapper.selectById(userId);
+        return toAuthUserAccount(refreshed != null ? refreshed : existing);
     }
 
     public static AuthUserAccount toAuthUserAccount(WbUser user) {

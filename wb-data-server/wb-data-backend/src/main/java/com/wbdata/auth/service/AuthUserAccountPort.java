@@ -23,4 +23,6 @@ public interface AuthUserAccountPort {
     Optional<AuthUserAccount> findById(Long userId);
 
     void updateLastLoginAt(Long userId, LocalDateTime lastLoginAt);
+
+    AuthUserAccount updatePasswordAndBumpAuthVersion(Long userId, String encodedPassword);
 }

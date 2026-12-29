@@ -1,6 +1,7 @@
 package com.wbdata.auth.service;
 
 import com.wbdata.auth.config.LoginSecurityProperties;
+import com.wbdata.auth.dto.ChangePasswordRequest;
 import com.wbdata.auth.dto.LoginRequest;
 import com.wbdata.auth.dto.LoginResponse;
 import com.wbdata.common.observability.SecurityAuditLogger;
@@ -85,6 +86,43 @@ public class AuthService {
         LoginResponse loginResponse = authTokenService.issueToken(user);
         log.info("用户 {} 登录成功", user.id());
         SecurityAuditLogger.record("LOGIN_SUCCESS", user.id(), username, "SUCCESS", "ip=" + safeIp);
+        return loginResponse;
+    }
+
+    public LoginResponse changePassword(AuthSession session, ChangePasswordRequest request, String clientIp) {
+        if (session == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "登录状态已失效，请重新登录");
+        }
+        String safeIp = (clientIp == null || clientIp.isBlank()) ? "unknown" : clientIp.trim();
+        String username = session.username() == null ? "" : session.username().trim();
+        loginRateLimiter.checkAllowed(username, safeIp);
+
+        AuthUserAccountPort.AuthUserAccount user = userAccountPort.findById(session.id()).orElse(null);
+        if (user == null || !"ACTIVE".equalsIgnoreCase(user.status())) {
+            SecurityAuditLogger.record("USER_CHANGE_PASSWORD", session.id(), username, "DENIED",
+                    "reason=account_unavailable ip=" + safeIp);
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前账号不可用");
+        }
+
+        if (!passwordEncoder.matches(request.currentPassword(), user.passwordHash())) {
+            loginRateLimiter.recordFailure(user.username(), safeIp);
+            SecurityAuditLogger.record("USER_CHANGE_PASSWORD", user.id(), user.username(), "FAILED",
+                    "reason=wrong_current_password ip=" + safeIp);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前密码不正确");
+        }
+
+        if (passwordEncoder.matches(request.newPassword(), user.passwordHash())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "新密码不能与当前密码相同");
+        }
+
+        String encodedNewPassword = passwordEncoder.encode(request.newPassword());
+        AuthUserAccountPort.AuthUserAccount updated =
+                userAccountPort.updatePasswordAndBumpAuthVersion(user.id(), encodedNewPassword);
+        authTokenService.invalidateUserSessions(user.id());
+        loginRateLimiter.recordSuccess(user.username());
+        LoginResponse loginResponse = authTokenService.issueToken(updated);
+        log.info("用户 {} 已自助修改密码并轮换会话", user.id());
+        SecurityAuditLogger.record("USER_CHANGE_PASSWORD", user.id(), user.username(), "SUCCESS", "ip=" + safeIp);
         return loginResponse;
     }
 }
