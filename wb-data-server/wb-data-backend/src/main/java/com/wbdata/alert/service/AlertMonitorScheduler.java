@@ -82,15 +82,12 @@ public class AlertMonitorScheduler {
         if (!alertProperties.isEnabled()) {
             return;
         }
-        if (distributedLockExecutor != null) {
-            distributedLockExecutor.runIfAcquired(
-                    "sched:alert-monitor",
-                    Duration.ofMinutes(5),
-                    Duration.ofSeconds(10),
-                    () -> scanOnce(Instant.now()));
-            return;
-        }
-        scanOnce(Instant.now());
+        DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:alert-monitor",
+                Duration.ofMinutes(5),
+                Duration.ofSeconds(10),
+                () -> scanOnce(Instant.now()));
     }
 
     public void scanOnce(Instant now) {

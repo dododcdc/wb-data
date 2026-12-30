@@ -70,23 +70,27 @@ public class MySqlQueryCancelSignalStore implements QueryCancelSignalPort {
     }
 
     @Override
-    public void consume(String queryId) {
+    public void consumeAll(String queryId) {
         if (queryId != null && !queryId.isBlank()) {
-            mapper.deleteById(queryId);
+            mapper.deleteByQueryId(queryId);
+        }
+    }
+
+    @Override
+    public void consumeOne(String queryId, Long requesterUserId) {
+        if (queryId != null && !queryId.isBlank() && requesterUserId != null) {
+            mapper.deleteByQueryIdAndRequester(queryId, requesterUserId);
         }
     }
 
     @Scheduled(cron = "${wbdata.ha.query-cancel-cleanup-cron:0 35 * * * *}")
     public void cleanupExpiredSignalsScheduled() {
-        if (distributedLockExecutor != null) {
-            distributedLockExecutor.runIfAcquired(
-                    "sched:query-cancel-signal-cleanup",
-                    Duration.ofMinutes(5),
-                    Duration.ofSeconds(30),
-                    this::cleanupExpiredSignals);
-            return;
-        }
-        cleanupExpiredSignals();
+        DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:query-cancel-signal-cleanup",
+                Duration.ofMinutes(5),
+                Duration.ofSeconds(30),
+                this::cleanupExpiredSignals);
     }
 
     public int cleanupExpiredSignals() {

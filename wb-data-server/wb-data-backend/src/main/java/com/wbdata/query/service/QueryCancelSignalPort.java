@@ -20,5 +20,7 @@ public interface QueryCancelSignalPort {
 
     List<CancelSignal> findActiveSignals(Collection<String> queryIds);
 
-    void consume(String queryId);
+    void consumeAll(String queryId);
+
+    void consumeOne(String queryId, Long requesterUserId);
 }

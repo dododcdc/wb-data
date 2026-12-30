@@ -6,7 +6,6 @@ import com.wbdata.common.concurrency.DistributedLockExecutor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Primary;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,12 +18,15 @@ import java.time.ZoneOffset;
 import java.util.Optional;
 
 /**
- * 基于 MySQL 行锁的跨副本共享限流存储（防止多副本部署放大爆破尝试次数上限）。
+ * 基于 MySQL 先 INSERT IGNORE 物化主键行再 FOR UPDATE 的跨副本共享限流存储：
+ * 彻底规避 InnoDB REPEATABLE READ 下对不存在行加间隙锁再插入引发的死锁。
  */
 @Slf4j
 @Primary
 @Component
 public class MySqlLoginRateLimitStore implements LoginRateLimitStore {
+
+    private static final LocalDateTime EPOCH_UTC = LocalDateTime.of(1970, 1, 1, 0, 0, 0);
 
     private final WbRateLimitBucketMapper mapper;
     private final Clock clock;
@@ -42,8 +44,8 @@ public class MySqlLoginRateLimitStore implements LoginRateLimitStore {
     }
 
     @Override
-    public Optional<BucketState> get(String scope, String key) {
-        WbRateLimitBucket row = mapper.findOne(scope, key);
+    public Optional<BucketState> get(RateLimitScope scope, String key) {
+        WbRateLimitBucket row = mapper.findOne(scope.name(), key);
         if (row == null) {
             return Optional.empty();
         }
@@ -52,66 +54,34 @@ public class MySqlLoginRateLimitStore implements LoginRateLimitStore {
 
     @Override
     @Transactional
-    public BucketState increment(String scope, String key, Instant now, int maxHits, Duration window) {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            WbRateLimitBucket existing = mapper.findForUpdate(scope, key);
-            if (existing == null) {
-                Instant expires = now.plus(window);
-                Instant lockedUntil = maxHits <= 1 ? expires : null;
-                WbRateLimitBucket fresh = buildRow(scope, key, 1, expires, lockedUntil, now);
-                try {
-                    mapper.insertBucket(fresh);
-                    return new BucketState(1, expires, lockedUntil);
-                } catch (DuplicateKeyException race) {
-                    if (attempt == 1) {
-                        throw race;
-                    }
-                    continue;
-                }
-            }
+    public BucketState increment(RateLimitScope scope, String key, Instant now, int maxHits, Duration window) {
+        String scopeName = scope.name();
+        LocalDateTime nowUtc = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
 
-            BucketState current = toState(existing);
-            if (current.lockedUntil() != null && current.lockedUntil().isAfter(now)) {
-                return current;
-            }
-
-            BucketState next;
-            if (!current.windowExpiresAt().isAfter(now)) {
-                Instant expires = now.plus(window);
-                Instant lockedUntil = maxHits <= 1 ? expires : null;
-                next = new BucketState(1, expires, lockedUntil);
-            } else {
-                int nextCount = current.count() + 1;
-                Instant lockedUntil = current.lockedUntil();
-                Instant expires = current.windowExpiresAt();
-                if (nextCount >= maxHits) {
-                    lockedUntil = now.plus(window);
-                    expires = lockedUntil;
-                }
-                next = new BucketState(nextCount, expires, lockedUntil);
-            }
-            mapper.updateBucket(buildRow(scope, key, next.count(), next.windowExpiresAt(), next.lockedUntil(), now));
-            return next;
+        // 先通过 INSERT IGNORE 物化主键记录，使后续 FOR UPDATE 仅持主键点锁而不产生间隙锁死锁。
+        mapper.insertPlaceholderIfAbsent(scopeName, key, EPOCH_UTC, nowUtc);
+        WbRateLimitBucket existing = mapper.findForUpdate(scopeName, key);
+        BucketState current = existing != null ? toState(existing) : null;
+        BucketState next = BucketState.advance(current, now, maxHits, window);
+        if (current == null || !next.equals(current)) {
+            mapper.updateBucket(buildRow(scopeName, key, next, now));
         }
-        throw new IllegalStateException("Unexpected rate-limit increment retry exit");
+        return next;
     }
 
     @Override
-    public void clear(String scope, String key) {
-        mapper.deleteOne(scope, key);
+    public void clear(RateLimitScope scope, String key) {
+        mapper.deleteOne(scope.name(), key);
     }
 
     @Scheduled(cron = "${wbdata.security.login.rate-limit-cleanup-cron:0 25 * * * *}")
     public void cleanupExpiredBucketsScheduled() {
-        if (distributedLockExecutor != null) {
-            distributedLockExecutor.runIfAcquired(
-                    "sched:rate-limit-cleanup",
-                    Duration.ofMinutes(5),
-                    Duration.ofSeconds(30),
-                    this::cleanupExpiredBuckets);
-            return;
-        }
-        cleanupExpiredBuckets();
+        DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:rate-limit-cleanup",
+                Duration.ofMinutes(5),
+                Duration.ofSeconds(30),
+                this::cleanupExpiredBuckets);
     }
 
     public int cleanupExpiredBuckets() {
@@ -134,14 +104,13 @@ public class MySqlLoginRateLimitStore implements LoginRateLimitStore {
         return new BucketState(count, windowExp, locked);
     }
 
-    private static WbRateLimitBucket buildRow(
-            String scope, String key, int count, Instant windowExpiresAt, Instant lockedUntil, Instant now) {
+    private static WbRateLimitBucket buildRow(String scope, String key, BucketState state, Instant now) {
         WbRateLimitBucket row = new WbRateLimitBucket();
         row.setScope(scope);
         row.setBucketKey(key);
-        row.setHitCount(count);
-        row.setWindowExpiresAt(LocalDateTime.ofInstant(windowExpiresAt, ZoneOffset.UTC));
-        row.setLockedUntil(lockedUntil != null ? LocalDateTime.ofInstant(lockedUntil, ZoneOffset.UTC) : null);
+        row.setHitCount(state.count());
+        row.setWindowExpiresAt(LocalDateTime.ofInstant(state.windowExpiresAt(), ZoneOffset.UTC));
+        row.setLockedUntil(state.lockedUntil() != null ? LocalDateTime.ofInstant(state.lockedUntil(), ZoneOffset.UTC) : null);
         row.setUpdatedAt(LocalDateTime.ofInstant(now, ZoneOffset.UTC));
         return row;
     }

@@ -5,12 +5,13 @@ import com.wbdata.auth.entity.WbRateLimitBucket;
 import com.wbdata.auth.mapper.WbRateLimitBucketMapper;
 import com.wbdata.common.concurrency.HaProperties;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.DuplicateKeyException;
+import org.mockito.InOrder;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Optional;
@@ -31,7 +32,6 @@ class MultiReplicaAuthStateTest {
                 7L, "alice", "Alice", "hash", "USER", "ACTIVE", 1L, false);
         when(accounts.findById(7L)).thenReturn(Optional.of(alice));
 
-        // Shared backing session store simulating MySQL wb_auth_session
         Map<String, AuthSessionStore.PersistedSession> db = new ConcurrentHashMap<>();
         AuthSessionStore sharedStore = new AuthSessionStore() {
             @Override
@@ -65,33 +65,35 @@ class MultiReplicaAuthStateTest {
         AuthTokenService replicaB = new AuthTokenService(accounts, sharedStore, fixedClock);
 
         String token = replicaA.issueToken(alice).accessToken();
-        // Replica B validates token
         assertThat(replicaB.resolveToken(token)).isNotNull();
 
-        // Replica A logs out (deletes session row without incrementing auth_version)
         replicaA.invalidateToken(token);
-
-        // Replica B MUST immediately reject the token with zero stale local cache window
         assertThat(replicaB.resolveToken(token)).isNull();
     }
 
     @Test
-    void sharedRateLimitStoreEnforcesLockoutAcrossTwoReplicasAndHandlesInsertRace() {
+    void sharedRateLimitStoreUsesInsertIgnoreBeforeForUpdateAndEnforcesLockoutAcrossReplicas() {
         Map<String, WbRateLimitBucket> table = new ConcurrentHashMap<>();
         WbRateLimitBucketMapper mapper = mock(WbRateLimitBucketMapper.class);
 
         when(mapper.findOne(anyString(), anyString()))
                 .thenAnswer(inv -> table.get(inv.getArgument(0) + ":" + inv.getArgument(1)));
+        when(mapper.insertPlaceholderIfAbsent(anyString(), anyString(), any(LocalDateTime.class), any(LocalDateTime.class)))
+                .thenAnswer(inv -> {
+                    String scope = inv.getArgument(0);
+                    String key = inv.getArgument(1);
+                    LocalDateTime epoch = inv.getArgument(2);
+                    LocalDateTime now = inv.getArgument(3);
+                    WbRateLimitBucket placeholder = new WbRateLimitBucket();
+                    placeholder.setScope(scope);
+                    placeholder.setBucketKey(key);
+                    placeholder.setHitCount(0);
+                    placeholder.setWindowExpiresAt(epoch);
+                    placeholder.setUpdatedAt(now);
+                    return table.putIfAbsent(scope + ":" + key, placeholder) == null ? 1 : 0;
+                });
         when(mapper.findForUpdate(anyString(), anyString()))
                 .thenAnswer(inv -> table.get(inv.getArgument(0) + ":" + inv.getArgument(1)));
-        when(mapper.insertBucket(any(WbRateLimitBucket.class))).thenAnswer(inv -> {
-            WbRateLimitBucket row = inv.getArgument(0);
-            String k = row.getScope() + ":" + row.getBucketKey();
-            if (table.putIfAbsent(k, row) != null) {
-                throw new DuplicateKeyException("pk conflict");
-            }
-            return 1;
-        });
         when(mapper.updateBucket(any(WbRateLimitBucket.class))).thenAnswer(inv -> {
             WbRateLimitBucket row = inv.getArgument(0);
             table.put(row.getScope() + ":" + row.getBucketKey(), row);
@@ -112,8 +114,14 @@ class MultiReplicaAuthStateTest {
         LoginRateLimiter replicaA = new LoginRateLimiter(props, clock, sharedStore, haProps);
         LoginRateLimiter replicaB = new LoginRateLimiter(props, clock, sharedStore, haProps);
 
-        // Failure 1 on Replica A, Failure 2 on Replica B -> BOTH replicas lock user "alice"
         replicaA.recordFailure("alice", "10.0.0.1");
+
+        // Verify INSERT IGNORE precedes SELECT ... FOR UPDATE (prevents InnoDB gap-lock deadlock)
+        InOrder order = inOrder(mapper);
+        order.verify(mapper).insertPlaceholderIfAbsent(eq("LOGIN_USER"), eq("alice"), any(), any());
+        order.verify(mapper).findForUpdate("LOGIN_USER", "alice");
+        order.verify(mapper).updateBucket(any());
+
         replicaB.recordFailure("alice", "10.0.0.2");
 
         assertThatThrownBy(() -> replicaA.checkAllowed("alice", "10.0.0.3"))

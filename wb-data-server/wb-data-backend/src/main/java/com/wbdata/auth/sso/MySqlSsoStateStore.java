@@ -85,15 +85,12 @@ public class MySqlSsoStateStore implements SsoStateStore {
 
     @Scheduled(cron = "${wbdata.security.sso.state-cleanup-cron:0 20 * * * *}")
     public void cleanupExpiredStatesScheduled() {
-        if (distributedLockExecutor != null) {
-            distributedLockExecutor.runIfAcquired(
-                    "sched:sso-state-cleanup",
-                    Duration.ofMinutes(5),
-                    Duration.ofSeconds(30),
-                    this::cleanupExpiredStates);
-            return;
-        }
-        cleanupExpiredStates();
+        DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:sso-state-cleanup",
+                Duration.ofMinutes(5),
+                Duration.ofSeconds(30),
+                this::cleanupExpiredStates);
     }
 
     public int cleanupExpiredStates() {

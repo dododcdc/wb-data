@@ -38,15 +38,12 @@ public class KestraPurgeFlowSynchronizer {
         if (synced.get()) {
             return;
         }
-        if (distributedLockExecutor != null) {
-            distributedLockExecutor.runIfAcquired(
-                    "sched:kestra-purge-sync",
-                    Duration.ofMinutes(2),
-                    Duration.ofSeconds(30),
-                    this::reconcile);
-            return;
-        }
-        reconcile();
+        DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:kestra-purge-sync",
+                Duration.ofMinutes(2),
+                Duration.ofSeconds(30),
+                this::reconcile);
     }
 
     public boolean reconcile() {

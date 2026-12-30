@@ -39,15 +39,12 @@ public class BackfillScheduler {
             return;
         }
         try {
-            if (distributedLockExecutor != null) {
-                distributedLockExecutor.runIfAcquired(
-                        "sched:backfill-tick",
-                        Duration.ofMinutes(2),
-                        Duration.ofSeconds(2),
-                        backfillService::advanceActiveBatches);
-            } else {
-                backfillService.advanceActiveBatches();
-            }
+            DistributedLockExecutor.runIfAcquiredOrDirect(
+                    distributedLockExecutor,
+                    "sched:backfill-tick",
+                    Duration.ofMinutes(2),
+                    Duration.ofSeconds(2),
+                    backfillService::advanceActiveBatches);
         } catch (RuntimeException ex) {
             log.warn("批量补数后台推进异常: {}", ex.getMessage());
         } finally {

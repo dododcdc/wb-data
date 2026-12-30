@@ -131,16 +131,23 @@ public class ActiveQueryRegistry {
             return;
         }
         for (QueryCancelSignalPort.CancelSignal signal : signals) {
+            boolean authorized = false;
             try {
                 ActiveQueryEntry entry = activeQueries.get(signal.queryId());
                 if (entry != null && (Objects.equals(entry.ownerId, signal.requesterUserId()) || signal.requesterIsAdmin())) {
+                    authorized = true;
                     cancel(signal.queryId(), signal.requesterUserId(), signal.requesterIsAdmin());
                 }
             } catch (RuntimeException ex) {
                 log.debug("执行跨副本 SQL 取消信令异常: queryId={}, error={}", signal.queryId(), ex.getMessage());
             } finally {
                 try {
-                    cancelSignalPort.consume(signal.queryId());
+                    if (authorized) {
+                        cancelSignalPort.consumeAll(signal.queryId());
+                    } else {
+                        // 非归属人的未授权信令仅删除其自身记录，不得误删合法归属人或管理员的取消信令
+                        cancelSignalPort.consumeOne(signal.queryId(), signal.requesterUserId());
+                    }
                 } catch (RuntimeException ignored) {
                     // 消费清理失败将由过期时间兜底
                 }
@@ -149,7 +156,7 @@ public class ActiveQueryRegistry {
     }
 
     private boolean isRemoteCancelEnabled() {
-        return cancelSignalPort != null && (haProperties == null || haProperties.isEnabled());
+        return cancelSignalPort != null && haProperties != null && haProperties.isRemoteQueryCancelActive();
     }
 
     private void cancelStatementQuietly(Statement statement, ActiveQueryEntry entry) {

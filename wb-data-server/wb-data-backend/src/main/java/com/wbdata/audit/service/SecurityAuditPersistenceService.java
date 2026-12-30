@@ -115,15 +115,12 @@ public class SecurityAuditPersistenceService {
 
     @Scheduled(cron = "${wbdata.security.audit.cleanup-cron:0 45 3 * * *}")
     public void cleanupExpiredLogsScheduled() {
-        if (distributedLockExecutor != null) {
-            distributedLockExecutor.runIfAcquired(
-                    "sched:audit-log-cleanup",
-                    java.time.Duration.ofMinutes(10),
-                    java.time.Duration.ofSeconds(30),
-                    this::cleanupExpiredLogs);
-            return;
-        }
-        cleanupExpiredLogs();
+        com.wbdata.common.concurrency.DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:audit-log-cleanup",
+                java.time.Duration.ofMinutes(10),
+                java.time.Duration.ofSeconds(30),
+                this::cleanupExpiredLogs);
     }
 
     public int cleanupExpiredLogs() {

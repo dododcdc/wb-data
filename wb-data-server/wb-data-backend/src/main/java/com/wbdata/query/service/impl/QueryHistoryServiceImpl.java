@@ -131,15 +131,12 @@ public class QueryHistoryServiceImpl implements QueryHistoryService {
 
     @Scheduled(cron = "${wbdata.query.history.cleanup-cron:0 30 3 * * *}")
     public void cleanupExpiredHistoryScheduled() {
-        if (distributedLockExecutor != null) {
-            distributedLockExecutor.runIfAcquired(
-                    "sched:query-history-cleanup",
-                    java.time.Duration.ofMinutes(10),
-                    java.time.Duration.ofSeconds(30),
-                    this::cleanupExpiredHistory);
-            return;
-        }
-        cleanupExpiredHistory();
+        com.wbdata.common.concurrency.DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:query-history-cleanup",
+                java.time.Duration.ofMinutes(10),
+                java.time.Duration.ofSeconds(30),
+                this::cleanupExpiredHistory);
     }
 
     @Override

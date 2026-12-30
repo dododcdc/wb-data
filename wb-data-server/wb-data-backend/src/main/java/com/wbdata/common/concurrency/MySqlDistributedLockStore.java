@@ -1,5 +1,6 @@
 package com.wbdata.common.concurrency;
 
+import com.wbdata.common.concurrency.mapper.WbDistributedLockMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -7,13 +8,11 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
- * 基于 MySQL InnoDB 主键唯一约束与条件更新实现的跨副本租约锁（零额外中间件）。
+ * 基于 MySQL InnoDB 主键唯一约束与数据库服务端 {@code UTC_TIMESTAMP(3)} 实现的跨副本租约锁（消除节点间 JVM 时钟偏差）。
  */
 @Slf4j
 @Component
@@ -42,22 +41,15 @@ public class MySqlDistributedLockStore implements DistributedLockPort {
             throw new IllegalArgumentException("lockName must not be blank");
         }
         String normalizedName = lockName.trim();
-        Duration safeLease = leaseDuration == null || leaseDuration.isZero() || leaseDuration.isNegative()
-                ? Duration.ofSeconds(30)
-                : leaseDuration;
-
-        Instant now = Instant.now(clock);
-        Instant lockedUntil = now.plus(safeLease);
+        long leaseMicros = toPositiveMicros(leaseDuration, Duration.ofSeconds(30));
         String ownerToken = nodeId + ":" + UUID.randomUUID();
+        Instant acquiredAt = Instant.now(clock);
 
-        LocalDateTime nowUtc = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
-        LocalDateTime untilUtc = LocalDateTime.ofInstant(lockedUntil, ZoneOffset.UTC);
-
-        if (lockMapper.insertIfAbsent(normalizedName, ownerToken, untilUtc, nowUtc) == 1) {
-            return Optional.of(new LockHandle(normalizedName, ownerToken, now, lockedUntil));
+        if (lockMapper.insertIfAbsent(normalizedName, ownerToken, leaseMicros) == 1) {
+            return Optional.of(new LockHandle(normalizedName, ownerToken, acquiredAt));
         }
-        if (lockMapper.takeoverIfExpired(normalizedName, ownerToken, untilUtc, nowUtc) == 1) {
-            return Optional.of(new LockHandle(normalizedName, ownerToken, now, lockedUntil));
+        if (lockMapper.takeoverIfExpired(normalizedName, ownerToken, leaseMicros) == 1) {
+            return Optional.of(new LockHandle(normalizedName, ownerToken, acquiredAt));
         }
         return Optional.empty();
     }
@@ -86,13 +78,12 @@ public class MySqlDistributedLockStore implements DistributedLockPort {
     }
 
     @Override
-    public boolean updateLease(LockHandle handle, Instant newLockedUntil) {
-        if (handle == null || newLockedUntil == null) {
+    public boolean updateLeaseFromNow(LockHandle handle, Duration leaseFromNow) {
+        if (handle == null || leaseFromNow == null || leaseFromNow.isZero() || leaseFromNow.isNegative()) {
             return false;
         }
-        LocalDateTime nowUtc = LocalDateTime.ofInstant(Instant.now(clock), ZoneOffset.UTC);
-        LocalDateTime untilUtc = LocalDateTime.ofInstant(newLockedUntil, ZoneOffset.UTC);
-        return lockMapper.updateLeaseByOwner(handle.lockName(), handle.ownerToken(), untilUtc, nowUtc) == 1;
+        long micros = Math.max(1_000L, leaseFromNow.toNanos() / 1_000L);
+        return lockMapper.updateLeaseFromNowByOwner(handle.lockName(), handle.ownerToken(), micros) == 1;
     }
 
     @Override
@@ -105,5 +96,10 @@ public class MySqlDistributedLockStore implements DistributedLockPort {
         } catch (RuntimeException ex) {
             log.warn("释放分布式锁失败（将由租约自动过期）: lockName={}, error={}", handle.lockName(), ex.getMessage());
         }
+    }
+
+    private static long toPositiveMicros(Duration duration, Duration fallback) {
+        Duration effective = (duration == null || duration.isZero() || duration.isNegative()) ? fallback : duration;
+        return Math.max(1_000L, effective.toNanos() / 1_000L);
     }
 }

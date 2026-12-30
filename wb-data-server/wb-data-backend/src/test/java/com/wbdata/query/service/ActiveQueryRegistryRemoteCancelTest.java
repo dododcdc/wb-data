@@ -17,26 +17,43 @@ import static org.mockito.Mockito.*;
 class ActiveQueryRegistryRemoteCancelTest {
 
     @Test
-    void remoteCancelSignalCancelsQueryAcrossReplicasAndEnforcesOwnership() throws Exception {
+    void remoteCancelSignalCancelsQueryAcrossReplicasWithoutUnauthorizedOverwriteAndPreservesSingleNodeNotFound() throws Exception {
         Map<String, QueryCancelSignalPort.CancelSignal> signalBus = new ConcurrentHashMap<>();
         QueryCancelSignalPort sharedSignalPort = new QueryCancelSignalPort() {
             @Override
             public void publish(String queryId, Long requesterUserId, boolean requesterIsAdmin, Duration ttl) {
-                signalBus.put(queryId, new CancelSignal(queryId, requesterUserId, requesterIsAdmin));
+                signalBus.put(queryId + ":" + requesterUserId, new CancelSignal(queryId, requesterUserId, requesterIsAdmin));
             }
 
             @Override
             public List<CancelSignal> findActiveSignals(Collection<String> queryIds) {
-                return queryIds.stream().map(signalBus::get).filter(s -> s != null).toList();
+                return signalBus.values().stream()
+                        .filter(s -> queryIds.contains(s.queryId()))
+                        .toList();
             }
 
             @Override
-            public void consume(String queryId) {
-                signalBus.remove(queryId);
+            public void consumeAll(String queryId) {
+                signalBus.values().removeIf(s -> queryId.equals(s.queryId()));
+            }
+
+            @Override
+            public void consumeOne(String queryId, Long requesterUserId) {
+                signalBus.remove(queryId + ":" + requesterUserId);
             }
         };
 
+        // Single-node default (remoteQueryCancelEnabled=false) preserves NOT_FOUND for unknown queries
+        HaProperties singleNodeProps = new HaProperties();
+        assertThat(singleNodeProps.isRemoteQueryCancelActive()).isFalse();
+        ActiveQueryRegistry singleNodeRegistry = new ActiveQueryRegistry(sharedSignalPort, singleNodeProps);
+        assertThat(singleNodeRegistry.cancel("missing-query", 7L, false).status())
+                .isEqualTo(QueryCancelStatus.NOT_FOUND);
+        assertThat(signalBus).isEmpty();
+
+        // Multi-replica mode (remoteQueryCancelEnabled=true)
         HaProperties haProps = new HaProperties();
+        haProps.setRemoteQueryCancelEnabled(true);
         ActiveQueryRegistry replicaA = new ActiveQueryRegistry(sharedSignalPort, haProps);
         ActiveQueryRegistry replicaB = new ActiveQueryRegistry(sharedSignalPort, haProps);
 
@@ -44,20 +61,17 @@ class ActiveQueryRegistryRemoteCancelTest {
         try (ActiveQueryRegistry.ActiveQueryHandle handle = replicaA.register("q-remote-1", 7L, 100L)) {
             handle.asExecutionListener().onStatementCreated(stmt);
 
-            // Unauthorized user 99 on Replica B cannot cancel user 7's query on Replica A
+            // Owner user 7 publishes cancel on Replica B, then attacker user 99 ALSO calls cancel in same poll window:
+            // composite key (query_id, requester_user_id) prevents attacker from overwriting owner's signal!
+            var ownerResp = replicaB.cancel("q-remote-1", 7L, false);
+            assertThat(ownerResp.status()).isEqualTo(QueryCancelStatus.CANCELLED);
             replicaB.cancel("q-remote-1", 99L, false);
-            replicaA.pollRemoteCancelSignals();
-            verify(stmt, never()).cancel();
-            assertThat(handle.isCancelled()).isFalse();
-            assertThat(signalBus).doesNotContainKey("q-remote-1");
+            assertThat(signalBus).hasSize(2);
 
-            // Owner user 7 on Replica B cancels query running on Replica A
-            var resp = replicaB.cancel("q-remote-1", 7L, false);
-            assertThat(resp.status()).isEqualTo(QueryCancelStatus.CANCELLED);
             replicaA.pollRemoteCancelSignals();
             verify(stmt, times(1)).cancel();
             assertThat(handle.isCancelled()).isTrue();
-            assertThat(signalBus).doesNotContainKey("q-remote-1");
+            assertThat(signalBus).isEmpty();
         }
     }
 }

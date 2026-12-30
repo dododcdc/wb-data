@@ -49,15 +49,12 @@ public class GitSyncExecutionReconciliationService {
 
     @Scheduled(initialDelayString = "PT15S", fixedDelayString = "PT30S")
     public void reconcileScheduled() {
-        if (distributedLockExecutor != null) {
-            distributedLockExecutor.runIfAcquired(
-                    "sched:git-sync-reconcile",
-                    java.time.Duration.ofMinutes(5),
-                    java.time.Duration.ofSeconds(10),
-                    this::reconcile);
-            return;
-        }
-        reconcile();
+        DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:git-sync-reconcile",
+                java.time.Duration.ofMinutes(5),
+                java.time.Duration.ofSeconds(10),
+                this::reconcile);
     }
 
     public void reconcile() {

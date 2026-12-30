@@ -43,23 +43,19 @@ public class RepoLockManager {
     }
 
     private boolean isDistributedRepoLockActive() {
-        return distributedLockExecutor != null
-                && distributedLockExecutor.haProperties().isEnabled()
-                && distributedLockExecutor.haProperties().isDistributedRepoLockEnabled();
+        return distributedLockExecutor != null && distributedLockExecutor.isDistributedRepoLockActive();
     }
 
     private Duration repoLockLease() {
-        long seconds = distributedLockExecutor != null
-                ? Math.max(15L, distributedLockExecutor.haProperties().getRepoLockLeaseSeconds())
-                : 120L;
-        return Duration.ofSeconds(seconds);
+        return distributedLockExecutor != null ? distributedLockExecutor.effectiveRepoLockLease() : Duration.ofSeconds(120L);
     }
 
     private Duration repoLockWait() {
-        long millis = distributedLockExecutor != null
-                ? Math.max(1_000L, distributedLockExecutor.haProperties().getRepoLockWaitMillis())
-                : 15_000L;
-        return Duration.ofMillis(millis);
+        return distributedLockExecutor != null ? distributedLockExecutor.effectiveRepoLockWait() : Duration.ofSeconds(15L);
+    }
+
+    private static String groupLockKey(Long groupId) {
+        return "offline:group:" + groupId;
     }
 
     public <T> T withLock(Long groupId, Supplier<T> action) {
@@ -74,7 +70,7 @@ public class RepoLockManager {
         try {
             if (outermostGroupWrite && isDistributedRepoLockActive()) {
                 return distributedLockExecutor.executeWithLock(
-                        "offline:group:" + groupId, repoLockLease(), repoLockWait(), action);
+                        groupLockKey(groupId), repoLockLease(), repoLockWait(), action);
             }
             return action.get();
         } finally {
@@ -118,7 +114,7 @@ public class RepoLockManager {
                 long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
                 long remainingMs = Math.max(0L, timeoutMillis - elapsedMs);
                 return distributedLockExecutor.tryExecuteWithLock(
-                        "offline:group:" + groupId, repoLockLease(), Duration.ofMillis(remainingMs), action);
+                        groupLockKey(groupId), repoLockLease(), Duration.ofMillis(remainingMs), action);
             }
             return Optional.ofNullable(action.get());
         } finally {
@@ -210,12 +206,10 @@ public class RepoLockManager {
             boolean outermostBranchWrite = groupReadOnly && !branchLock.isWriteLockedByCurrentThread();
             branchLock.writeLock().lock();
             try {
+                // 跨副本共享卷上，分支写与项目组级写共享同一份 .git 元数据目录，统一以 offline:group:{groupId} 互斥。
                 if (outermostBranchWrite && isDistributedRepoLockActive()) {
-                    String lockKey = "offline:group:" + groupId + ":branch:" + normalizedBranch;
-                    if (lockKey.length() > 128) {
-                        lockKey = "offline:group:" + groupId + ":branch:" + Integer.toHexString(normalizedBranch.hashCode());
-                    }
-                    return distributedLockExecutor.executeWithLock(lockKey, repoLockLease(), repoLockWait(), action);
+                    return distributedLockExecutor.executeWithLock(
+                            groupLockKey(groupId), repoLockLease(), repoLockWait(), action);
                 }
                 return action.get();
             } finally {

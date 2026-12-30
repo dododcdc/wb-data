@@ -3,6 +3,8 @@ package com.wbdata.auth.service;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.wbdata.auth.config.LoginSecurityProperties;
+import com.wbdata.auth.service.LoginRateLimitStore.BucketState;
+import com.wbdata.auth.service.LoginRateLimitStore.RateLimitScope;
 import com.wbdata.common.concurrency.HaProperties;
 import com.wbdata.common.observability.SecurityAuditLogger;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,7 +19,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Locale;
-import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -29,10 +30,6 @@ import java.util.regex.Pattern;
 @Component
 public class LoginRateLimiter {
 
-    static final String SCOPE_LOGIN_USER = "LOGIN_USER";
-    static final String SCOPE_LOGIN_IP = "LOGIN_IP";
-    static final String SCOPE_SSO_AUTH_IP = "SSO_AUTH_IP";
-
     private static final int MAX_ENTRIES = 50_000;
     private static final int MAX_SSO_AUTHORIZE_PER_MINUTE = 30;
     private static final Pattern SAFE_IP = Pattern.compile("^[0-9a-fA-F.:]{3,45}$");
@@ -43,7 +40,7 @@ public class LoginRateLimiter {
     private final LoginRateLimitStore sharedStore;
     @Nullable
     private final HaProperties haProperties;
-    private final Cache<String, LoginRateLimitStore.BucketState> fallbackBuckets;
+    private final Cache<String, BucketState> fallbackBuckets;
 
     @Autowired
     public LoginRateLimiter(
@@ -82,23 +79,23 @@ public class LoginRateLimiter {
         String userKey = normalizeKey(username);
         String ipKey = normalizeKey(clientIp);
 
-        checkState(getBucket(SCOPE_LOGIN_USER, userKey), now, "登录失败次数过多，账号已临时锁定",
+        checkState(getBucket(RateLimitScope.LOGIN_USER, userKey), now, "登录失败次数过多，账号已临时锁定",
                 "LOGIN_RATE_LIMITED", null, userKey, clientIp, "");
-        checkState(getBucket(SCOPE_LOGIN_IP, ipKey), now, "当前网络登录尝试过于频繁",
+        checkState(getBucket(RateLimitScope.LOGIN_IP, ipKey), now, "当前网络登录尝试过于频繁",
                 "LOGIN_RATE_LIMITED", null, userKey, clientIp, "");
     }
 
     public void checkIpAllowed(String clientIp, String auditEvent) {
         Instant now = Instant.now(clock);
         String ipKey = normalizeKey(clientIp);
-        checkState(getBucket(SCOPE_LOGIN_IP, ipKey), now, "当前网络登录尝试过于频繁",
+        checkState(getBucket(RateLimitScope.LOGIN_IP, ipKey), now, "当前网络登录尝试过于频繁",
                 auditEvent, null, ipKey, clientIp, "reason=ip_rate_limited ");
     }
 
     public void recordIpFailure(String clientIp) {
         Instant now = Instant.now(clock);
         String ipKey = normalizeKey(clientIp);
-        incrementBucket(SCOPE_LOGIN_IP, ipKey, now,
+        incrementBucket(RateLimitScope.LOGIN_IP, ipKey, now,
                 Math.max(1, properties.getMaxFailuresPerIp()),
                 Duration.ofMinutes(Math.max(1, properties.getIpWindowMinutes())));
     }
@@ -106,12 +103,12 @@ public class LoginRateLimiter {
     public void checkAndRecordSsoAuthorize(String clientIp) {
         Instant now = Instant.now(clock);
         String ipKey = normalizeKey(clientIp);
-        checkState(getBucket(SCOPE_LOGIN_IP, ipKey), now, "当前网络登录尝试过于频繁",
+        checkState(getBucket(RateLimitScope.LOGIN_IP, ipKey), now, "当前网络登录尝试过于频繁",
                 "SSO_LOGIN_FAILED", null, ipKey, clientIp, "reason=ip_rate_limited ");
-        checkState(getBucket(SCOPE_SSO_AUTH_IP, ipKey), now, "单点登录发起过于频繁",
+        checkState(getBucket(RateLimitScope.SSO_AUTH_IP, ipKey), now, "单点登录发起过于频繁",
                 "SSO_LOGIN_FAILED", null, ipKey, clientIp, "reason=authorize_rate_limited ");
-        LoginRateLimitStore.BucketState after = incrementBucket(
-                SCOPE_SSO_AUTH_IP, ipKey, now, MAX_SSO_AUTHORIZE_PER_MINUTE + 1, Duration.ofMinutes(1));
+        BucketState after = incrementBucket(
+                RateLimitScope.SSO_AUTH_IP, ipKey, now, MAX_SSO_AUTHORIZE_PER_MINUTE + 1, Duration.ofMinutes(1));
         checkState(after, now, "单点登录发起过于频繁",
                 "SSO_LOGIN_FAILED", null, ipKey, clientIp, "reason=authorize_rate_limited ");
     }
@@ -121,9 +118,9 @@ public class LoginRateLimiter {
         String userKey = normalizeKey(username);
         String ipKey = normalizeKey(clientIp);
 
-        checkState(getBucket(SCOPE_LOGIN_USER, userKey), now, "密码修改尝试过于频繁",
+        checkState(getBucket(RateLimitScope.LOGIN_USER, userKey), now, "密码修改尝试过于频繁",
                 "USER_CHANGE_PASSWORD", actorUserId, userKey, clientIp, "reason=rate_limited ");
-        checkState(getBucket(SCOPE_LOGIN_IP, ipKey), now, "当前网络密码修改尝试过于频繁",
+        checkState(getBucket(RateLimitScope.LOGIN_IP, ipKey), now, "当前网络密码修改尝试过于频繁",
                 "USER_CHANGE_PASSWORD", actorUserId, userKey, clientIp, "reason=rate_limited ");
     }
 
@@ -132,16 +129,16 @@ public class LoginRateLimiter {
         String userKey = normalizeKey(username);
         String ipKey = normalizeKey(clientIp);
 
-        incrementBucket(SCOPE_LOGIN_USER, userKey, now,
+        incrementBucket(RateLimitScope.LOGIN_USER, userKey, now,
                 Math.max(1, properties.getMaxFailuresPerUsername()),
                 Duration.ofMinutes(Math.max(1, properties.getUsernameLockMinutes())));
-        incrementBucket(SCOPE_LOGIN_IP, ipKey, now,
+        incrementBucket(RateLimitScope.LOGIN_IP, ipKey, now,
                 Math.max(1, properties.getMaxFailuresPerIp()),
                 Duration.ofMinutes(Math.max(1, properties.getIpWindowMinutes())));
     }
 
     public void recordSuccess(String username) {
-        clearBucket(SCOPE_LOGIN_USER, normalizeKey(username));
+        clearBucket(RateLimitScope.LOGIN_USER, normalizeKey(username));
     }
 
     public String resolveClientIp(HttpServletRequest request) {
@@ -178,20 +175,19 @@ public class LoginRateLimiter {
         return sharedStore != null && (haProperties == null || haProperties.isEnabled());
     }
 
-    private LoginRateLimitStore.BucketState getBucket(String scope, String key) {
+    private BucketState getBucket(RateLimitScope scope, String key) {
         if (useSharedStore()) {
             try {
-                Optional<LoginRateLimitStore.BucketState> found = sharedStore.get(scope, key);
-                return found.orElse(null);
+                return sharedStore.get(scope, key).orElse(null);
             } catch (RuntimeException ex) {
                 log.warn("读取共享限流状态失败，降级本地缓存: scope={}, error={}", scope, ex.getMessage());
             }
         }
-        return fallbackBuckets.getIfPresent(scope + ":" + key);
+        return fallbackBuckets.getIfPresent(scope.name() + ":" + key);
     }
 
-    private LoginRateLimitStore.BucketState incrementBucket(
-            String scope, String key, Instant now, int maxFailures, Duration window) {
+    private BucketState incrementBucket(
+            RateLimitScope scope, String key, Instant now, int maxFailures, Duration window) {
         if (useSharedStore()) {
             try {
                 return sharedStore.increment(scope, key, now, maxFailures, window);
@@ -199,28 +195,12 @@ public class LoginRateLimiter {
                 log.warn("更新共享限流状态失败，降级本地缓存: scope={}, error={}", scope, ex.getMessage());
             }
         }
-        return fallbackBuckets.asMap().compute(scope + ":" + key, (ignored, current) -> {
-            if (current != null && current.lockedUntil() != null && current.lockedUntil().isAfter(now)) {
-                return current;
-            }
-            if (current == null || !current.windowExpiresAt().isAfter(now)) {
-                Instant expires = now.plus(window);
-                Instant lockedUntil = maxFailures <= 1 ? expires : null;
-                return new LoginRateLimitStore.BucketState(1, expires, lockedUntil);
-            }
-            int nextCount = current.count() + 1;
-            Instant lockedUntil = current.lockedUntil();
-            Instant expires = current.windowExpiresAt();
-            if (nextCount >= maxFailures) {
-                lockedUntil = now.plus(window);
-                expires = lockedUntil;
-            }
-            return new LoginRateLimitStore.BucketState(nextCount, expires, lockedUntil);
-        });
+        return fallbackBuckets.asMap().compute(scope.name() + ":" + key,
+                (ignored, current) -> BucketState.advance(current, now, maxFailures, window));
     }
 
-    private void clearBucket(String scope, String key) {
-        fallbackBuckets.invalidate(scope + ":" + key);
+    private void clearBucket(RateLimitScope scope, String key) {
+        fallbackBuckets.invalidate(scope.name() + ":" + key);
         if (useSharedStore()) {
             try {
                 sharedStore.clear(scope, key);
@@ -230,7 +210,7 @@ public class LoginRateLimiter {
         }
     }
 
-    private void checkState(LoginRateLimitStore.BucketState state,
+    private void checkState(BucketState state,
                             Instant now,
                             String prefix,
                             String auditEvent,

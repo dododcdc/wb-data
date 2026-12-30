@@ -12,8 +12,7 @@ public interface DistributedLockPort {
     record LockHandle(
             String lockName,
             String ownerToken,
-            Instant acquiredAt,
-            Instant lockedUntil
+            Instant acquiredAt
     ) {
     }
 
@@ -21,7 +20,7 @@ public interface DistributedLockPort {
 
     Optional<LockHandle> tryAcquireBlocking(String lockName, Duration leaseDuration, Duration waitTimeout);
 
-    boolean updateLease(LockHandle handle, Instant newLockedUntil);
+    boolean updateLeaseFromNow(LockHandle handle, Duration leaseFromNow);
 
     void release(LockHandle handle);
 }

@@ -77,6 +77,7 @@ wbdata:
     distributed-repo-lock-enabled: ${WB_DATA_HA_DISTRIBUTED_REPO_LOCK_ENABLED:true}
     repo-lock-wait-millis: ${WB_DATA_HA_REPO_LOCK_WAIT_MILLIS:15000}
     repo-lock-lease-seconds: ${WB_DATA_HA_REPO_LOCK_LEASE_SECONDS:120}
+    remote-query-cancel-enabled: ${WB_DATA_HA_REMOTE_QUERY_CANCEL_ENABLED:false}
     query-cancel-poll-millis: ${WB_DATA_HA_QUERY_CANCEL_POLL_MILLIS:500}
   plugins:
     dir: ${WB_DATA_PLUGIN_DIR}

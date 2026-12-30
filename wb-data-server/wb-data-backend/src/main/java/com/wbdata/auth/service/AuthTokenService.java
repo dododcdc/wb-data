@@ -164,15 +164,12 @@ public class AuthTokenService {
 
     @Scheduled(cron = "${wbdata.security.session-cleanup-cron:0 15 * * * *}")
     public void cleanupExpiredSessionsScheduled() {
-        if (distributedLockExecutor != null) {
-            distributedLockExecutor.runIfAcquired(
-                    "sched:auth-session-cleanup",
-                    Duration.ofMinutes(5),
-                    Duration.ofSeconds(30),
-                    this::cleanupExpiredSessions);
-            return;
-        }
-        cleanupExpiredSessions();
+        DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:auth-session-cleanup",
+                Duration.ofMinutes(5),
+                Duration.ofSeconds(30),
+                this::cleanupExpiredSessions);
     }
 
     public void cleanupExpiredSessions() {

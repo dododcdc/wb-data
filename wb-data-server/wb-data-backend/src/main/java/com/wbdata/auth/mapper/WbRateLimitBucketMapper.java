@@ -17,13 +17,16 @@ public interface WbRateLimitBucketMapper {
             + "FROM wb_rate_limit_bucket WHERE scope = #{scope} AND bucket_key = #{bucketKey}")
     WbRateLimitBucket findOne(@Param("scope") String scope, @Param("bucketKey") String bucketKey);
 
+    @Insert("INSERT IGNORE INTO wb_rate_limit_bucket (scope, bucket_key, hit_count, window_expires_at, locked_until, updated_at) "
+            + "VALUES (#{scope}, #{bucketKey}, 0, #{epoch}, NULL, #{now})")
+    int insertPlaceholderIfAbsent(@Param("scope") String scope,
+                                  @Param("bucketKey") String bucketKey,
+                                  @Param("epoch") LocalDateTime epoch,
+                                  @Param("now") LocalDateTime now);
+
     @Select("SELECT scope, bucket_key, hit_count, window_expires_at, locked_until, updated_at "
             + "FROM wb_rate_limit_bucket WHERE scope = #{scope} AND bucket_key = #{bucketKey} FOR UPDATE")
     WbRateLimitBucket findForUpdate(@Param("scope") String scope, @Param("bucketKey") String bucketKey);
-
-    @Insert("INSERT INTO wb_rate_limit_bucket (scope, bucket_key, hit_count, window_expires_at, locked_until, updated_at) "
-            + "VALUES (#{scope}, #{bucketKey}, #{hitCount}, #{windowExpiresAt}, #{lockedUntil}, #{updatedAt})")
-    int insertBucket(WbRateLimitBucket bucket);
 
     @Update("UPDATE wb_rate_limit_bucket SET hit_count = #{hitCount}, window_expires_at = #{windowExpiresAt}, "
             + "locked_until = #{lockedUntil}, updated_at = #{updatedAt} "
