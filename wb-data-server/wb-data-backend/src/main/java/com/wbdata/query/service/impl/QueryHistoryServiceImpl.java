@@ -126,8 +126,23 @@ public class QueryHistoryServiceImpl implements QueryHistoryService {
                 .eq(WbQueryHistory::getUserId, userId));
     }
 
-    @Override
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wbdata.common.concurrency.DistributedLockExecutor distributedLockExecutor;
+
     @Scheduled(cron = "${wbdata.query.history.cleanup-cron:0 30 3 * * *}")
+    public void cleanupExpiredHistoryScheduled() {
+        if (distributedLockExecutor != null) {
+            distributedLockExecutor.runIfAcquired(
+                    "sched:query-history-cleanup",
+                    java.time.Duration.ofMinutes(10),
+                    java.time.Duration.ofSeconds(30),
+                    this::cleanupExpiredHistory);
+            return;
+        }
+        cleanupExpiredHistory();
+    }
+
+    @Override
     public int cleanupExpiredHistory() {
         try {
             LocalDateTime cutoff = LocalDateTime.now().minusDays(retentionDays);

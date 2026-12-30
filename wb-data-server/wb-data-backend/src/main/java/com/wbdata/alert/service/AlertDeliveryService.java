@@ -171,7 +171,22 @@ public class AlertDeliveryService {
         }
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wbdata.common.concurrency.DistributedLockExecutor distributedLockExecutor;
+
     @Scheduled(cron = "${wbdata.alert.cleanup-cron:0 40 3 * * *}")
+    public void cleanupExpiredDeliveryLogsScheduled() {
+        if (distributedLockExecutor != null) {
+            distributedLockExecutor.runIfAcquired(
+                    "sched:alert-delivery-cleanup",
+                    java.time.Duration.ofMinutes(10),
+                    java.time.Duration.ofSeconds(30),
+                    this::cleanupExpiredDeliveryLogs);
+            return;
+        }
+        cleanupExpiredDeliveryLogs();
+    }
+
     public void cleanupExpiredDeliveryLogs() {
         int retentionDays = Math.max(1, alertProperties.getDeliveryRetentionDays());
         LocalDateTime cutoff = LocalDateTime.now().minusDays(retentionDays);

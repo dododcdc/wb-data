@@ -1,12 +1,15 @@
 package com.wbdata.offline.kestra;
 
+import com.wbdata.common.concurrency.DistributedLockExecutor;
 import com.wbdata.offline.config.KestraPurgeProperties;
 import com.wbdata.offline.config.OfflineKestraProperties;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -24,6 +27,8 @@ public class KestraPurgeFlowSynchronizer {
     private final KestraPurgeProperties purgeProperties;
 
     private final AtomicBoolean synced = new AtomicBoolean(false);
+    @Autowired(required = false)
+    private DistributedLockExecutor distributedLockExecutor;
 
     @Scheduled(
             initialDelayString = "${wbdata.offline.kestra.purge.sync-initial-delay-ms:15000}",
@@ -31,6 +36,14 @@ public class KestraPurgeFlowSynchronizer {
     )
     public void reconcileIfNeeded() {
         if (synced.get()) {
+            return;
+        }
+        if (distributedLockExecutor != null) {
+            distributedLockExecutor.runIfAcquired(
+                    "sched:kestra-purge-sync",
+                    Duration.ofMinutes(2),
+                    Duration.ofSeconds(30),
+                    this::reconcile);
             return;
         }
         reconcile();
