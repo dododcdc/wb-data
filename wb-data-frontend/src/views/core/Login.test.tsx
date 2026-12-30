@@ -3,15 +3,18 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { login } from '@/api/auth';
+import { getAuthProviders, login, startSsoLogin } from '@/api/auth';
 import { useAuthStore } from '@/utils/auth';
 import Login from './Login';
+import { SSO_PENDING_PROVIDER_KEY } from './SsoCallback';
 
 vi.mock('@/api/auth', () => ({
     login: vi.fn(),
     logout: vi.fn(),
     getAuthContext: vi.fn(),
     selectGroupContext: vi.fn(),
+    getAuthProviders: vi.fn(),
+    startSsoLogin: vi.fn(),
 }));
 
 function LocationDisplay() {
@@ -35,6 +38,9 @@ describe('Login Component', () => {
     beforeEach(() => {
         useAuthStore.getState().clearAuth();
         vi.mocked(login).mockReset();
+        vi.mocked(getAuthProviders).mockReset().mockResolvedValue({ localLoginEnabled: true, providers: [] });
+        vi.mocked(startSsoLogin).mockReset();
+        window.sessionStorage.clear();
         vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     });
 
@@ -318,5 +324,53 @@ describe('Login Component', () => {
                 value: originalMatchMedia,
             });
         }
+    });
+
+    it('renders SSO provider button when enabled and starts authorize flow with return path', async () => {
+        vi.mocked(getAuthProviders).mockResolvedValue({
+            localLoginEnabled: true,
+            providers: [{ id: 'oidc', displayName: '企业单点登录 (OIDC)', protocol: 'OIDC' }],
+        });
+        vi.mocked(startSsoLogin).mockResolvedValue({
+            providerId: 'oidc',
+            authorizationUrl: 'https://idp.example.com/authorize?state=s1',
+            state: 's1',
+        });
+
+        const assignSpy = vi.fn();
+        const originalLocation = window.location;
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...originalLocation, assign: assignSpy },
+        });
+        try {
+            renderLogin([{ pathname: '/login', state: { from: { pathname: '/target-page' } } }]);
+            const ssoButton = await screen.findByRole('button', { name: '企业单点登录 (OIDC)' });
+            fireEvent.click(ssoButton);
+
+            await waitFor(() => {
+                expect(startSsoLogin).toHaveBeenCalledWith('oidc', '/target-page');
+            });
+            expect(window.sessionStorage.getItem(SSO_PENDING_PROVIDER_KEY)).toBe('oidc');
+            expect(assignSpy).toHaveBeenCalledWith('https://idp.example.com/authorize?state=s1');
+        } finally {
+            Object.defineProperty(window, 'location', {
+                configurable: true,
+                value: originalLocation,
+            });
+        }
+    });
+
+    it('hides local username/password form when localLoginEnabled is false and an SSO provider is active', async () => {
+        vi.mocked(getAuthProviders).mockResolvedValue({
+            localLoginEnabled: false,
+            providers: [{ id: 'oidc', displayName: '飞书单点登录', protocol: 'OIDC' }],
+        });
+
+        renderLogin();
+
+        expect(await screen.findByRole('button', { name: '飞书单点登录' })).toBeTruthy();
+        expect(screen.queryByLabelText('用户名')).toBeNull();
+        expect(screen.queryByLabelText('密码')).toBeNull();
     });
 });

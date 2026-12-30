@@ -37,3 +37,25 @@ export interface AuthContextResponse {
     accessibleGroups: ProjectGroupContextItem[];
     permissions: string[];
 }
+
+export interface ExternalAuthProviderInfo {
+    id: string;
+    displayName: string;
+    protocol: string;
+}
+
+export interface AuthProvidersResponse {
+    localLoginEnabled: boolean;
+    providers: ExternalAuthProviderInfo[];
+}
+
+export interface SsoAuthorizeResponse {
+    providerId: string;
+    authorizationUrl: string;
+    state: string;
+}
+
+export interface SsoCallbackResponse {
+    login: LoginResponse;
+    returnTo: string;
+}

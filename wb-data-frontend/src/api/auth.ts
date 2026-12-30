@@ -1,8 +1,34 @@
 import request from '@/utils/request';
-import type { LoginRequest, LoginResponse, AuthContextResponse, ChangePasswordRequest } from '@/types/auth';
+import type {
+    AuthContextResponse,
+    AuthProvidersResponse,
+    ChangePasswordRequest,
+    LoginRequest,
+    LoginResponse,
+    SsoAuthorizeResponse,
+    SsoCallbackResponse,
+} from '@/types/auth';
 
 export const login = (data: LoginRequest) => {
     return request.post<unknown, LoginResponse>('/api/v1/auth/login', data);
+};
+
+export const getAuthProviders = () => {
+    return request.get<unknown, AuthProvidersResponse>('/api/v1/auth/providers');
+};
+
+export const startSsoLogin = (providerId: string, returnTo?: string) => {
+    return request.post<unknown, SsoAuthorizeResponse>(
+        `/api/v1/auth/sso/${encodeURIComponent(providerId)}/authorize`,
+        returnTo ? { returnTo } : {},
+    );
+};
+
+export const completeSsoLogin = (providerId: string, code: string, state: string) => {
+    return request.post<unknown, SsoCallbackResponse>(
+        `/api/v1/auth/sso/${encodeURIComponent(providerId)}/callback`,
+        { code, state },
+    );
 };
 
 export const logout = () => {
