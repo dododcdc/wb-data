@@ -54,15 +54,10 @@ public class AuthSsoController {
             HttpServletRequest httpRequest,
             HttpServletResponse httpResponse) {
         String returnTo = request != null ? request.returnTo() : null;
-        SsoAuthService.StartLoginOutcome outcome = ssoAuthService.startAuthorize(providerId, returnTo);
-        ResponseCookie txCookie = ResponseCookie.from(SSO_TX_COOKIE_NAME, outcome.browserBindingToken())
-                .httpOnly(true)
-                .secure(isSecureRequest(httpRequest))
-                .sameSite("Lax")
-                .path(SSO_COOKIE_PATH)
-                .maxAge(Duration.ofSeconds(outcome.maxAgeSeconds()))
-                .build();
-        httpResponse.addHeader(HttpHeaders.SET_COOKIE, txCookie.toString());
+        String clientIp = loginRateLimiter.resolveClientIp(httpRequest);
+        SsoAuthService.StartLoginOutcome outcome = ssoAuthService.startAuthorize(providerId, returnTo, clientIp);
+        httpResponse.addHeader(HttpHeaders.SET_COOKIE,
+                buildTxCookie(outcome.browserBindingToken(), Duration.ofSeconds(outcome.maxAgeSeconds()), httpRequest));
         return Result.success(new SsoAuthorizeResponse(
                 outcome.startResult().providerId(),
                 outcome.startResult().authorizationUrl(),
@@ -88,15 +83,19 @@ public class AuthSsoController {
             );
             return Result.success(response);
         } finally {
-            ResponseCookie clearCookie = ResponseCookie.from(SSO_TX_COOKIE_NAME, "")
-                    .httpOnly(true)
-                    .secure(isSecureRequest(httpRequest))
-                    .sameSite("Lax")
-                    .path(SSO_COOKIE_PATH)
-                    .maxAge(Duration.ZERO)
-                    .build();
-            httpResponse.addHeader(HttpHeaders.SET_COOKIE, clearCookie.toString());
+            httpResponse.addHeader(HttpHeaders.SET_COOKIE, buildTxCookie("", Duration.ZERO, httpRequest));
         }
+    }
+
+    private String buildTxCookie(String value, Duration maxAge, HttpServletRequest request) {
+        return ResponseCookie.from(SSO_TX_COOKIE_NAME, value)
+                .httpOnly(true)
+                .secure(isSecureRequest(request))
+                .sameSite("Lax")
+                .path(SSO_COOKIE_PATH)
+                .maxAge(maxAge)
+                .build()
+                .toString();
     }
 
     private boolean isSecureRequest(HttpServletRequest request) {

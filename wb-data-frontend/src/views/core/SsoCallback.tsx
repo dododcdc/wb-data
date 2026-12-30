@@ -6,16 +6,10 @@ import { completeSsoLogin } from '@/api/auth';
 import type { SsoCallbackResponse } from '@/types/auth';
 import { useAuthStore } from '@/utils/auth';
 import { getErrorMessage } from '@/utils/error';
+import { sanitizeSafeReturnPath } from './ssoRedirect';
 import './RouteState.css';
 
 export const SSO_PENDING_PROVIDER_KEY = 'wb_sso_pending_provider';
-
-function sanitizeReturnPath(raw: string | null | undefined): string {
-    if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/login')) {
-        return '/';
-    }
-    return raw;
-}
 
 export default function SsoCallback() {
     const navigate = useNavigate();
@@ -63,7 +57,7 @@ export default function SsoCallback() {
                 if (!cancelled) {
                     useAuthStore.getState().setToken(res.login.accessToken);
                     useAuthStore.getState().setUserInfo(res.login.user);
-                    navigate(sanitizeReturnPath(res.returnTo), { replace: true });
+                    navigate(sanitizeSafeReturnPath(res.returnTo), { replace: true });
                 }
             })
             .catch((error: unknown) => {

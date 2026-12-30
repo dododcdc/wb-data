@@ -373,4 +373,55 @@ describe('Login Component', () => {
         expect(screen.queryByLabelText('用户名')).toBeNull();
         expect(screen.queryByLabelText('密码')).toBeNull();
     });
+
+    it('retries SSO authorize rather than submitting local password form and blocks non-http authorizationUrl', async () => {
+        vi.mocked(getAuthProviders).mockResolvedValue({
+            localLoginEnabled: true,
+            providers: [{ id: 'oidc', displayName: '企业单点登录 (OIDC)', protocol: 'OIDC' }],
+        });
+        const axios502 = new AxiosError(
+            'Bad Gateway',
+            'ERR_BAD_RESPONSE',
+            undefined,
+            undefined,
+            {
+                data: { message: '连接认证源失败，请稍后重试' },
+                status: 502,
+                statusText: 'Bad Gateway',
+                headers: {},
+                config: { headers: new AxiosHeaders() },
+            },
+        );
+        vi.mocked(startSsoLogin)
+            .mockRejectedValueOnce(axios502)
+            .mockResolvedValueOnce({
+                providerId: 'oidc',
+                authorizationUrl: 'javascript:alert(1)',
+                state: 's2',
+            });
+
+        const assignSpy = vi.fn();
+        const originalLocation = window.location;
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...originalLocation, assign: assignSpy },
+        });
+        try {
+            renderLogin();
+            fireEvent.click(await screen.findByRole('button', { name: '企业单点登录 (OIDC)' }));
+
+            expect(await screen.findByText('登录失败，请稍后重试')).toBeTruthy();
+            fireEvent.click(screen.getByRole('button', { name: '重试' }));
+
+            expect(await screen.findByText('外部认证跳转地址无效，请联系系统管理员')).toBeTruthy();
+            expect(startSsoLogin).toHaveBeenCalledTimes(2);
+            expect(login).not.toHaveBeenCalled();
+            expect(assignSpy).not.toHaveBeenCalled();
+        } finally {
+            Object.defineProperty(window, 'location', {
+                configurable: true,
+                value: originalLocation,
+            });
+        }
+    });
 });

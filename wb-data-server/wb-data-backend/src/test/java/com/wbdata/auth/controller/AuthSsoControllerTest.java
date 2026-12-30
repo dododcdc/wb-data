@@ -39,13 +39,14 @@ class AuthSsoControllerTest {
                 true, List.of(new ExternalAuthProviderResponse("oidc", "企业 SSO", "OIDC"))));
         assertThat(controller.listProviders().getData().providers()).hasSize(1);
 
-        when(ssoAuthService.startAuthorize("oidc", "/query")).thenReturn(new SsoAuthService.StartLoginOutcome(
+        when(ssoAuthService.startAuthorize("oidc", "/query", "10.0.0.9")).thenReturn(new SsoAuthService.StartLoginOutcome(
                 new ExternalAuthStartResult("oidc", "https://idp.example.com/auth?state=s1", "s1"),
                 "tx-secret-1",
                 300));
 
         MockHttpServletRequest authReq = new MockHttpServletRequest("POST", "/api/v1/auth/sso/oidc/authorize");
         authReq.addHeader("X-Forwarded-Proto", "https");
+        authReq.addHeader("X-Real-IP", "10.0.0.9");
         MockHttpServletResponse authRes = new MockHttpServletResponse();
 
         var authorizeData = controller.authorize("oidc", new SsoAuthorizeRequest("/query"), authReq, authRes).getData();

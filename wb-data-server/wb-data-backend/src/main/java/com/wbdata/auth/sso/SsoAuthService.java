@@ -77,7 +77,10 @@ public class SsoAuthService {
         return new AuthProvidersResponse(localLoginEnabled, enabledProviders);
     }
 
-    public StartLoginOutcome startAuthorize(String providerId, String returnTo) {
+    public StartLoginOutcome startAuthorize(String providerId, String returnTo, String clientIp) {
+        String safeIp = (clientIp == null || clientIp.isBlank()) ? "unknown" : clientIp.trim();
+        loginRateLimiter.checkAndRecordSsoAuthorize(safeIp);
+
         ExternalAuthProvider provider = requireEnabledProvider(providerId);
         String state = randomUrlSafe(24);
         String nonce = randomUrlSafe(24);
@@ -88,6 +91,8 @@ public class SsoAuthService {
         String safeReturnTo = sanitizeReturnTo(returnTo);
 
         ExternalAuthStartResult startResult = provider.buildAuthorizationRequest(state, nonce, codeChallenge);
+        OidcHttpSupport.requireHttpUrl(startResult.authorizationUrl(), "授权跳转地址");
+
         stateStore.save(new SsoStateStore.SsoAuthTransaction(
                 state,
                 provider.providerId(),
@@ -110,66 +115,56 @@ public class SsoAuthService {
         loginRateLimiter.checkIpAllowed(safeIp, "SSO_LOGIN_FAILED");
 
         ExternalAuthProvider provider = requireEnabledProvider(providerId);
+        String providerTarget = "sso:" + provider.providerId();
+
         if (code == null || code.isBlank() || state == null || state.isBlank()) {
-            loginRateLimiter.recordIpFailure(safeIp);
-            SecurityAuditLogger.record("SSO_LOGIN_FAILED", null, "sso:" + provider.providerId(), "FAILED",
-                    "reason=missing_code_or_state ip=" + safeIp);
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "单点登录回调缺少必要参数");
+            throw failCallback(safeIp, providerTarget, "FAILED", "reason=missing_code_or_state",
+                    HttpStatus.BAD_REQUEST, "单点登录回调缺少必要参数");
         }
 
         SsoStateStore.SsoAuthTransaction tx = stateStore.consume(state).orElse(null);
         if (tx == null || !provider.providerId().equals(tx.providerId())) {
-            loginRateLimiter.recordIpFailure(safeIp);
-            SecurityAuditLogger.record("SSO_LOGIN_FAILED", null, "sso:" + provider.providerId(), "FAILED",
-                    "reason=invalid_or_expired_state ip=" + safeIp);
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "单点登录会话已过期或无效，请重新发起登录");
+            throw failCallback(safeIp, providerTarget, "FAILED", "reason=invalid_or_expired_state",
+                    HttpStatus.UNAUTHORIZED, "单点登录会话已过期或无效，请重新发起登录");
         }
 
         if (browserBindingToken == null
                 || !MessageDigest.isEqual(
                         tx.browserBindingToken().getBytes(StandardCharsets.UTF_8),
                         browserBindingToken.getBytes(StandardCharsets.UTF_8))) {
-            loginRateLimiter.recordIpFailure(safeIp);
-            SecurityAuditLogger.record("SSO_LOGIN_FAILED", null, "sso:" + provider.providerId(), "DENIED",
-                    "reason=browser_binding_mismatch ip=" + safeIp);
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "单点登录浏览器上下文校验失败，请重新发起登录");
+            throw failCallback(safeIp, providerTarget, "DENIED", "reason=browser_binding_mismatch",
+                    HttpStatus.UNAUTHORIZED, "单点登录浏览器上下文校验失败，请重新发起登录");
         }
 
         ExternalIdentity identity;
         try {
             identity = provider.exchangeAuthorizationCode(code, tx.nonce(), tx.codeVerifier());
         } catch (ResponseStatusException ex) {
-            loginRateLimiter.recordIpFailure(safeIp);
-            SecurityAuditLogger.record("SSO_LOGIN_FAILED", null, "sso:" + provider.providerId(), "FAILED",
-                    "reason=exchange_failed ip=" + safeIp);
+            recordCallbackFailure(safeIp, providerTarget, "FAILED", "reason=exchange_failed");
             throw ex;
         }
 
         if (identity == null || identity.externalSubject() == null || identity.externalSubject().isBlank()) {
-            loginRateLimiter.recordIpFailure(safeIp);
-            SecurityAuditLogger.record("SSO_LOGIN_FAILED", null, "sso:" + provider.providerId(), "FAILED",
-                    "reason=missing_subject ip=" + safeIp);
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "外部认证源未返回有效的用户标识");
+            throw failCallback(safeIp, providerTarget, "FAILED", "reason=missing_subject",
+                    HttpStatus.UNAUTHORIZED, "外部认证源未返回有效的用户标识");
         }
 
-        SsoSecurityProperties.OidcProperties oidcCfg = properties.getOidc();
         UserExternalIdentityPort.ResolutionResult resolution = externalIdentityPort.resolveOrProvision(
                 identity,
-                oidcCfg.isAutoLinkByUsername(),
-                oidcCfg.isAutoCreateUser()
+                provider.provisioningPolicy()
         );
 
         if (!resolution.isSuccess() || resolution.account() == null) {
-            loginRateLimiter.recordIpFailure(safeIp);
-            String target = "sso:" + provider.providerId() + "/" + identity.externalSubject();
-            SecurityAuditLogger.record("SSO_LOGIN_FAILED", null, target, "DENIED",
-                    "outcome=" + resolution.outcome() + " " + resolution.detail() + " ip=" + safeIp);
-            throw switch (resolution.outcome()) {
-                case ACCOUNT_DISABLED -> new ResponseStatusException(HttpStatus.FORBIDDEN, "账号已被禁用，请联系管理员");
-                case SUBJECT_CONFLICT -> new ResponseStatusException(HttpStatus.FORBIDDEN, "本地账号已绑定其他外部身份，请联系系统管理员处理");
-                case USER_NOT_PROVISIONED -> new ResponseStatusException(HttpStatus.FORBIDDEN, "该外部账号尚未在平台开通，请联系系统管理员");
-                default -> new ResponseStatusException(HttpStatus.FORBIDDEN, "外部账号登录受限");
+            String target = providerTarget + "/" + identity.externalSubject();
+            String message = switch (resolution.outcome()) {
+                case ACCOUNT_DISABLED -> "账号已被禁用，请联系管理员";
+                case SUBJECT_CONFLICT -> "本地账号已绑定其他外部身份，请联系系统管理员处理";
+                case USER_NOT_PROVISIONED -> "该外部账号尚未在平台开通，请联系系统管理员";
+                default -> "外部账号登录受限";
             };
+            throw failCallback(safeIp, target, "DENIED",
+                    "outcome=" + resolution.outcome() + " " + resolution.detail(),
+                    HttpStatus.FORBIDDEN, message);
         }
 
         if (resolution.outcome() == UserExternalIdentityPort.ResolutionOutcome.LINKED_BY_USERNAME) {
@@ -188,6 +183,22 @@ public class SsoAuthService {
                 "provider=" + provider.providerId() + " ip=" + safeIp);
         log.info("用户 {} 通过外部认证源 {} 登录成功", resolution.account().id(), provider.providerId());
         return new SsoCallbackResponse(loginResponse, tx.returnTo());
+    }
+
+    private ResponseStatusException failCallback(
+            String safeIp,
+            String target,
+            String result,
+            String detail,
+            HttpStatus status,
+            String message) {
+        recordCallbackFailure(safeIp, target, result, detail);
+        return new ResponseStatusException(status, message);
+    }
+
+    private void recordCallbackFailure(String safeIp, String target, String result, String detail) {
+        loginRateLimiter.recordIpFailure(safeIp);
+        SecurityAuditLogger.record("SSO_LOGIN_FAILED", null, target, result, detail + " ip=" + safeIp);
     }
 
     private ExternalAuthProvider requireEnabledProvider(String providerId) {

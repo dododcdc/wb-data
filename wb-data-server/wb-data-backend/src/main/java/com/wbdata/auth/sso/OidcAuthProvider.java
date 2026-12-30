@@ -19,6 +19,12 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static com.wbdata.auth.sso.OidcHttpSupport.booleanOrNull;
+import static com.wbdata.auth.sso.OidcHttpSupport.hasText;
+import static com.wbdata.auth.sso.OidcHttpSupport.requireHttpUrl;
+import static com.wbdata.auth.sso.OidcHttpSupport.sendBounded;
+import static com.wbdata.auth.sso.OidcHttpSupport.textOrNull;
+
 /**
  * 标准 OpenID Connect（Authorization Code + PKCE S256）认证源实现。
  */
@@ -37,7 +43,7 @@ public class OidcAuthProvider implements ExternalAuthProvider {
             OidcDiscoveryClient discoveryClient,
             OidcJwtVerifier jwtVerifier,
             ObjectMapper objectMapper) {
-        this(properties, discoveryClient, jwtVerifier, objectMapper, buildHttpClient(properties));
+        this(properties, discoveryClient, jwtVerifier, objectMapper, discoveryClient.httpClient());
     }
 
     OidcAuthProvider(
@@ -77,8 +83,15 @@ public class OidcAuthProvider implements ExternalAuthProvider {
         }
         return hasText(cfg.getClientId())
                 && hasText(cfg.getRedirectUri())
-                && (hasText(cfg.getIssuerUri())
-                || (hasText(cfg.getAuthorizationUri()) && hasText(cfg.getTokenUri()) && hasText(cfg.getJwksUri())));
+                && hasText(cfg.getIssuerUri());
+    }
+
+    @Override
+    public UserExternalIdentityPort.ProvisioningPolicy provisioningPolicy() {
+        SsoSecurityProperties.OidcProperties cfg = properties.getOidc();
+        return new UserExternalIdentityPort.ProvisioningPolicy(
+                cfg.isAutoLinkByUsername(),
+                cfg.isAutoCreateUser());
     }
 
     @Override
@@ -88,6 +101,8 @@ public class OidcAuthProvider implements ExternalAuthProvider {
         }
         SsoSecurityProperties.OidcProperties cfg = properties.getOidc();
         OidcDiscoveryClient.OidcProviderMetadata metadata = discoveryClient.resolveMetadata();
+        requireHttpUrl(metadata.authorizationEndpoint(), "OIDC authorization_endpoint");
+        requireHttpUrl(cfg.getRedirectUri(), "OIDC redirect-uri");
 
         Map<String, String> query = new LinkedHashMap<>();
         query.put("response_type", "code");
@@ -119,25 +134,28 @@ public class OidcAuthProvider implements ExternalAuthProvider {
         JsonNode idClaims = jwtVerifier.verifyIdToken(
                 idToken,
                 metadata.jwksUri(),
-                metadata.issuer(),
-                cfg.getClientId().trim(),
-                expectedNonce,
-                cfg.getClockSkewSeconds()
+                new OidcJwtVerifier.IdTokenExpectations(
+                        metadata.issuer(),
+                        cfg.getClientId().trim(),
+                        expectedNonce,
+                        cfg.getClockSkewSeconds()
+                )
         );
 
         String sub = textOrNull(idClaims, "sub");
         String username = extractClaim(idClaims, cfg.getUsernameClaim());
         String displayName = extractClaim(idClaims, cfg.getDisplayNameClaim());
         String email = extractClaim(idClaims, cfg.getEmailClaim());
+        Boolean emailVerified = booleanOrNull(idClaims, "email_verified");
 
-        if ((username == null || displayName == null || email == null)
+        if ((username == null || displayName == null || email == null || emailVerified == null)
                 && hasText(metadata.userinfoEndpoint())
                 && hasText(accessToken)) {
             JsonNode userInfo = fetchUserInfo(metadata.userinfoEndpoint(), accessToken);
             if (userInfo != null) {
                 String userInfoSub = textOrNull(userInfo, "sub");
-                if (userInfoSub != null && !userInfoSub.equals(sub)) {
-                    throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "OIDC UserInfo sub 与 id_token 不一致");
+                if (userInfoSub == null || !userInfoSub.equals(sub)) {
+                    throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "OIDC UserInfo sub 缺失或与 id_token 不一致");
                 }
                 if (username == null) {
                     username = extractClaim(userInfo, cfg.getUsernameClaim());
@@ -148,13 +166,17 @@ public class OidcAuthProvider implements ExternalAuthProvider {
                 if (email == null) {
                     email = extractClaim(userInfo, cfg.getEmailClaim());
                 }
+                if (emailVerified == null) {
+                    emailVerified = booleanOrNull(userInfo, "email_verified");
+                }
             }
         }
 
-        if (username == null) {
+        boolean verifiedEmail = Boolean.TRUE.equals(emailVerified);
+        if (username == null && verifiedEmail) {
             username = email;
         }
-        return new ExternalIdentity(providerId(), sub, username, displayName, email);
+        return new ExternalIdentity(providerId(), sub, username, displayName, email, verifiedEmail);
     }
 
     private JsonNode exchangeToken(
@@ -162,6 +184,7 @@ public class OidcAuthProvider implements ExternalAuthProvider {
             SsoSecurityProperties.OidcProperties cfg,
             String code,
             String codeVerifier) {
+        URI uri = requireHttpUrl(tokenEndpoint, "OIDC token_endpoint");
         Map<String, String> form = new LinkedHashMap<>();
         form.put("grant_type", "authorization_code");
         form.put("code", code);
@@ -175,13 +198,13 @@ public class OidcAuthProvider implements ExternalAuthProvider {
         }
 
         try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(tokenEndpoint))
+            HttpRequest request = HttpRequest.newBuilder(uri)
                     .POST(HttpRequest.BodyPublishers.ofString(encodeForm(form), StandardCharsets.UTF_8))
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .header("Accept", "application/json")
                     .timeout(Duration.ofSeconds(Math.max(2, cfg.getReadTimeoutSeconds())))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = sendBounded(httpClient, request, "连接 OIDC 令牌端点失败");
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "OIDC 授权码换取令牌失败");
             }
@@ -194,18 +217,21 @@ public class OidcAuthProvider implements ExternalAuthProvider {
     }
 
     private JsonNode fetchUserInfo(String userinfoEndpoint, String accessToken) {
+        URI uri = requireHttpUrl(userinfoEndpoint, "OIDC userinfo_endpoint");
         try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(userinfoEndpoint))
+            HttpRequest request = HttpRequest.newBuilder(uri)
                     .GET()
                     .header("Authorization", "Bearer " + accessToken)
                     .header("Accept", "application/json")
                     .timeout(Duration.ofSeconds(Math.max(2, properties.getOidc().getReadTimeoutSeconds())))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = sendBounded(httpClient, request, "拉取 OIDC UserInfo 失败");
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 return null;
             }
             return objectMapper.readTree(response.body());
+        } catch (ResponseStatusException ex) {
+            throw ex;
         } catch (Exception ex) {
             return null;
         }
@@ -223,22 +249,5 @@ public class OidcAuthProvider implements ExternalAuthProvider {
                 .map(e -> URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8) + "="
                         + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8))
                 .collect(Collectors.joining("&"));
-    }
-
-    private static HttpClient buildHttpClient(SsoSecurityProperties properties) {
-        int connectSec = Math.max(2, properties.getOidc().getConnectTimeoutSeconds());
-        return HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(connectSec))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
-    }
-
-    private static boolean hasText(String value) {
-        return value != null && !value.isBlank();
-    }
-
-    private static String textOrNull(JsonNode node, String field) {
-        JsonNode value = node != null ? node.get(field) : null;
-        return value != null && value.isTextual() && !value.asText().isBlank() ? value.asText().trim() : null;
     }
 }

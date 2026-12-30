@@ -8,6 +8,7 @@ import com.wbdata.user.mapper.WbUserIdentityMapper;
 import com.wbdata.user.mapper.WbUserMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -15,6 +16,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class UserExternalIdentityAdapterTest {
+
+    private static final UserExternalIdentityPort.ProvisioningPolicy LINK_ONLY =
+            new UserExternalIdentityPort.ProvisioningPolicy(true, false);
+    private static final UserExternalIdentityPort.ProvisioningPolicy LINK_AND_CREATE =
+            new UserExternalIdentityPort.ProvisioningPolicy(true, true);
 
     @Test
     void existingLinkResolvesActiveUserAndRejectsDisabledUser() {
@@ -39,24 +45,38 @@ class UserExternalIdentityAdapterTest {
         activeUser.setStatus("ACTIVE");
         when(userMapper.selectById(9L)).thenReturn(activeUser);
 
-        ExternalIdentity identity = new ExternalIdentity("oidc", "sub-9", "alice", "Alice Chen", "alice@example.com");
-        UserExternalIdentityPort.ResolutionResult res = adapter.resolveOrProvision(identity, true, false);
+        ExternalIdentity identity = new ExternalIdentity("oidc", "sub-9", "alice", "Alice Chen", "alice@example.com", true);
+        UserExternalIdentityPort.ResolutionResult res = adapter.resolveOrProvision(identity, LINK_ONLY);
         assertThat(res.outcome()).isEqualTo(UserExternalIdentityPort.ResolutionOutcome.EXISTING_LINK);
         assertThat(res.account().username()).isEqualTo("alice");
         verify(identityMapper).updateById(any(WbUserIdentity.class));
 
         activeUser.setStatus("DISABLED");
-        UserExternalIdentityPort.ResolutionResult disabledRes = adapter.resolveOrProvision(identity, true, false);
+        UserExternalIdentityPort.ResolutionResult disabledRes = adapter.resolveOrProvision(identity, LINK_ONLY);
         assertThat(disabledRes.outcome()).isEqualTo(UserExternalIdentityPort.ResolutionOutcome.ACCOUNT_DISABLED);
         assertThat(disabledRes.isSuccess()).isFalse();
     }
 
     @Test
-    void autoLinkByUsernameBindsOnceAndBlocksSubjectHijack() {
+    void autoLinkByUsernameRequiresExactValidUsernameAndBlocksSubjectHijackAndRaces() {
         WbUserMapper userMapper = mock(WbUserMapper.class);
         WbUserIdentityMapper identityMapper = mock(WbUserIdentityMapper.class);
         UserExternalIdentityAdapter adapter = new UserExternalIdentityAdapter(
                 userMapper, identityMapper, mock(PasswordEncoder.class));
+
+        // Malformed username containing stripped chars MUST NOT match local "admin"
+        when(identityMapper.selectOne(any())).thenReturn(null);
+        UserExternalIdentityPort.ResolutionResult rejectedStripped = adapter.resolveOrProvision(
+                new ExternalIdentity("oidc", "sub-spoof", "管理员admin", "Spoof", "admin@corp.io", false),
+                LINK_ONLY);
+        assertThat(rejectedStripped.outcome()).isEqualTo(UserExternalIdentityPort.ResolutionOutcome.USER_NOT_PROVISIONED);
+        verify(userMapper, never()).selectOne(any());
+
+        // Unverified email MUST NOT auto-link; verified email MAY auto-link
+        assertThat(UserExternalIdentityAdapter.resolveExactLinkUsername(
+                new ExternalIdentity("oidc", "s1", null, "Bob", "bob@corp.io", false))).isNull();
+        assertThat(UserExternalIdentityAdapter.resolveExactLinkUsername(
+                new ExternalIdentity("oidc", "s1", null, "Bob", "bob@corp.io", true))).isEqualTo("bob@corp.io");
 
         WbUser alice = new WbUser();
         alice.setId(7L);
@@ -65,14 +85,16 @@ class UserExternalIdentityAdapterTest {
         alice.setSystemRole("USER");
         alice.setStatus("ACTIVE");
         when(userMapper.selectOne(any())).thenReturn(alice);
-        when(identityMapper.selectOne(any())).thenReturn(null, null);
+        when(userMapper.selectForUpdate(7L)).thenReturn(alice);
+        when(identityMapper.selectOne(any())).thenReturn(null, (WbUserIdentity) null);
 
-        ExternalIdentity identity = new ExternalIdentity("oidc", "sub-new", "alice", "Alice", "alice@example.com");
-        UserExternalIdentityPort.ResolutionResult linked = adapter.resolveOrProvision(identity, true, false);
+        ExternalIdentity identity = new ExternalIdentity("oidc", "sub-new", "alice", "Alice", "alice@example.com", true);
+        UserExternalIdentityPort.ResolutionResult linked = adapter.resolveOrProvision(identity, LINK_ONLY);
         assertThat(linked.outcome()).isEqualTo(UserExternalIdentityPort.ResolutionOutcome.LINKED_BY_USERNAME);
+        verify(userMapper).selectForUpdate(7L);
         verify(identityMapper).insert(any(WbUserIdentity.class));
 
-        // If user already bound to another subject under same provider -> SUBJECT_CONFLICT
+        // Already bound to another subject -> SUBJECT_CONFLICT
         WbUserIdentity existingDifferentSub = new WbUserIdentity();
         existingDifferentSub.setUserId(7L);
         existingDifferentSub.setProvider("oidc");
@@ -80,9 +102,18 @@ class UserExternalIdentityAdapterTest {
         when(identityMapper.selectOne(any())).thenReturn(null, existingDifferentSub);
 
         UserExternalIdentityPort.ResolutionResult conflict = adapter.resolveOrProvision(
-                new ExternalIdentity("oidc", "sub-attacker", "alice", "Attacker", null), true, true);
+                new ExternalIdentity("oidc", "sub-attacker", "alice", "Attacker", null, false),
+                LINK_AND_CREATE);
         assertThat(conflict.outcome()).isEqualTo(UserExternalIdentityPort.ResolutionOutcome.SUBJECT_CONFLICT);
         assertThat(conflict.isSuccess()).isFalse();
+
+        // Concurrent DuplicateKeyException for a different subject -> SUBJECT_CONFLICT instead of 500
+        when(identityMapper.selectOne(any())).thenReturn(null, null, (WbUserIdentity) null);
+        when(identityMapper.insert(any(WbUserIdentity.class))).thenThrow(new DuplicateKeyException("uk_provider_user"));
+        UserExternalIdentityPort.ResolutionResult raceConflict = adapter.resolveOrProvision(
+                new ExternalIdentity("oidc", "sub-racer", "alice", "Racer", null, false),
+                LINK_ONLY);
+        assertThat(raceConflict.outcome()).isEqualTo(UserExternalIdentityPort.ResolutionOutcome.SUBJECT_CONFLICT);
     }
 
     @Test
@@ -102,13 +133,13 @@ class UserExternalIdentityAdapterTest {
             return 1;
         }).when(userMapper).insert(any(WbUser.class));
 
-        ExternalIdentity identity = new ExternalIdentity("oidc", "sub-88", "bob.li", "李博", "bob.li@corp.io");
+        ExternalIdentity identity = new ExternalIdentity("oidc", "sub-88", "bob.li", "李博", "bob.li@corp.io", true);
 
-        UserExternalIdentityPort.ResolutionResult blocked = adapter.resolveOrProvision(identity, true, false);
+        UserExternalIdentityPort.ResolutionResult blocked = adapter.resolveOrProvision(identity, LINK_ONLY);
         assertThat(blocked.outcome()).isEqualTo(UserExternalIdentityPort.ResolutionOutcome.USER_NOT_PROVISIONED);
         verify(userMapper, never()).insert(any(WbUser.class));
 
-        UserExternalIdentityPort.ResolutionResult created = adapter.resolveOrProvision(identity, true, true);
+        UserExternalIdentityPort.ResolutionResult created = adapter.resolveOrProvision(identity, LINK_AND_CREATE);
         assertThat(created.outcome()).isEqualTo(UserExternalIdentityPort.ResolutionOutcome.PROVISIONED_NEW_USER);
         assertThat(created.account().id()).isEqualTo(88L);
         assertThat(created.account().mustChangePassword()).isFalse();

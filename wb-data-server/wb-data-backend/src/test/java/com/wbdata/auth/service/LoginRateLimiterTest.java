@@ -137,4 +137,30 @@ class LoginRateLimiterTest {
         xffOnly.addHeader("X-Forwarded-For", "1.1.1.1, 198.51.100.99");
         assertThat(limiter.resolveClientIp(xffOnly)).isEqualTo("198.51.100.99");
     }
+
+    @Test
+    void enforcesIpFailureLockoutAndSsoAuthorizeBurstLimit() {
+        LoginSecurityProperties props = new LoginSecurityProperties();
+        props.setMaxFailuresPerIp(2);
+        props.setIpWindowMinutes(5);
+        MutableClock clock = new MutableClock();
+        LoginRateLimiter limiter = new LoginRateLimiter(props, clock);
+
+        limiter.recordIpFailure("198.51.100.1");
+        assertThatCode(() -> limiter.checkIpAllowed("198.51.100.1", "SSO_LOGIN_FAILED")).doesNotThrowAnyException();
+        limiter.recordIpFailure("198.51.100.1");
+        assertThatThrownBy(() -> limiter.checkIpAllowed("198.51.100.1", "SSO_LOGIN_FAILED"))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+
+        for (int i = 0; i < 30; i++) {
+            assertThatCode(() -> limiter.checkAndRecordSsoAuthorize("198.51.100.2")).doesNotThrowAnyException();
+        }
+        assertThatThrownBy(() -> limiter.checkAndRecordSsoAuthorize("198.51.100.2"))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        ex -> assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+
+        clock.advance(Duration.ofMinutes(2));
+        assertThatCode(() -> limiter.checkAndRecordSsoAuthorize("198.51.100.2")).doesNotThrowAnyException();
+    }
 }

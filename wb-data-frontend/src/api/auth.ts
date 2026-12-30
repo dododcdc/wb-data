@@ -21,6 +21,7 @@ export const startSsoLogin = (providerId: string, returnTo?: string) => {
     return request.post<unknown, SsoAuthorizeResponse>(
         `/api/v1/auth/sso/${encodeURIComponent(providerId)}/authorize`,
         returnTo ? { returnTo } : {},
+        { withCredentials: true },
     );
 };
 
@@ -28,6 +29,7 @@ export const completeSsoLogin = (providerId: string, code: string, state: string
     return request.post<unknown, SsoCallbackResponse>(
         `/api/v1/auth/sso/${encodeURIComponent(providerId)}/callback`,
         { code, state },
+        { withCredentials: true },
     );
 };
 

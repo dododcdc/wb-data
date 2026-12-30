@@ -25,12 +25,32 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
+import static com.wbdata.auth.sso.OidcHttpSupport.hasText;
+import static com.wbdata.auth.sso.OidcHttpSupport.textOrNull;
+
 /**
  * 标准 OIDC ID Token（JWS）验签与核心声明校验器。
  * 仅接受非对称算法（RS256/RS384/RS512、ES256/ES384/ES512），明确拒绝 alg=none 及对称算法。
  */
 @Component
 public class OidcJwtVerifier {
+
+    public record IdTokenExpectations(
+            String issuer,
+            String clientId,
+            String nonce,
+            long clockSkewSeconds
+    ) {
+    }
+
+    private record JwsEnvelope(
+            String kid,
+            String alg,
+            String jcaAlgorithm,
+            byte[] signingInput,
+            byte[] signatureBytes
+    ) {
+    }
 
     private static final Map<String, String> SUPPORTED_ALGORITHMS = Map.of(
             "RS256", "SHA256withRSA",
@@ -39,6 +59,12 @@ public class OidcJwtVerifier {
             "ES256", "SHA256withECDSAinP1363Format",
             "ES384", "SHA384withECDSAinP1363Format",
             "ES512", "SHA512withECDSAinP1363Format"
+    );
+
+    private static final Map<String, String> EC_ALG_TO_CRV = Map.of(
+            "ES256", "P-256",
+            "ES384", "P-384",
+            "ES512", "P-521"
     );
 
     private static final Map<String, String> EC_CURVES = Map.of(
@@ -62,14 +88,8 @@ public class OidcJwtVerifier {
         this.clock = clock;
     }
 
-    public JsonNode verifyIdToken(
-            String idToken,
-            String jwksUri,
-            String expectedIssuer,
-            String expectedClientId,
-            String expectedNonce,
-            long clockSkewSeconds) {
-        if (idToken == null || idToken.isBlank()) {
+    public JsonNode verifyIdToken(String idToken, String jwksUri, IdTokenExpectations expectations) {
+        if (!hasText(idToken)) {
             throw invalidToken("认证源未返回 id_token");
         }
         String[] parts = idToken.split("\\.", -1);
@@ -89,38 +109,37 @@ public class OidcJwtVerifier {
             throw invalidToken("id_token 缺少签名");
         }
 
-        String kid = textOrNull(header, "kid");
-        byte[] signingInput = (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII);
-        byte[] signatureBytes = decodeBase64Url(parts[2], "id_token 签名编码无效");
+        JwsEnvelope envelope = new JwsEnvelope(
+                textOrNull(header, "kid"),
+                alg,
+                jcaAlgorithm,
+                (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII),
+                decodeBase64Url(parts[2], "id_token 签名编码无效")
+        );
 
-        boolean verified = verifyWithJwks(jwksUri, kid, alg, jcaAlgorithm, signingInput, signatureBytes, false);
+        boolean verified = verifyWithJwks(jwksUri, envelope, false);
         if (!verified) {
             // 公钥轮换场景下强制刷新一次 JWKS 再验签
-            verified = verifyWithJwks(jwksUri, kid, alg, jcaAlgorithm, signingInput, signatureBytes, true);
+            verified = verifyWithJwks(jwksUri, envelope, true);
         }
         if (!verified) {
             throw invalidToken("id_token 签名校验未通过");
         }
 
-        validateClaims(payload, expectedIssuer, expectedClientId, expectedNonce, Math.max(0, clockSkewSeconds));
+        validateClaims(payload, expectations);
         return payload;
     }
 
-    private boolean verifyWithJwks(
-            String jwksUri,
-            String kid,
-            String alg,
-            String jcaAlgorithm,
-            byte[] signingInput,
-            byte[] signatureBytes,
-            boolean forceRefresh) {
+    private boolean verifyWithJwks(String jwksUri, JwsEnvelope envelope, boolean forceRefresh) {
         JsonNode jwks = discoveryClient.fetchJwks(jwksUri, forceRefresh);
         JsonNode keys = jwks != null ? jwks.get("keys") : null;
         if (keys == null || !keys.isArray()) {
             return false;
         }
 
-        String requiredKty = alg.startsWith("RS") ? "RSA" : "EC";
+        String requiredKty = envelope.alg().startsWith("RS") ? "RSA" : "EC";
+        String requiredCurve = EC_ALG_TO_CRV.get(envelope.alg());
+
         List<JsonNode> candidates = new ArrayList<>();
         for (JsonNode key : keys) {
             if (!requiredKty.equals(textOrNull(key, "kty"))) {
@@ -130,8 +149,15 @@ public class OidcJwtVerifier {
             if (use != null && !"sig".equals(use)) {
                 continue;
             }
-            if (kid != null) {
-                if (kid.equals(textOrNull(key, "kid"))) {
+            String keyAlg = textOrNull(key, "alg");
+            if (keyAlg != null && !envelope.alg().equals(keyAlg)) {
+                continue;
+            }
+            if (requiredCurve != null && !requiredCurve.equals(textOrNull(key, "crv"))) {
+                continue;
+            }
+            if (envelope.kid() != null) {
+                if (envelope.kid().equals(textOrNull(key, "kid"))) {
                     candidates.add(key);
                 }
             } else {
@@ -145,10 +171,10 @@ public class OidcJwtVerifier {
                 if (publicKey == null) {
                     continue;
                 }
-                Signature verifier = Signature.getInstance(jcaAlgorithm);
+                Signature verifier = Signature.getInstance(envelope.jcaAlgorithm());
                 verifier.initVerify(publicKey);
-                verifier.update(signingInput);
-                if (verifier.verify(signatureBytes)) {
+                verifier.update(envelope.signingInput());
+                if (verifier.verify(envelope.signatureBytes())) {
                     return true;
                 }
             } catch (Exception ignored) {
@@ -158,38 +184,35 @@ public class OidcJwtVerifier {
         return false;
     }
 
-    private void validateClaims(
-            JsonNode payload,
-            String expectedIssuer,
-            String expectedClientId,
-            String expectedNonce,
-            long clockSkewSeconds) {
+    private void validateClaims(JsonNode payload, IdTokenExpectations expectations) {
         long now = Instant.now(clock).getEpochSecond();
+        long skew = Math.max(0, expectations.clockSkewSeconds());
 
-        if (expectedIssuer != null && !expectedIssuer.isBlank()) {
-            String iss = textOrNull(payload, "iss");
-            if (iss == null || !iss.equals(expectedIssuer)) {
-                throw invalidToken("id_token issuer 不匹配");
-            }
+        if (!hasText(expectations.issuer())) {
+            throw invalidToken("OIDC 缺少可校验的 issuer 配置");
+        }
+        String iss = textOrNull(payload, "iss");
+        if (iss == null || !iss.equals(expectations.issuer().trim())) {
+            throw invalidToken("id_token issuer 不匹配");
         }
 
-        if (!audienceMatches(payload, expectedClientId)) {
-            throw invalidToken("id_token audience 不匹配");
+        if (!audienceAndAzpMatch(payload, expectations.clientId())) {
+            throw invalidToken("id_token audience 或 azp 不匹配");
         }
 
         JsonNode expNode = payload.get("exp");
-        if (expNode == null || !expNode.isNumber() || expNode.asLong() + clockSkewSeconds <= now) {
+        if (expNode == null || !expNode.isNumber() || expNode.asLong() + skew <= now) {
             throw invalidToken("id_token 已过期");
         }
 
         JsonNode nbfNode = payload.get("nbf");
-        if (nbfNode != null && nbfNode.isNumber() && nbfNode.asLong() - clockSkewSeconds > now) {
+        if (nbfNode != null && nbfNode.isNumber() && nbfNode.asLong() - skew > now) {
             throw invalidToken("id_token 尚未生效");
         }
 
-        if (expectedNonce != null && !expectedNonce.isBlank()) {
+        if (hasText(expectations.nonce())) {
             String nonce = textOrNull(payload, "nonce");
-            if (!expectedNonce.equals(nonce)) {
+            if (!expectations.nonce().equals(nonce)) {
                 throw invalidToken("id_token nonce 校验失败");
             }
         }
@@ -199,12 +222,16 @@ public class OidcJwtVerifier {
         }
     }
 
-    private static boolean audienceMatches(JsonNode payload, String expectedClientId) {
-        if (expectedClientId == null || expectedClientId.isBlank()) {
+    private static boolean audienceAndAzpMatch(JsonNode payload, String expectedClientId) {
+        if (!hasText(expectedClientId)) {
             return false;
         }
         JsonNode aud = payload.get("aud");
         if (aud == null) {
+            return false;
+        }
+        String azp = textOrNull(payload, "azp");
+        if (azp != null && !expectedClientId.equals(azp)) {
             return false;
         }
         if (aud.isTextual()) {
@@ -221,11 +248,7 @@ public class OidcJwtVerifier {
             if (!contains) {
                 return false;
             }
-            if (aud.size() > 1) {
-                String azp = textOrNull(payload, "azp");
-                return expectedClientId.equals(azp);
-            }
-            return true;
+            return aud.size() <= 1 || expectedClientId.equals(azp);
         }
         return false;
     }
@@ -279,10 +302,5 @@ public class OidcJwtVerifier {
 
     private static ResponseStatusException invalidToken(String message) {
         return new ResponseStatusException(HttpStatus.UNAUTHORIZED, message);
-    }
-
-    private static String textOrNull(JsonNode node, String field) {
-        JsonNode value = node != null ? node.get(field) : null;
-        return value != null && value.isTextual() && !value.asText().isBlank() ? value.asText().trim() : null;
     }
 }

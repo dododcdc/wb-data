@@ -38,6 +38,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,11 +57,15 @@ class OidcEndToEndFlowTest {
     private KeyPair rsaKeyPair;
     private KeyPair ecKeyPair;
     private final AtomicReference<String> signingAlg = new AtomicReference<>("RS256");
+    private final AtomicReference<String> discoveryIssuerOverride = new AtomicReference<>(null);
     private final AtomicReference<String> idTokenNonceOverride = new AtomicReference<>(null);
     private final AtomicReference<String> idTokenIssOverride = new AtomicReference<>(null);
-    private final AtomicReference<String> idTokenAudOverride = new AtomicReference<>(null);
+    private final AtomicReference<String> idTokenAzpOverride = new AtomicReference<>(null);
     private final AtomicReference<Long> idTokenExpOverride = new AtomicReference<>(null);
+    private final AtomicBoolean omitPreferredUsername = new AtomicBoolean(false);
+    private final AtomicBoolean emailVerifiedFlag = new AtomicBoolean(true);
     private final AtomicReference<String> userInfoSubOverride = new AtomicReference<>(null);
+    private final AtomicBoolean omitUserInfoSub = new AtomicBoolean(false);
     private final AtomicReference<String> lastCodeChallenge = new AtomicReference<>(null);
     private final AtomicReference<String> lastNonce = new AtomicReference<>(null);
 
@@ -82,8 +87,9 @@ class OidcEndToEndFlowTest {
         issuerUrl = "http://127.0.0.1:" + port;
 
         mockIdp.createContext("/.well-known/openid-configuration", exchange -> {
+            String iss = discoveryIssuerOverride.get() != null ? discoveryIssuerOverride.get() : issuerUrl;
             Map<String, Object> doc = Map.of(
-                    "issuer", issuerUrl,
+                    "issuer", iss,
                     "authorization_endpoint", issuerUrl + "/authorize",
                     "token_endpoint", issuerUrl + "/token",
                     "userinfo_endpoint", issuerUrl + "/userinfo",
@@ -143,12 +149,14 @@ class OidcEndToEndFlowTest {
         });
 
         mockIdp.createContext("/userinfo", exchange -> {
-            String sub = userInfoSubOverride.get() != null ? userInfoSubOverride.get() : "oidc-sub-42";
-            respondJson(exchange, 200, Map.of(
-                    "sub", sub,
-                    "name", "Alice From UserInfo",
-                    "email", "alice@corp.example.com"
-            ));
+            Map<String, Object> payload = new LinkedHashMap<>();
+            if (!omitUserInfoSub.get()) {
+                payload.put("sub", userInfoSubOverride.get() != null ? userInfoSubOverride.get() : "oidc-sub-42");
+            }
+            payload.put("name", "Alice From UserInfo");
+            payload.put("email", "alice@corp.example.com");
+            payload.put("email_verified", emailVerifiedFlag.get());
+            respondJson(exchange, 200, payload);
         });
 
         mockIdp.start();
@@ -173,7 +181,7 @@ class OidcEndToEndFlowTest {
         AuthUserAccountPort.AuthUserAccount alice = new AuthUserAccountPort.AuthUserAccount(
                 7L, "alice", "Alice", "hash", "USER", "ACTIVE", 0L, false);
         UserExternalIdentityPort identityPort = mock(UserExternalIdentityPort.class);
-        when(identityPort.resolveOrProvision(any(), eq(true), eq(false)))
+        when(identityPort.resolveOrProvision(any(), eq(new UserExternalIdentityPort.ProvisioningPolicy(true, false))))
                 .thenReturn(new UserExternalIdentityPort.ResolutionResult(
                         UserExternalIdentityPort.ResolutionOutcome.LINKED_BY_USERNAME, alice, "provider=oidc"));
 
@@ -185,7 +193,7 @@ class OidcEndToEndFlowTest {
                 new LoginRateLimiter(new LoginSecurityProperties()));
 
         // 1. RS256 full flow with UserInfo enrichment & returnTo validation
-        SsoAuthService.StartLoginOutcome started = service.startAuthorize("oidc", "/datasources?tab=mysql");
+        SsoAuthService.StartLoginOutcome started = service.startAuthorize("oidc", "/datasources?tab=mysql", "10.0.0.5");
         Map<String, String> authQuery = parseQuery(started.startResult().authorizationUrl());
         assertThat(authQuery.get("code_challenge_method")).isEqualTo("S256");
         assertThat(authQuery.get("client_id")).isEqualTo("wb-client");
@@ -207,7 +215,7 @@ class OidcEndToEndFlowTest {
                 .isEqualTo(HttpStatus.UNAUTHORIZED);
 
         // 3. Mismatched browser binding cookie (Login CSRF) is rejected
-        SsoAuthService.StartLoginOutcome csrfStart = service.startAuthorize("oidc", "https://evil.example.com");
+        SsoAuthService.StartLoginOutcome csrfStart = service.startAuthorize("oidc", "https://evil.example.com", "10.0.0.5");
         assertThatThrownBy(() -> service.completeCallback(
                 "oidc", "auth-code-2", csrfStart.startResult().state(), "wrong-cookie-token", "10.0.0.5"))
                 .isInstanceOf(ResponseStatusException.class)
@@ -216,7 +224,7 @@ class OidcEndToEndFlowTest {
 
         // 4. ES256 flow succeeds and open-redirect returnTo is sanitized to "/"
         signingAlg.set("ES256");
-        SsoAuthService.StartLoginOutcome esStart = service.startAuthorize("oidc", "//evil.example.com/phish");
+        SsoAuthService.StartLoginOutcome esStart = service.startAuthorize("oidc", "//evil.example.com/phish", "10.0.0.5");
         Map<String, String> esQuery = parseQuery(esStart.startResult().authorizationUrl());
         lastCodeChallenge.set(esQuery.get("code_challenge"));
         lastNonce.set(esQuery.get("nonce"));
@@ -228,20 +236,43 @@ class OidcEndToEndFlowTest {
     }
 
     @Test
-    void jwtVerifierRejectsAlgNoneWrongNonceWrongIssuerExpiredAndUserInfoSubMismatch() {
+    void enforcesOidcSecurityChecksIncludingIssuerDiscoveryAzpEmailVerifiedAndUrlScheme() {
         SsoSecurityProperties props = enabledOidcProps();
         OidcDiscoveryClient discovery = new OidcDiscoveryClient(props, objectMapper);
         OidcJwtVerifier verifier = new OidcJwtVerifier(discovery, objectMapper);
         OidcAuthProvider oidcProvider = new OidcAuthProvider(props, discovery, verifier, objectMapper);
+
+        // Blank issuer-uri keeps OIDC disabled even if explicit endpoints exist
+        SsoSecurityProperties noIssuerProps = enabledOidcProps();
+        noIssuerProps.getOidc().setIssuerUri("");
+        noIssuerProps.getOidc().setAuthorizationUri(issuerUrl + "/authorize");
+        noIssuerProps.getOidc().setTokenUri(issuerUrl + "/token");
+        noIssuerProps.getOidc().setJwksUri(issuerUrl + "/jwks");
+        assertThat(new OidcAuthProvider(noIssuerProps, new OidcDiscoveryClient(noIssuerProps, objectMapper), verifier, objectMapper)
+                .isEnabled()).isFalse();
+
+        // Non-http(s) scheme rejected
+        assertThatThrownBy(() -> OidcHttpSupport.requireHttpUrl("javascript:alert(1)", "授权地址"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("仅支持 http/https");
 
         // alg=none rejected
         String noneHeader = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString("{\"alg\":\"none\",\"typ\":\"JWT\"}".getBytes(StandardCharsets.UTF_8));
         String payload = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(("{\"iss\":\"" + issuerUrl + "\",\"aud\":\"wb-client\",\"sub\":\"u1\",\"exp\":9999999999}").getBytes(StandardCharsets.UTF_8));
-        assertThatThrownBy(() -> verifier.verifyIdToken(noneHeader + "." + payload + ".", issuerUrl + "/jwks", issuerUrl, "wb-client", null, 60))
+        assertThatThrownBy(() -> verifier.verifyIdToken(noneHeader + "." + payload + ".", issuerUrl + "/jwks",
+                new OidcJwtVerifier.IdTokenExpectations(issuerUrl, "wb-client", null, 60)))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("不支持的 id_token 签名算法");
+
+        // Discovery issuer mismatch rejected (OIDC Discovery §4.3)
+        discoveryIssuerOverride.set("https://evil-idp.example.com");
+        OidcDiscoveryClient freshDiscovery = new OidcDiscoveryClient(props, objectMapper);
+        assertThatThrownBy(freshDiscovery::resolveMetadata)
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("issuer 与配置不匹配");
+        discoveryIssuerOverride.set(null);
 
         // Wrong nonce rejected
         lastCodeChallenge.set(null);
@@ -259,6 +290,13 @@ class OidcEndToEndFlowTest {
                 .hasMessageContaining("issuer");
         idTokenIssOverride.set(null);
 
+        // Wrong azp rejected even with single aud
+        idTokenAzpOverride.set("other-client");
+        assertThatThrownBy(() -> oidcProvider.exchangeAuthorizationCode("c1", "expected-nonce", "verifier"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("azp");
+        idTokenAzpOverride.set(null);
+
         // Expired token rejected
         idTokenExpOverride.set(Instant.now().minusSeconds(300).getEpochSecond());
         assertThatThrownBy(() -> oidcProvider.exchangeAuthorizationCode("c1", "expected-nonce", "verifier"))
@@ -266,11 +304,31 @@ class OidcEndToEndFlowTest {
                 .hasMessageContaining("已过期");
         idTokenExpOverride.set(null);
 
-        // UserInfo sub mismatch rejected (OIDC Core 5.3.2)
+        // UserInfo missing sub rejected (OIDC Core §5.3.2)
+        omitUserInfoSub.set(true);
+        assertThatThrownBy(() -> oidcProvider.exchangeAuthorizationCode("c1", "expected-nonce", "verifier"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("UserInfo sub");
+        omitUserInfoSub.set(false);
+
+        // UserInfo sub mismatch rejected
         userInfoSubOverride.set("different-subject");
         assertThatThrownBy(() -> oidcProvider.exchangeAuthorizationCode("c1", "expected-nonce", "verifier"))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("UserInfo sub");
+        userInfoSubOverride.set(null);
+
+        // Unverified email must NOT fall back to username; verified email does
+        omitPreferredUsername.set(true);
+        emailVerifiedFlag.set(false);
+        ExternalIdentity unverified = oidcProvider.exchangeAuthorizationCode("c1", "expected-nonce", "verifier");
+        assertThat(unverified.username()).isNull();
+        assertThat(unverified.emailVerified()).isFalse();
+
+        emailVerifiedFlag.set(true);
+        ExternalIdentity verified = oidcProvider.exchangeAuthorizationCode("c1", "expected-nonce", "verifier");
+        assertThat(verified.username()).isEqualTo("alice@corp.example.com");
+        assertThat(verified.emailVerified()).isTrue();
     }
 
     @Test
@@ -320,9 +378,14 @@ class OidcEndToEndFlowTest {
         Map<String, Object> header = Map.of("alg", alg, "typ", "JWT", "kid", kid);
         Map<String, Object> claims = new LinkedHashMap<>();
         claims.put("iss", idTokenIssOverride.get() != null ? idTokenIssOverride.get() : issuerUrl);
-        claims.put("aud", idTokenAudOverride.get() != null ? idTokenAudOverride.get() : "wb-client");
+        claims.put("aud", "wb-client");
+        if (idTokenAzpOverride.get() != null) {
+            claims.put("azp", idTokenAzpOverride.get());
+        }
         claims.put("sub", "oidc-sub-42");
-        claims.put("preferred_username", "alice");
+        if (!omitPreferredUsername.get()) {
+            claims.put("preferred_username", "alice");
+        }
         claims.put("exp", idTokenExpOverride.get() != null
                 ? idTokenExpOverride.get()
                 : Instant.now().plusSeconds(300).getEpochSecond());

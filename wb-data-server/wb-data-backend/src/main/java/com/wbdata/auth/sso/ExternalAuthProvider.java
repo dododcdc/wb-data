@@ -14,6 +14,10 @@ public interface ExternalAuthProvider {
 
     boolean isEnabled();
 
+    default UserExternalIdentityPort.ProvisioningPolicy provisioningPolicy() {
+        return new UserExternalIdentityPort.ProvisioningPolicy(true, false);
+    }
+
     ExternalAuthStartResult buildAuthorizationRequest(String state, String nonce, String codeChallenge);
 
     ExternalIdentity exchangeAuthorizationCode(String code, String expectedNonce, String codeVerifier);

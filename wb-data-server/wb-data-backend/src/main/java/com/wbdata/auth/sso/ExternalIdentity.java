@@ -8,6 +8,15 @@ public record ExternalIdentity(
         String externalSubject,
         String username,
         String displayName,
-        String email
+        String email,
+        boolean emailVerified
 ) {
+    public ExternalIdentity(
+            String providerId,
+            String externalSubject,
+            String username,
+            String displayName,
+            String email) {
+        this(providerId, externalSubject, username, displayName, email, false);
+    }
 }

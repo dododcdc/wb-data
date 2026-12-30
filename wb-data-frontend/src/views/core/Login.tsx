@@ -21,6 +21,7 @@ import { useAuthStore } from '@/utils/auth';
 import { getErrorMessage } from '@/utils/error';
 import { LoginAsciiBackdrop } from './LoginAsciiBackdrop';
 import { SSO_PENDING_PROVIDER_KEY } from './SsoCallback';
+import { isSafeHttpAuthorizationUrl, sanitizeSafeReturnPath } from './ssoRedirect';
 import './Login.css';
 
 const loginSchema = z.object({
@@ -41,18 +42,24 @@ interface LoginServerError {
     kind: 'credentials' | 'service';
     message: string;
     retryable: boolean;
+    source: 'local' | 'sso';
+    ssoProviderId?: string;
 }
 
 const CREDENTIAL_ERROR_RE = /用户名或密码|密码错误|账号或密码/;
 const RETRYABLE_ERROR_RE = /稍后重试|网络|超时|timeout|繁忙|暂时不可用/i;
 
-function classifyLoginError(error: unknown): LoginServerError {
+function classifyLoginError(
+    error: unknown,
+    source: 'local' | 'sso' = 'local',
+    ssoProviderId?: string,
+): LoginServerError {
     if (error instanceof AxiosError) {
         const status = error.response?.status;
-        if (status === 401) {
+        if (status === 401 && source === 'local') {
             const rawMessage = getErrorMessage(error, '用户名或密码错误');
             const message = rawMessage === '登录已过期，请重新登录' ? '用户名或密码错误' : rawMessage;
-            return { kind: 'credentials', message, retryable: false };
+            return { kind: 'credentials', message, retryable: false, source };
         }
         const message = getErrorMessage(error, '登录失败，请稍后重试');
         const retryable =
@@ -61,14 +68,14 @@ function classifyLoginError(error: unknown): LoginServerError {
             || status === 429
             || error.code === 'ECONNABORTED'
             || RETRYABLE_ERROR_RE.test(message);
-        return { kind: 'service', message, retryable };
+        return { kind: 'service', message, retryable, source, ssoProviderId };
     }
 
     const message = getErrorMessage(error, '登录失败，请稍后重试');
-    if (CREDENTIAL_ERROR_RE.test(message)) {
-        return { kind: 'credentials', message, retryable: false };
+    if (source === 'local' && CREDENTIAL_ERROR_RE.test(message)) {
+        return { kind: 'credentials', message, retryable: false, source };
     }
-    return { kind: 'service', message, retryable: RETRYABLE_ERROR_RE.test(message) };
+    return { kind: 'service', message, retryable: RETRYABLE_ERROR_RE.test(message), source, ssoProviderId };
 }
 
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
@@ -133,8 +140,7 @@ export default function Login() {
     const redirectPath = useMemo(() => {
         const from = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from;
         if (!from) return '/';
-        const target = `${from.pathname || ''}${from.search || ''}${from.hash || ''}`;
-        return target.startsWith('/login') || !target.startsWith('/') ? '/' : target;
+        return sanitizeSafeReturnPath(`${from.pathname || ''}${from.search || ''}${from.hash || ''}`);
     }, [location.state]);
 
     const {
@@ -196,16 +202,51 @@ export default function Login() {
         setSsoPendingId(providerId);
         try {
             const res = await startSsoLogin(providerId, redirectPath);
+            if (!isSafeHttpAuthorizationUrl(res.authorizationUrl)) {
+                throw new Error('外部认证跳转地址无效，请联系系统管理员');
+            }
             if (typeof window !== 'undefined') {
                 window.sessionStorage.setItem(SSO_PENDING_PROVIDER_KEY, providerId);
                 window.location.assign(res.authorizationUrl);
             }
         } catch (error) {
             setSsoPendingId(null);
-            setServerError(classifyLoginError(error));
+            setServerError(classifyLoginError(error, 'sso', providerId));
             setErrorSeq((seq) => seq + 1);
         }
     };
+
+    const handleRetry = () => {
+        if (!serverError) return;
+        if (serverError.source === 'sso' && serverError.ssoProviderId) {
+            void handleSsoLogin(serverError.ssoProviderId);
+            return;
+        }
+        void handleSubmit(onSubmit)();
+    };
+
+    const renderFeedbackSlot = (extraClass = '') => (
+        <div className={`login-feedback-slot ${extraClass}`.trim()}>
+            {serverError && (
+                <div key={errorSeq} id="login-server-error" className="login-feedback" role="alert">
+                    <span className="login-feedback__msg">
+                        <span className="login-feedback__dot" aria-hidden="true" />
+                        <span>{serverError.message}</span>
+                    </span>
+                    {serverError.retryable && (
+                        <button
+                            type="button"
+                            onClick={handleRetry}
+                            disabled={isSubmitting || ssoPendingId !== null}
+                            className="login-feedback__retry"
+                        >
+                            重试
+                        </button>
+                    )}
+                </div>
+            )}
+        </div>
+    );
 
     const passwordHasCredentialError = serverError?.kind === 'credentials';
     const passwordDescribedBy = [
@@ -314,28 +355,7 @@ export default function Login() {
                                     )}
                                 </button>
 
-                                <div className="login-feedback-slot">
-                                    {serverError && (
-                                        <div key={errorSeq} id="login-server-error" className="login-feedback" role="alert">
-                                            <span className="login-feedback__msg">
-                                                <span className="login-feedback__dot" aria-hidden="true" />
-                                                <span>{serverError.message}</span>
-                                            </span>
-                                            {serverError.retryable && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        void handleSubmit(onSubmit)();
-                                                    }}
-                                                    disabled={isSubmitting}
-                                                    className="login-feedback__retry"
-                                                >
-                                                    重试
-                                                </button>
-                                            )}
-                                        </div>
-                                    )}
-                                </div>
+                                {renderFeedbackSlot()}
                             </form>
                         ) : null}
 
@@ -367,16 +387,7 @@ export default function Login() {
                                         );
                                     })}
                                 </div>
-                                {!localLoginEnabled && serverError ? (
-                                    <div className="login-feedback-slot login-feedback-slot--sso">
-                                        <div key={errorSeq} id="login-server-error" className="login-feedback" role="alert">
-                                            <span className="login-feedback__msg">
-                                                <span className="login-feedback__dot" aria-hidden="true" />
-                                                <span>{serverError.message}</span>
-                                            </span>
-                                        </div>
-                                    </div>
-                                ) : null}
+                                {!localLoginEnabled ? renderFeedbackSlot('login-feedback-slot--sso') : null}
                             </div>
                         ) : null}
                     </div>

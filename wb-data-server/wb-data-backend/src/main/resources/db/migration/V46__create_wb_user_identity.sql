@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS wb_user_identity (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uk_wb_user_identity_provider_sub (provider, external_subject),
+    UNIQUE KEY uk_wb_user_identity_provider_user (provider, user_id),
     KEY idx_wb_user_identity_user (user_id),
     CONSTRAINT fk_wb_user_identity_user FOREIGN KEY (user_id) REFERENCES wb_user (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='外部身份绑定关系';

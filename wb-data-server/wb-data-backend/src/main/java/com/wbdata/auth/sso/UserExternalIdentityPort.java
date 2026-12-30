@@ -7,6 +7,12 @@ import com.wbdata.auth.service.AuthUserAccountPort;
  */
 public interface UserExternalIdentityPort {
 
+    record ProvisioningPolicy(
+            boolean autoLinkByUsername,
+            boolean autoCreateUser
+    ) {
+    }
+
     enum ResolutionOutcome {
         EXISTING_LINK,
         LINKED_BY_USERNAME,
@@ -28,8 +34,5 @@ public interface UserExternalIdentityPort {
         }
     }
 
-    ResolutionResult resolveOrProvision(
-            ExternalIdentity identity,
-            boolean autoLinkByUsername,
-            boolean autoCreateUser);
+    ResolutionResult resolveOrProvision(ExternalIdentity identity, ProvisioningPolicy policy);
 }

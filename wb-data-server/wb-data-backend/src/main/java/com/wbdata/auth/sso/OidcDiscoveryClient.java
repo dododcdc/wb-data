@@ -18,6 +18,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static com.wbdata.auth.sso.OidcHttpSupport.hasText;
+import static com.wbdata.auth.sso.OidcHttpSupport.requireHttpUrl;
+import static com.wbdata.auth.sso.OidcHttpSupport.sendBounded;
+import static com.wbdata.auth.sso.OidcHttpSupport.textOrNull;
+
 /**
  * 负责拉取并缓存 OIDC Discovery 元数据（/.well-known/openid-configuration）与 JWKS 公钥集。
  */
@@ -46,7 +51,7 @@ public class OidcDiscoveryClient {
 
     @Autowired
     public OidcDiscoveryClient(SsoSecurityProperties properties, ObjectMapper objectMapper) {
-        this(properties, objectMapper, buildHttpClient(properties));
+        this(properties, objectMapper, OidcHttpSupport.newHttpClient(properties));
     }
 
     OidcDiscoveryClient(SsoSecurityProperties properties, ObjectMapper objectMapper, HttpClient httpClient) {
@@ -59,8 +64,15 @@ public class OidcDiscoveryClient {
 
     public OidcProviderMetadata resolveMetadata() {
         SsoSecurityProperties.OidcProperties cfg = properties.getOidc();
+        if (!hasText(cfg.getIssuerUri())) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "OIDC 配置缺少 issuer-uri，无法安全校验 id_token 签发方");
+        }
+        String configuredIssuer = cfg.getIssuerUri().trim();
+        requireHttpUrl(configuredIssuer, "OIDC issuer-uri");
+
         String cacheKey = String.join("|",
-                safe(cfg.getIssuerUri()),
+                configuredIssuer,
                 safe(cfg.getAuthorizationUri()),
                 safe(cfg.getTokenUri()),
                 safe(cfg.getUserinfoUri()),
@@ -80,16 +92,19 @@ public class OidcDiscoveryClient {
                 || !hasText(cfg.getTokenUri())
                 || !hasText(cfg.getJwksUri());
 
-        if (needsDiscovery && hasText(cfg.getIssuerUri())) {
-            JsonNode doc = fetchJson(buildDiscoveryUrl(cfg.getIssuerUri()), "拉取 OIDC Discovery 元数据失败");
+        if (needsDiscovery) {
+            JsonNode doc = fetchJson(buildDiscoveryUrl(configuredIssuer), "拉取 OIDC Discovery 元数据失败");
             discoveredIssuer = textOrNull(doc, "issuer");
+            if (discoveredIssuer == null || !discoveredIssuer.equals(configuredIssuer)) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                        "OIDC Discovery 返回的 issuer 与配置不匹配");
+            }
             discoveredAuth = textOrNull(doc, "authorization_endpoint");
             discoveredToken = textOrNull(doc, "token_endpoint");
             discoveredUserinfo = textOrNull(doc, "userinfo_endpoint");
             discoveredJwks = textOrNull(doc, "jwks_uri");
         }
 
-        String issuer = firstNonBlank(discoveredIssuer, cfg.getIssuerUri());
         String authEndpoint = firstNonBlank(cfg.getAuthorizationUri(), discoveredAuth);
         String tokenEndpoint = firstNonBlank(cfg.getTokenUri(), discoveredToken);
         String userinfoEndpoint = firstNonBlank(cfg.getUserinfoUri(), discoveredUserinfo);
@@ -100,16 +115,21 @@ public class OidcDiscoveryClient {
                     "OIDC 配置不完整，请检查 issuer-uri 或显式端点配置");
         }
 
+        requireHttpUrl(authEndpoint, "OIDC authorization_endpoint");
+        requireHttpUrl(tokenEndpoint, "OIDC token_endpoint");
+        requireHttpUrl(jwksUri, "OIDC jwks_uri");
+        if (hasText(userinfoEndpoint)) {
+            requireHttpUrl(userinfoEndpoint, "OIDC userinfo_endpoint");
+        }
+
         OidcProviderMetadata metadata = new OidcProviderMetadata(
-                issuer, authEndpoint, tokenEndpoint, userinfoEndpoint, jwksUri);
+                configuredIssuer, authEndpoint, tokenEndpoint, userinfoEndpoint, jwksUri);
         metadataCache.put(cacheKey, metadata);
         return metadata;
     }
 
     public JsonNode fetchJwks(String jwksUri, boolean forceRefresh) {
-        if (!hasText(jwksUri)) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "未配置 OIDC JWKS 地址");
-        }
+        requireHttpUrl(jwksUri, "OIDC jwks_uri");
         if (forceRefresh) {
             Instant now = Instant.now();
             Instant last = lastForcedJwksRefresh.get(jwksUri);
@@ -127,14 +147,19 @@ public class OidcDiscoveryClient {
         return fetched;
     }
 
+    HttpClient httpClient() {
+        return httpClient;
+    }
+
     private JsonNode fetchJson(String url, String errorPrefix) {
+        URI uri = requireHttpUrl(url, errorPrefix);
         try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+            HttpRequest request = HttpRequest.newBuilder(uri)
                     .GET()
                     .header("Accept", "application/json")
                     .timeout(Duration.ofSeconds(Math.max(2, properties.getOidc().getReadTimeoutSeconds())))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = sendBounded(httpClient, request, errorPrefix);
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                         errorPrefix + "（HTTP " + response.statusCode() + "）");
@@ -155,28 +180,11 @@ public class OidcDiscoveryClient {
         return trimmed + "/.well-known/openid-configuration";
     }
 
-    private static HttpClient buildHttpClient(SsoSecurityProperties properties) {
-        int connectSec = Math.max(2, properties.getOidc().getConnectTimeoutSeconds());
-        return HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(connectSec))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
-    }
-
-    private static boolean hasText(String value) {
-        return value != null && !value.isBlank();
-    }
-
     private static String safe(String value) {
         return value == null ? "" : value.trim();
     }
 
     private static String firstNonBlank(String primary, String fallback) {
         return hasText(primary) ? primary.trim() : (hasText(fallback) ? fallback.trim() : null);
-    }
-
-    private static String textOrNull(JsonNode node, String field) {
-        JsonNode value = node != null ? node.get(field) : null;
-        return value != null && value.isTextual() && !value.asText().isBlank() ? value.asText().trim() : null;
     }
 }
