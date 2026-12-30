@@ -71,6 +71,19 @@ class AuthServiceTest {
         AuthUserAccountPort accounts = mock(AuthUserAccountPort.class);
         PasswordEncoder encoder = mock(PasswordEncoder.class);
         AuthSessionStore store = mock(AuthSessionStore.class);
+        java.util.Map<String, AuthSessionStore.PersistedSession> persisted = new java.util.concurrent.ConcurrentHashMap<>();
+        org.mockito.Mockito.doAnswer(inv -> {
+            AuthSessionStore.PersistedSession s = inv.getArgument(0);
+            persisted.put(s.tokenHash(), s);
+            return null;
+        }).when(store).save(org.mockito.ArgumentMatchers.any());
+        when(store.findByTokenHash(org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(inv -> Optional.ofNullable(persisted.get(inv.getArgument(0))));
+        org.mockito.Mockito.doAnswer(inv -> {
+            Long uid = inv.getArgument(0);
+            persisted.values().removeIf(s -> uid.equals(s.userId()));
+            return null;
+        }).when(store).deleteByUserId(org.mockito.ArgumentMatchers.anyLong());
         AuthTokenService tokens = new AuthTokenService(accounts, store);
         AuthService service = new AuthService(accounts, encoder, tokens);
 

@@ -110,7 +110,19 @@ public class SecurityAuditPersistenceService {
         }
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wbdata.common.concurrency.DistributedLockExecutor distributedLockExecutor;
+
     @Scheduled(cron = "${wbdata.security.audit.cleanup-cron:0 45 3 * * *}")
+    public void cleanupExpiredLogsScheduled() {
+        com.wbdata.common.concurrency.DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:audit-log-cleanup",
+                java.time.Duration.ofMinutes(10),
+                java.time.Duration.ofSeconds(30),
+                this::cleanupExpiredLogs);
+    }
+
     public int cleanupExpiredLogs() {
         try {
             LocalDateTime cutoff = LocalDateTime.now().minusDays(retentionDays);

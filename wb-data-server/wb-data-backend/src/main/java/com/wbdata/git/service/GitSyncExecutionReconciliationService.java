@@ -2,6 +2,7 @@ package com.wbdata.git.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.wbdata.common.concurrency.DistributedLockExecutor;
 import com.wbdata.git.entity.WbGitSyncConfig;
 import com.wbdata.git.entity.WbOfflinePublishRecord;
 import com.wbdata.git.mapper.WbGitSyncConfigMapper;
@@ -43,8 +44,19 @@ public class GitSyncExecutionReconciliationService {
     private final GitCommandService gitCommandService;
     private final KestraClient kestraClient;
     private final OfflineFlowInspector flowInspector = new OfflineFlowInspector();
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DistributedLockExecutor distributedLockExecutor;
 
     @Scheduled(initialDelayString = "PT15S", fixedDelayString = "PT30S")
+    public void reconcileScheduled() {
+        DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:git-sync-reconcile",
+                java.time.Duration.ofMinutes(5),
+                java.time.Duration.ofSeconds(10),
+                this::reconcile);
+    }
+
     public void reconcile() {
         reconcilePublishRecords();
         List<WbGitSyncConfig> configs = syncConfigMapper.selectList(new LambdaQueryWrapper<WbGitSyncConfig>());

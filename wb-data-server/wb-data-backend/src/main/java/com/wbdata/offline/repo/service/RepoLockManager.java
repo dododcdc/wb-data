@@ -1,9 +1,12 @@
 package com.wbdata.offline.repo.service;
 
+import com.wbdata.common.concurrency.DistributedLockExecutor;
 import com.wbdata.offline.config.OfflineBranchContext;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -31,16 +34,44 @@ public class RepoLockManager {
     private final ThreadLocal<Integer> groupOrBranchDepth = ThreadLocal.withInitial(() -> 0);
     private final ThreadLocal<Integer> groupReadOnlyDepth = ThreadLocal.withInitial(() -> 0);
     private final ThreadLocal<Integer> branchReadOnlyDepth = ThreadLocal.withInitial(() -> 0);
+    @Nullable
+    private DistributedLockExecutor distributedLockExecutor;
+
+    @Autowired(required = false)
+    public void setDistributedLockExecutor(@Nullable DistributedLockExecutor distributedLockExecutor) {
+        this.distributedLockExecutor = distributedLockExecutor;
+    }
+
+    private boolean isDistributedRepoLockActive() {
+        return distributedLockExecutor != null && distributedLockExecutor.isDistributedRepoLockActive();
+    }
+
+    private Duration repoLockLease() {
+        return distributedLockExecutor != null ? distributedLockExecutor.effectiveRepoLockLease() : Duration.ofSeconds(120L);
+    }
+
+    private Duration repoLockWait() {
+        return distributedLockExecutor != null ? distributedLockExecutor.effectiveRepoLockWait() : Duration.ofSeconds(15L);
+    }
+
+    private static String groupLockKey(Long groupId) {
+        return "offline:group:" + groupId;
+    }
 
     public <T> T withLock(Long groupId, Supplier<T> action) {
         if (groupReadOnlyDepth.get() > 0) {
             throw new IllegalStateException("禁止在项目组只读锁内升级为项目组写锁");
         }
         ReentrantReadWriteLock groupLock = groupLocks.computeIfAbsent(groupId, ignored -> new ReentrantReadWriteLock());
+        boolean outermostGroupWrite = !groupLock.isWriteLockedByCurrentThread();
         groupLock.writeLock().lock();
         int previousDepth = groupOrBranchDepth.get();
         groupOrBranchDepth.set(previousDepth + 1);
         try {
+            if (outermostGroupWrite && isDistributedRepoLockActive()) {
+                return distributedLockExecutor.executeWithLock(
+                        groupLockKey(groupId), repoLockLease(), repoLockWait(), action);
+            }
             return action.get();
         } finally {
             restoreDepth(groupOrBranchDepth, previousDepth);
@@ -64,6 +95,8 @@ public class RepoLockManager {
             throw new IllegalStateException("禁止在项目组只读锁内升级为项目组写锁");
         }
         ReentrantReadWriteLock groupLock = groupLocks.computeIfAbsent(groupId, ignored -> new ReentrantReadWriteLock());
+        boolean outermostGroupWrite = !groupLock.isWriteLockedByCurrentThread();
+        long startNanos = System.nanoTime();
         boolean acquired;
         try {
             acquired = groupLock.writeLock().tryLock(Math.max(0L, timeoutMillis), TimeUnit.MILLISECONDS);
@@ -77,6 +110,12 @@ public class RepoLockManager {
         int previousDepth = groupOrBranchDepth.get();
         groupOrBranchDepth.set(previousDepth + 1);
         try {
+            if (outermostGroupWrite && isDistributedRepoLockActive()) {
+                long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+                long remainingMs = Math.max(0L, timeoutMillis - elapsedMs);
+                return distributedLockExecutor.tryExecuteWithLock(
+                        groupLockKey(groupId), repoLockLease(), Duration.ofMillis(remainingMs), action);
+            }
             return Optional.ofNullable(action.get());
         } finally {
             restoreDepth(groupOrBranchDepth, previousDepth);
@@ -164,8 +203,14 @@ public class RepoLockManager {
             groupReadOnlyDepth.set(prevGroupRead + 1);
         }
         try {
+            boolean outermostBranchWrite = groupReadOnly && !branchLock.isWriteLockedByCurrentThread();
             branchLock.writeLock().lock();
             try {
+                // 跨副本共享卷上，分支写与项目组级写共享同一份 .git 元数据目录，统一以 offline:group:{groupId} 互斥。
+                if (outermostBranchWrite && isDistributedRepoLockActive()) {
+                    return distributedLockExecutor.executeWithLock(
+                            groupLockKey(groupId), repoLockLease(), repoLockWait(), action);
+                }
                 return action.get();
             } finally {
                 branchLock.writeLock().unlock();
@@ -191,8 +236,13 @@ public class RepoLockManager {
         if (groupOrBranchDepth.get() > 0 && !dependencyMutationLock.isHeldByCurrentThread()) {
             throw new IllegalStateException("必须在获取项目组锁之前获取依赖图锁");
         }
+        boolean outermostGraph = !dependencyMutationLock.isHeldByCurrentThread();
         dependencyMutationLock.lock();
         try {
+            if (outermostGraph && isDistributedRepoLockActive()) {
+                return distributedLockExecutor.executeWithLock(
+                        "offline:graph", repoLockLease(), repoLockWait(), action);
+            }
             return action.get();
         } finally {
             dependencyMutationLock.unlock();

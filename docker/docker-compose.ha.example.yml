@@ -1,0 +1,113 @@
+# 多副本高可用（2 副本后端 + Nginx ip_hash 负载均衡入口）参考覆盖文件。
+# 用法（需预先将共享网络存储如 NFS/EFS/CephFS 挂载到宿主机的 WB_DATA_SHARED_REPOS_DIR）：
+#   docker compose --env-file docker/.env.prod \
+#     -f docker/docker-compose.prod.yml \
+#     -f docker/docker-compose.ha.example.yml up -d
+#
+# 说明：
+# 1. 所有共享定时任务（告警巡检、补数推进、Git 对账、Purge 同步、定期清理）、登录会话、OIDC state、
+#    登录限流与跨副本慢 SQL 取消信令均通过共享 MySQL 协调，无需额外引入 Redis。
+# 2. 离线开发 Git 本地仓库（/app/data/repos）通过共享卷挂载，并叠加 MySQL 跨副本项目组写锁防冲突；
+#    入口 Nginx 通过 docker/nginx/ha-upstream.conf 对 backend 与 backend-2 做 ip_hash 粘性路由与自动摘流。
+# 3. 生产多副本场景下建议将 WB_DATA_INTERNAL_BASE_URL 指向内部负载均衡 VIP（如 http://internal-lb:8080），
+#    避免 Kestra 内部回调单点依赖 backend；并同步将 backend-2 加入 WB_DATA_DATASOURCE_BLOCKED_HOSTS。
+
+x-ha-backend-env: &ha-backend-env
+  SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:mysql://mysql:3306/${DB_NAME:-wb_data}?sslMode=REQUIRED&serverTimezone=UTC&characterEncoding=utf8}
+  DB_USERNAME: ${DB_USERNAME:-wbdata}
+  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env.prod}
+  WB_DATA_SECRET_KEY: ${WB_DATA_SECRET_KEY:?Set WB_DATA_SECRET_KEY in .env.prod}
+  WB_DATA_TRANSFER_INTERNAL_TOKEN: ${WB_DATA_TRANSFER_INTERNAL_TOKEN:?Set WB_DATA_TRANSFER_INTERNAL_TOKEN in .env.prod}
+  WB_DATA_TRANSFER_INTERNAL_BASE_URL: ${WB_DATA_INTERNAL_BASE_URL:-http://backend:8080}
+  WB_DATA_TRANSFER_RUNNER: ${WB_DATA_TRANSFER_RUNNER:-docker}
+  WB_DATA_OFFLINE_SHELL_ENABLED: ${WB_DATA_OFFLINE_SHELL_ENABLED:-true}
+  WB_DATA_OFFLINE_SHELL_IMAGE: ${WB_DATA_OFFLINE_SHELL_IMAGE:-buildpack-deps:jammy-curl}
+  WB_DATA_OFFLINE_SHELL_MEMORY: ${WB_DATA_OFFLINE_SHELL_MEMORY:-512Mb}
+  WB_DATA_OFFLINE_SHELL_CPU: ${WB_DATA_OFFLINE_SHELL_CPU:-1}
+  WB_DATA_OFFLINE_SHELL_NETWORK: ${WB_DATA_OFFLINE_SHELL_NETWORK:-}
+  WB_DATA_TRANSFER_DOCKER_NETWORK: ${WB_DATA_TRANSFER_DOCKER_NETWORK:-wb-data-prod_default}
+  WB_DATA_DATASOURCE_ALLOW_INTERNAL_INFRA: ${WB_DATA_DATASOURCE_ALLOW_INTERNAL_INFRA:-false}
+  WB_DATA_DATASOURCE_BLOCKED_HOSTS: ${WB_DATA_DATASOURCE_BLOCKED_HOSTS:-mysql,kestra-postgres,kestra,backend,backend-2,nginx}
+  WB_DATA_TRANSFER_DOCKER_VOLUMES: ${WB_DATA_TRANSFER_DOCKER_VOLUMES:-}
+  WB_DATA_KESTRA_BASE_URL: http://kestra:8080
+  WB_DATA_KESTRA_TENANT: ${WB_DATA_KESTRA_TENANT:-main}
+  WB_DATA_KESTRA_USERNAME: ${WB_DATA_KESTRA_USERNAME:-admin@kestra.io}
+  WB_DATA_KESTRA_PASSWORD: ${WB_DATA_KESTRA_PASSWORD:?Set WB_DATA_KESTRA_PASSWORD in .env.prod}
+  WB_DATA_KESTRA_PURGE_ENABLED: ${WB_DATA_KESTRA_PURGE_ENABLED:-true}
+  WB_DATA_KESTRA_PURGE_CRON: ${WB_DATA_KESTRA_PURGE_CRON:-50 3 * * *}
+  WB_DATA_KESTRA_PURGE_RETENTION_DAYS: ${WB_DATA_KESTRA_PURGE_RETENTION_DAYS:-90}
+  WB_DATA_KESTRA_PURGE_SYSTEM_RETENTION_DAYS: ${WB_DATA_KESTRA_PURGE_SYSTEM_RETENTION_DAYS:-14}
+  WB_DATA_CORS_ORIGINS: ${WB_DATA_CORS_ORIGINS:?Set WB_DATA_CORS_ORIGINS in .env.prod}
+  WB_DATA_SWAGGER_ENABLED: ${WB_DATA_SWAGGER_ENABLED:-false}
+  INIT_ADMIN_USERNAME: ${INIT_ADMIN_USERNAME:-admin}
+  INIT_ADMIN_PASSWORD: ${INIT_ADMIN_PASSWORD:?Set INIT_ADMIN_PASSWORD in .env.prod}
+  WB_DATA_FORCE_INITIAL_ADMIN_PASSWORD_CHANGE: ${WB_DATA_FORCE_INITIAL_ADMIN_PASSWORD_CHANGE:-true}
+  WB_DATA_SSO_ALLOW_LOCAL_LOGIN: ${WB_DATA_SSO_ALLOW_LOCAL_LOGIN:-true}
+  WB_DATA_SSO_OIDC_ENABLED: ${WB_DATA_SSO_OIDC_ENABLED:-false}
+  WB_DATA_SSO_OIDC_PROVIDER_ID: ${WB_DATA_SSO_OIDC_PROVIDER_ID:-oidc}
+  WB_DATA_SSO_OIDC_DISPLAY_NAME: ${WB_DATA_SSO_OIDC_DISPLAY_NAME:-企业单点登录 (OIDC)}
+  WB_DATA_SSO_OIDC_ISSUER_URI: ${WB_DATA_SSO_OIDC_ISSUER_URI:-}
+  WB_DATA_SSO_OIDC_AUTHORIZATION_URI: ${WB_DATA_SSO_OIDC_AUTHORIZATION_URI:-}
+  WB_DATA_SSO_OIDC_TOKEN_URI: ${WB_DATA_SSO_OIDC_TOKEN_URI:-}
+  WB_DATA_SSO_OIDC_USERINFO_URI: ${WB_DATA_SSO_OIDC_USERINFO_URI:-}
+  WB_DATA_SSO_OIDC_JWKS_URI: ${WB_DATA_SSO_OIDC_JWKS_URI:-}
+  WB_DATA_SSO_OIDC_CLIENT_ID: ${WB_DATA_SSO_OIDC_CLIENT_ID:-}
+  WB_DATA_SSO_OIDC_CLIENT_SECRET: ${WB_DATA_SSO_OIDC_CLIENT_SECRET:-}
+  WB_DATA_SSO_OIDC_REDIRECT_URI: ${WB_DATA_SSO_OIDC_REDIRECT_URI:-}
+  WB_DATA_SSO_OIDC_SCOPES: ${WB_DATA_SSO_OIDC_SCOPES:-openid profile email}
+  WB_DATA_SSO_OIDC_USERNAME_CLAIM: ${WB_DATA_SSO_OIDC_USERNAME_CLAIM:-preferred_username}
+  WB_DATA_SSO_OIDC_DISPLAY_NAME_CLAIM: ${WB_DATA_SSO_OIDC_DISPLAY_NAME_CLAIM:-name}
+  WB_DATA_SSO_OIDC_EMAIL_CLAIM: ${WB_DATA_SSO_OIDC_EMAIL_CLAIM:-email}
+  WB_DATA_SSO_OIDC_AUTO_LINK_BY_USERNAME: ${WB_DATA_SSO_OIDC_AUTO_LINK_BY_USERNAME:-true}
+  WB_DATA_SSO_OIDC_AUTO_CREATE_USER: ${WB_DATA_SSO_OIDC_AUTO_CREATE_USER:-false}
+  WB_DATA_GIT_SYNC_CRON: ${WB_DATA_GIT_SYNC_CRON:-*/5 * * * *}
+  WB_DATA_QUERY_HISTORY_RETENTION_DAYS: ${WB_DATA_QUERY_HISTORY_RETENTION_DAYS:-90}
+  WB_DATA_AUDIT_LOG_RETENTION_DAYS: ${WB_DATA_AUDIT_LOG_RETENTION_DAYS:-180}
+  WB_DATA_ALERT_ENABLED: ${WB_DATA_ALERT_ENABLED:-true}
+  WB_DATA_ALERT_PUBLIC_BASE_URL: ${WB_DATA_ALERT_PUBLIC_BASE_URL:-}
+  WB_DATA_ALERT_ALLOW_PRIVATE_NETWORK: ${WB_DATA_ALERT_ALLOW_PRIVATE_NETWORK:-false}
+  WB_DATA_ALERT_DELIVERY_RETENTION_DAYS: ${WB_DATA_ALERT_DELIVERY_RETENTION_DAYS:-90}
+  WB_DATA_LOGIN_TRUST_PROXY_HEADERS: ${WB_DATA_LOGIN_TRUST_PROXY_HEADERS:-true}
+  WB_DATA_DB_POOL_MAX_SIZE: ${WB_DATA_DB_POOL_MAX_SIZE:-30}
+  WB_DATA_SCHEDULING_POOL_SIZE: ${WB_DATA_SCHEDULING_POOL_SIZE:-4}
+  WB_DATA_HA_ENABLED: "true"
+  WB_DATA_HA_DISTRIBUTED_REPO_LOCK_ENABLED: "true"
+  WB_DATA_HA_REMOTE_QUERY_CANCEL_ENABLED: "true"
+  JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError}
+
+services:
+  backend:
+    environment: *ha-backend-env
+    volumes:
+      - ${WB_DATA_SHARED_REPOS_DIR:?Set WB_DATA_SHARED_REPOS_DIR to shared NFS/EFS path}:/app/data/repos
+
+  backend-2:
+    image: ${WB_DATA_BACKEND_IMAGE:-wb-data/backend:prod}
+    restart: unless-stopped
+    mem_limit: ${WB_DATA_BACKEND_MEM_LIMIT:-2g}
+    stop_grace_period: 30s
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kestra:
+        condition: service_started
+    environment: *ha-backend-env
+    volumes:
+      - ${WB_DATA_SHARED_REPOS_DIR:?Set WB_DATA_SHARED_REPOS_DIR to shared NFS/EFS path}:/app/data/repos
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health/readiness > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  nginx:
+    depends_on:
+      backend:
+        condition: service_healthy
+      backend-2:
+        condition: service_healthy
+    environment:
+      BACKEND_UPSTREAM: http://wb_data_backend
+    volumes:
+      - ./nginx/ha-upstream.conf:/etc/nginx/conf.d/01-wb-ha-upstream.conf:ro

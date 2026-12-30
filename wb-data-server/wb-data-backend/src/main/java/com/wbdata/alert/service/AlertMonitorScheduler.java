@@ -5,6 +5,7 @@ import com.wbdata.alert.config.AlertProperties;
 import com.wbdata.alert.entity.WbAlertChannel;
 import com.wbdata.alert.entity.WbAlertRule;
 import com.wbdata.alert.mapper.WbAlertRuleMapper;
+import com.wbdata.common.concurrency.DistributedLockExecutor;
 import com.wbdata.git.dto.GitSyncConfigResponse;
 import com.wbdata.git.service.GitSyncConfigService;
 import com.wbdata.group.dto.GroupOwnerInfo;
@@ -70,6 +71,8 @@ public class AlertMonitorScheduler {
     private final ConcurrentHashMap<String, Instant> namespaceWatermarks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Set<String>> trackedActiveByNamespace = new ConcurrentHashMap<>();
     private final AtomicBoolean scanning = new AtomicBoolean(false);
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DistributedLockExecutor distributedLockExecutor;
 
     @Scheduled(
             initialDelayString = "${wbdata.alert.scan-initial-delay-ms:15000}",
@@ -79,7 +82,12 @@ public class AlertMonitorScheduler {
         if (!alertProperties.isEnabled()) {
             return;
         }
-        scanOnce(Instant.now());
+        DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:alert-monitor",
+                Duration.ofMinutes(5),
+                Duration.ofSeconds(10),
+                () -> scanOnce(Instant.now()));
     }
 
     public void scanOnce(Instant now) {

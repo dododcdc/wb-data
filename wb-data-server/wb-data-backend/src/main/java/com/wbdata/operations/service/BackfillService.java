@@ -98,6 +98,8 @@ public class BackfillService {
     private int maxTotalInstances = BackfillPlanner.MAX_TOTAL_INSTANCES;
 
     private final ConcurrentHashMap<Long, ReentrantLock> batchLocks = new ConcurrentHashMap<>();
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.wbdata.common.concurrency.DistributedLockExecutor distributedLockExecutor;
 
     private static final DateTimeFormatter FILTER_LOCAL_DATETIME_SEC_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter FILTER_LOCAL_DATETIME_MIN_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
@@ -1205,8 +1207,16 @@ public class BackfillService {
 
     private <T> T withBatchLock(Long batchId, java.util.function.Supplier<T> action) {
         ReentrantLock lock = batchLocks.computeIfAbsent(batchId, k -> new ReentrantLock());
+        boolean outermost = !lock.isHeldByCurrentThread();
         lock.lock();
         try {
+            if (outermost && distributedLockExecutor != null) {
+                return distributedLockExecutor.executeWithLock(
+                        "backfill:batch:" + batchId,
+                        java.time.Duration.ofSeconds(60),
+                        java.time.Duration.ofSeconds(10),
+                        action);
+            }
             return action.get();
         } finally {
             lock.unlock();

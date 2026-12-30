@@ -1,11 +1,14 @@
 package com.wbdata.operations.service;
 
+import com.wbdata.common.concurrency.DistributedLockExecutor;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -18,6 +21,8 @@ public class BackfillScheduler {
 
     private final BackfillService backfillService;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    @Autowired(required = false)
+    private DistributedLockExecutor distributedLockExecutor;
 
     @Value("${wbdata.backfill.enabled:true}")
     private boolean enabled;
@@ -34,7 +39,12 @@ public class BackfillScheduler {
             return;
         }
         try {
-            backfillService.advanceActiveBatches();
+            DistributedLockExecutor.runIfAcquiredOrDirect(
+                    distributedLockExecutor,
+                    "sched:backfill-tick",
+                    Duration.ofMinutes(2),
+                    Duration.ofSeconds(2),
+                    backfillService::advanceActiveBatches);
         } catch (RuntimeException ex) {
             log.warn("批量补数后台推进异常: {}", ex.getMessage());
         } finally {

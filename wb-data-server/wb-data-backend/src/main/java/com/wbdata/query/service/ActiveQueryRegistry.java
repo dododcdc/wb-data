@@ -1,17 +1,22 @@
 package com.wbdata.query.service;
 
+import com.wbdata.common.concurrency.HaProperties;
 import com.wbdata.plugin.api.QueryExecutionListener;
 import com.wbdata.query.dto.QueryCancelResponse;
 import com.wbdata.query.enums.QueryCancelStatus;
 import com.wbdata.query.exception.QueryCancelledException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -26,8 +31,25 @@ import java.util.regex.Pattern;
 public class ActiveQueryRegistry {
 
     private static final Pattern SAFE_QUERY_ID = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
+    private static final Duration REMOTE_CANCEL_TTL = Duration.ofMinutes(2);
 
     private final ConcurrentHashMap<String, ActiveQueryEntry> activeQueries = new ConcurrentHashMap<>();
+    @Nullable
+    private final QueryCancelSignalPort cancelSignalPort;
+    @Nullable
+    private final HaProperties haProperties;
+
+    public ActiveQueryRegistry() {
+        this(null, null);
+    }
+
+    @Autowired
+    public ActiveQueryRegistry(
+            @Nullable QueryCancelSignalPort cancelSignalPort,
+            @Nullable HaProperties haProperties) {
+        this.cancelSignalPort = cancelSignalPort;
+        this.haProperties = haProperties;
+    }
 
     public ActiveQueryHandle register(@Nullable String requestedQueryId, Long ownerId, Long dataSourceId) {
         String queryId = normalizeOrGenerateQueryId(requestedQueryId);
@@ -43,6 +65,16 @@ public class ActiveQueryRegistry {
         String queryId = requireValidQueryId(rawQueryId);
         ActiveQueryEntry entry = activeQueries.get(queryId);
         if (entry == null) {
+            if (isRemoteCancelEnabled()) {
+                try {
+                    cancelSignalPort.publish(queryId, requesterUserId, systemAdmin, REMOTE_CANCEL_TTL);
+                    log.info("本地未命中活跃查询，已发布跨副本取消信令: queryId={}, requesterUserId={}",
+                            queryId, requesterUserId);
+                    return new QueryCancelResponse(queryId, true, QueryCancelStatus.CANCELLED);
+                } catch (RuntimeException ex) {
+                    log.warn("发布跨副本 SQL 取消信令失败: queryId={}, error={}", queryId, ex.getMessage());
+                }
+            }
             return new QueryCancelResponse(queryId, false, QueryCancelStatus.NOT_FOUND);
         }
         if (!Objects.equals(entry.ownerId, requesterUserId) && !systemAdmin) {
@@ -77,6 +109,54 @@ public class ActiveQueryRegistry {
 
     public int activeCount() {
         return activeQueries.size();
+    }
+
+    /**
+     * 仅在当前节点存在活跃查询时轮询跨副本取消信令，空闲期间零数据库开销。
+     */
+    @Scheduled(fixedDelayString = "${wbdata.ha.query-cancel-poll-millis:500}")
+    public void pollRemoteCancelSignals() {
+        if (!isRemoteCancelEnabled() || activeQueries.isEmpty()) {
+            return;
+        }
+        List<String> localIds = List.copyOf(activeQueries.keySet());
+        if (localIds.isEmpty()) {
+            return;
+        }
+        List<QueryCancelSignalPort.CancelSignal> signals;
+        try {
+            signals = cancelSignalPort.findActiveSignals(localIds);
+        } catch (RuntimeException ex) {
+            log.debug("轮询跨副本 SQL 取消信令异常: {}", ex.getMessage());
+            return;
+        }
+        for (QueryCancelSignalPort.CancelSignal signal : signals) {
+            boolean authorized = false;
+            try {
+                ActiveQueryEntry entry = activeQueries.get(signal.queryId());
+                if (entry != null && (Objects.equals(entry.ownerId, signal.requesterUserId()) || signal.requesterIsAdmin())) {
+                    authorized = true;
+                    cancel(signal.queryId(), signal.requesterUserId(), signal.requesterIsAdmin());
+                }
+            } catch (RuntimeException ex) {
+                log.debug("执行跨副本 SQL 取消信令异常: queryId={}, error={}", signal.queryId(), ex.getMessage());
+            } finally {
+                try {
+                    if (authorized) {
+                        cancelSignalPort.consumeAll(signal.queryId());
+                    } else {
+                        // 非归属人的未授权信令仅删除其自身记录，不得误删合法归属人或管理员的取消信令
+                        cancelSignalPort.consumeOne(signal.queryId(), signal.requesterUserId());
+                    }
+                } catch (RuntimeException ignored) {
+                    // 消费清理失败将由过期时间兜底
+                }
+            }
+        }
+    }
+
+    private boolean isRemoteCancelEnabled() {
+        return cancelSignalPort != null && haProperties != null && haProperties.isRemoteQueryCancelActive();
     }
 
     private void cancelStatementQuietly(Statement statement, ActiveQueryEntry entry) {

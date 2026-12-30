@@ -4,6 +4,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.wbdata.auth.dto.CurrentUserResponse;
 import com.wbdata.auth.dto.LoginResponse;
+import com.wbdata.common.concurrency.DistributedLockExecutor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -34,6 +35,8 @@ public class AuthTokenService {
             .expireAfterWrite(TOKEN_TTL)
             .maximumSize(10_000)
             .build();
+    @Autowired(required = false)
+    private DistributedLockExecutor distributedLockExecutor;
 
     @Autowired
     public AuthTokenService(AuthUserAccountPort userAccountPort,
@@ -75,8 +78,9 @@ public class AuthTokenService {
                     user.authVersion(),
                     expiresAt
             ));
+        } else {
+            sessions.put(token, new CachedSession(session, user.authVersion()));
         }
-        sessions.put(token, new CachedSession(session, user.authVersion()));
         return new LoginResponse(token, "Bearer", expiresAt, session.toCurrentUserResponse());
     }
 
@@ -89,15 +93,12 @@ public class AuthTokenService {
             return null;
         }
         Instant now = Instant.now(clock);
-        CachedSession cached = sessions.getIfPresent(token);
         Long userId;
         long sessionAuthVersion;
         Instant expiresAt;
-        if (cached != null) {
-            userId = cached.session().id();
-            sessionAuthVersion = cached.authVersion();
-            expiresAt = cached.session().expiresAt();
-        } else if (sessionStore != null) {
+        CachedSession cached = null;
+        if (sessionStore != null) {
+            // 持久化存储开启时始终走主键点查（token_hash），避免副本 A 登出后副本 B 仍命中本地缓存。
             AuthSessionStore.PersistedSession persisted = sessionStore.findByTokenHash(hashToken(token)).orElse(null);
             if (persisted == null) {
                 return null;
@@ -106,7 +107,13 @@ public class AuthTokenService {
             sessionAuthVersion = persisted.authVersion();
             expiresAt = persisted.expiresAt();
         } else {
-            return null;
+            cached = sessions.getIfPresent(token);
+            if (cached == null) {
+                return null;
+            }
+            userId = cached.session().id();
+            sessionAuthVersion = cached.authVersion();
+            expiresAt = cached.session().expiresAt();
         }
 
         if (!expiresAt.isAfter(now)) {
@@ -127,7 +134,7 @@ public class AuthTokenService {
                 expiresAt,
                 user.mustChangePassword()
         );
-        if (cached == null || !currentSession.equals(cached.session())) {
+        if (sessionStore == null && (cached == null || !currentSession.equals(cached.session()))) {
             sessions.put(token, new CachedSession(currentSession, user.authVersion()));
         }
         return currentSession;
@@ -156,6 +163,15 @@ public class AuthTokenService {
     }
 
     @Scheduled(cron = "${wbdata.security.session-cleanup-cron:0 15 * * * *}")
+    public void cleanupExpiredSessionsScheduled() {
+        DistributedLockExecutor.runIfAcquiredOrDirect(
+                distributedLockExecutor,
+                "sched:auth-session-cleanup",
+                Duration.ofMinutes(5),
+                Duration.ofSeconds(30),
+                this::cleanupExpiredSessions);
+    }
+
     public void cleanupExpiredSessions() {
         if (sessionStore == null) {
             return;
