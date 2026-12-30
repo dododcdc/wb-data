@@ -3,6 +3,7 @@ package com.wbdata.offline.service;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.offline.config.OfflineShellProperties;
 import com.wbdata.offline.config.OfflineTransferProperties;
+import com.wbdata.offline.config.TransferDeployMode;
 import com.wbdata.offline.config.TransferRunner;
 import com.wbdata.offline.yaml.KestraNamespaceFiles;
 import com.wbdata.offline.yaml.KestraStandardTask;
@@ -52,7 +53,10 @@ final class OfflineNodeTaskCompiler {
                 transferProperties.getDockerVolumes(),
                 transferProperties.getRunner(),
                 transferProperties.getSeatunnelHome(),
-                transferProperties.getHiveSqlImage()
+                transferProperties.getSeatunnelDeployMode(),
+                transferProperties.getHiveSqlImage(),
+                transferProperties.getDockerMemoryLimit(),
+                transferProperties.getDockerCpuLimit()
         );
         this.shellRuntimeSettings = new ShellRuntimeSettings(
                 effectiveShell.isEnabled(),
@@ -457,20 +461,7 @@ final class OfflineNodeTaskCompiler {
         String explicitNet = shellRuntimeSettings.networkMode();
         runner.setNetworkMode(explicitNet != null && !explicitNet.isBlank() ? explicitNet : "bridge");
         runner.setPullPolicy("IF_NOT_PRESENT");
-        Double cpuLimit = shellRuntimeSettings.cpuLimit();
-        if (cpuLimit != null && cpuLimit > 0) {
-            Number cpuValue;
-            if (cpuLimit == Math.floor(cpuLimit) && !Double.isInfinite(cpuLimit)) {
-                cpuValue = cpuLimit.intValue();
-            } else {
-                cpuValue = cpuLimit;
-            }
-            runner.setCpu(Map.of("cpus", cpuValue));
-        }
-        String memLimit = shellRuntimeSettings.memoryLimit();
-        if (memLimit != null && !memLimit.isBlank()) {
-            runner.setMemory(Map.of("memory", memLimit));
-        }
+        applyDockerResourceLimits(runner, shellRuntimeSettings.cpuLimit(), shellRuntimeSettings.memoryLimit());
         return runner;
     }
 
@@ -479,6 +470,7 @@ final class OfflineNodeTaskCompiler {
         runner.setType("io.kestra.plugin.scripts.runner.docker.Docker");
         runner.setNetworkMode(transferRuntimeSettings.dockerNetwork());
         runner.setPullPolicy("IF_NOT_PRESENT");
+        applyDockerResourceLimits(runner, transferRuntimeSettings.dockerCpuLimit(), transferRuntimeSettings.dockerMemoryLimit());
         if (includeVolumes) {
             List<String> dockerVolumes = transferRuntimeSettings.dockerVolumes() == null
                     ? List.of()
@@ -490,6 +482,23 @@ final class OfflineNodeTaskCompiler {
             }
         }
         return runner;
+    }
+
+    private void applyDockerResourceLimits(KestraTaskRunner runner,
+                                           @Nullable Double cpuLimit,
+                                           @Nullable String memoryLimit) {
+        if (cpuLimit != null && cpuLimit > 0) {
+            Number cpuValue;
+            if (cpuLimit == Math.floor(cpuLimit) && !Double.isInfinite(cpuLimit)) {
+                cpuValue = cpuLimit.intValue();
+            } else {
+                cpuValue = cpuLimit;
+            }
+            runner.setCpu(Map.of("cpus", cpuValue));
+        }
+        if (memoryLimit != null && !memoryLimit.isBlank()) {
+            runner.setMemory(Map.of("memory", memoryLimit));
+        }
     }
 
     private List<String> buildTransferCommands(String taskId, String transferConfigPath) {
@@ -507,7 +516,8 @@ final class OfflineNodeTaskCompiler {
                         + transferRuntimeSettings.internalBaseUrlEnv() + "}/api/v1/internal/offline/transfer/render\" "
                         + "-o " + renderedConfigPath,
                 buildTransferSqlCommand("pre-sql", requestPath),
-                seatunnelBinary() + " --config " + renderedConfigPath + " -m local",
+                seatunnelBinary() + " --config " + renderedConfigPath + " -m "
+                        + transferRuntimeSettings.seatunnelDeployMode().cliFlagValue(),
                 buildTransferSqlCommand("post-sql", requestPath)
         );
     }
@@ -550,7 +560,10 @@ final class OfflineNodeTaskCompiler {
             List<String> dockerVolumes,
             TransferRunner runner,
             String seatunnelHome,
-            String hiveSqlImage
+            TransferDeployMode seatunnelDeployMode,
+            String hiveSqlImage,
+            String dockerMemoryLimit,
+            @Nullable Double dockerCpuLimit
     ) {
         String internalBaseUrl() {
             return internalBaseUrlSupplier.get();

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.offline.config.OfflineShellProperties;
 import com.wbdata.offline.config.OfflineTransferProperties;
+import com.wbdata.offline.config.TransferDeployMode;
 import com.wbdata.offline.config.TransferRunner;
 import com.wbdata.offline.yaml.KestraStandardTask;
 import org.junit.jupiter.api.Test;
@@ -51,6 +52,8 @@ class OfflineNodeTaskCompilerTest {
                 "type", "io.kestra.plugin.scripts.runner.docker.Docker",
                 "networkMode", "transfer-network",
                 "pullPolicy", "IF_NOT_PRESENT",
+                "cpu", Map.of("cpus", 2),
+                "memory", Map.of("memory", OfflineTransferProperties.DEFAULT_DOCKER_MEMORY_LIMIT),
                 "volumes", List.of("wb-data_hive-warehouse:/opt/hive/data/warehouse")
         ));
         assertThat(task).containsEntry("inputFiles", Map.of("wb-data-transfer-parameters.json", "{}"));
@@ -300,7 +303,9 @@ class OfflineNodeTaskCompilerTest {
                 "taskRunner", Map.of(
                         "type", "io.kestra.plugin.scripts.runner.docker.Docker",
                         "networkMode", "wb-data_default",
-                        "pullPolicy", "IF_NOT_PRESENT"
+                        "pullPolicy", "IF_NOT_PRESENT",
+                        "cpu", Map.of("cpus", 2),
+                        "memory", Map.of("memory", OfflineTransferProperties.DEFAULT_DOCKER_MEMORY_LIMIT)
                 )
         ));
         assertThat(hiveTask).doesNotContainKeys("commands", "url", "username", "password", "env");
@@ -539,6 +544,45 @@ class OfflineNodeTaskCompilerTest {
                 "pullPolicy", "IF_NOT_PRESENT",
                 "cpu", Map.of("cpus", 0.5),
                 "memory", Map.of("memory", "256Mb")
+        ));
+    }
+
+    @Test
+    void compile_respectsSeaTunnelDeployModeAndDockerResourceLimits() {
+        OfflineTransferProperties clusterProps = new OfflineTransferProperties();
+        clusterProps.setSeatunnelDeployMode(TransferDeployMode.CLUSTER);
+        clusterProps.setDockerMemoryLimit("4Gb");
+        clusterProps.setDockerCpuLimit(1.5);
+        clusterProps.setInternalBaseUrl("http://backend:8080");
+        clusterProps.setInternalBaseUrlEnv("TRANSFER_BACKEND_URL");
+        clusterProps.setInternalTokenEnv("TRANSFER_BACKEND_TOKEN");
+        OfflineNodeTaskCompiler clusterCompiler = new OfflineNodeTaskCompiler(clusterProps);
+
+        Map<String, Object> clusterTask = toMap(clusterCompiler.compile(null, new OfflineFlowNode(
+                "transfer_cluster", "TRANSFER", null, null, null, "transfers/demo/cluster.transfer.json"
+        ), Map.of()));
+        assertThat(clusterTask).containsEntry("taskRunner", Map.of(
+                "type", "io.kestra.plugin.scripts.runner.docker.Docker",
+                "networkMode", "wb-data_default",
+                "pullPolicy", "IF_NOT_PRESENT",
+                "cpu", Map.of("cpus", 1.5),
+                "memory", Map.of("memory", "4Gb")
+        ));
+        assertThat((List<String>) clusterTask.get("commands"))
+                .contains("/opt/seatunnel/bin/seatunnel.sh --config /tmp/wb-data-transfer/transfer_cluster.conf -m cluster");
+
+        OfflineTransferProperties unlimitedProps = new OfflineTransferProperties();
+        unlimitedProps.setDockerMemoryLimit("");
+        unlimitedProps.setDockerCpuLimit(0.0);
+        OfflineNodeTaskCompiler unlimitedCompiler = new OfflineNodeTaskCompiler(unlimitedProps);
+
+        Map<String, Object> unlimitedTask = toMap(unlimitedCompiler.compile(null, new OfflineFlowNode(
+                "transfer_unlimited", "TRANSFER", null, null, null, "transfers/demo/unlimited.transfer.json"
+        ), Map.of()));
+        assertThat(unlimitedTask).containsEntry("taskRunner", Map.of(
+                "type", "io.kestra.plugin.scripts.runner.docker.Docker",
+                "networkMode", "wb-data_default",
+                "pullPolicy", "IF_NOT_PRESENT"
         ));
     }
 
