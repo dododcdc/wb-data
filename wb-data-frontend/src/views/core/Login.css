@@ -404,6 +404,83 @@
     to { transform: rotate(360deg); }
 }
 
+/* Enterprise SSO Section */
+.login-sso-section {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 4px;
+}
+
+.login-sso-divider {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+    line-height: 16px;
+    color: #7c766d;
+}
+
+.login-sso-divider::before,
+.login-sso-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background-color: rgba(120, 108, 92, 0.22);
+}
+
+.login-sso-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.login-sso-btn {
+    height: 44px;
+    width: 100%;
+    padding: 8px 16px;
+    border-radius: 10px;
+    border: 1px solid rgba(120, 108, 92, 0.28);
+    background-color: rgba(255, 255, 255, 0.92);
+    color: #1e1a16;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    cursor: pointer;
+    transition:
+        border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.login-sso-btn:hover:not(:disabled) {
+    border-color: rgba(30, 26, 22, 0.45);
+    background-color: #ffffff;
+}
+
+.login-sso-btn:active:not(:disabled) {
+    transform: scale(0.985);
+}
+
+.login-sso-btn:focus-visible {
+    outline: 2px solid var(--color-brand, #d97757);
+    outline-offset: 2px;
+}
+
+.login-sso-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.login-feedback-slot--sso {
+    margin-top: 0;
+}
+
 /* Bottom bar */
 .login-bottombar {
     display: flex;
@@ -523,6 +600,26 @@
 .dark .login-submit-btn:hover:not(:disabled) {
     background-color: #c4613f;
     border-color: #c4613f;
+}
+
+.dark .login-sso-divider {
+    color: #9e978e;
+}
+
+.dark .login-sso-divider::before,
+.dark .login-sso-divider::after {
+    background-color: rgba(237, 233, 227, 0.16);
+}
+
+.dark .login-sso-btn {
+    background-color: rgba(38, 34, 30, 0.92);
+    border-color: rgba(237, 233, 227, 0.18);
+    color: #ede9e3;
+}
+
+.dark .login-sso-btn:hover:not(:disabled) {
+    background-color: #2c2723;
+    border-color: rgba(237, 233, 227, 0.32);
 }
 
 .dark .login-feedback {

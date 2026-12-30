@@ -13,6 +13,7 @@ import {
     loadDataSourceListModule,
     loadExecutionDetailPageModule,
     loadLoginModule,
+    loadSsoCallbackModule,
     loadNoGroupStateModule,
     loadNotFoundModule,
     loadOfflineWorkbenchModule,
@@ -31,6 +32,7 @@ import {
 } from './routeModules';
 
 const Login = lazy(loadLoginModule);
+const SsoCallback = lazy(loadSsoCallbackModule);
 const Dashboard = lazy(loadDashboardModule);
 const DataSourceList = lazy(loadDataSourceListModule);
 const OfflineWorkbench = lazy(loadOfflineWorkbenchModule);
@@ -100,6 +102,16 @@ const router = createBrowserRouter([
     {
         path: '/login',
         element: withRouteSuspense(<Login />),
+        errorElement: <RouteErrorPage />,
+    },
+    {
+        path: '/login/sso/callback',
+        element: withRouteSuspense(<SsoCallback />),
+        errorElement: <RouteErrorPage />,
+    },
+    {
+        path: '/login/sso/callback/:providerId',
+        element: withRouteSuspense(<SsoCallback />),
         errorElement: <RouteErrorPage />,
     },
     {

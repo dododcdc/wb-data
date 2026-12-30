@@ -1,4 +1,5 @@
 export const loadLoginModule = () => import('../views/core/Login');
+export const loadSsoCallbackModule = () => import('../views/core/SsoCallback');
 export const loadDashboardModule = () => import('../views/dashboard/Dashboard');
 export const loadDataSourceListModule = () => import('../views/datasources/DataSourceList');
 export const loadQueryModule = () => import('../views/query/Query');

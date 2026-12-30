@@ -24,12 +24,14 @@ import java.util.regex.Pattern;
 public class LoginRateLimiter {
 
     private static final int MAX_ENTRIES = 50_000;
+    private static final int MAX_SSO_AUTHORIZE_PER_MINUTE = 30;
     private static final Pattern SAFE_IP = Pattern.compile("^[0-9a-fA-F.:]{3,45}$");
 
     private final LoginSecurityProperties properties;
     private final Clock clock;
     private final Cache<String, FailureState> usernameFailures;
     private final Cache<String, FailureState> ipFailures;
+    private final Cache<String, FailureState> ssoAuthorizeCounts;
 
     @Autowired
     public LoginRateLimiter(LoginSecurityProperties properties) {
@@ -47,6 +49,10 @@ public class LoginRateLimiter {
                 .maximumSize(MAX_ENTRIES)
                 .expireAfterWrite(Duration.ofMinutes(Math.max(1, properties.getIpWindowMinutes()) * 2L))
                 .build();
+        this.ssoAuthorizeCounts = Caffeine.newBuilder()
+                .maximumSize(MAX_ENTRIES)
+                .expireAfterWrite(Duration.ofMinutes(2))
+                .build();
     }
 
     public void checkAllowed(String username, String clientIp) {
@@ -58,6 +64,33 @@ public class LoginRateLimiter {
                 "LOGIN_RATE_LIMITED", null, userKey, clientIp, "");
         checkState(ipFailures.getIfPresent(ipKey), now, "当前网络登录尝试过于频繁",
                 "LOGIN_RATE_LIMITED", null, userKey, clientIp, "");
+    }
+
+    public void checkIpAllowed(String clientIp, String auditEvent) {
+        Instant now = Instant.now(clock);
+        String ipKey = normalizeKey(clientIp);
+        checkState(ipFailures.getIfPresent(ipKey), now, "当前网络登录尝试过于频繁",
+                auditEvent, null, ipKey, clientIp, "reason=ip_rate_limited ");
+    }
+
+    public void recordIpFailure(String clientIp) {
+        Instant now = Instant.now(clock);
+        String ipKey = normalizeKey(clientIp);
+        increment(ipFailures, ipKey, now,
+                Math.max(1, properties.getMaxFailuresPerIp()),
+                Duration.ofMinutes(Math.max(1, properties.getIpWindowMinutes())));
+    }
+
+    public void checkAndRecordSsoAuthorize(String clientIp) {
+        Instant now = Instant.now(clock);
+        String ipKey = normalizeKey(clientIp);
+        checkState(ipFailures.getIfPresent(ipKey), now, "当前网络登录尝试过于频繁",
+                "SSO_LOGIN_FAILED", null, ipKey, clientIp, "reason=ip_rate_limited ");
+        checkState(ssoAuthorizeCounts.getIfPresent(ipKey), now, "单点登录发起过于频繁",
+                "SSO_LOGIN_FAILED", null, ipKey, clientIp, "reason=authorize_rate_limited ");
+        increment(ssoAuthorizeCounts, ipKey, now, MAX_SSO_AUTHORIZE_PER_MINUTE + 1, Duration.ofMinutes(1));
+        checkState(ssoAuthorizeCounts.getIfPresent(ipKey), now, "单点登录发起过于频繁",
+                "SSO_LOGIN_FAILED", null, ipKey, clientIp, "reason=authorize_rate_limited ");
     }
 
     public void checkChangePasswordAllowed(Long actorUserId, String username, String clientIp) {

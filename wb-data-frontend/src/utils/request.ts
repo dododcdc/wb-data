@@ -69,7 +69,7 @@ request.interceptors.response.use(
         const state = useAuthStore.getState();
         const isCurrentSession = scope?.token && scope.token === state.token && scope.contextVersion === state.contextVersion;
         const url = error.config?.url || '';
-        if (isCurrentSession && error.response?.status === 401 && !url.includes('/auth/login')) {
+        if (isCurrentSession && error.response?.status === 401 && !url.includes('/auth/login') && !url.includes('/auth/sso/')) {
             state.clearAuth();
             window.location.href = '/login';
         } else if (isCurrentSession && scope.groupId === state.currentGroup?.id

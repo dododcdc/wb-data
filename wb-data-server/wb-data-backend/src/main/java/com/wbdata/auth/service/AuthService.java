@@ -4,11 +4,13 @@ import com.wbdata.auth.config.LoginSecurityProperties;
 import com.wbdata.auth.dto.ChangePasswordRequest;
 import com.wbdata.auth.dto.LoginRequest;
 import com.wbdata.auth.dto.LoginResponse;
+import com.wbdata.auth.sso.SsoAuthService;
 import com.wbdata.common.observability.SecurityAuditLogger;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -29,22 +31,33 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final AuthTokenService authTokenService;
     private final LoginRateLimiter loginRateLimiter;
+    @Nullable
+    private final SsoAuthService ssoAuthService;
 
     @Autowired
     public AuthService(AuthUserAccountPort userAccountPort,
                        PasswordEncoder passwordEncoder,
                        AuthTokenService authTokenService,
-                       LoginRateLimiter loginRateLimiter) {
+                       LoginRateLimiter loginRateLimiter,
+                       @Nullable SsoAuthService ssoAuthService) {
         this.userAccountPort = userAccountPort;
         this.passwordEncoder = passwordEncoder;
         this.authTokenService = authTokenService;
         this.loginRateLimiter = loginRateLimiter;
+        this.ssoAuthService = ssoAuthService;
+    }
+
+    public AuthService(AuthUserAccountPort userAccountPort,
+                       PasswordEncoder passwordEncoder,
+                       AuthTokenService authTokenService,
+                       LoginRateLimiter loginRateLimiter) {
+        this(userAccountPort, passwordEncoder, authTokenService, loginRateLimiter, null);
     }
 
     AuthService(AuthUserAccountPort userAccountPort,
                 PasswordEncoder passwordEncoder,
                 AuthTokenService authTokenService) {
-        this(userAccountPort, passwordEncoder, authTokenService, new LoginRateLimiter(new LoginSecurityProperties()));
+        this(userAccountPort, passwordEncoder, authTokenService, new LoginRateLimiter(new LoginSecurityProperties()), null);
     }
 
     public String resolveClientIp(HttpServletRequest request) {
@@ -58,6 +71,12 @@ public class AuthService {
     public LoginResponse login(LoginRequest request, String clientIp) {
         String username = request.username() == null ? "" : request.username().trim();
         String safeIp = (clientIp == null || clientIp.isBlank()) ? "unknown" : clientIp.trim();
+
+        if (ssoAuthService != null && !ssoAuthService.isLocalLoginEffective()) {
+            SecurityAuditLogger.record("LOGIN_FAILED", null, username, "DENIED",
+                    "reason=local_login_disabled ip=" + safeIp);
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前环境已关闭本地账号密码登录，请使用企业单点登录");
+        }
 
         loginRateLimiter.checkAllowed(username, safeIp);
 
