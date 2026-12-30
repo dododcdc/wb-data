@@ -65,13 +65,9 @@ SQL 节点在 Kestra 容器进程内执行，传输节点默认再起一个 SeaT
 
 1. 推荐数据源 Host 填 `omarchy.local`（或 `192.168.1.5`）：宿主机后端通过 mDNS 直连测试，台式机容器 DNS 已将 `omarchy.local` 与 `host.docker.internal` 解析到容器网关 `172.17.0.1`。
 2. 若数据源 Host 填了 `localhost` / `127.0.0.1` / `::1`：仅在 `dev` profile 下受支持（默认已开启 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE=host.docker.internal` 与 `wbdata.datasource.allow-internal-infra=true`）；非 `dev` 环境启动防呆会自动拒绝设置 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE`，请直接填 `omarchy.local` 或可达业务库地址。
-3. **重保存陷阱**：画布调试执行按当前后端配置即时编译草稿；写入 Git 并同步到 Kestra 正式 Flow 的 YAML 是在「保存」时生成的，修改 `containerHostRewrite` 或 `runner` 后必须**重新保存任务**才会更新已持久化的 YAML。
-4. 跑传输节点时，SeaTunnel 子容器需回连宿主机后端：
-   - **`dev` profile 默认自动推导回连地址**：未显式设置 `WB_DATA_TRANSFER_INTERNAL_BASE_URL`（`wbdata.offline.transfer.internal-base-url`）时，后端按 `wbdata.offline.kestra.base-url`（其次 `spring.datasource.url` 的 host，默认 `omarchy.local`）做 UDP `connect()` 路由探测取得本机源 IPv4（探测失败再兜底非 loopback 网卡的 site-local IPv4），拼成 `http://<本机局域网IP>:<server.port>` 注入传输节点 `env`，无需手工配置。注意台式机容器里的 `omarchy.local` / `host.docker.internal` 指向台式机网关而非 Mac，因此不能拿它们当 SeaTunnel 回连地址。
-   - **显式环境变量优先**：设置 `WB_DATA_TRANSFER_INTERNAL_BASE_URL=http://<mac-lan-ip>:<port>` 可覆盖自动推导；非 `dev` profile 不做自动推导，仍必须显式配置，否则前置校验返回 400 中文报错。
-   - `dev` profile 默认 `internal-token` 使用本地开发默认值（与 Kestra 容器注入的 `SECRET_WB_DATA_INTERNAL_TOKEN` 一致，无需手工设置，也不要写入报告明文）、`docker-network=wb-data_default`、`docker-volumes=wb-data_hive-warehouse:/opt/hive/data/warehouse`、`container-host-rewrite=host.docker.internal`；该 warehouse 卷挂载路径与 Hive 容器一致，不影响 MySQL JDBC 传输。
-   - **生效范围边界（`internal-base-url` 与 `docker-volumes` 何时进入任务 env）**：两者在**保存编译**时写入任务 env；**草稿画布调试（`/debug/document`）会按当前配置重新编译**，因此重启 dev 后端后画布点调试立即用新默认回连地址；而**历史已保存未重新保存的任务文件调试（`/debug/current`）和已发布同步到 Kestra 的旧任务不会自动改写**其中的 env，需要**重新保存并按 Git 发布链路提交、推送、同步**后才会使用新地址。不要误以为重启 dev 后端会让所有老传输任务自动痊愈。
-   - **任务路径形态与重命名边界**：任务路径必须是以 `/` 分隔、位于 `_flows/` 下、以 `/flow.yaml` 结尾的规范相对路径；路径形态不合法（如缺 `/flow.yaml`、父目录段为空/`.`/`..`、含反斜杠或 NUL 等）统一返回 HTTP 400 **`任务路径不合法`**，而以 `/flow.yaml` 结尾但倒数第二段为空/`.`/`..` 时优先按叶子命名规则返回对应三句之一。任务重命名会同步改写两份 YAML 的 `id`（统一单引号字符串 `id: '<新名>'`）与相对自路径引用（不改注释、描述和外部绝对路径），但**其他任务若引用了旧任务 `id`/路径不会自动跨组改写**，需同步调整下游引用。
+3. **传输节点回连与配置生效范围**：
+   - **`dev` profile 默认自动推导回连地址**：未显式设置 `WB_DATA_TRANSFER_INTERNAL_BASE_URL` 时，后端自动按路由探测本机局域网 IPv4 并拼成 `http://<本机局域网IP>:<server.port>` 注入传输节点 `env`，无需手工配置（显式环境变量可覆盖；非 `dev` profile 不做自动推导，必须显式配置）；同时默认带本地 `internal-token`、`docker-network=wb-data_default`、`docker-volumes=wb-data_hive-warehouse:/opt/hive/data/warehouse` 与 `container-host-rewrite=host.docker.internal`。
+   - **重保存边界**：`internal-base-url`、`docker-volumes`、`runner`、`seatunnel-deploy-mode`、`container-host-rewrite` 与容器资源上限均在**保存编译**时写入任务定义。画布草稿调试（`/debug/document`）即时按当前配置重新编译，但**已保存未重存的任务文件或已同步到 Kestra 的旧任务**必须重新保存并按 Git 发布链路同步后才会更新。
 
 ```bash
 SPRING_PROFILES_ACTIVE=dev \
@@ -79,4 +75,4 @@ DB_PASSWORD=<mysql-password> \
 java -jar target/wb-data-backend-0.0.1-SNAPSHOT.jar
 ```
 
-生产若在 Kestra worker 本机直接执行 SeaTunnel，设 `WB_DATA_TRANSFER_RUNNER=process`（需配置 `WB_DATA_TRANSFER_SEATUNNEL_HOME`，默认 `/opt/seatunnel`）并重新保存 Flow 去掉 Docker `taskRunner`。
+生产侧 SeaTunnel 执行模式（`docker`/`process`、`local`/`cluster` 与容器 CPU/内存上限）见 [生产部署指南](production-deployment.md)。

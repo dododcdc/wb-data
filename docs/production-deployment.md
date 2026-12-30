@@ -1,9 +1,9 @@
-# 生产部署指南（单机 Docker Compose）
+# 生产部署指南（Docker Compose）
 
-本指南对应仓库提供的单机生产打包方案（`MySQL` + `Kestra/PostgreSQL` + `Backend` + `Nginx/SPA`）。仅对外暴露 `nginx` 的 `80/443` 端口，数据库、Kestra 和后端均留在 Docker 内部网络中。
+本指南对应仓库提供的生产打包方案（`MySQL` + `Kestra/PostgreSQL` + `Backend` + `Nginx/SPA`）。默认单机部署仅对外暴露 `nginx` 的 `80/443` 端口，数据库、Kestra 和后端均留在 Docker 内部网络中；需要多副本高可用时可叠加 [docker-compose.ha.example.yml](../docker/docker-compose.ha.example.yml)。
 
 > [!IMPORTANT]
-> 当前架构为**单节点有状态部署**（登录会话已持久化至 MySQL `wb_auth_session` 以支持重启无感续期，但 Git 仓库与导出文件仍在本地卷、登录限流与查询结果页仍在内存、定时任务无分布式锁），暂不支持直接将 `backend` 水平扩容为多副本。
+> **部署模式边界**：默认 `docker-compose.prod.yml` 为单机部署；后端已内置**纯 MySQL 多副本协调能力（无需 Redis）**（分布式租约锁、持久化登录会话、MySQL 限流与 OIDC `state`、跨副本慢 SQL 取消信令）。扩容至多副本时，仅需为 `/app/data/repos` 挂载共享网络存储（NFS / EFS / CephFS），并在入口负载均衡开启粘性会话（如 Nginx `ip_hash`）以承接自助查询分页缓存与临时导出文件，详见第 7 节。
 
 ## 1. 前置条件
 
@@ -94,7 +94,7 @@ scripts/ops/backup-prod.sh --output-dir /var/backups/wb-data --retain-days 14 --
 #    自动校验 SHA256SUMS，拉起临时 MySQL/PostgreSQL 导入并逐表比对精确行数，结束后自动销毁临时容器。
 scripts/ops/restore-verify.sh /var/backups/wb-data/wb-data-backup-<timestamp>
 
-# 3. 宿主机与容器存活巡检（检测 6 个容器、后端 readiness、公网入口、磁盘水位与备份新鲜度）
+# 3. 宿主机与容器存活巡检（检测核心容器、可选 cloudflared、后端 readiness、公网入口、磁盘水位与备份新鲜度）
 cp docker/.env.ops-alert.example docker/.env.ops-alert && chmod 600 docker/.env.ops-alert
 # 填入 OPS_ALERT_CHANNEL_TYPE / OPS_ALERT_WEBHOOK_URL 后测试发送：
 scripts/ops/health-monitor.sh --config docker/.env.ops-alert --test-alert
@@ -110,9 +110,12 @@ scripts/ops/health-monitor.sh --config docker/.env.ops-alert
 - **Kestra 历史执行与存储自动清理（Purge）**：后端默认启用 `WB_DATA_KESTRA_PURGE_ENABLED=true`，启动后自动将定时维护流 `system/wb-data-kestra-purge` 同步到 Kestra（默认每天 03:50，清理超过 14 天的 `system` 命名空间高频同步记录与超过 90 天的全量历史执行、日志、指标与 `/app/storage` 文件），防止 PostgreSQL 与存储卷无限膨胀；可通过 `WB_DATA_KESTRA_PURGE_*` 调整周期与保留天数。
 - **持久化安全审计日志**：所有通过 `SecurityAuditLogger` 记录的关键操作（登录/登出/改密、用户与数据源变更、写 SQL 与高危拦截、告警配置等）在输出 `AUDIT` 结构化日志的同时，通过有界异步队列落库至 `wb_security_audit_log`（默认保留 180 天，可通过 `WB_DATA_AUDIT_LOG_RETENTION_DAYS` 调整）；系统管理员可在「系统管理 -> 安全审计」分页筛选并追溯 `traceId`。
 - **外部身份认证（可选标准 OIDC / 企业 SSO）**：默认关闭（`WB_DATA_SSO_OIDC_ENABLED=false`）。启用时在 `docker/.env.prod` 配置 `WB_DATA_SSO_OIDC_ISSUER_URI`、`WB_DATA_SSO_OIDC_CLIENT_ID`、`WB_DATA_SSO_OIDC_CLIENT_SECRET` 及回调地址 `WB_DATA_SSO_OIDC_REDIRECT_URI=https://<你的域名>/login/sso/callback`，即可无代码改造对接 Keycloak、Authing、Casdoor、Okta、Entra ID 或飞书 OIDC；采用 Authorization Code + PKCE（S256）+ 一次性 `state`/`nonce` + `HttpOnly` 浏览器防 CSRF 绑定与 JWKS 验签。默认 `WB_DATA_SSO_OIDC_AUTO_CREATE_USER=false`（仅允许已开通/绑定账号登录），且建议保留 `WB_DATA_SSO_ALLOW_LOCAL_LOGIN=true` 作为管理员应急兜底入口。
-- **多副本高可用演进（纯 MySQL 协调，无需 Redis）**：默认启用 `WB_DATA_HA_ENABLED=true`。所有共享后台定时任务（告警巡检、补数推进、Git 同步对账、Kestra Purge 同步及各类清理任务）与离线仓库写锁均通过 `wb_distributed_lock` 租约锁互斥防重；登录会话实时点查 `wb_auth_session`（任意副本退出全集群立即失效）；OIDC `state`、登录/SSO 防爆破限流与跨副本慢 SQL 取消信令均已下沉至 MySQL 共享表。部署双副本及以上时，参考 [docker-compose.ha.example.yml](../docker/docker-compose.ha.example.yml)：为 `/app/data/repos` 挂载共享网络卷（NFS / EFS / CephFS），并在入口负载均衡（Nginx / SLB）开启粘性会话与 `/actuator/health/readiness` 健康检查摘流，以同时兼顾自助查询分页/临时导出亲和性与节点故障自动接管。
-- `kestra` 容器默认以 `user: root` 运行并挂载 `/var/run/docker.sock`，仅用于 SeaTunnel 的 Docker task runner。如运行环境不接受挂载 Docker socket，可切换 `WB_DATA_TRANSFER_RUNNER=process` 并部署独立 SeaTunnel runner。
+- **多副本高可用（纯 MySQL 协调，无需 Redis）**：默认启用 `WB_DATA_HA_ENABLED=true`。共享后台定时任务与离线仓库写锁通过 `wb_distributed_lock` 租约锁互斥防重；登录会话实时点查 `wb_auth_session`（任意副本退出全集群即时失效）；OIDC `state`、登录/SSO 防爆破限流与跨副本慢 SQL 取消信令（多副本开启 `WB_DATA_HA_REMOTE_QUERY_CANCEL_ENABLED=true`）均已下沉至 MySQL 共享表。参考 [docker-compose.ha.example.yml](../docker/docker-compose.ha.example.yml) 叠加部署即可。
+- **SeaTunnel 传输与 Shell 容器隔离**：
+  - 默认采用 `WB_DATA_TRANSFER_RUNNER=docker` + `WB_DATA_TRANSFER_SEATUNNEL_DEPLOY_MODE=local`（无需部署常驻 SeaTunnel 集群，由 Kestra 通过 `/var/run/docker.sock` 按任务临时拉起 `wb-data-seatunnel:2.3.13` 容器，跑完自动销毁），并为临时 SeaTunnel / HiveSQL 容器默认设置资源上限（`WB_DATA_TRANSFER_DOCKER_MEMORY=2Gb`、`WB_DATA_TRANSFER_DOCKER_CPU=2`），防止并发大同步耗尽宿主机内存。
+  - 若需接入独立 SeaTunnel Zeta 集群，将 `WB_DATA_TRANSFER_SEATUNNEL_DEPLOY_MODE=cluster` 并通过 `WB_DATA_TRANSFER_DOCKER_VOLUMES` 挂载 `hazelcast-client.yaml` 即可（无需改代码）；若环境不允许挂载 Docker socket，切换 `WB_DATA_TRANSFER_RUNNER=process` 并配置 `WB_DATA_TRANSFER_SEATUNNEL_HOME`。
+  - Shell 节点默认运行在受限 Docker 沙箱（`1 CPU / 512Mb`，普通 Shell 默认走 `bridge` 与平台内网隔离），高安全环境可通过 `WB_DATA_OFFLINE_SHELL_ENABLED=false` 全局关闭。
 - 默认不暴露 MySQL、PostgreSQL、Kestra 和 Backend 端口到宿主机；排查问题时可通过 `docker compose exec` 或临时 SSH 隧道访问。
-- 生产环境默认开启 Spring Boot 优雅停机（`server.shutdown=graceful`，25s 宽限期配合 Docker `stop_grace_period: 30s`）、数据源防云元数据与内部基础设施 SSRF 校验（`WB_DATA_DATASOURCE_ALLOW_INTERNAL_INFRA=false`）、以及 Shell 节点 Docker 容器限额（`1 CPU / 512Mb`，普通 Shell 默认走 `bridge` 与平台内网隔离，并可通过 `WB_DATA_OFFLINE_SHELL_ENABLED=false` 全局关闭）。
+- 生产环境默认开启 Spring Boot 优雅停机（`server.shutdown=graceful`，25s 宽限期配合 Docker `stop_grace_period: 30s`）与数据源防云元数据及内部基础设施 SSRF 校验（`WB_DATA_DATASOURCE_ALLOW_INTERNAL_INFRA=false`）。
 - 生产 Compose 默认设置 `WB_DATA_LOGIN_TRUST_PROXY_HEADERS=true`（因 `backend` 严格位于内部 `nginx` 后，且 `nginx` 强制覆写 `X-Real-IP` 并在未开启 Cloudflare 时清空 `CF-Connecting-IP`）；若直接对外暴露 `backend` 端口，请设为 `false`。
 - 生产环境禁止设置 `SPRING_PROFILES_ACTIVE=dev` 或 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE`（非 `dev` 环境启动防呆会自动拦截空密钥、弱长度密钥、`replace-with-*` 模板占位值与 `WB_DATA_TRANSFER_CONTAINER_HOST_REWRITE`）。

@@ -84,11 +84,12 @@ WB Data 把这些环节串成了一条安全、可追溯的闭环：
 | **工作台总览** | `/` | 按分支与时间窗口展示成功率、累计执行、P95 耗时、24 小时 Cron 调度分布与数据源热度 |
 | **数据源管理** | `/datasources` | 插件化 SPI + 独立 ClassLoader 加载驱动；支持连接测试、状态启停、负责人转移及安全 JDBC 参数白名单 |
 | **自助查询** | `/query` | Monaco SQL 编辑器、元数据树、格式化、分页/虚拟滚动结果集、异步只读导出 |
-| **离线开发** | `/offline` | React Flow DAG 编排（单任务最多 20 节点）；标准周期调度与上游依赖门禁；草稿隔离调试 |
+| **离线开发** | `/offline` | React Flow DAG 编排（单任务最多 20 节点，含 SQL / HiveSQL / Shell / SeaTunnel 传输 / 数据质量校验）；标准周期调度与上游依赖门禁；草稿隔离调试 |
+| **数据资产与血缘** | `/catalog` | 基于离线任务静态解析的表级读写血缘目录，聚合表结构 DDL、关联节点、上下游血缘图与最近质量校验状态 |
 | **Git 分支与发布** | `/offline` · `/group-settings` | 每项目组独立 Git 仓库 + 按用户 Worktree 分支隔离；开发者单任务提交推送，管理员掌控分支合并与 Kestra 同步 |
 | **参数组与多环境** | `/parameters` · `/system/*` | 项目组参数组、系统全局/共享参数组、多环境参数值治理与同步环境绑定 |
-| **运维中心与告警** | `/operations` · `/group-settings` | 执行实例列表、节点级耗时与日志排障、重跑/停止/置成功；按项目组配置飞书/企微/钉钉/Webhook 渠道及失败、门禁阻断、超时、恢复、SLA 破线与 Git 同步失败告警（含冷却与免打扰时段） |
-| **权限与安全** | `/users` · `/groups` | 系统管理员与项目组细粒度权限；AES-256-GCM 凭据加密、登录双维度防爆破限流、`AUDIT` 审计日志、Actuator 探针与 `traceId` |
+| **运维中心与告警** | `/operations` · `/group-settings` | 执行实例列表、节点级耗时与日志排障、批量补数、重跑/停止/置成功；按项目组配置飞书/企微/钉钉/Webhook 告警渠道（含冷却与免打扰时段） |
+| **权限、SSO 与安全审计** | `/users` · `/groups` · `/system/audit-logs` | 系统管理员与项目组细粒度权限、首登/重置强制改密、可选标准 OIDC 企业 SSO；AES-256-GCM 凭据加密、MySQL 双维度防爆破限流、持久化安全审计日志与 `traceId` |
 
 ---
 
@@ -124,6 +125,9 @@ flowchart LR
 ```bash
 cp docker/.env.prod.example docker/.env.prod
 # 按文件内注释替换所有密码、WB_DATA_SECRET_KEY 与 WB_DATA_KESTRA_ENCRYPTION_KEY
+
+# 如需使用默认 docker 模式的离线数据同步节点，先在宿主机构建 SeaTunnel 镜像
+docker compose -f docker/docker-compose.transfer.yml --profile build build wb-data-seatunnel
 
 docker compose --env-file docker/.env.prod -f docker/docker-compose.prod.yml up -d --build
 ```
@@ -192,7 +196,7 @@ cd wb-data-server && mvn clean verify
 
 ## 当前边界与文档
 
-> **坦诚说明当前定位**：WB Data 目前适合**中小团队单机自托管部署**。登录会话已持久化至 MySQL（重启不踢人），但 Git 仓库与导出文件仍在本地卷、登录限流与查询分页缓存在内存、定时任务无分布式锁，暂不支持直接将后端水平扩容为多副本。
+> **当前部署定位**：WB Data 默认以单机 Docker Compose 开箱即用，同时也具备**纯 MySQL 协调的多副本高可用能力（无需 Redis）**（覆盖分布式锁、持久化登录会话、MySQL 限流/OIDC `state` 与跨副本慢 SQL 取消信令）。多副本部署需挂载共享网络卷（`/app/data/repos`）并在入口层开启粘性会话，参考 [docker-compose.ha.example.yml](docker/docker-compose.ha.example.yml)。
 
 - [生产部署指南（docs/production-deployment.md）](docs/production-deployment.md)：Docker Compose 部署、HTTPS、升级与密钥备份
 - [本地开发指南（docs/local-development.md）](docs/local-development.md)：多组件组合启动、远端/本机 Docker 拓扑与 host 改写
