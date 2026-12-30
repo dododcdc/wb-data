@@ -1,0 +1,52 @@
+# 多副本高可用（2 副本后端 + 粘性负载均衡入口）参考覆盖文件。
+# 用法（需预先将共享网络存储如 NFS/EFS/CephFS 挂载到宿主机的 WB_DATA_SHARED_REPOS_DIR）：
+#   docker compose --env-file docker/.env.prod \
+#     -f docker/docker-compose.prod.yml \
+#     -f docker/docker-compose.ha.example.yml up -d
+#
+# 说明：
+# 1. 所有定时任务（告警巡检、补数推进、Git 对账、Purge 同步、定期清理）、登录会话、OIDC state、
+#    登录限流与跨副本慢 SQL 取消信令均已通过共享 MySQL 协调，无需额外引入 Redis。
+# 2. 离线开发 Git 工作区（/app/data/repos）通过共享卷挂载，并叠加 MySQL 跨副本项目组写锁防冲突；
+#    建议在入口 Nginx / SLB 层配置粘性会话（ip_hash 或 cookie sticky）以保证查询分页游标、临时导出
+#    及同项目组离线工作树热缓存优先命中同一副本，故障时由 readiness 探针自动摘流切换。
+
+services:
+  backend:
+    volumes:
+      - ${WB_DATA_SHARED_REPOS_DIR:?Set WB_DATA_SHARED_REPOS_DIR to shared NFS/EFS path}:/app/data/repos
+
+  backend-2:
+    image: ${WB_DATA_BACKEND_IMAGE:-wb-data/backend:prod}
+    restart: unless-stopped
+    mem_limit: ${WB_DATA_BACKEND_MEM_LIMIT:-2g}
+    stop_grace_period: 30s
+    depends_on:
+      mysql:
+        condition: service_healthy
+      kestra:
+        condition: service_started
+    environment:
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:mysql://mysql:3306/${DB_NAME:-wb_data}?sslMode=REQUIRED&serverTimezone=UTC&characterEncoding=utf8}
+      DB_USERNAME: ${DB_USERNAME:-wbdata}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env.prod}
+      WB_DATA_SECRET_KEY: ${WB_DATA_SECRET_KEY:?Set WB_DATA_SECRET_KEY in .env.prod}
+      WB_DATA_TRANSFER_INTERNAL_TOKEN: ${WB_DATA_TRANSFER_INTERNAL_TOKEN:?Set WB_DATA_TRANSFER_INTERNAL_TOKEN in .env.prod}
+      WB_DATA_TRANSFER_INTERNAL_BASE_URL: ${WB_DATA_INTERNAL_BASE_URL:-http://backend:8080}
+      WB_DATA_KESTRA_BASE_URL: http://kestra:8080
+      WB_DATA_KESTRA_TENANT: ${WB_DATA_KESTRA_TENANT:-main}
+      WB_DATA_KESTRA_USERNAME: ${WB_DATA_KESTRA_USERNAME:-admin@kestra.io}
+      WB_DATA_KESTRA_PASSWORD: ${WB_DATA_KESTRA_PASSWORD:?Set WB_DATA_KESTRA_PASSWORD in .env.prod}
+      WB_DATA_CORS_ORIGINS: ${WB_DATA_CORS_ORIGINS:?Set WB_DATA_CORS_ORIGINS in .env.prod}
+      WB_DATA_HA_ENABLED: "true"
+      WB_DATA_HA_DISTRIBUTED_REPO_LOCK_ENABLED: "true"
+      WB_DATA_LOGIN_TRUST_PROXY_HEADERS: ${WB_DATA_LOGIN_TRUST_PROXY_HEADERS:-true}
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError}
+    volumes:
+      - ${WB_DATA_SHARED_REPOS_DIR:?Set WB_DATA_SHARED_REPOS_DIR to shared NFS/EFS path}:/app/data/repos
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health/readiness > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s

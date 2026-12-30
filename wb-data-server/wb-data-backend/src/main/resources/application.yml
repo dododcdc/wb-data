@@ -72,6 +72,12 @@ wbdata:
         auto-create-user: ${WB_DATA_SSO_OIDC_AUTO_CREATE_USER:false}
   cors:
     allowed-origins: ${WB_DATA_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+  ha:
+    enabled: ${WB_DATA_HA_ENABLED:true}
+    distributed-repo-lock-enabled: ${WB_DATA_HA_DISTRIBUTED_REPO_LOCK_ENABLED:true}
+    repo-lock-wait-millis: ${WB_DATA_HA_REPO_LOCK_WAIT_MILLIS:15000}
+    repo-lock-lease-seconds: ${WB_DATA_HA_REPO_LOCK_LEASE_SECONDS:120}
+    query-cancel-poll-millis: ${WB_DATA_HA_QUERY_CANCEL_POLL_MILLIS:500}
   plugins:
     dir: ${WB_DATA_PLUGIN_DIR}
   datasource:
