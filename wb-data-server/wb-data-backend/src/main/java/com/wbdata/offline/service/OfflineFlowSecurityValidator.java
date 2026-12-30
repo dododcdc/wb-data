@@ -57,7 +57,7 @@ final class OfflineFlowSecurityValidator {
                     + "(?: -o '?/tmp/wb-data-script/[^'\\s;\"`$&|<>\\r\\n]+'?)?$");
     private static final Pattern UNSET_COMMAND = Pattern.compile("^unset [A-Za-z_][A-Za-z0-9_]*$");
     private static final Pattern SEATUNNEL_COMMAND = Pattern.compile(
-            "^[^\\s;'\"`$&|<>\\r\\n]+/bin/seatunnel\\.sh --config /tmp/wb-data-transfer/[a-zA-Z0-9_]+\\.conf -m local$");
+            "^[^\\s;'\"`$&|<>\\r\\n]+/bin/seatunnel\\.sh --config /tmp/wb-data-transfer/[a-zA-Z0-9_]+\\.conf -m (?:local|cluster)$");
     private static final Pattern RENDERED_BASH_COMMAND = Pattern.compile(
             "^bash '/tmp/wb-data-script/[a-zA-Z0-9_]+(?:\\.[A-Za-z0-9_-]+)?'$");
     private static final Pattern QUALITY_PRINTF_COMMAND = Pattern.compile(

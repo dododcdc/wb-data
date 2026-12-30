@@ -18,7 +18,7 @@ WB Data（`WB-Data 数据处理中心`）是一个自托管的一站式数据协
 
 ## Operating Context
 
-技术栈、路由与项目结构见 [README.md](README.md)，领域术语与中英文用语边界见 [CONTEXT.md](CONTEXT.md)。日常操作围绕「项目组工作区」展开，系统级用户、项目组与全局环境治理仅对 `SYSTEM_ADMIN` 开放。
+技术栈、路由与项目结构见 [README.md](README.md)，领域术语与中英文用语边界见 [CONTEXT.md](CONTEXT.md)，生产打包与高可用拓扑见 [docs/production-deployment.md](docs/production-deployment.md)。日常操作围绕「项目组工作区」展开，系统级用户、项目组、审计日志与全局环境治理仅对 `SYSTEM_ADMIN` 开放。
 
 ## Capabilities and Constraints
 
@@ -26,7 +26,6 @@ WB Data（`WB-Data 数据处理中心`）是一个自托管的一站式数据协
   - 草稿自动保存与调试执行隔离于正式调度；只有经过提交、推送远端、同步 Kestra 才生效。
   - 开发者（`offline.write`）可编写、调试、提交并推送单个任务；切换 / 合并分支、整仓提交推送与远端/同步配置由 `GROUP_ADMIN`（`group.settings`）或 `SYSTEM_ADMIN` 负责。
 - **尚未确定的部分**
-  - 生产环境的标准部署打包和参考拓扑尚未确定。
   - 只允许标准调度周期、任务创建后运行时区不可修改、只做桌面端简体中文界面、数据源只能通过插件加载——这几项限制未来是否放开，尚未决定。
 
 ## Brand Commitments

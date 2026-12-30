@@ -3,6 +3,7 @@ package com.wbdata.offline.service;
 import com.wbdata.datasource.entity.DataSource;
 import com.wbdata.datasource.service.DataSourceService;
 import com.wbdata.offline.config.OfflineTransferProperties;
+import com.wbdata.offline.config.TransferDeployMode;
 import com.wbdata.offline.yaml.KestraFlowModel;
 import com.wbdata.offline.yaml.KestraStandardTask;
 import org.junit.jupiter.api.Test;
@@ -200,6 +201,32 @@ class OfflineFlowSecurityValidatorTest {
 
         assertThatCode(() -> validator.validateForGroup(1L, compiledYaml, dataSourceService))
                 .doesNotThrowAnyException();
+
+        OfflineTransferProperties clusterProps = new OfflineTransferProperties();
+        clusterProps.setSeatunnelDeployMode(TransferDeployMode.CLUSTER);
+        clusterProps.setInternalBaseUrl("http://backend:8080");
+        clusterProps.setInternalBaseUrlEnv("INTERNAL_BASE_URL");
+        clusterProps.setInternalTokenEnv("INTERNAL_TOKEN");
+        KestraStandardTask clusterTransferTask = new OfflineNodeTaskCompiler(clusterProps).compile(null,
+                new OfflineFlowNode("tx_cluster", "TRANSFER", null, null, null, "transfers/demo/tx_cluster.transfer.json"),
+                Map.of(), "{{ {} | toJson }}", true);
+        KestraFlowModel clusterFlow = KestraFlowModel.empty("demo_cluster", "pg-1");
+        clusterFlow.setTasks(List.of(clusterTransferTask));
+        assertThatCode(() -> validator.validateForGroup(1L, codec.dump(clusterFlow), dataSourceService))
+                .doesNotThrowAnyException();
+
+        KestraStandardTask tamperedTransferTask = new OfflineNodeTaskCompiler(clusterProps).compile(null,
+                new OfflineFlowNode("tx_evil", "TRANSFER", null, null, null, "transfers/demo/tx_evil.transfer.json"),
+                Map.of(), "{{ {} | toJson }}", true);
+        tamperedTransferTask.setCommands(tamperedTransferTask.getCommands().stream()
+                .map(cmd -> cmd.replace("-m cluster", "-m evil"))
+                .toList());
+        KestraFlowModel tamperedFlow = KestraFlowModel.empty("demo_evil", "pg-1");
+        tamperedFlow.setTasks(List.of(tamperedTransferTask));
+        assertThatThrownBy(() -> validator.validateForGroup(1L, codec.dump(tamperedFlow), dataSourceService))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(ex -> ((ResponseStatusException) ex).getStatusCode().value())
+                .isEqualTo(403);
     }
 
     @Test

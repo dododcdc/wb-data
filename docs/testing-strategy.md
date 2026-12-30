@@ -77,10 +77,8 @@ jsdom 不渲染、不算布局、不做命中测试，也不模拟焦点域和 p
 
 ### 工具与标准
 
-- 交互走查首选 **ego-browser**（`ego-browser nodejs` CLI 驱动独立可见的 Ego Lite Chromium，rAF / 动画 / 命中测试是真实行为，可截图留证，技能文档见 ego-browser）。标准是对每个新增或改动的交互控件实际操作一遍（点击、滚动、键盘），不是打开页面只看渲染。
-- Qoder 内嵌 browser-use（MCP）可作补充，但注意：面板未显示在屏幕上时页面 `visibilityState=hidden`、rAF 暂停，base-ui 弹层的打开/关闭动画会卡在中间态（残留弹层遮挡后续点击、aria-expanded 与 DOM 不同步）。这是工具假象不是产品 bug（base-ui 的 `useAnimationsFinished` 等 rAF，可见页面下一帧即卸载）；遇到即改用 ego-browser 复验。
-- 布局 / 响应式判断：先查 `innerWidth` / `devicePixelRatio`——内嵌浏览器窗口可能只有约 600 CSS px（Retina DPR=2），拿不准就用可见浏览器复核。
-- 登录态 / 账号相关验证：用 user-browser-use（直接复用本机浏览器登录态）。
+- 交互走查首选 **ego-browser**（`ego-browser nodejs` CLI 驱动独立可见的 Chromium，rAF / 动画 / 命中测试均为真实行为，可截图留证）。标准是对每个新增或改动的交互控件实际操作一遍（点击、滚动、键盘），不是打开页面只看渲染。
+- 避免在不可见/隐藏态内嵌浏览器窗口里判断弹层动画与布局（页面 `visibilityState=hidden` 时 rAF 暂停，可能导致 base-ui 弹层卸载假象）；布局与响应式判断先核对 `innerWidth` / `devicePixelRatio`。
 
 ## 决策记录（2026-09-15）：暂缓 Playwright，靠强制浏览器走查
 

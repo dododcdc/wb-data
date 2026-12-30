@@ -16,12 +16,17 @@ public class OfflineTransferProperties implements EnvironmentAware, Initializing
     public static final String DEFAULT_SEATUNNEL_IMAGE = "wb-data-seatunnel:2.3.13";
     public static final String DEFAULT_SEATUNNEL_HOME = "/opt/seatunnel";
     public static final String DEFAULT_HIVE_SQL_IMAGE = "apache/hive:4.0.0";
+    public static final String DEFAULT_DOCKER_MEMORY_LIMIT = "2Gb";
+    public static final double DEFAULT_DOCKER_CPU_LIMIT = 2.0;
 
     private TransferRunner runner = TransferRunner.DOCKER;
+    private TransferDeployMode seatunnelDeployMode = TransferDeployMode.LOCAL;
     private String seatunnelImage = DEFAULT_SEATUNNEL_IMAGE;
     private String seatunnelHome = DEFAULT_SEATUNNEL_HOME;
     private String hiveSqlImage = DEFAULT_HIVE_SQL_IMAGE;
     private String dockerNetwork = "wb-data_default";
+    private String dockerMemoryLimit = DEFAULT_DOCKER_MEMORY_LIMIT;
+    private Double dockerCpuLimit = DEFAULT_DOCKER_CPU_LIMIT;
     private String internalBaseUrlEnv = "WB_DATA_INTERNAL_BASE_URL";
     private String internalTokenEnv = "WB_DATA_INTERNAL_TOKEN";
     private String internalBaseUrl;
@@ -69,6 +74,14 @@ public class OfflineTransferProperties implements EnvironmentAware, Initializing
 
     public void setRunner(TransferRunner runner) {
         this.runner = runner == null ? TransferRunner.DOCKER : runner;
+    }
+
+    public TransferDeployMode getSeatunnelDeployMode() {
+        return seatunnelDeployMode == null ? TransferDeployMode.LOCAL : seatunnelDeployMode;
+    }
+
+    public void setSeatunnelDeployMode(TransferDeployMode seatunnelDeployMode) {
+        this.seatunnelDeployMode = seatunnelDeployMode == null ? TransferDeployMode.LOCAL : seatunnelDeployMode;
     }
 
     public String getSeatunnelHome() {
@@ -156,5 +169,22 @@ public class OfflineTransferProperties implements EnvironmentAware, Initializing
 
     public void setDockerVolumes(List<String> dockerVolumes) {
         this.dockerVolumes = dockerVolumes == null ? new ArrayList<>() : dockerVolumes;
+    }
+
+    public String getDockerMemoryLimit() {
+        return dockerMemoryLimit == null ? "" : dockerMemoryLimit.trim();
+    }
+
+    public void setDockerMemoryLimit(String dockerMemoryLimit) {
+        this.dockerMemoryLimit = dockerMemoryLimit;
+    }
+
+    @Nullable
+    public Double getDockerCpuLimit() {
+        return dockerCpuLimit;
+    }
+
+    public void setDockerCpuLimit(@Nullable Double dockerCpuLimit) {
+        this.dockerCpuLimit = dockerCpuLimit;
     }
 }
