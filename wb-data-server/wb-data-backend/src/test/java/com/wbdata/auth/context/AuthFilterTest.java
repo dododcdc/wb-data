@@ -38,6 +38,18 @@ class AuthFilterTest {
                 "POST",
                 "/api/v1/internal/offline/credentials/git"
         ))).isTrue();
+        assertThat(filter.shouldNotFilter(new MockHttpServletRequest(
+                "GET",
+                "/api/v1/auth/providers"
+        ))).isTrue();
+        assertThat(filter.shouldNotFilter(new MockHttpServletRequest(
+                "POST",
+                "/api/v1/auth/sso/oidc/authorize"
+        ))).isTrue();
+        assertThat(filter.shouldNotFilter(new MockHttpServletRequest(
+                "POST",
+                "/api/v1/auth/sso/oidc/callback"
+        ))).isTrue();
     }
 
     @Test

@@ -28,6 +28,8 @@ public class AuthFilter extends OncePerRequestFilter {
 
     private final List<String> excludedPaths = Arrays.asList(
             "/api/v1/auth/login",
+            "/api/v1/auth/providers",
+            "/api/v1/auth/sso/**",
             "/api/v1/datasources/plugins",
             "/api/v1/internal/offline/transfer/**",
             "/api/v1/internal/offline/script/**",

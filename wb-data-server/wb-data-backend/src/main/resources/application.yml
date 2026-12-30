@@ -49,6 +49,27 @@ wbdata:
       max-failures-per-ip: ${WB_DATA_LOGIN_MAX_FAILURES_PER_IP:20}
       ip-window-minutes: ${WB_DATA_LOGIN_IP_WINDOW_MINUTES:5}
       trust-proxy-headers: ${WB_DATA_LOGIN_TRUST_PROXY_HEADERS:false}
+    sso:
+      allow-local-login: ${WB_DATA_SSO_ALLOW_LOCAL_LOGIN:true}
+      state-ttl-seconds: ${WB_DATA_SSO_STATE_TTL_SECONDS:300}
+      oidc:
+        enabled: ${WB_DATA_SSO_OIDC_ENABLED:false}
+        provider-id: ${WB_DATA_SSO_OIDC_PROVIDER_ID:oidc}
+        display-name: ${WB_DATA_SSO_OIDC_DISPLAY_NAME:企业单点登录 (OIDC)}
+        issuer-uri: ${WB_DATA_SSO_OIDC_ISSUER_URI:}
+        authorization-uri: ${WB_DATA_SSO_OIDC_AUTHORIZATION_URI:}
+        token-uri: ${WB_DATA_SSO_OIDC_TOKEN_URI:}
+        userinfo-uri: ${WB_DATA_SSO_OIDC_USERINFO_URI:}
+        jwks-uri: ${WB_DATA_SSO_OIDC_JWKS_URI:}
+        client-id: ${WB_DATA_SSO_OIDC_CLIENT_ID:}
+        client-secret: ${WB_DATA_SSO_OIDC_CLIENT_SECRET:}
+        redirect-uri: ${WB_DATA_SSO_OIDC_REDIRECT_URI:}
+        scopes: ${WB_DATA_SSO_OIDC_SCOPES:openid profile email}
+        username-claim: ${WB_DATA_SSO_OIDC_USERNAME_CLAIM:preferred_username}
+        display-name-claim: ${WB_DATA_SSO_OIDC_DISPLAY_NAME_CLAIM:name}
+        email-claim: ${WB_DATA_SSO_OIDC_EMAIL_CLAIM:email}
+        auto-link-by-username: ${WB_DATA_SSO_OIDC_AUTO_LINK_BY_USERNAME:true}
+        auto-create-user: ${WB_DATA_SSO_OIDC_AUTO_CREATE_USER:false}
   cors:
     allowed-origins: ${WB_DATA_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
   plugins:

@@ -60,6 +60,21 @@ public class LoginRateLimiter {
                 "LOGIN_RATE_LIMITED", null, userKey, clientIp, "");
     }
 
+    public void checkIpAllowed(String clientIp, String auditEvent) {
+        Instant now = Instant.now(clock);
+        String ipKey = normalizeKey(clientIp);
+        checkState(ipFailures.getIfPresent(ipKey), now, "当前网络登录尝试过于频繁",
+                auditEvent, null, ipKey, clientIp, "reason=ip_rate_limited ");
+    }
+
+    public void recordIpFailure(String clientIp) {
+        Instant now = Instant.now(clock);
+        String ipKey = normalizeKey(clientIp);
+        increment(ipFailures, ipKey, now,
+                Math.max(1, properties.getMaxFailuresPerIp()),
+                Duration.ofMinutes(Math.max(1, properties.getIpWindowMinutes())));
+    }
+
     public void checkChangePasswordAllowed(Long actorUserId, String username, String clientIp) {
         Instant now = Instant.now(clock);
         String userKey = normalizeKey(username);
