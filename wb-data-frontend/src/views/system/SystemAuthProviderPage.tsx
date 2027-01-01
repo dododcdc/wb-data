@@ -27,6 +27,7 @@ import {
     type AuthProviderProtocol,
 } from '@/api/authProviders';
 import { AuthProviderIcon } from '@/components/AuthProviderIcon';
+import { SimpleSelect } from '@/components/SimpleSelect';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
@@ -45,6 +46,11 @@ import { useOperationFeedback } from '@/hooks/useOperationFeedback';
 import { getErrorMessage } from '@/utils/error';
 
 const PROVIDER_KEY_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
+
+const FEISHU_DOMAIN_OPTIONS = [
+    { label: '中国大陆飞书（feishu.cn）', value: 'feishu' },
+    { label: '海外版 Lark（larksuite.com）', value: 'lark' },
+];
 
 function buildDefaultCallbackUrl(providerKey: string): string {
     const cleanKey = providerKey.trim().toLowerCase() || 'oidc';
@@ -800,21 +806,19 @@ export default function SystemAuthProviderPage() {
                                     </div>
 
                                     {form.protocol === 'FEISHU' ? (
-                                        <label className="block space-y-1 text-xs">
+                                        <div className="block space-y-1 text-xs">
                                             <span className="font-medium">服务区域</span>
-                                            <select
-                                                aria-label="飞书服务区域"
-                                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-xs"
+                                            <SimpleSelect
+                                                ariaLabel="飞书服务区域"
+                                                options={FEISHU_DOMAIN_OPTIONS}
                                                 value={form.feishuDomain}
-                                                onChange={(e) => setForm((prev) => ({
+                                                className="bg-background text-xs h-9"
+                                                onChange={(val) => setForm((prev) => ({
                                                     ...prev,
-                                                    feishuDomain: e.target.value === 'lark' ? 'lark' : 'feishu',
+                                                    feishuDomain: val === 'lark' ? 'lark' : 'feishu',
                                                 }))}
-                                            >
-                                                <option value="feishu">中国大陆飞书（feishu.cn）</option>
-                                                <option value="lark">海外版 Lark（larksuite.com）</option>
-                                            </select>
-                                        </label>
+                                            />
+                                        </div>
                                     ) : null}
 
                                     {form.protocol === 'DINGTALK' ? (
