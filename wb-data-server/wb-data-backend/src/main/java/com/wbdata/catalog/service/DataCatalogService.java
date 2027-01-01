@@ -37,6 +37,7 @@ import com.wbdata.quality.dto.QualityRuleConfig;
 import com.wbdata.quality.entity.WbQualityCheckLog;
 import com.wbdata.quality.mapper.WbQualityCheckLogMapper;
 import com.wbdata.quality.service.QualityExecutionService;
+import com.wbdata.sql.PostgresSchemaSupport;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
@@ -233,8 +234,7 @@ public class DataCatalogService {
         LineageSubgraph subgraph = buildLineageSubgraph(snapshot, entry.tableKey);
 
         LiveMetadataResult liveMetadata = probeLiveMetadata(groupId, entry);
-        List<QualityCheckRunResponse> recentQualityLogs = qualityExecutionService.listRecentByTable(
-                groupId, entry.dataSourceId, entry.database, entry.table, RECENT_QUALITY_LOG_LIMIT);
+        List<QualityCheckRunResponse> recentQualityLogs = loadRecentQualityLogs(groupId, entry);
 
         return new CatalogTableDetailResponse(
                 summary,
@@ -271,16 +271,16 @@ public class DataCatalogService {
         String connectionDb = isPostgres
                 ? ds.getDatabaseName()
                 : (!isBlank(entry.database) ? entry.database : ds.getDatabaseName());
-        String metadataSchemaOrDb = isPostgres
-                ? (!isBlank(entry.database) ? entry.database : "public")
-                : connectionDb;
+        String metadataTableArg = isPostgres
+                ? ((!isBlank(entry.database) ? entry.database : resolveDefaultSqlDb(ds)) + "." + entry.table)
+                : entry.table;
         try {
             DataSourceConnectionInfo connInfo = connectionInfoFactory.pooled(ds, connectionDb);
-            List<ColumnMetadata> fetchedCols = plugin.getColumns(connInfo, metadataSchemaOrDb, entry.table);
+            List<ColumnMetadata> fetchedCols = plugin.getColumns(connInfo, connectionDb, metadataTableArg);
             List<ColumnMetadata> columns = fetchedCols == null ? List.of() : fetchedCols;
             String ddl = "";
             try {
-                String fetchedDdl = plugin.getTableDdl(connInfo, metadataSchemaOrDb, entry.table);
+                String fetchedDdl = plugin.getTableDdl(connInfo, connectionDb, metadataTableArg);
                 ddl = fetchedDdl == null ? "" : fetchedDdl;
             } catch (RuntimeException ddlEx) {
                 log.debug("读取表 DDL 失败 dsId={}, table={}: {}", ds.getId(), entry.table, ddlEx.getMessage());
@@ -422,6 +422,25 @@ public class DataCatalogService {
         );
     }
 
+    private List<QualityCheckRunResponse> loadRecentQualityLogs(Long groupId, MutableTableEntry entry) {
+        List<QualityCheckRunResponse> direct = qualityExecutionService.listRecentByTable(
+                groupId, entry.dataSourceId, entry.database, entry.table, RECENT_QUALITY_LOG_LIMIT);
+        if ((direct != null && !direct.isEmpty()) || !"POSTGRESQL".equalsIgnoreCase(entry.dataSourceType)) {
+            return direct == null ? List.of() : direct;
+        }
+        DataSource ds = dataSourceService.getById(entry.dataSourceId);
+        if (ds == null || isBlank(ds.getDatabaseName())) {
+            return List.of();
+        }
+        String defaultSchema = resolveDefaultSqlDb(ds);
+        String pgTableKey = (!isBlank(entry.database) && !entry.database.equalsIgnoreCase(defaultSchema))
+                ? entry.database + "." + entry.table
+                : entry.table;
+        List<QualityCheckRunResponse> byDb = qualityExecutionService.listRecentByTable(
+                groupId, entry.dataSourceId, ds.getDatabaseName(), pgTableKey, RECENT_QUALITY_LOG_LIMIT);
+        return byDb == null ? List.of() : byDb;
+    }
+
     private void attachLatestQualityStatuses(List<WbQualityCheckLog> latestQualityLogs,
                                              Map<Long, DataSource> dsMap,
                                              Map<String, MutableTableEntry> tableEntries) {
@@ -429,11 +448,13 @@ public class DataCatalogService {
             if (qLog == null || qLog.getDatasourceId() == null || isBlank(qLog.getTargetTable())) {
                 continue;
             }
-            MutableTableEntry entry = findTableEntry(tableEntries, qLog.getDatasourceId(), qLog.getTargetDatabase(), qLog.getTargetTable());
+            DataSource ds = dsMap.get(qLog.getDatasourceId());
+            NormalizedTableRef normalized = normalizeEndpointTable(
+                    ds, ds != null ? ds.getType() : null, qLog.getTargetDatabase(), qLog.getTargetTable());
+            MutableTableEntry entry = findTableEntry(tableEntries, qLog.getDatasourceId(), normalized.database(), normalized.table());
             if (entry == null) {
-                DataSource ds = dsMap.get(qLog.getDatasourceId());
                 entry = getOrCreateTable(tableEntries, qLog.getDatasourceId(), ds,
-                        qLog.getTargetDatabase(), qLog.getTargetTable(), qLog.getDatasourceName());
+                        normalized.database(), normalized.table(), qLog.getDatasourceName());
             }
             if (entry.latestQualityAt == null
                     || (qLog.getCreatedAt() != null && qLog.getCreatedAt().isAfter(entry.latestQualityAt))) {
@@ -510,14 +531,14 @@ public class DataCatalogService {
 
         if (src != null && src.dataSourceId() != null && !isBlank(src.table())) {
             DataSource srcDs = dsMap.get(src.dataSourceId());
-            String srcDb = !isBlank(src.database()) ? src.database() : resolveDefaultSqlDb(srcDs);
-            srcEntry = getOrCreateTable(tableEntries, src.dataSourceId(), srcDs, srcDb, src.table(), null);
+            NormalizedTableRef normalizedSrc = normalizeEndpointTable(srcDs, src.dataSourceType(), src.database(), src.table());
+            srcEntry = getOrCreateTable(tableEntries, src.dataSourceId(), srcDs, normalizedSrc.database(), normalizedSrc.table(), null);
             srcEntry.consumers.putIfAbsent(flowMeta.nodeKey(taskId), flowMeta.toRef(taskId, kind, "CONSUMER"));
         }
         if (tgt != null && tgt.dataSourceId() != null && !isBlank(tgt.table())) {
             DataSource tgtDs = dsMap.get(tgt.dataSourceId());
-            String tgtDb = !isBlank(tgt.database()) ? tgt.database() : resolveDefaultSqlDb(tgtDs);
-            tgtEntry = getOrCreateTable(tableEntries, tgt.dataSourceId(), tgtDs, tgtDb, tgt.table(), null);
+            NormalizedTableRef normalizedTgt = normalizeEndpointTable(tgtDs, tgt.dataSourceType(), tgt.database(), tgt.table());
+            tgtEntry = getOrCreateTable(tableEntries, tgt.dataSourceId(), tgtDs, normalizedTgt.database(), normalizedTgt.table(), null);
             tgtEntry.producers.putIfAbsent(flowMeta.nodeKey(taskId), flowMeta.toRef(taskId, kind, "PRODUCER"));
         }
         if (srcEntry != null && tgtEntry != null && !srcEntry.tableKey.equals(tgtEntry.tableKey)) {
@@ -525,13 +546,15 @@ public class DataCatalogService {
         }
         if (tgt != null && tgt.dataSourceId() != null) {
             DataSource tgtDs = dsMap.get(tgt.dataSourceId());
-            String tgtDb = !isBlank(tgt.database()) ? tgt.database() : resolveDefaultSqlDb(tgtDs);
+            String tgtSqlDefaultDb = isPostgresType(tgtDs, tgt.dataSourceType())
+                    ? resolveDefaultSqlDb(tgtDs)
+                    : (!isBlank(tgt.database()) ? tgt.database() : resolveDefaultSqlDb(tgtDs));
             if (tgt.preSql() != null && !tgt.preSql().isEmpty()) {
-                applySqlLineage(String.join(";\n", tgt.preSql()), tgt.dataSourceId(), tgtDs, tgtDb,
+                applySqlLineage(String.join(";\n", tgt.preSql()), tgt.dataSourceId(), tgtDs, tgtSqlDefaultDb,
                         taskId, kind, flowMeta, tableEntries, edgeMap);
             }
             if (tgt.postSql() != null && !tgt.postSql().isEmpty()) {
-                applySqlLineage(String.join(";\n", tgt.postSql()), tgt.dataSourceId(), tgtDs, tgtDb,
+                applySqlLineage(String.join(";\n", tgt.postSql()), tgt.dataSourceId(), tgtDs, tgtSqlDefaultDb,
                         taskId, kind, flowMeta, tableEntries, edgeMap);
             }
         }
@@ -546,9 +569,12 @@ public class DataCatalogService {
         DataSource ds = dsMap.get(node.dataSourceId());
         try {
             QualityNodeConfig cfg = lenientMapper.readValue(node.scriptContent(), QualityNodeConfig.class);
-            String defaultDb = !isBlank(cfg.database()) ? cfg.database() : resolveDefaultSqlDb(ds);
+            String defaultDb = isPostgresType(ds, node.dataSourceType())
+                    ? resolveDefaultSqlDb(ds)
+                    : (!isBlank(cfg.database()) ? cfg.database() : resolveDefaultSqlDb(ds));
             if (!isBlank(cfg.table())) {
-                MutableTableEntry target = getOrCreateTable(tableEntries, node.dataSourceId(), ds, defaultDb, cfg.table(), null);
+                NormalizedTableRef normalized = normalizeEndpointTable(ds, node.dataSourceType(), cfg.database(), cfg.table());
+                MutableTableEntry target = getOrCreateTable(tableEntries, node.dataSourceId(), ds, normalized.database(), normalized.table(), null);
                 target.qualityTasks.putIfAbsent(flowMeta.nodeKey(taskId), flowMeta.toRef(taskId, kind, "QUALITY"));
             }
             if (cfg.rules() != null) {
@@ -602,12 +628,35 @@ public class DataCatalogService {
         }
     }
 
+    private record NormalizedTableRef(String database, String table) {
+    }
+
+    private static boolean isPostgresType(@Nullable DataSource ds, @Nullable String fallbackType) {
+        String type = ds != null && !isBlank(ds.getType()) ? ds.getType() : fallbackType;
+        return "POSTGRESQL".equalsIgnoreCase(type);
+    }
+
+    private static NormalizedTableRef normalizeEndpointTable(@Nullable DataSource ds,
+                                                             @Nullable String fallbackType,
+                                                             @Nullable String configuredDb,
+                                                             String rawTable) {
+        String trimmedTable = rawTable == null ? "" : rawTable.trim();
+        if (isPostgresType(ds, fallbackType)) {
+            String defaultSchema = PostgresSchemaSupport.resolveDefaultSchema(
+                    ds == null ? null : ds.getConnectionParams());
+            PostgresSchemaSupport.SchemaTable parts = PostgresSchemaSupport.splitSchemaAndTable(trimmedTable, defaultSchema);
+            return new NormalizedTableRef(parts.schema(), parts.table());
+        }
+        String resolvedDb = !isBlank(configuredDb) ? configuredDb : resolveDefaultSqlDb(ds);
+        return new NormalizedTableRef(resolvedDb, trimmedTable);
+    }
+
     private static String resolveDefaultSqlDb(@Nullable DataSource ds) {
         if (ds == null) {
             return "";
         }
         if ("POSTGRESQL".equalsIgnoreCase(ds.getType())) {
-            return "public";
+            return PostgresSchemaSupport.resolveDefaultSchema(ds.getConnectionParams());
         }
         return ds.getDatabaseName() == null ? "" : ds.getDatabaseName();
     }

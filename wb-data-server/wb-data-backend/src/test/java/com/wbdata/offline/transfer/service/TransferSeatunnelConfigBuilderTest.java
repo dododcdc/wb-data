@@ -283,6 +283,45 @@ class TransferSeatunnelConfigBuilderTest {
                 .contains("where status = 'paid'\\nAND amount > 0\"");
     }
 
+    @Test
+    void qualifiesPostgresSinkTableWithDefaultOrConfiguredSchemaAndQuotesSchemaQualifiedPostgresSource() {
+        DataSource ckSource = dataSource("CLICKHOUSE", "ck-host", "retail_dw", "wbdata", "secret");
+        ckSource.setPort(8123);
+        DataSource pgTarget = dataSource("POSTGRESQL", "pg-host", "retail_mart", "wbdata", "secret");
+        pgTarget.setPort(5432);
+
+        String defaultPublic = builder.build(input(
+                new TransferEndpointConfig(1L, "CLICKHOUSE", "retail_dw", "dws_sales", null, null, null, null),
+                new TransferEndpointConfig(2L, "POSTGRESQL", "retail_mart", "ads_daily_sales_report",
+                        null, TransferWriteMode.APPEND, null, null),
+                ckSource, pgTarget, false
+        ));
+        assertThat(defaultPublic).contains(
+                "database = \"retail_mart\"",
+                "table = \"public.ads_daily_sales_report\""
+        );
+
+        pgTarget.setConnectionParams(Map.of("jdbcParams", "sslmode=disable&currentSchema=mart,public"));
+        String customCurrentSchema = builder.build(input(
+                new TransferEndpointConfig(1L, "CLICKHOUSE", "retail_dw", "dws_sales", null, null, null, null),
+                new TransferEndpointConfig(2L, "POSTGRESQL", "retail_mart", "ads_daily_sales_report",
+                        null, TransferWriteMode.APPEND, null, null),
+                ckSource, pgTarget, false
+        ));
+        assertThat(customCurrentSchema).contains("table = \"mart.ads_daily_sales_report\"");
+
+        String explicitSchema = builder.build(input(
+                new TransferEndpointConfig(2L, "POSTGRESQL", "retail_mart", "analytics.orders_src", null, null, null, null),
+                new TransferEndpointConfig(2L, "POSTGRESQL", "retail_mart", "analytics.ads_daily_sales_report",
+                        null, TransferWriteMode.APPEND, null, null),
+                pgTarget, pgTarget, false
+        ));
+        assertThat(explicitSchema).contains(
+                "from \\\"analytics\\\".\\\"orders_src\\\"",
+                "table = \"analytics.ads_daily_sales_report\""
+        );
+    }
+
     private TransferRenderInput input(String sourceType,
                                       String targetType,
                                       TransferWriteMode writeMode,
