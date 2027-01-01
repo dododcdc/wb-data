@@ -260,6 +260,38 @@ describe('rebaseFlowDraftSession', () => {
         expect(next.selectedTaskIds).toEqual(['node-1']);
         expect(next.conflict).toBeNull();
     });
+
+    it('treats backend-normalized stageId, parallel flag, and transfer scriptContent null as clean after rebase', () => {
+        const sent = makeDocument({
+            stages: [{
+                stageId: 'main',
+                parallel: false,
+                nodes: [
+                    { taskId: 'hive_sql_node_1', kind: 'HIVE_SQL', scriptPath: 'scripts/h.sql', scriptContent: 'SELECT 1', dataSourceId: 6, dataSourceType: 'HIVE' },
+                    { taskId: 'transfer_node_1', kind: 'TRANSFER', scriptPath: 'transfers/t.json', scriptContent: '' },
+                ],
+            }],
+            edges: [{ source: 'hive_sql_node_1', target: 'transfer_node_1' }],
+        });
+        const server = makeDocument({
+            documentHash: 'saved-hash',
+            documentUpdatedAt: 200,
+            stages: [
+                {
+                    stageId: 'flow_dag',
+                    parallel: true,
+                    nodes: [
+                        { taskId: 'transfer_node_1', kind: 'TRANSFER', scriptPath: 'transfers/t.json', scriptContent: null as unknown as string },
+                        { taskId: 'hive_sql_node_1', kind: 'HIVE_SQL', scriptPath: 'scripts/h.sql', scriptContent: 'SELECT 1', dataSourceId: 6, dataSourceType: 'HIVE' },
+                    ],
+                },
+            ],
+            edges: [{ source: 'hive_sql_node_1', target: 'transfer_node_1' }],
+        });
+        const latest = createFlowDraftSession({ path: sent.path, serverDocument: sent, snapshot: null });
+        const merged = rebaseFlowDraftSession(sent, server, latest);
+        expect(hasFlowDraftChanges(merged)).toBe(false);
+    });
 });
 
 describe('Flow parameter binding draft', () => {
