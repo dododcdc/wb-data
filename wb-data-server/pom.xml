@@ -34,9 +34,20 @@
         <module>wb-data-common-core</module>
         <module>wb-data-plugin-api</module>
         <module>wb-data-plugins</module>
-        <module>wb-data-kestra-plugin</module>
         <module>wb-data-backend</module>
     </modules>
+
+    <profiles>
+        <profile>
+            <id>kestra-plugin</id>
+            <activation>
+                <jdk>[25,)</jdk>
+            </activation>
+            <modules>
+                <module>wb-data-kestra-plugin</module>
+            </modules>
+        </profile>
+    </profiles>
 
     <dependencyManagement>
         <dependencies>

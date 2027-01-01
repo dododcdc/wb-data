@@ -1,32 +1,21 @@
 package io.wbdata.kestra.core;
 
-import io.kestra.core.models.flows.FlowWithSource;
 import io.kestra.core.models.property.Property;
-import io.kestra.core.repositories.FlowRepositoryInterface;
-import io.kestra.core.runners.DefaultRunContext;
+import io.kestra.core.runners.RunContext;
 import io.kestra.core.runners.RunContextProperty;
-import io.kestra.core.services.FlowService;
 import io.kestra.core.storages.Namespace;
 import io.kestra.core.storages.NamespaceFile;
 import io.kestra.core.storages.Storage;
-import io.kestra.core.storages.kv.KVStore;
-import io.kestra.core.storages.kv.KVValue;
-import io.kestra.core.storages.kv.KVValueAndMetadata;
-import io.micronaut.context.ApplicationContext;
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -34,13 +23,14 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -84,13 +74,9 @@ class IncrementalGitSyncTest {
 
             // 1. First sync (KV empty -> FULL)
             Harness harness1 = createHarness(kvState, kestraFlows, kestraFiles);
-            IncrementalGitSync task = IncrementalGitSync.builder()
-                    .url(Property.ofValue(repoDir.toUri().toString()))
-                    .branch(Property.ofValue("main"))
-                    .targetNamespace(Property.ofValue("g4-main"))
-                    .build();
+            IncrementalGitSync task1 = newTask(repoDir, harness1.apiClient);
 
-            IncrementalGitSync.SyncOutput out1 = task.run(harness1.runContext);
+            IncrementalGitSync.SyncOutput out1 = task1.run(harness1.runContext);
             assertThat(out1.getMode()).isEqualTo("FULL");
             assertThat(out1.getPreviousSha()).isNull();
             assertThat(out1.getTargetSha()).isEqualTo(sha1);
@@ -109,14 +95,15 @@ class IncrementalGitSyncTest {
 
             // 2. Repeat sync with same HEAD -> NOOP (zero import/delete/kv put)
             Harness harness2 = createHarness(kvState, kestraFlows, kestraFiles);
-            IncrementalGitSync.SyncOutput out2 = task.run(harness2.runContext);
+            IncrementalGitSync task2 = newTask(repoDir, harness2.apiClient);
+            IncrementalGitSync.SyncOutput out2 = task2.run(harness2.runContext);
             assertThat(out2.getMode()).isEqualTo("NOOP");
             assertThat(out2.getTargetSha()).isEqualTo(sha1);
             assertThat(out2.getSyncedFlows()).isZero();
-            verify(harness2.flowService, never()).importFlow(anyString(), anyString());
-            verify(harness2.flowService, never()).delete(any());
+            verify(harness2.apiClient, never()).upsertFlow(anyString(), anyString(), anyString(), anyString());
+            verify(harness2.apiClient, never()).deleteFlowIfExists(anyString(), anyString(), anyString());
             verify(harness2.namespaceStorage, never()).putFile(any(Path.class), any(InputStream.class), any());
-            verify(harness2.kvStore, never()).put(anyString(), any(), anyBoolean());
+            verify(harness2.apiClient, never()).putNamespaceKv(anyString(), anyString(), anyString(), anyString());
 
             // 3. Second commit: modify upd, add created, delete old; modify stay.sh, delete old.sh
             writeAndStage(repoDir, git, ".wb-data/kestra-flows/upd.yaml", "id: upd\nnamespace: pg-4\ndescription: v2\ntasks: []\n");
@@ -132,7 +119,8 @@ class IncrementalGitSyncTest {
                     .getName();
 
             Harness harness3 = createHarness(kvState, kestraFlows, kestraFiles);
-            IncrementalGitSync.SyncOutput out3 = task.run(harness3.runContext);
+            IncrementalGitSync task3 = newTask(repoDir, harness3.apiClient);
+            IncrementalGitSync.SyncOutput out3 = task3.run(harness3.runContext);
             assertThat(out3.getMode()).isEqualTo("INCREMENTAL");
             assertThat(out3.getPreviousSha()).isEqualTo(sha1);
             assertThat(out3.getTargetSha()).isEqualTo(sha2);
@@ -141,7 +129,7 @@ class IncrementalGitSyncTest {
             assertThat(out3.getSyncedFiles()).isEqualTo(1);
             assertThat(out3.getDeletedFiles()).isEqualTo(1);
             // Notice `stay` was NOT re-imported in incremental mode!
-            verify(harness3.flowService, times(2)).importFlow(eq("main"), anyString());
+            verify(harness3.apiClient, times(2)).upsertFlow(eq("main"), eq("g4-main"), anyString(), anyString());
             assertThat(kestraFlows.keySet()).containsExactlyInAnyOrder("stay", "upd", "created");
             assertThat(kestraFlows.get("upd")).contains("description: v2").contains("namespace: g4-main");
             assertThat(kestraFiles).containsEntry("/scripts/stay.sh", "echo stay v2\n")
@@ -151,11 +139,22 @@ class IncrementalGitSyncTest {
             // 4. Unreachable SHA in KV (force-push history rewrite) falls back to FULL
             kvState.put("wbdata_synced_sha", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
             Harness harness4 = createHarness(kvState, kestraFlows, kestraFiles);
-            IncrementalGitSync.SyncOutput out4 = task.run(harness4.runContext);
+            IncrementalGitSync task4 = newTask(repoDir, harness4.apiClient);
+            IncrementalGitSync.SyncOutput out4 = task4.run(harness4.runContext);
             assertThat(out4.getMode()).isEqualTo("FULL");
             assertThat(out4.getSyncedFlows()).isEqualTo(3);
             assertThat(kvState).containsEntry("wbdata_synced_sha", sha2);
         }
+    }
+
+    private IncrementalGitSync newTask(Path repoDir, KestraApiClient apiClient) {
+        IncrementalGitSync task = spy(IncrementalGitSync.builder()
+                .url(Property.ofValue(repoDir.toUri().toString()))
+                .branch(Property.ofValue("main"))
+                .targetNamespace(Property.ofValue("g4-main"))
+                .build());
+        doReturn(apiClient).when(task).kestraApiClient(any());
+        return task;
     }
 
     private void writeAndStage(Path repoDir, Git git, String relativePath, String content) throws Exception {
@@ -169,70 +168,38 @@ class IncrementalGitSyncTest {
     private Harness createHarness(Map<String, String> kvState,
                                   Map<String, String> kestraFlows,
                                   Map<String, String> kestraFiles) throws Exception {
-        DefaultRunContext rc = mock(DefaultRunContext.class);
-        ApplicationContext appCtx = mock(ApplicationContext.class);
-        FlowService flowService = mock(FlowService.class);
-        FlowRepositoryInterface flowRepo = mock(FlowRepositoryInterface.class);
+        RunContext rc = mock(RunContext.class);
+        KestraApiClient apiClient = mock(KestraApiClient.class);
         Storage storage = mock(Storage.class);
         Namespace namespaceStorage = mock(Namespace.class);
-        KVStore kvStore = mock(KVStore.class);
 
-        when(appCtx.getBean(FlowService.class)).thenReturn(flowService);
-        when(appCtx.getBean(FlowRepositoryInterface.class)).thenReturn(flowRepo);
-        when(rc.getApplicationContext()).thenReturn(appCtx);
-        when(rc.tenantId()).thenReturn("main");
+        when(rc.flowInfo()).thenReturn(new RunContext.FlowInfo("main", "system", "sync-flows-g4-main", 1));
         when(rc.logger()).thenReturn(LoggerFactory.getLogger(IncrementalGitSyncTest.class));
-        when(rc.namespaceKv("g4-main")).thenReturn(kvStore);
         when(rc.storage()).thenReturn(storage);
         when(storage.namespace("g4-main")).thenReturn(namespaceStorage);
 
-        lenient().when(kvStore.getValue(anyString())).thenAnswer(inv -> {
-            String key = inv.getArgument(0);
-            String val = kvState.get(key);
-            return val == null ? Optional.empty() : Optional.of(new KVValue(val));
+        lenient().when(apiClient.getNamespaceKv(eq("main"), eq("g4-main"), anyString())).thenAnswer(inv -> {
+            String key = inv.getArgument(2);
+            return Optional.ofNullable(kvState.get(key));
         });
         lenient().doAnswer(inv -> {
-            String key = inv.getArgument(0);
-            KVValueAndMetadata payload = inv.getArgument(1);
-            kvState.put(key, String.valueOf(payload.value()));
+            String key = inv.getArgument(2);
+            String value = inv.getArgument(3);
+            kvState.put(key, value);
             return null;
-        }).when(kvStore).put(anyString(), any(KVValueAndMetadata.class), anyBoolean());
+        }).when(apiClient).putNamespaceKv(eq("main"), eq("g4-main"), anyString(), anyString());
 
-        lenient().when(flowService.importFlow(eq("main"), anyString())).thenAnswer(inv -> {
-            String source = inv.getArgument(1);
-            String id = IncrementalGitSync.extractFlowId("flow.yaml", source);
-            kestraFlows.put(id, source);
-            FlowWithSource flow = FlowWithSource.builder()
-                    .id(id)
-                    .namespace("g4-main")
-                    .source(source)
-                    .build();
-            return flow;
-        });
-        lenient().when(flowRepo.findByIdWithSource(eq("main"), eq("g4-main"), anyString())).thenAnswer(inv -> {
+        lenient().doAnswer(inv -> {
             String id = inv.getArgument(2);
-            String source = kestraFlows.get(id);
-            if (source == null) {
-                return Optional.empty();
-            }
-            return Optional.of(FlowWithSource.builder()
-                    .id(id)
-                    .namespace("g4-main")
-                    .source(source)
-                    .build());
+            String source = inv.getArgument(3);
+            kestraFlows.put(id, source);
+            return null;
+        }).when(apiClient).upsertFlow(eq("main"), eq("g4-main"), anyString(), anyString());
+        lenient().when(apiClient.deleteFlowIfExists(eq("main"), eq("g4-main"), anyString())).thenAnswer(inv -> {
+            String id = inv.getArgument(2);
+            return kestraFlows.remove(id) != null;
         });
-        lenient().when(flowRepo.findByNamespaceWithSource("main", "g4-main")).thenAnswer(inv -> kestraFlows.entrySet().stream()
-                .map(e -> (FlowWithSource) FlowWithSource.builder()
-                        .id(e.getKey())
-                        .namespace("g4-main")
-                        .source(e.getValue())
-                        .build())
-                .toList());
-        lenient().when(flowService.delete(any(FlowWithSource.class))).thenAnswer(inv -> {
-            FlowWithSource target = inv.getArgument(0);
-            kestraFlows.remove(target.getId());
-            return target;
-        });
+        lenient().when(apiClient.listFlowIds("main", "g4-main")).thenAnswer(inv -> List.copyOf(kestraFlows.keySet()));
 
         lenient().when(namespaceStorage.putFile(any(Path.class), any(InputStream.class), any())).thenAnswer(inv -> {
             Path path = inv.getArgument(0);
@@ -262,14 +229,12 @@ class IncrementalGitSyncTest {
             return rcp;
         });
 
-        return new Harness(rc, flowService, flowRepo, kvStore, namespaceStorage);
+        return new Harness(rc, apiClient, namespaceStorage);
     }
 
     private record Harness(
-            DefaultRunContext runContext,
-            FlowService flowService,
-            FlowRepositoryInterface flowRepo,
-            KVStore kvStore,
+            RunContext runContext,
+            KestraApiClient apiClient,
             Namespace namespaceStorage
     ) {
     }

@@ -2,21 +2,13 @@ package io.wbdata.kestra.core;
 
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.models.annotations.Plugin;
-import io.kestra.core.models.flows.FlowWithSource;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Output;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.models.tasks.Task;
-import io.kestra.core.repositories.FlowRepositoryInterface;
-import io.kestra.core.runners.DefaultRunContext;
 import io.kestra.core.runners.RunContext;
-import io.kestra.core.services.FlowService;
 import io.kestra.core.storages.Namespace;
 import io.kestra.core.storages.NamespaceFile;
-import io.kestra.core.storages.kv.KVMetadata;
-import io.kestra.core.storages.kv.KVStore;
-import io.kestra.core.storages.kv.KVValue;
-import io.kestra.core.storages.kv.KVValueAndMetadata;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import lombok.Builder;
@@ -134,8 +126,11 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
         boolean renderedForceFull = renderOptionalBoolean(runContext, forceFullSync, false);
         boolean renderedDeleteOrphans = renderOptionalBoolean(runContext, deleteOrphans, true);
 
-        KVStore kvStore = runContext.namespaceKv(renderedNamespace);
-        String previousSha = readPreviousSha(kvStore, renderedKvKey);
+        String tenantId = runContext.flowInfo() == null
+                ? KestraApiClient.DEFAULT_TENANT
+                : runContext.flowInfo().tenantId();
+        KestraApiClient apiClient = kestraApiClient(runContext);
+        String previousSha = readPreviousSha(apiClient, tenantId, renderedNamespace, renderedKvKey);
 
         if (!renderedForceFull && previousSha != null && !previousSha.isBlank()) {
             String remoteSha = GitRemoteRevision.resolveBranchSha(
@@ -183,9 +178,6 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
                             .build();
                 }
 
-                String tenantId = runContext.tenantId();
-                FlowService flowService = flowService(runContext);
-                FlowRepositoryInterface flowRepository = flowRepository(runContext);
                 Namespace namespaceStorage = runContext.storage().namespace(renderedNamespace);
 
                 try (RevWalk revWalk = new RevWalk(repo)) {
@@ -227,19 +219,16 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
                         applyIncrementalSync(
                                 repo, prevCommit, headCommit, renderedFlowsDir, ignoreMatcher,
                                 tenantId, renderedNamespace, renderedDeleteOrphans,
-                                flowService, flowRepository, namespaceStorage, counters);
+                                apiClient, namespaceStorage, counters);
                     } else {
                         mode = "FULL";
                         applyFullSync(
                                 repo, headCommit, renderedFlowsDir, ignoreMatcher,
                                 tenantId, renderedNamespace, renderedDeleteOrphans,
-                                flowService, flowRepository, namespaceStorage, counters);
+                                apiClient, namespaceStorage, counters);
                     }
 
-                    kvStore.put(
-                            renderedKvKey,
-                            new KVValueAndMetadata(new KVMetadata("wb-data last synced git sha", (Instant) null), targetSha),
-                            true);
+                    apiClient.putNamespaceKv(tenantId, renderedNamespace, renderedKvKey, targetSha);
 
                     if (logger != null) {
                         logger.info("IncrementalGitSync {} namespace={} branch={} {}->{} flows(+{}/-{}) files(+{}/-{})",
@@ -264,12 +253,8 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
         }
     }
 
-    protected FlowService flowService(RunContext runContext) {
-        return ((DefaultRunContext) runContext).getApplicationContext().getBean(FlowService.class);
-    }
-
-    protected FlowRepositoryInterface flowRepository(RunContext runContext) {
-        return ((DefaultRunContext) runContext).getApplicationContext().getBean(FlowRepositoryInterface.class);
+    protected KestraApiClient kestraApiClient(RunContext runContext) {
+        return KestraApiClient.fromRunContext(runContext);
     }
 
     private void applyIncrementalSync(Repository repo,
@@ -280,8 +265,7 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
                                       String tenantId,
                                       String targetNamespace,
                                       boolean deleteOrphans,
-                                      FlowService flowService,
-                                      FlowRepositoryInterface flowRepository,
+                                      KestraApiClient apiClient,
                                       Namespace namespaceStorage,
                                       SyncCounters counters) throws Exception {
         List<DiffEntry> entries;
@@ -325,8 +309,8 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
             }
         }
 
-        for (String flowSource : upsertedFlowsById.values()) {
-            flowService.importFlow(tenantId, flowSource);
+        for (Map.Entry<String, String> entry : upsertedFlowsById.entrySet()) {
+            apiClient.upsertFlow(tenantId, targetNamespace, entry.getKey(), entry.getValue());
             counters.syncedFlows++;
         }
 
@@ -335,10 +319,7 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
                 if (upsertedFlowsById.containsKey(candidateFlowId)) {
                     continue;
                 }
-                Optional<FlowWithSource> existing = flowRepository.findByIdWithSource(
-                        tenantId, targetNamespace, candidateFlowId);
-                if (existing.isPresent()) {
-                    flowService.delete(existing.get());
+                if (apiClient.deleteFlowIfExists(tenantId, targetNamespace, candidateFlowId)) {
                     counters.deletedFlows++;
                 }
             }
@@ -371,8 +352,7 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
                                String tenantId,
                                String targetNamespace,
                                boolean deleteOrphans,
-                               FlowService flowService,
-                               FlowRepositoryInterface flowRepository,
+                               KestraApiClient apiClient,
                                Namespace namespaceStorage,
                                SyncCounters counters) throws Exception {
         Set<String> validFlowIds = new HashSet<>();
@@ -388,7 +368,7 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
                     String rawSource = new String(bytes, StandardCharsets.UTF_8);
                     String flowId = extractFlowId(path, rawSource);
                     validFlowIds.add(flowId);
-                    flowService.importFlow(tenantId, rewriteNamespace(rawSource, targetNamespace));
+                    apiClient.upsertFlow(tenantId, targetNamespace, flowId, rewriteNamespace(rawSource, targetNamespace));
                     counters.syncedFlows++;
                 } else if (!path.isBlank() && !ignoreMatcher.isIgnored(path)) {
                     byte[] bytes = readBlobBytes(repo, treeWalk.getObjectId(0));
@@ -404,12 +384,13 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
 
         if (deleteOrphans) {
             if (!"system".equals(targetNamespace)) {
-                List<FlowWithSource> existingFlows = flowRepository.findByNamespaceWithSource(tenantId, targetNamespace);
-                if (existingFlows != null) {
-                    for (FlowWithSource existing : existingFlows) {
-                        if (existing != null && existing.getId() != null && !validFlowIds.contains(existing.getId())) {
-                            flowService.delete(existing);
-                            counters.deletedFlows++;
+                List<String> existingFlowIds = apiClient.listFlowIds(tenantId, targetNamespace);
+                if (existingFlowIds != null) {
+                    for (String existingId : existingFlowIds) {
+                        if (existingId != null && !validFlowIds.contains(existingId)) {
+                            if (apiClient.deleteFlowIfExists(tenantId, targetNamespace, existingId)) {
+                                counters.deletedFlows++;
+                            }
                         }
                     }
                 }
@@ -461,14 +442,15 @@ public class IncrementalGitSync extends Task implements RunnableTask<Incremental
         return new IgnoreMatcher(patterns);
     }
 
-    @SuppressWarnings("unchecked")
-    private String readPreviousSha(KVStore kvStore, String key) {
+    private String readPreviousSha(KestraApiClient apiClient,
+                                   String tenantId,
+                                   String namespace,
+                                   String key) {
         try {
-            Optional<KVValue> value = kvStore.getValue(key);
-            if (value == null || value.isEmpty() || value.get().value() == null) {
-                return null;
-            }
-            return String.valueOf(value.get().value()).trim();
+            return apiClient.getNamespaceKv(tenantId, namespace, key)
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .orElse(null);
         } catch (Exception ex) {
             return null;
         }
