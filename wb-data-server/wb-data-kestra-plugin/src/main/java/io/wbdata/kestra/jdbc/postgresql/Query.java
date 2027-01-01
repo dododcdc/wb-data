@@ -4,9 +4,11 @@ import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.runners.RunContext;
+import io.kestra.plugin.jdbc.AbstractJdbcBaseQuery;
 import io.kestra.plugin.jdbc.postgresql.PostgresService;
 import io.wbdata.kestra.internal.WbDataInternalClient;
 import io.wbdata.kestra.jdbc.JdbcCredentialSupport;
+import io.wbdata.kestra.jdbc.JdbcMultiStatementSupport;
 import io.wbdata.kestra.jdbc.SqlAwarePreparedStatement;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.EqualsAndHashCode;
@@ -18,6 +20,7 @@ import lombok.experimental.SuperBuilder;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
@@ -64,6 +67,20 @@ public class Query extends io.kestra.plugin.jdbc.postgresql.Query {
         );
         PostgresService.handleSsl(props, runContext, this);
         return props;
+    }
+
+    @Override
+    public AbstractJdbcBaseQuery.Output run(RunContext runContext) throws Exception {
+        return JdbcMultiStatementSupport.runWithMultiStatementSupport(
+                runContext,
+                getSql(),
+                getParameters(),
+                JdbcMultiStatementSupport.SqlDialect.POSTGRESQL,
+                super::run,
+                this::connection,
+                this::beforeExecute,
+                this::createPreparedStatement
+        );
     }
 
     @Override
