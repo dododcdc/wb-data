@@ -18,7 +18,7 @@ public final class KestraPurgeFlowBuilder {
     static final String SYSTEM_NAMESPACE = "system";
 
     /**
-     * 覆盖 Kestra 1.3.x {@code State.Type.isTerminated()} 的全部终态，
+     * 覆盖 Kestra {@code State.Type.isTerminated()} 的全部终态，
      * 避免启用 retry 的流程在 {@code RETRIED / SKIPPED / RESUBMITTED} 状态下永久堆积。
      */
     static final List<String> TERMINATED_STATES = List.of(

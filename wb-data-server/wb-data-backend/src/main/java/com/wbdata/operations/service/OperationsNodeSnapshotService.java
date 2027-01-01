@@ -380,6 +380,9 @@ final class OperationsNodeSnapshotService {
                     continue;
                 }
                 Map<String, String> outputs = syncExec.outputs();
+                if ((outputs == null || outputs.isEmpty()) && hasNonBlank(syncExec.id())) {
+                    outputs = kestraClient.getExecutionOutputs(syncExec.id());
+                }
                 if (outputs == null || outputs.isEmpty()) {
                     continue;
                 }

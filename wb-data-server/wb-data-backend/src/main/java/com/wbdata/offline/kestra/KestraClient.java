@@ -75,6 +75,10 @@ public interface KestraClient {
 
     KestraExecutionSnapshot getExecution(String executionId);
 
+    default java.util.Map<String, String> getExecutionOutputs(String executionId) {
+        return java.util.Map.of();
+    }
+
     java.util.List<KestraLogEntry> getLogs(String executionId, String taskId);
 
     void killExecution(String executionId);

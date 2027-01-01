@@ -188,12 +188,24 @@ final class KestraPayloadParser {
         }
     }
 
+    Map<String, String> readExecutionOutputs(byte[] payload) {
+        if (payload == null || payload.length == 0) {
+            return Map.of();
+        }
+        try {
+            return readStringMap(objectMapper.readTree(payload));
+        } catch (IOException ex) {
+            throw new IllegalStateException("解析 Kestra 执行输出失败", ex);
+        }
+    }
+
     Set<String> readTaskTypes(byte[] payload) {
         try {
             JsonNode root = objectMapper.readTree(payload);
+            JsonNode plugins = root.isArray() ? root : root.path("results");
             Set<String> taskTypes = new LinkedHashSet<>();
-            if (root.isArray()) {
-                for (JsonNode plugin : root) {
+            if (plugins.isArray()) {
+                for (JsonNode plugin : plugins) {
                     JsonNode tasks = plugin.path("tasks");
                     if (tasks.isArray()) {
                         for (JsonNode task : tasks) {

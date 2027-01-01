@@ -126,12 +126,13 @@ public class GitSyncExecutionReconciliationService {
             return;
         }
 
-        boolean confirmed = "SUCCESS".equals(execution.status()) && hasMatchingRevisionOutputs(execution)
+        Map<String, String> outputs = resolveExecutionOutputs(execution);
+        boolean confirmed = "SUCCESS".equals(execution.status()) && hasMatchingRevisionOutputs(outputs)
                 && !hasIdentifierCollision(config)
-                && verifyDeployedSources(config, execution);
+                && verifyDeployedSources(config, outputs);
         config.setLastEvidenceAt(evidenceAt);
         if (confirmed) {
-            config.setLastDeployedSha(execution.outputs().get("end_sha"));
+            config.setLastDeployedSha(outputs.get("end_sha"));
             config.setLastDeployedAt(evidenceAt);
             config.setDeploymentEvidence("CONFIRMED");
         } else {
@@ -228,9 +229,25 @@ public class GitSyncExecutionReconciliationService {
         return clipped + suffix;
     }
 
-    private boolean hasMatchingRevisionOutputs(KestraExecutionSnapshot execution) {
-        String startSha = execution.outputs().get("start_sha");
-        String endSha = execution.outputs().get("end_sha");
+    private Map<String, String> resolveExecutionOutputs(KestraExecutionSnapshot execution) {
+        if (execution.outputs() != null && !execution.outputs().isEmpty()) {
+            return execution.outputs();
+        }
+        if (!"SUCCESS".equals(execution.status()) || execution.id() == null || execution.id().isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, String> fetched = kestraClient.getExecutionOutputs(execution.id());
+            return fetched == null ? Map.of() : fetched;
+        } catch (RuntimeException ex) {
+            log.warn("拉取 Kestra 同步执行输出失败: executionId={}, reason={}", execution.id(), ex.getMessage());
+            return Map.of();
+        }
+    }
+
+    private boolean hasMatchingRevisionOutputs(Map<String, String> outputs) {
+        String startSha = outputs.get("start_sha");
+        String endSha = outputs.get("end_sha");
         return startSha != null && !startSha.isBlank() && startSha.equals(endSha);
     }
 
@@ -247,9 +264,9 @@ public class GitSyncExecutionReconciliationService {
                                 config.getGroupId(), other.getBranch())));
     }
 
-    private boolean verifyDeployedSources(WbGitSyncConfig config, KestraExecutionSnapshot execution) {
-        String revision = execution.outputs().get("end_sha");
-        String syncMode = execution.outputs().get("sync_mode");
+    private boolean verifyDeployedSources(WbGitSyncConfig config, Map<String, String> outputs) {
+        String revision = outputs.get("end_sha");
+        String syncMode = outputs.get("sync_mode");
         try {
             String namespace = GitSyncFlowSourceBuilder.buildKestraNamespace(config.getGroupId(), config.getBranch());
             String lastDeployedSha = config.getLastDeployedSha();
