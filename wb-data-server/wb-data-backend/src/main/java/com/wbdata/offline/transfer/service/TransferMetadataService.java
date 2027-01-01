@@ -9,8 +9,10 @@ import com.wbdata.offline.transfer.dto.TransferWriteModeOption;
 import com.wbdata.plugin.api.PageResult;
 import com.wbdata.plugin.api.TableDetail;
 import com.wbdata.plugin.api.TableSummary;
-import lombok.RequiredArgsConstructor;
+import com.wbdata.query.service.MetadataService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -18,7 +20,6 @@ import java.util.List;
 import java.util.Set;
 
 @Service
-@RequiredArgsConstructor
 public class TransferMetadataService {
 
     private static final Set<String> SUPPORTED_TYPES = Set.of("MYSQL", "POSTGRESQL", "CLICKHOUSE", "HIVE");
@@ -32,9 +33,31 @@ public class TransferMetadataService {
     private final DataSourceService dataSourceService;
     private final DataSourcePluginRegistry pluginRegistry;
     private final DataSourceConnectionInfoFactory connectionInfoFactory;
+    @Nullable
+    private final MetadataService metadataService;
+
+    public TransferMetadataService(DataSourceService dataSourceService,
+                                   DataSourcePluginRegistry pluginRegistry,
+                                   DataSourceConnectionInfoFactory connectionInfoFactory) {
+        this(dataSourceService, pluginRegistry, connectionInfoFactory, null);
+    }
+
+    @Autowired
+    public TransferMetadataService(DataSourceService dataSourceService,
+                                   DataSourcePluginRegistry pluginRegistry,
+                                   DataSourceConnectionInfoFactory connectionInfoFactory,
+                                   @Autowired(required = false) @Nullable MetadataService metadataService) {
+        this.dataSourceService = dataSourceService;
+        this.pluginRegistry = pluginRegistry;
+        this.connectionInfoFactory = connectionInfoFactory;
+        this.metadataService = metadataService;
+    }
 
     public List<String> getDatabases(Long dataSourceId) {
         DataSource dataSource = requireSupportedDataSource(dataSourceId);
+        if (metadataService != null) {
+            return metadataService.getDatabases(dataSourceId);
+        }
         return pluginRegistry.getPlugin(dataSource.getType())
                 .map(plugin -> plugin.getDatabases(connectionInfoFactory.pooled(dataSource)))
                 .orElseThrow(() -> unsupportedType(dataSource.getType()));
