@@ -15,13 +15,16 @@ ADD https://repo1.maven.org/maven2/com/clickhouse/clickhouse-jdbc/${CLICKHOUSE_J
 RUN set -eu; \
     echo "${HIVE_JDBC_SHA1}  /opt/seatunnel/lib/hive-jdbc-${HIVE_JDBC_VERSION}.jar" | sha1sum -c -; \
     echo "${CLICKHOUSE_JDBC_SHA1}  /opt/seatunnel/lib/clickhouse-jdbc-${CLICKHOUSE_JDBC_VERSION}-all.jar" | sha1sum -c -; \
+    rm -f /opt/seatunnel/lib/opengauss-jdbc-*.jar; \
     chmod 0644 "/opt/seatunnel/lib/hive-jdbc-${HIVE_JDBC_VERSION}.jar"; \
     chmod 0644 "/opt/seatunnel/lib/clickhouse-jdbc-${CLICKHOUSE_JDBC_VERSION}-all.jar"; \
     ln -sf "${JAVA_HOME}/bin/java" /usr/local/bin/java; \
     ln -sf "${JAVA_HOME}/bin/jar" /usr/local/bin/jar; \
     groupadd --gid 1000 hive; \
     useradd --uid 1000 --gid 1000 --home-dir /tmp --no-create-home --shell /usr/sbin/nologin hive; \
+    test -z "$(find /opt/seatunnel/lib -maxdepth 1 -name 'opengauss-jdbc-*.jar')"; \
     jar tf "/opt/seatunnel/lib/hive-jdbc-${HIVE_JDBC_VERSION}.jar" | grep -q 'org/apache/hive/jdbc/HiveDriver.class'; \
-    jar tf "/opt/seatunnel/lib/clickhouse-jdbc-${CLICKHOUSE_JDBC_VERSION}-all.jar" | grep -q 'com/clickhouse/jdbc/ClickHouseDriver.class'
+    jar tf "/opt/seatunnel/lib/clickhouse-jdbc-${CLICKHOUSE_JDBC_VERSION}-all.jar" | grep -q 'com/clickhouse/jdbc/ClickHouseDriver.class'; \
+    find /opt/seatunnel/lib -maxdepth 1 -name 'postgresql-*.jar' -exec jar tf {} \; | grep -q 'org/postgresql/Driver.class'
 
 USER hive
