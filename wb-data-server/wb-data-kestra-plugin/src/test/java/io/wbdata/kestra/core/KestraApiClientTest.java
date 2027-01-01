@@ -158,7 +158,8 @@ class KestraApiClientTest {
                 if (val == null) {
                     respond(exchange, 404, "{\"detail\":\"Not Found\"}");
                 } else {
-                    respond(exchange, 200, "{\"type\":\"STRING\",\"value\":\"" + val + "\"}");
+                    // Stored body is JSON-quoted string (e.g. "\"1234567e12\""), mimicking Kestra KVType.STRING
+                    respond(exchange, 200, "{\"type\":\"STRING\",\"value\":" + val + "}");
                 }
                 return;
             }
@@ -200,26 +201,29 @@ class KestraApiClientTest {
         assertThat(client.deleteFlowIfExists("main", "g4-main", "flow_a")).isTrue();
         assertThat(client.deleteFlowIfExists("main", "g4-main", "flow_a")).isFalse();
 
-        // KV read/write via REST API
+        // KV read/write via REST API (JSON-quoted to prevent Ion numeric coercion on scientific-like SHAs)
         assertThat(client.getNamespaceKv("main", "g4-main", "wbdata_synced_sha")).isEmpty();
-        client.putNamespaceKv("main", "g4-main", "wbdata_synced_sha", "abc123");
-        assertThat(client.getNamespaceKv("main", "g4-main", "wbdata_synced_sha")).contains("abc123");
+        client.putNamespaceKv("main", "g4-main", "wbdata_synced_sha", "1234567e12");
+        assertThat(kvs.get("g4-main/kv/wbdata_synced_sha")).isEqualTo("\"1234567e12\"");
+        assertThat(client.getNamespaceKv("main", "g4-main", "wbdata_synced_sha")).contains("1234567e12");
 
         // Flow schedule lookup
-        Optional<KestraApiClient.FlowScheduleMetadata> meta = client.findFlowSchedule("main", "g2-main", "hourly_src");
+        Optional<KestraApiClient.FlowScheduleMetadata> meta = client.findFlowSchedule(
+                "main", "g2-main", "hourly_src", WaitUpstream.SCHEDULE_PERIOD_LABEL);
         assertThat(meta).isPresent();
         assertThat(meta.get().hasScheduleTrigger()).isTrue();
         assertThat(meta.get().cron()).isEqualTo("0 1,5 * * *");
         assertThat(meta.get().timezone()).isEqualTo("Asia/Shanghai");
         assertThat(meta.get().schedulePeriodLabel()).isEqualTo("HOURLY");
-        assertThat(client.findFlowSchedule("main", "g2-main", "missing")).isEmpty();
+        assertThat(client.findFlowSchedule("main", "g2-main", "missing", WaitUpstream.SCHEDULE_PERIOD_LABEL)).isEmpty();
 
-        // Execution search uses Kestra 2.x structured filters
+        // Execution search uses Kestra 2.x structured filters + explicit timeRange=ALL
         List<KestraApiClient.ExecutionSummary> executions = client.findExecutionsByFlow("main", "g2-main", "hourly_src", 50);
         assertThat(executions).hasSize(1);
         assertThat(executions.getFirst().state()).isEqualTo(State.Type.SUCCESS);
         assertThat(executions.getFirst().inputs()).containsEntry("wbdata_planned_time", "2026-10-06T05:00:00+08:00[Asia/Shanghai]");
         assertThat(lastSearchQuery.get())
+                .contains("filters[timeRange][EQUALS]=ALL")
                 .contains("filters[namespace][EQUALS]=g2-main")
                 .contains("filters[flowId][EQUALS]=hourly_src")
                 .contains("sort=state.startDate%3Adesc");

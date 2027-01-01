@@ -830,7 +830,14 @@ class KestraHttpClientTest {
                               "group": "io.kestra.plugin.core",
                               "tasks": [{"cls": "io.kestra.plugin.core.log.Log"}],
                               "taskRunners": [{"cls": "io.kestra.plugin.scripts.runner.docker.Docker"}]
-                            },
+                            }
+                          ],
+                          "total": 2
+                        }
+                        """))
+                .thenReturn(response(200, """
+                        {
+                          "results": [
                             {
                               "group": "io.wbdata.kestra",
                               "tasks": [{"cls": "io.wbdata.kestra.core.WaitUpstream"}]
@@ -848,6 +855,9 @@ class KestraHttpClientTest {
                         """))
                 .thenReturn(response(404, """
                         {"type":"https://kestra.io/docs/api-reference/problems/not-found","title":"Resource not found","status":404,"detail":"Requested Flow is not found."}
+                        """))
+                .thenReturn(response(403, """
+                        {"type":"https://kestra.io/docs/api-reference/problems/forbidden","title":"Access denied","status":403}
                         """));
         KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
 
@@ -866,16 +876,21 @@ class KestraHttpClientTest {
         assertThatThrownBy(() -> client.getExecution("missing-exec"))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("Requested Flow is not found.");
+        assertThatThrownBy(() -> client.getExecution("forbidden-exec"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Access denied");
 
         List<HttpRequest> requests = requestCaptor.getAllValues();
-        assertThat(requests.get(1).method()).isEqualTo("DELETE");
-        assertThat(requests.get(1).uri()).isEqualTo(
+        assertThat(requests.get(0).uri()).isEqualTo(URI.create("http://localhost:8090/api/v1/plugins"));
+        assertThat(requests.get(1).uri()).isEqualTo(URI.create("http://localhost:8090/api/v1/plugins?page=2&size=1000"));
+        assertThat(requests.get(2).method()).isEqualTo("DELETE");
+        assertThat(requests.get(2).uri()).isEqualTo(
                 URI.create("http://localhost:8090/api/v1/main/executions/exec-2x/actions/kill"));
-        assertThat(requests.get(2).uri().toString())
-                .contains("/flows/search?filters[namespace][EQUALS]=g4-main");
         assertThat(requests.get(3).uri().toString())
+                .contains("/flows/search?filters[namespace][EQUALS]=g4-main");
+        assertThat(requests.get(4).uri().toString())
                 .contains("filters[startDate][GREATER_THAN_OR_EQUAL_TO]=2026-01-01T00%3A00%3A00Z")
-                .contains("filters[startDate][LESS_THAN_OR_EQUAL_TO]=2026-01-02T00%3A00%3A00Z");
+                .contains("filters[endDate][LESS_THAN_OR_EQUAL_TO]=2026-01-02T00%3A00%3A00Z");
     }
 
     @Test

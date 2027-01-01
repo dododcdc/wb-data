@@ -646,17 +646,29 @@ public class KestraHttpClient implements KestraClient {
             if (cachedTaskTypes != null) {
                 return cachedTaskTypes;
             }
-            HttpResponse<byte[]> response = send(
-                    "GET",
-                    "/api/v1/plugins",
-                    null,
-                    null,
-                    "application/json"
-            );
-            if (!isSuccessful(response.statusCode())) {
-                throw toKestraException(response, "查询 Kestra 插件列表失败");
+            Set<String> collected = new java.util.LinkedHashSet<>();
+            long loadedPlugins = 0;
+            final int pluginPageSize = 1000;
+            for (int page = 1; page <= 20; page++) {
+                String path = page == 1 ? "/api/v1/plugins" : "/api/v1/plugins?page=" + page + "&size=" + pluginPageSize;
+                HttpResponse<byte[]> response = send(
+                        "GET",
+                        path,
+                        null,
+                        null,
+                        "application/json"
+                );
+                if (!isSuccessful(response.statusCode())) {
+                    throw toKestraException(response, "查询 Kestra 插件列表失败");
+                }
+                KestraPayloadParser.PluginTaskTypesPage parsed = payloadParser.readTaskTypesPage(response.body());
+                collected.addAll(parsed.taskTypes());
+                loadedPlugins += parsed.pluginCount();
+                if (!parsed.paginated() || parsed.pluginCount() == 0 || loadedPlugins >= parsed.total()) {
+                    break;
+                }
             }
-            Set<String> loaded = Set.copyOf(payloadParser.readTaskTypes(response.body()));
+            Set<String> loaded = Set.copyOf(collected);
             cachedTaskTypes = loaded;
             return loaded;
         } finally {
@@ -761,6 +773,9 @@ public class KestraHttpClient implements KestraClient {
                 JsonNode messageNode = node.get("message");
                 if (messageNode == null || !messageNode.isTextual() || messageNode.asText().isBlank()) {
                     messageNode = node.get("detail");
+                }
+                if (messageNode == null || !messageNode.isTextual() || messageNode.asText().isBlank()) {
+                    messageNode = node.get("title");
                 }
                 String message = messageNode != null && messageNode.isTextual() ? messageNode.asText().trim() : "";
                 if (message.startsWith("{") || message.startsWith("\"")) {
@@ -926,7 +941,7 @@ public class KestraHttpClient implements KestraClient {
         }
         return switch (key) {
             case "startDate" -> "filters[startDate][GREATER_THAN_OR_EQUAL_TO]";
-            case "endDate" -> "filters[startDate][LESS_THAN_OR_EQUAL_TO]";
+            case "endDate" -> "filters[endDate][LESS_THAN_OR_EQUAL_TO]";
             case "namespace" -> "filters[namespace][EQUALS]";
             case "flowId" -> "filters[flowId][EQUALS]";
             default -> key;

@@ -260,7 +260,8 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
             String flowId = runContext.render(upstream.getFlowId()).as(String.class)
                     .orElseThrow(() -> new IllegalStateException("前置任务 flowId 不能为空"));
             String namespace = upstreamNamespace(selfGroupId, ownNamespace, groupId.trim());
-            KestraApiClient.FlowScheduleMetadata flow = apiClient.findFlowSchedule(tenant, namespace, flowId)
+            KestraApiClient.FlowScheduleMetadata flow = apiClient
+                    .findFlowSchedule(tenant, namespace, flowId, SCHEDULE_PERIOD_LABEL)
                     .orElseThrow(() -> new IllegalStateException(
                             "前置任务不存在: " + namespace + "/" + flowId + "（可能已被删除或未同步，请先解除依赖）"));
             if (!flow.hasScheduleTrigger()) {
@@ -302,24 +303,21 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
 
     /** 执行的计划时间：手动重跑以 wbdata_planned_time 输入为准，调度触发取 trigger.date。 */
     static ZonedDateTime executionPlannedTime(Execution execution) {
-        Map<String, Object> inputs = execution.getInputs();
-        Object fromInputs = inputs == null ? null : inputs.get(PLANNED_TIME_INPUT);
-        if (fromInputs != null) {
-            return parsePlannedTime(fromInputs);
-        }
         ExecutionTrigger trigger = execution.getTrigger();
         Object date = trigger == null || trigger.getVariables() == null ? null : trigger.getVariables().get("date");
-        return date == null ? null : parsePlannedTime(date);
+        return resolvePlannedTime(execution.getInputs(), date);
     }
 
     static ZonedDateTime executionPlannedTime(KestraApiClient.ExecutionSummary execution) {
-        Map<String, Object> inputs = execution.inputs();
+        return resolvePlannedTime(execution.inputs(), execution.triggerDate());
+    }
+
+    private static ZonedDateTime resolvePlannedTime(Map<String, Object> inputs, Object triggerDate) {
         Object fromInputs = inputs == null ? null : inputs.get(PLANNED_TIME_INPUT);
         if (fromInputs != null) {
             return parsePlannedTime(fromInputs);
         }
-        Object date = execution.triggerDate();
-        return date == null ? null : parsePlannedTime(date);
+        return triggerDate == null ? null : parsePlannedTime(triggerDate);
     }
 
     static ZonedDateTime parsePlannedTime(Object raw) {

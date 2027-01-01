@@ -39,13 +39,14 @@ public class KestraApiClient {
     private static final String SCHEDULE_TRIGGER_TYPE = "io.kestra.plugin.core.trigger.Schedule";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final HttpClient SHARED_HTTP_CLIENT = createDefaultHttpClient();
 
     private final HttpClient httpClient;
     private final String baseUrl;
     private final String authorizationHeader;
 
     public KestraApiClient(String baseUrl, String authorizationHeader) {
-        this(defaultHttpClient(), baseUrl, authorizationHeader);
+        this(SHARED_HTTP_CLIENT, baseUrl, authorizationHeader);
     }
 
     public KestraApiClient(HttpClient httpClient, String baseUrl, String authorizationHeader) {
@@ -57,7 +58,7 @@ public class KestraApiClient {
     }
 
     public static KestraApiClient fromRunContext(RunContext runContext) {
-        return fromRunContext(runContext, defaultHttpClient(), System::getenv);
+        return fromRunContext(runContext, SHARED_HTTP_CLIENT, System::getenv);
     }
 
     static KestraApiClient fromRunContext(RunContext runContext,
@@ -171,13 +172,19 @@ public class KestraApiClient {
         String tenant = normalizeTenant(tenantId);
         String path = "/api/v1/" + encodeSegment(tenant) + "/namespaces/"
                 + encodeSegment(namespace) + "/kv/" + encodeSegment(key);
-        HttpResponse<String> response = send("PUT", path, value == null ? "" : value, "text/plain", "application/json");
+        // Kestra 2.x parses unquoted text/plain as Ion (coercing numeric/scientific SHAs to NUMBER).
+        // JSON-quoting guarantees KVType.STRING.
+        String quoted = OBJECT_MAPPER.writeValueAsString(value == null ? "" : value);
+        HttpResponse<String> response = send("PUT", path, quoted, "text/plain", "application/json");
         if (!isSuccess(response.statusCode())) {
             throw toApiException("PUT", path, response);
         }
     }
 
-    public Optional<FlowScheduleMetadata> findFlowSchedule(String tenantId, String namespace, String flowId)
+    public Optional<FlowScheduleMetadata> findFlowSchedule(String tenantId,
+                                                           String namespace,
+                                                           String flowId,
+                                                           String periodLabelKey)
             throws IOException, InterruptedException {
         String tenant = normalizeTenant(tenantId);
         String path = "/api/v1/" + encodeSegment(tenant) + "/flows/"
@@ -208,7 +215,7 @@ public class KestraApiClient {
             }
         }
 
-        String periodLabel = extractLabelValue(root.path("labels"), WaitUpstream.SCHEDULE_PERIOD_LABEL);
+        String periodLabel = extractLabelValue(root.path("labels"), periodLabelKey);
         return Optional.of(new FlowScheduleMetadata(
                 resolvedId != null ? resolvedId : flowId,
                 resolvedNs != null ? resolvedNs : namespace,
@@ -226,10 +233,12 @@ public class KestraApiClient {
             throws IOException, InterruptedException {
         String tenant = normalizeTenant(tenantId);
         int safeSize = Math.max(1, pageSize);
+        // Explicit timeRange=ALL avoids Kestra 2.x default 8-day cutoff for monthly/long-interval gates.
         String path = "/api/v1/" + encodeSegment(tenant) + "/executions/search"
                 + "?page=1"
                 + "&size=" + safeSize
                 + "&sort=" + encodeQuery("state.startDate:desc")
+                + "&filters[timeRange][EQUALS]=ALL"
                 + "&filters[namespace][EQUALS]=" + encodeQuery(namespace)
                 + "&filters[flowId][EQUALS]=" + encodeQuery(flowId);
         HttpResponse<String> response = send("GET", path, null, null, "application/json");
@@ -403,7 +412,7 @@ public class KestraApiClient {
         }
     }
 
-    private static HttpClient defaultHttpClient() {
+    private static HttpClient createDefaultHttpClient() {
         return HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(10))

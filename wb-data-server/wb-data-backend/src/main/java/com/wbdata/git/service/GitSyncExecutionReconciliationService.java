@@ -233,12 +233,11 @@ public class GitSyncExecutionReconciliationService {
         if (execution.outputs() != null && !execution.outputs().isEmpty()) {
             return execution.outputs();
         }
-        if (!"SUCCESS".equals(execution.status()) || execution.id() == null || execution.id().isBlank()) {
+        if (!"SUCCESS".equals(execution.status())) {
             return Map.of();
         }
         try {
-            Map<String, String> fetched = kestraClient.getExecutionOutputs(execution.id());
-            return fetched == null ? Map.of() : fetched;
+            return KestraClient.resolveExecutionOutputs(kestraClient, execution);
         } catch (RuntimeException ex) {
             log.warn("拉取 Kestra 同步执行输出失败: executionId={}, reason={}", execution.id(), ex.getMessage());
             return Map.of();

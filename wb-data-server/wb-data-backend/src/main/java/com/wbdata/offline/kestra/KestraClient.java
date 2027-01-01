@@ -79,6 +79,20 @@ public interface KestraClient {
         return java.util.Map.of();
     }
 
+    static java.util.Map<String, String> resolveExecutionOutputs(KestraClient client, KestraExecutionSnapshot execution) {
+        if (execution == null) {
+            return java.util.Map.of();
+        }
+        if (execution.outputs() != null && !execution.outputs().isEmpty()) {
+            return execution.outputs();
+        }
+        if (client == null || execution.id() == null || execution.id().isBlank()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<String, String> fetched = client.getExecutionOutputs(execution.id());
+        return fetched == null ? java.util.Map.of() : fetched;
+    }
+
     java.util.List<KestraLogEntry> getLogs(String executionId, String taskId);
 
     void killExecution(String executionId);

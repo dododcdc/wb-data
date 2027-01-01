@@ -34,7 +34,8 @@ class WaitUpstreamRunTest {
 
         KestraApiClient.FlowScheduleMetadata upstreamFlow = scheduledFlow(
                 "g2-main", "hourly_src", "HOURLY", "0 1,5,14 * * *", "Asia/Shanghai");
-        when(apiClient.findFlowSchedule("main", "g2-main", "hourly_src")).thenReturn(Optional.of(upstreamFlow));
+        when(apiClient.findFlowSchedule("main", "g2-main", "hourly_src", WaitUpstream.SCHEDULE_PERIOD_LABEL))
+                .thenReturn(Optional.of(upstreamFlow));
 
         // 仅有 01:00 成功时（目标为 05:00），已过超时边界应抛出 GateTimeoutException
         when(apiClient.findExecutionsByFlow(eq("main"), eq("g2-main"), eq("hourly_src"), anyInt()))
@@ -74,7 +75,8 @@ class WaitUpstreamRunTest {
 
         KestraApiClient.FlowScheduleMetadata upstreamFlow = scheduledFlow(
                 "g2-main", "utc_hourly", "HOURLY", "0 * * * *", "UTC");
-        when(apiClient.findFlowSchedule("main", "g2-main", "utc_hourly")).thenReturn(Optional.of(upstreamFlow));
+        when(apiClient.findFlowSchedule("main", "g2-main", "utc_hourly", WaitUpstream.SCHEDULE_PERIOD_LABEL))
+                .thenReturn(Optional.of(upstreamFlow));
         when(apiClient.findExecutionsByFlow(eq("main"), eq("g2-main"), eq("utc_hourly"), anyInt()))
                 .thenReturn(List.of(
                         execution("utc_hourly", State.Type.SUCCESS, "2026-10-06T00:00:00Z")
@@ -98,9 +100,9 @@ class WaitUpstreamRunTest {
     void skipsAlreadySatisfiedUpstreamOnSubsequentPolls() throws Exception {
         KestraApiClient apiClient = mock(KestraApiClient.class);
 
-        when(apiClient.findFlowSchedule("main", "g2-main", "fast_src"))
+        when(apiClient.findFlowSchedule("main", "g2-main", "fast_src", WaitUpstream.SCHEDULE_PERIOD_LABEL))
                 .thenReturn(Optional.of(scheduledFlow("g2-main", "fast_src", "HOURLY", "0 * * * *", "UTC")));
-        when(apiClient.findFlowSchedule("main", "g2-main", "slow_src"))
+        when(apiClient.findFlowSchedule("main", "g2-main", "slow_src", WaitUpstream.SCHEDULE_PERIOD_LABEL))
                 .thenReturn(Optional.of(scheduledFlow("g2-main", "slow_src", "HOURLY", "0 * * * *", "UTC")));
 
         when(apiClient.findExecutionsByFlow(eq("main"), eq("g2-main"), eq("fast_src"), anyInt()))

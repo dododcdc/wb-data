@@ -8,7 +8,7 @@
 
 | 层 | 内容 | 命令 | 何时跑 |
 | --- | --- | --- | --- |
-| L0 单元测试 | 前端 vitest（jsdom）、后端 JUnit + Mockito，全部不依赖外部服务 | 前端 `npm run lint`、`npm run test`、`npm run build`；后端 `mvn clean install` | 每次提交前；push / PR 至 `main` 时由 `.github/workflows/ci.yml` 自动执行 |
+| L0 单元测试 | 前端 vitest（jsdom）、后端 JUnit + Mockito，全部不依赖外部服务 | 前端 `npm run lint`、`npm run test`、`npm run build`；后端（JDK 21）`mvn clean install`；Kestra 2.x 插件（JDK 25）`mvn -pl wb-data-kestra-plugin -am clean verify` | 每次提交前；push / PR 至 `main` 时由 `.github/workflows/ci.yml` 自动执行 |
 | L3 集成冒烟 | 全模块 API 冒烟（`--quick`）与真实 MySQL / Hive / Kestra / SeaTunnel 全链路（`--transfer`） | `scripts/dev/smoke-verify.sh`（内置环境准备、REST 幂等数据源准备与自动验证） | 改动后端模块、执行链路、数据源、调度相关代码后；发版前 |
 | 浏览器走查（L2 职责） | 真实浏览器实际操作 | 见 [真实浏览器走查](#真实浏览器走查jsdom-盲区) | 视觉 / 交互改动 |
 
