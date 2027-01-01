@@ -57,11 +57,11 @@ interface OfflineRepoTreeProps extends OfflineRepoTreeCallbacks {
 }
 
 const HOST_THEME_STYLE = {
-    '--trees-theme-sidebar-bg': 'transparent',
+    '--trees-theme-sidebar-bg': 'var(--color-bg-primary)',
     '--trees-theme-sidebar-fg': 'var(--color-text-secondary)',
     '--trees-theme-sidebar-border': 'transparent',
-    '--trees-theme-list-hover-bg': 'rgba(217, 119, 87, 0.08)',
-    '--trees-theme-list-active-selection-bg': 'rgba(217, 119, 87, 0.12)',
+    '--trees-theme-list-hover-bg': 'color-mix(in srgb, var(--color-bg-primary) 92%, #d97757)',
+    '--trees-theme-list-active-selection-bg': 'color-mix(in srgb, var(--color-bg-primary) 88%, #d97757)',
     '--trees-theme-list-active-selection-fg': 'var(--color-text-primary)',
     '--trees-theme-focus-ring': 'rgba(217, 119, 87, 0.4)',
     '--trees-theme-scrollbar-thumb': 'var(--color-border)',
@@ -70,6 +70,7 @@ const HOST_THEME_STYLE = {
 } as CSSProperties;
 
 const ROW_STYLES = `
+    :host { --truncate-marker-gap: 2px; --truncate-marker-fade-width: 4px; }
     [data-item-type="folder"] { font-weight: 500; }
     [data-item-type="file"] > [data-item-section="icon"] { display: none; }
     [data-item-section="content"] { order: 1; }
@@ -109,6 +110,12 @@ function resetTreePaths(model: FileTreeModel, paths: string[], resetScope = fals
     model.setSearch(search);
 }
 
+function findContentLabelFromEvent(event: { nativeEvent: Event }): HTMLElement | null {
+    return event.nativeEvent.composedPath().find((target): target is HTMLElement => (
+        target instanceof HTMLElement && target.dataset.itemSection === 'content'
+    )) ?? null;
+}
+
 export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTreeProps>(
     function OfflineRepoTree(props, ref) {
         const {
@@ -120,9 +127,24 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
         callbacksRef.current = props;
         const movingRef = useRef(false);
         const syncingSelectionRef = useRef(false);
+        const containerRef = useRef<HTMLDivElement | null>(null);
         const preferredRecentTreePathRef = useRef<string | null>(null);
         const previouslyExpandedRef = useRef<Set<string>>(new Set());
         const [noSearchMatches, setNoSearchMatches] = useState(false);
+
+        const clearStaleRowTitles = () => {
+            const container = containerRef.current;
+            if (!container) return;
+            const roots: ParentNode[] = [container];
+            container.querySelectorAll('*').forEach((el) => {
+                if (el.shadowRoot) roots.push(el.shadowRoot);
+            });
+            roots.forEach((rootNode) => {
+                rootNode.querySelectorAll<HTMLElement>('[data-item-section="content"][title]').forEach((label) => {
+                    label.removeAttribute('title');
+                });
+            });
+        };
 
         const { paths, nodeIndex } = useMemo(
             () => buildRepoTreeEntries(root, { directoriesOnly, recentFlowNodes }),
@@ -227,6 +249,7 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
 
         useEffect(() => {
             return model.subscribe(() => {
+                clearStaleRowTitles();
                 if (syncingSelectionRef.current) return;
                 const nextExpanded = new Set<string>();
                 pathsRef.current.filter(isDirectoryTreePath).forEach((dirTreePath) => {
@@ -266,10 +289,21 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
             }
             syncExpandedSnapshot(model, paths);
             syncingSelectionRef.current = false;
+            clearStaleRowTitles();
+            if (!serverSearchActive) {
+                // If a full tree refresh reset an already-expanded lazy directory back to unloaded
+                // (children=[], hasChildren=true), re-request its children so it never renders empty.
+                previouslyExpandedRef.current.forEach((dirTreePath) => {
+                    const node = nodeIndex.get(dirTreePath);
+                    if (node?.kind === 'DIRECTORY' && node.hasChildren && node.children.length === 0) {
+                        callbacksRef.current.onExpandDirectory?.(node.path);
+                    }
+                });
+            }
             setNoSearchMatches(
                 !serverSearchActive && !!model.getSearchValue() && model.getSearchMatchingPaths().length === 0,
             );
-        }, [model, paths, pathsKey, dataKey, serverSearchActive]);
+        }, [model, nodeIndex, paths, pathsKey, dataKey, serverSearchActive]);
 
         useEffect(() => {
             if (lastDataKeyRef.current === undefined) return;
@@ -333,6 +367,7 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
 
         return (
             <div
+                ref={containerRef}
                 className={className}
                 style={{ minHeight: 0, height: '100%' }}
                 onDoubleClick={(event) => {
@@ -354,11 +389,15 @@ export const OfflineRepoTree = forwardRef<OfflineRepoTreeHandle, OfflineRepoTree
                 }}
                 onMouseMove={(event) => {
                     // Mouseover does not cross the shadow boundary when moving between tree rows.
-                    const label = event.nativeEvent.composedPath().find((target): target is HTMLElement => (
-                        target instanceof HTMLElement && target.dataset.itemSection === 'content'
-                    ));
+                    const label = findContentLabelFromEvent(event);
                     const name = label?.closest('[data-type="item"]')?.getAttribute('aria-label');
                     if (label && name && label.title !== name) label.title = name;
+                }}
+                onMouseOut={(event) => {
+                    // Clear imperative title mutations on mouseout so Preact-recycled row slots
+                    // cannot carry a previous row's tooltip after tree refreshes or toggles.
+                    const label = findContentLabelFromEvent(event);
+                    if (label?.hasAttribute('title')) label.removeAttribute('title');
                 }}
             >
                 {noSearchMatches ? <p className="offline-rail-empty" role="status">{noSearchMatchesText}</p> : null}

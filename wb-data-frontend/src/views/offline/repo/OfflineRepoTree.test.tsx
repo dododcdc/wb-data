@@ -455,4 +455,65 @@ describe('OfflineRepoTree with the real Trees model', () => {
         );
         expect(directory('matched_dir/').isExpanded()).toBe(true);
     });
+
+    it('re-invokes onExpandDirectory when a full refresh resets an already-expanded directory to unloaded', () => {
+        const loadedRoot: OfflineRepoTreeNode = node('ROOT', '', [
+            node('DIRECTORY', '01_ods', [node('FLOW', '01_ods/ods_extract')]),
+            node('DIRECTORY', '04_ads', [node('FLOW', '04_ads/ads_report')]),
+        ]);
+        const onExpandDirectory = vi.fn();
+        const view = mount({ root: loadedRoot, onExpandDirectory });
+
+        act(() => {
+            directory('01_ods/').expand();
+            directory('04_ads/').expand();
+        });
+        expect(directory('01_ods/').isExpanded()).toBe(true);
+        onExpandDirectory.mockClear();
+
+        // Simulate refreshRepoTree replacing the tree with only revealPath's branch loaded
+        const refreshedRoot: OfflineRepoTreeNode = node('ROOT', '', [
+            { ...node('DIRECTORY', '01_ods', []), hasChildren: true },
+            node('DIRECTORY', '04_ads', [node('FLOW', '04_ads/ads_report')]),
+        ]);
+        view.rerender(<OfflineRepoTree {...view.props} root={refreshedRoot} onExpandDirectory={onExpandDirectory} />);
+
+        expect(directory('01_ods/').isExpanded()).toBe(true);
+        expect(onExpandDirectory).toHaveBeenCalledWith('_flows/01_ods');
+        expect(onExpandDirectory).not.toHaveBeenCalledWith('_flows/04_ads');
+    });
+
+    it('uses opaque sidebar background variables so middle-truncation markers do not bleed text', () => {
+        mount();
+        const style = rendererProps.style as Record<string, string> | undefined;
+        expect(style?.['--trees-theme-sidebar-bg']).toBe('var(--color-bg-primary)');
+        expect(style?.['--trees-theme-list-hover-bg']).not.toContain('rgba(');
+        expect(style?.['--trees-theme-list-active-selection-bg']).not.toContain('rgba(');
+    });
+
+    it('clears imperative row title attributes on mouseout and on tree structure updates', () => {
+        const view = mount();
+        const wrapper = view.container.firstElementChild as HTMLElement;
+        const fakeRow = document.createElement('div');
+        fakeRow.dataset.type = 'item';
+        fakeRow.setAttribute('aria-label', 'ods_extract_retail_to_hive');
+        const label = document.createElement('span');
+        label.dataset.itemSection = 'content';
+        fakeRow.appendChild(label);
+        wrapper.appendChild(fakeRow);
+
+        fireEvent.mouseMove(label);
+        expect(label.getAttribute('title')).toBe('ods_extract_retail_to_hive');
+
+        fireEvent.mouseOut(label);
+        expect(label.hasAttribute('title')).toBe(false);
+
+        // Stationary pointer: even without mouseout, toggling a directory clears recycled titles
+        fireEvent.mouseMove(label);
+        expect(label.getAttribute('title')).toBe('ods_extract_retail_to_hive');
+        act(() => {
+            directory('x/').expand();
+        });
+        expect(label.hasAttribute('title')).toBe(false);
+    });
 });

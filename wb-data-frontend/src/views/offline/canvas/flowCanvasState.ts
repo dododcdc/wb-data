@@ -29,24 +29,25 @@ export function buildEdgesFromCanvasEdges(edges: Edge[]): OfflineFlowEdge[] {
 export function buildFlowDocumentSignature(document: OfflineFlowDocument | null) {
     if (!document) return '';
 
+    const canonicalNodes = document.stages
+        .flatMap((stage) => stage.nodes)
+        .map((node) => ({
+            taskId: node.taskId,
+            kind: node.kind,
+            scriptPath: node.scriptPath,
+            scriptContent: node.kind === 'TRANSFER' ? null : (node.scriptContent ?? ''),
+            dataSourceId: node.dataSourceId ?? null,
+            dataSourceType: node.dataSourceType ?? null,
+            transfer: node.transfer ?? null,
+            transferDraft: node.transferDraft ?? null,
+            transferDraftValid: node.transferDraftValid ?? null,
+            hiveConf: serializeHiveConfForSignature(node.hiveConf),
+        }))
+        .sort((left, right) => left.taskId.localeCompare(right.taskId));
+
     return JSON.stringify({
         runtimeTimezone: document.runtimeTimezone ?? null,
-        stages: document.stages.map((stage) => ({
-            stageId: stage.stageId,
-            parallel: stage.parallel,
-            nodes: stage.nodes.map((node) => ({
-                taskId: node.taskId,
-                kind: node.kind,
-                scriptPath: node.scriptPath,
-                scriptContent: node.scriptContent,
-                dataSourceId: node.dataSourceId ?? null,
-                dataSourceType: node.dataSourceType ?? null,
-                transfer: node.transfer ?? null,
-                transferDraft: node.transferDraft ?? null,
-                transferDraftValid: node.transferDraftValid ?? null,
-                hiveConf: serializeHiveConfForSignature(node.hiveConf),
-            })),
-        })),
+        nodes: canonicalNodes,
         edges: buildEdgesFromCanvasEdges(document.edges.map((edge) => ({
             id: `${edge.source}->${edge.target}`,
             source: edge.source,

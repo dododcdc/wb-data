@@ -234,6 +234,96 @@ class DataCatalogServiceTest {
         assertThat(featureRes.otherBranchesWithAssets()).isEmpty();
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void unifiesPostgresTransferAndSqlLineageUnderSchemaKeyAndProbesConfiguredDatabase() {
+        DataSource ckDs = new DataSource();
+        ckDs.setId(7L);
+        ckDs.setGroupId(1L);
+        ckDs.setName("retail_ck_dwh");
+        ckDs.setType("CLICKHOUSE");
+        ckDs.setDatabaseName("retail_dw");
+
+        DataSource pgDs = new DataSource();
+        pgDs.setId(8L);
+        pgDs.setGroupId(1L);
+        pgDs.setName("retail_pg_mart");
+        pgDs.setType("POSTGRESQL");
+        pgDs.setDatabaseName("retail_mart");
+
+        LambdaQueryChainWrapper<DataSource> dsChain = mock(LambdaQueryChainWrapper.class);
+        when(dataSourceService.lambdaQuery()).thenReturn(dsChain);
+        when(dsChain.eq(any(), eq(1L))).thenReturn(dsChain);
+        when(dsChain.list()).thenReturn(List.of(ckDs, pgDs));
+        when(repoStatusService.getCurrentBranch(1L)).thenReturn("main");
+
+        WbOfflineFlowIndex flow = new WbOfflineFlowIndex();
+        flow.setGroupId(1L);
+        flow.setBranch("main");
+        flow.setFlowId("ads_load_sales_report_pg");
+        flow.setFlowPath("_flows/retail_dw/04_ads/ads_load_sales_report_pg/flow.yaml");
+        flow.setFileMtimeMs(1000L);
+        flow.setFileSize(300L);
+        when(flowIndexMapper.findByGroupAndBranch(1L, "main")).thenReturn(List.of(flow));
+        WbQualityCheckLog pgQLog = new WbQualityCheckLog();
+        pgQLog.setId(88L);
+        pgQLog.setGroupId(1L);
+        pgQLog.setDatasourceId(8L);
+        pgQLog.setDatasourceName("retail_pg_mart");
+        pgQLog.setTargetDatabase("retail_mart");
+        pgQLog.setTargetTable("ads_daily_sales_report");
+        pgQLog.setOverallStatus("PASSED");
+        pgQLog.setExecutionId("exec-88");
+        pgQLog.setCreatedAt(LocalDateTime.of(2027, 1, 2, 0, 45));
+        when(qualityLogMapper.findLatestPerTableByGroup(1L)).thenReturn(List.of(pgQLog));
+
+        TransferConfig tx = new TransferConfig(
+                new TransferEndpointConfig(7L, "CLICKHOUSE", "retail_dw", "dws_city_category_sales", null, null, null, null),
+                new TransferEndpointConfig(8L, "POSTGRESQL", "retail_mart", "ads_daily_sales_report",
+                        null, TransferWriteMode.APPEND,
+                        List.of("DELETE FROM public.ads_daily_sales_report WHERE biz_date = '2026-12-31'"), null),
+                List.of(),
+                List.of()
+        );
+        OfflineFlowDocumentResponse doc = emptyDoc(1L, "ads_load_sales_report_pg", flow.getFlowPath(), "admin", List.of(
+                new OfflineFlowStageResponse("flow_dag", false, List.of(
+                        new OfflineFlowNodeResponse("transfer_node_1", "TRANSFER", null, null, null, null, tx, null),
+                        new OfflineFlowNodeResponse("postgresql_node_1", "POSTGRESQL", "scripts/pg.sql",
+                                "INSERT INTO public.ads_pipeline_audit SELECT biz_date, COUNT(*) FROM public.ads_daily_sales_report GROUP BY biz_date",
+                                8L, "POSTGRESQL", null, null)
+                ))
+        ));
+        when(flowDocumentService.getFlowDocument(1L, flow.getFlowPath())).thenReturn(doc);
+
+        CatalogTableListResponse list = service.listTables(1L, null, null, null, false, 1, 20);
+        // Should be 3 distinct tables (dws_city_category_sales, public.ads_daily_sales_report, public.ads_pipeline_audit),
+        // NOT 4 split across retail_mart.ads_daily_sales_report and public.ads_daily_sales_report.
+        assertThat(list.allTableCount()).isEqualTo(3);
+        assertThat(list.records()).extracting(i -> i.database() + "." + i.table())
+                .containsExactlyInAnyOrder(
+                        "retail_dw.dws_city_category_sales",
+                        "public.ads_daily_sales_report",
+                        "public.ads_pipeline_audit"
+                );
+
+        when(dataSourceService.getById(8L)).thenReturn(pgDs);
+        when(pluginRegistry.getPlugin("POSTGRESQL")).thenReturn(Optional.of(plugin));
+        when(connectionInfoFactory.pooled(pgDs, "retail_mart")).thenReturn(null);
+        when(plugin.getColumns(null, "retail_mart", "public.ads_daily_sales_report")).thenReturn(List.of(
+                new ColumnMetadata("biz_date", "varchar", 10, false, "", false)
+        ));
+        when(plugin.getTableDdl(null, "retail_mart", "public.ads_daily_sales_report"))
+                .thenReturn("CREATE TABLE \"public\".\"ads_daily_sales_report\" (\"biz_date\" varchar(10));");
+        when(qualityExecutionService.listRecentByTable(1L, 8L, "public", "ads_daily_sales_report", 10)).thenReturn(List.of());
+
+        CatalogTableDetailResponse detail = service.getTableDetail(1L, 8L, "public", "ads_daily_sales_report");
+        assertThat(detail.producers()).hasSize(1);
+        assertThat(detail.consumers()).hasSize(1);
+        assertThat(detail.lineageNodes()).hasSize(3);
+        assertThat(detail.lineageEdges()).hasSize(2);
+        assertThat(detail.columns()).hasSize(1);
+    }
+
     private static OfflineFlowDocumentResponse emptyDoc(Long groupId,
                                                         String flowId,
                                                         String path,

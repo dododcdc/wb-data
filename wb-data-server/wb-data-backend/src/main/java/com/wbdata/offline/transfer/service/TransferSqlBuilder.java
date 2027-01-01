@@ -55,7 +55,7 @@ public final class TransferSqlBuilder {
         }
         String sourceType = config.source().dataSourceType();
         String sql = "select " + String.join(", ", selections) + " from "
-                + identifierQuoter.quote(sourceType, config.source().table());
+                + identifierQuoter.quoteTable(sourceType, config.source().table());
         return config.source().where() == null || config.source().where().isBlank()
                 ? sql : sql + " where " + renderSql(config.source().where(), sourceType, parameters);
     }
