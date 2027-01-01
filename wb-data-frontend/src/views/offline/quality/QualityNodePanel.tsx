@@ -44,6 +44,7 @@ interface QualityNodePanelProps {
     content: string;
     readOnly?: boolean;
     parameterDefinitions?: FlowParameterDefinitionSnapshot[];
+    runtimeTimezone?: string;
     menuContainer?: HTMLElement | null;
     onContentChange: (nextJson: string) => void;
 }
@@ -67,14 +68,15 @@ const OPERATOR_OPTIONS: Array<{ value: QualityOperator; label: string }> = [
     { value: 'BETWEEN', label: '介于区间' },
 ];
 
-const PARAM_REGEX = /\$\{([A-Za-z_][A-Za-z0-9_.-]*)\}/g;
+const PARAM_REGEX = /\^\[([A-Za-z_][A-Za-z0-9_.-]*)\]|\$\{([A-Za-z_][A-Za-z0-9_.-]*)\}/g;
 
 function extractReferencedParams(config: QualityNodeConfig): string[] {
     const set = new Set<string>();
     const scan = (text: string) => {
         if (!text) return;
         for (const match of text.matchAll(PARAM_REGEX)) {
-            if (match[1]) set.add(match[1]);
+            const key = match[1] || match[2];
+            if (key) set.add(key);
         }
     };
     scan(config.whereClause);
@@ -82,6 +84,76 @@ function extractReferencedParams(config: QualityNodeConfig): string[] {
         if (r.enabled) scan(r.customSql);
     });
     return Array.from(set);
+}
+
+function formatSystemTimeDefault(
+    format: string | null | undefined,
+    offsetDays: number,
+    runtimeTimezone?: string,
+): string {
+    const target = new Date(Date.now() + (Number.isFinite(offsetDays) ? offsetDays : 0) * 86_400_000);
+    const timeZone = runtimeTimezone?.trim() || 'Asia/Shanghai';
+    let partsMap: Record<string, string> = {};
+    try {
+        const formatter = new Intl.DateTimeFormat('en-CA', {
+            timeZone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+        });
+        for (const part of formatter.formatToParts(target)) {
+            if (part.type !== 'literal') {
+                partsMap[part.type] = part.value;
+            }
+        }
+    } catch {
+        const pad = (n: number) => String(n).padStart(2, '0');
+        partsMap = {
+            year: String(target.getUTCFullYear()),
+            month: pad(target.getUTCMonth() + 1),
+            day: pad(target.getUTCDate()),
+            hour: pad(target.getUTCHours()),
+            minute: pad(target.getUTCMinutes()),
+            second: pad(target.getUTCSeconds()),
+        };
+    }
+    const tokens: Record<string, string> = {
+        yyyy: partsMap.year ?? '1970',
+        MM: partsMap.month ?? '01',
+        dd: partsMap.day ?? '01',
+        HH: partsMap.hour === '24' ? '00' : (partsMap.hour ?? '00'),
+        mm: partsMap.minute ?? '00',
+        ss: partsMap.second ?? '00',
+    };
+    const pattern = (format ?? '').trim() || 'yyyy-MM-dd';
+    return pattern.replace(/yyyy|MM|dd|HH|mm|ss/g, (token) => tokens[token] ?? token);
+}
+
+function resolveDefaultDebugParamValue(
+    def: FlowParameterDefinitionSnapshot | undefined,
+    runtimeTimezone?: string,
+): string {
+    if (!def) return '';
+    if (def.valueSource === 'CONSTANT') {
+        const direct = def.constantValue?.trim();
+        if (direct) return direct;
+        if (def.envValues) {
+            const devVal = def.envValues.dev?.trim();
+            if (devVal) return devVal;
+            for (const val of Object.values(def.envValues)) {
+                if (val && val.trim()) return val.trim();
+            }
+        }
+        return '';
+    }
+    if (def.valueSource === 'SYSTEM_TIME') {
+        return formatSystemTimeDefault(def.format, def.offsetDays, runtimeTimezone);
+    }
+    return '';
 }
 
 function parseNullableNumber(raw: string): number | null {
@@ -97,6 +169,7 @@ export function QualityNodePanel({
     content,
     readOnly = false,
     parameterDefinitions = [],
+    runtimeTimezone,
     menuContainer = null,
     onContentChange,
 }: QualityNodePanelProps) {
@@ -105,6 +178,8 @@ export function QualityNodePanel({
     const lastEmittedRef = useRef<string>(content);
     const prevDataSourceIdRef = useRef<number | undefined>(dataSourceId);
     const ruleSeqRef = useRef(10);
+    const whereInputRef = useRef<HTMLInputElement | null>(null);
+    const touchedParamsRef = useRef<Set<string>>(new Set());
 
     const [manualTableMode, setManualTableMode] = useState(false);
     const [columnDrafts, setColumnDrafts] = useState<Record<string, string>>({});
@@ -120,6 +195,8 @@ export function QualityNodePanel({
         const parsed = parseQualityConfig(content);
         setConfig(parsed);
         setTimeoutInput(String(parsed.timeoutSeconds));
+        touchedParamsRef.current.clear();
+        setTestParams({});
         setTestResult(null);
         setTestError('');
     }, [content]);
@@ -228,6 +305,58 @@ export function QualityNodePanel({
 
     const referencedParams = useMemo(() => extractReferencedParams(config), [config]);
 
+    const paramDefinitionMap = useMemo(() => {
+        const map = new Map<string, FlowParameterDefinitionSnapshot>();
+        for (const def of parameterDefinitions) {
+            if (def.key) map.set(def.key, def);
+        }
+        return map;
+    }, [parameterDefinitions]);
+
+    // Auto-prefill debug parameter values from bound flow parameter definitions
+    useEffect(() => {
+        if (referencedParams.length === 0 || paramDefinitionMap.size === 0) return;
+        setTestParams((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const key of referencedParams) {
+                if (touchedParamsRef.current.has(key)) continue;
+                if (next[key] != null && next[key].trim() !== '') continue;
+                const fallback = resolveDefaultDebugParamValue(paramDefinitionMap.get(key), runtimeTimezone);
+                if (fallback) {
+                    next[key] = fallback;
+                    changed = true;
+                }
+            }
+            return changed ? next : prev;
+        });
+    }, [referencedParams, paramDefinitionMap, runtimeTimezone]);
+
+    const handleInsertWhereParam = useCallback((key: string) => {
+        if (readOnly) return;
+        const token = `^[${key}]`;
+        const input = whereInputRef.current;
+        const currentValue = config.whereClause;
+        if (!currentValue.trim()) {
+            const nextValue = `dt = ${token}`;
+            commitConfig((prev) => ({ ...prev, whereClause: nextValue }));
+            requestAnimationFrame(() => {
+                input?.focus();
+                input?.setSelectionRange(nextValue.length, nextValue.length);
+            });
+            return;
+        }
+        const start = input?.selectionStart ?? currentValue.length;
+        const end = input?.selectionEnd ?? start;
+        const nextValue = `${currentValue.slice(0, start)}${token}${currentValue.slice(end)}`;
+        const nextCaret = start + token.length;
+        commitConfig((prev) => ({ ...prev, whereClause: nextValue }));
+        requestAnimationFrame(() => {
+            input?.focus();
+            input?.setSelectionRange(nextCaret, nextCaret);
+        });
+    }, [commitConfig, config.whereClause, readOnly]);
+
     const handleAddRule = (type: QualityRuleType) => {
         if (readOnly) return;
         const nextRule = createRuleFromTemplate(type, ruleSeqRef.current++);
@@ -335,7 +464,7 @@ export function QualityNodePanel({
                             <h3 className="dq-card__title">校验对象与过滤条件</h3>
                             <p className="dq-card__sub">
                                 {hasAnyNonCustomRule
-                                    ? '内置规则将作用于以下目标表；建议填写分区过滤条件（如 dt = \'${bizdate}\'）避免全表扫描。'
+                                    ? '内置规则将作用于以下目标表；建议填写分区过滤条件（如 dt = ^[bizdate]，运行时自动安全转义加引号，兼容旧版 \'${bizdate}\'）。'
                                     : '当前仅使用自定义 SQL 断言；目标库将作为默认上下文库。'}
                             </p>
                         </div>
@@ -451,24 +580,20 @@ export function QualityNodePanel({
                                             key={k}
                                             type="button"
                                             className="dq-param-pill"
-                                            onClick={() => commitConfig((prev) => ({
-                                                ...prev,
-                                                whereClause: prev.whereClause
-                                                    ? `${prev.whereClause} \${${k}}`
-                                                    : `dt = '\${${k}}'`,
-                                            }))}
+                                            onClick={() => handleInsertWhereParam(k)}
                                         >
-                                            {`\${${k}}`}
+                                            {`^[${k}]`}
                                         </button>
                                     ))}
                                 </div>
                             ) : null}
                         </div>
                         <input
+                            ref={whereInputRef}
                             id="dq-where-input"
                             type="text"
                             className="dq-input dq-mono"
-                            placeholder="例如：dt = '${bizdate}'（留空则校验全表）"
+                            placeholder="例如：dt = ^[bizdate]（无需手写引号，留空则校验全表）"
                             value={config.whereClause}
                             disabled={readOnly}
                             onChange={(e) => commitConfig((prev) => ({ ...prev, whereClause: e.target.value }))}
@@ -690,7 +815,7 @@ export function QualityNodePanel({
                                                         aria-label="自定义只读断言 SQL"
                                                         className="dq-sql-textarea"
                                                         rows={3}
-                                                        placeholder="例如：SELECT COUNT(*) FROM dwd_orders WHERE dt = '${bizdate}' AND amount < 0"
+                                                        placeholder="例如：SELECT COUNT(*) FROM dwd_orders WHERE dt = ^[bizdate] AND amount < 0"
                                                         value={rule.customSql}
                                                         disabled={readOnly}
                                                         onChange={(e) => handleUpdateRule(rule.id, { customSql: e.target.value })}
@@ -861,7 +986,10 @@ export function QualityNodePanel({
                                             className="dq-input dq-input--sm dq-mono"
                                             placeholder={`输入 ${key}`}
                                             value={testParams[key] ?? ''}
-                                            onChange={(e) => setTestParams((prev) => ({ ...prev, [key]: e.target.value }))}
+                                            onChange={(e) => {
+                                                touchedParamsRef.current.add(key);
+                                                setTestParams((prev) => ({ ...prev, [key]: e.target.value }));
+                                            }}
                                         />
                                     </label>
                                 ))}

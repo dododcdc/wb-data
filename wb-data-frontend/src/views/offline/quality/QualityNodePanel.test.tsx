@@ -157,4 +157,59 @@ describe('QualityNodePanel', () => {
             expect(screen.getByText('1200')).toBeTruthy();
         });
     });
+
+    it('inserts unified ^[param] at cursor without leading space and auto-prefills debug defaults', async () => {
+        const initial = createDefaultQualityConfig();
+        initial.database = 'dwd_db';
+        initial.table = 'dwd_orders';
+        initial.whereClause = '';
+
+        const onContentChange = vi.fn();
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+        render(
+            <QueryClientProvider client={queryClient}>
+                <QualityNodePanel
+                    groupId={4}
+                    dataSourceId={12}
+                    dataSourceType="CLICKHOUSE"
+                    content={serializeQualityConfig(initial)}
+                    parameterDefinitions={[
+                        {
+                            key: 'biz_date',
+                            valueSource: 'CONSTANT',
+                            constantValue: '2026-12-31',
+                            offsetDays: 0,
+                            sortOrder: 0,
+                        },
+                    ]}
+                    onContentChange={onContentChange}
+                />
+            </QueryClientProvider>,
+        );
+
+        const whereInput = screen.getByLabelText(/分区 \/ 过滤条件/) as HTMLInputElement;
+        const paramBtn = screen.getByRole('button', { name: '^[biz_date]' });
+
+        // Empty WHERE -> inserts dt = ^[biz_date] without manual quotes
+        fireEvent.click(paramBtn);
+        expect(whereInput.value).toBe('dt = ^[biz_date]');
+
+        // Debug param input is automatically prefilled with bound constant value 2026-12-31
+        await waitFor(() => {
+            const debugInput = screen.getByPlaceholderText('输入 biz_date') as HTMLInputElement;
+            expect(debugInput.value).toBe('2026-12-31');
+        });
+
+        // Cursor-aware insert inside existing text adds NO extra leading space
+        fireEvent.change(whereInput, { target: { value: 'dt =  AND status = 1' } });
+        whereInput.setSelectionRange(5, 5);
+        fireEvent.click(paramBtn);
+        expect(whereInput.value).toBe('dt = ^[biz_date] AND status = 1');
+
+        // User editing the prefilled debug param is preserved (not overwritten)
+        const debugInput = screen.getByPlaceholderText('输入 biz_date') as HTMLInputElement;
+        fireEvent.change(debugInput, { target: { value: '2027-01-01' } });
+        expect(debugInput.value).toBe('2027-01-01');
+    });
 });

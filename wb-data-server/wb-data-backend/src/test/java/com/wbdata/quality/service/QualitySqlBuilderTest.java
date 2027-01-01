@@ -126,4 +126,62 @@ class QualitySqlBuilderTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("NaN");
     }
+
+    @Test
+    void supportsUnifiedCaretBracketPlaceholdersWithSafeQuotingAndLegacyCompatibility() {
+        QualityRuleConfig rowCount = new QualityRuleConfig(
+                "r1", "行数非空", "ROW_COUNT", List.of(), null, "GT", BigDecimal.ZERO, null, null, "BLOCK", true);
+        QualitySqlBuilder.BuiltRule mysqlUnified = QualitySqlBuilder.buildRuleSql(
+                baseConfig("dt = ^[biz_date]"), rowCount, "MYSQL", Map.of("biz_date", "2026-12-31"));
+        assertThat(mysqlUnified.sql())
+                .isEqualTo("SELECT COUNT(*) AS metric_val FROM `dwd_db`.`dwd_orders` WHERE (dt = '2026-12-31')");
+
+        QualitySqlBuilder.BuiltRule ckUnified = QualitySqlBuilder.buildRuleSql(
+                baseConfig("dt = ^[biz_date]"), rowCount, "CLICKHOUSE", Map.of("biz_date", "2026-12-31"));
+        assertThat(ckUnified.sql())
+                .isEqualTo("SELECT COUNT(*) AS metric_val FROM `dwd_db`.`dwd_orders` WHERE (dt = '2026-12-31')");
+
+        // Injection payload in ^[biz_date] is safely encoded as a single literal expression (never breaks out of WHERE)
+        QualitySqlBuilder.BuiltRule safeInjected = QualitySqlBuilder.buildRuleSql(
+                baseConfig("dt = ^[biz_date]"), rowCount, "MYSQL", Map.of("biz_date", "2026-12-31'; DROP TABLE x; --"));
+        assertThat(safeInjected.sql())
+                .contains("CONVERT(X'")
+                .doesNotContain("DROP TABLE");
+
+        // Custom SQL supports ^[param] as well as legacy ${param}
+        QualityRuleConfig customUnified = new QualityRuleConfig(
+                "r2", "负值检查", "CUSTOM_SQL", List.of(),
+                "SELECT COUNT(*) FROM dwd_orders WHERE dt = ^[biz_date] AND region = '${region}'",
+                "EQ", BigDecimal.ZERO, null, null, "BLOCK", true);
+        QualitySqlBuilder.BuiltRule customBuilt = QualitySqlBuilder.buildRuleSql(
+                baseConfig(null), customUnified, "POSTGRESQL", Map.of("biz_date", "2026-12-31", "region", "CN"));
+        assertThat(customBuilt.sql())
+                .isEqualTo("SELECT COUNT(*) FROM dwd_orders WHERE dt = '2026-12-31' AND region = 'CN'");
+
+        // extractParameterKeys collects both ^[...] and ${...} deduplicated
+        QualityNodeConfig mixedCfg = new QualityNodeConfig(
+                1, "dwd_db", "dwd_orders", "dt = ^[biz_date] AND tenant = '${tenant}'", 60,
+                List.of(), List.of(customUnified));
+        assertThat(QualitySqlBuilder.extractParameterKeys(mixedCfg))
+                .containsExactly("biz_date", "tenant", "region");
+
+        // Quote-aware rendering rejects ^[biz_date] accidentally wrapped in single quotes with 400
+        assertThatThrownBy(() -> QualitySqlBuilder.buildRuleSql(
+                baseConfig("dt = '^[biz_date]'"), rowCount, "MYSQL", Map.of("biz_date", "2026-12-31")))
+                .isInstanceOf(ResponseStatusException.class);
+        // Comment-aware rendering ignores ^[ignored] inside SQL block comments in custom SQL
+        QualityRuleConfig commentedCustom = new QualityRuleConfig(
+                "r3", "注释参数忽略", "CUSTOM_SQL", List.of(),
+                "SELECT COUNT(*) FROM dwd_orders /* ^[ignored] */ WHERE dt = ^[biz_date]",
+                "EQ", BigDecimal.ZERO, null, null, "BLOCK", true);
+        QualitySqlBuilder.BuiltRule commentedBuilt = QualitySqlBuilder.buildRuleSql(
+                baseConfig(null), commentedCustom, "MYSQL", Map.of("biz_date", "2026-12-31"));
+        assertThat(commentedBuilt.sql())
+                .isEqualTo("SELECT COUNT(*) FROM dwd_orders /* ^[ignored] */ WHERE dt = '2026-12-31'");
+
+        // Save-time static validation accepts ^[param] syntax
+        QualitySqlBuilder.validateStaticConfig(
+                "{\"whereClause\":\"dt = ^[biz_date]\",\"rules\":[{\"type\":\"CUSTOM_SQL\",\"customSql\":\"SELECT COUNT(*) FROM dwd_orders WHERE dt = ^[biz_date]\"}]}",
+                "MYSQL");
+    }
 }

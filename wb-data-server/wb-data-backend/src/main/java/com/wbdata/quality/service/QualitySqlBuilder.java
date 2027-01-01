@@ -8,6 +8,8 @@ import com.wbdata.quality.dto.QualityOperator;
 import com.wbdata.quality.dto.QualityRuleConfig;
 import com.wbdata.quality.dto.QualityRuleType;
 import com.wbdata.sql.QuerySqlInspector;
+import com.wbdata.sql.SqlParameterTemplate;
+import com.wbdata.sql.SqlStringLiteral;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.Nullable;
 import org.springframework.web.server.ResponseStatusException;
@@ -32,7 +34,7 @@ import java.util.regex.Pattern;
 public final class QualitySqlBuilder {
 
     private static final Pattern SAFE_IDENTIFIER = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]{0,127}$");
-    private static final Pattern PARAM_PLACEHOLDER = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_.-]*)}");
+    private static final Pattern LEGACY_PARAM_PLACEHOLDER = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_.-]*)}");
     private static final Pattern FORBIDDEN_WHERE_KEYWORDS = Pattern.compile(
             "\\b(UNION|EXCEPT|INTERSECT|INTO|OUTFILE|DUMPFILE)\\b", Pattern.CASE_INSENSITIVE);
     private static final ObjectMapper STRICT_JSON = new ObjectMapper()
@@ -83,7 +85,12 @@ public final class QualitySqlBuilder {
     }
 
     private static String replacePlaceholdersWithSafeLiteral(String raw) {
-        return PARAM_PLACEHOLDER.matcher(raw).replaceAll("1");
+        try {
+            String unifiedReplaced = SqlParameterTemplate.render(raw, key -> "1");
+            return LEGACY_PARAM_PLACEHOLDER.matcher(unifiedReplaced).replaceAll("1");
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
+        }
     }
 
     public record BuiltRule(
@@ -95,10 +102,32 @@ public final class QualitySqlBuilder {
     }
 
     public static String renderParameters(@Nullable String text, @Nullable Map<String, String> parameters) {
+        return renderParameters(text, parameters, "MYSQL");
+    }
+
+    public static String renderParameters(@Nullable String text,
+                                          @Nullable Map<String, String> parameters,
+                                          @Nullable String dataSourceType) {
         if (text == null || text.isEmpty()) {
             return "";
         }
-        Matcher matcher = PARAM_PLACEHOLDER.matcher(text);
+        String effectiveDsType = (dataSourceType == null || dataSourceType.isBlank()) ? "MYSQL" : dataSourceType;
+        // Render unified ^[key] using SQL quote/comment-aware SqlParameterTemplate
+        String afterUnified;
+        try {
+            afterUnified = SqlParameterTemplate.render(text, key -> {
+                String val = parameters == null ? null : parameters.get(key);
+                if (val == null) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                            "缺少参数「" + key + "」的值，请先在参数配置或调试参数中提供");
+                }
+                return SqlStringLiteral.render(effectiveDsType, val);
+            });
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
+        }
+        // Preserve backward compatibility for legacy ${key}
+        Matcher matcher = LEGACY_PARAM_PLACEHOLDER.matcher(afterUnified);
         StringBuilder sb = new StringBuilder();
         while (matcher.find()) {
             String key = matcher.group(1);
@@ -133,7 +162,12 @@ public final class QualitySqlBuilder {
         if (text == null || text.isBlank()) {
             return;
         }
-        Matcher m = PARAM_PLACEHOLDER.matcher(text);
+        try {
+            target.addAll(SqlParameterTemplate.compile(text).parameterNames());
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
+        }
+        Matcher m = LEGACY_PARAM_PLACEHOLDER.matcher(text);
         while (m.find()) {
             target.add(m.group(1));
         }
@@ -153,7 +187,7 @@ public final class QualitySqlBuilder {
             if (rawSql == null || rawSql.isBlank()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "自定义 SQL 断言不能为空");
             }
-            String renderedSql = renderParameters(rawSql, parameters).trim();
+            String renderedSql = renderParameters(rawSql, parameters, dataSourceType).trim();
             String executableSql = validateReadOnlyCustomSql(renderedSql, dataSourceType);
             QualityOperator op = requireOperator(rule.operator(), QualityOperator.EQ);
             validateThreshold(op, rule.expectedValue(), rule.expectedMin(), rule.expectedMax());
@@ -161,7 +195,7 @@ public final class QualitySqlBuilder {
         }
 
         String tableRef = buildTableRef(config.database(), config.table(), dataSourceType);
-        String renderedWhere = renderParameters(config.whereClause(), parameters).trim();
+        String renderedWhere = renderParameters(config.whereClause(), parameters, dataSourceType).trim();
         String whereSuffix = "";
         if (!renderedWhere.isEmpty()) {
             validateWherePredicate(renderedWhere, dataSourceType);
