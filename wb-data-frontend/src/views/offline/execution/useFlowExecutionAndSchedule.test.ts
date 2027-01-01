@@ -758,4 +758,134 @@ describe('useFlowExecutionAndSchedule', () => {
         expect(filterHandlerMatch?.[1]).toContain('setExecutionRequestedByFilter(requestedBy)');
         expect(filterHandlerMatch?.[1]).not.toContain('refreshExecutions');
     });
+
+    it('waits for an in-flight autosave and sends the refreshed documentHash before debugging', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const initialDoc = { ...makeDocument(), documentHash: 'hash-v1', documentUpdatedAt: 100 };
+        let latestDoc = initialDoc;
+        let resolveSave: (() => void) | undefined;
+        const waitForInFlightSave = vi.fn(() => new Promise<void>((resolve) => {
+            resolveSave = () => {
+                latestDoc = { ...initialDoc, documentHash: 'hash-v2', documentUpdatedAt: 200 };
+                resolve();
+            };
+        }));
+        vi.mocked(offlineApi.createOfflineDocumentDebugExecution).mockResolvedValue({
+            executionId: 'exec-fresh',
+            status: 'CREATED',
+        } as Awaited<ReturnType<typeof offlineApi.createOfflineDocumentDebugExecution>>);
+        vi.mocked(offlineApi.listOfflineExecutions).mockResolvedValue([]);
+
+        const { result } = renderExecutionAndSchedule({
+            draftSession: makeSession(initialDoc),
+            flowDocument: initialDoc,
+            waitForInFlightSave,
+            getLatestFlowDocument: () => latestDoc,
+        });
+
+        let execPromise: Promise<void> | undefined;
+        act(() => {
+            execPromise = result.current.execute();
+        });
+        expect(waitForInFlightSave).toHaveBeenCalledTimes(1);
+        expect(offlineApi.createOfflineDocumentDebugExecution).not.toHaveBeenCalled();
+
+        await act(async () => {
+            resolveSave?.();
+            await execPromise;
+        });
+
+        expect(offlineApi.createOfflineDocumentDebugExecution).toHaveBeenCalledTimes(1);
+        expect(offlineApi.createOfflineDocumentDebugExecution).toHaveBeenCalledWith(expect.objectContaining({
+            documentHash: 'hash-v2',
+            documentUpdatedAt: 200,
+        }));
+    });
+
+    it('retries debug execution once after a 409 conflict caused by a concurrent autosave', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const { AxiosError } = await import('axios');
+        const initialDoc = { ...makeDocument(), documentHash: 'hash-v1', documentUpdatedAt: 100 };
+        let latestDoc = initialDoc;
+        let inFlight = false;
+        const conflict409 = new AxiosError('Conflict', 'ERR_BAD_REQUEST', undefined, undefined, {
+            status: 409,
+            statusText: 'Conflict',
+            headers: {},
+            config: {} as never,
+            data: { message: '检测到文件已被修改，请先加载最新内容' },
+        });
+        vi.mocked(offlineApi.createOfflineDocumentDebugExecution)
+            .mockImplementationOnce(async () => {
+                inFlight = true;
+                throw conflict409;
+            })
+            .mockResolvedValueOnce({
+                executionId: 'exec-retried',
+                status: 'CREATED',
+            } as Awaited<ReturnType<typeof offlineApi.createOfflineDocumentDebugExecution>>);
+        vi.mocked(offlineApi.listOfflineExecutions).mockResolvedValue([]);
+
+        const waitForInFlightSave = vi.fn(async () => {
+            if (inFlight) {
+                latestDoc = { ...initialDoc, documentHash: 'hash-v2', documentUpdatedAt: 200 };
+                inFlight = false;
+            }
+        });
+
+        const { result } = renderExecutionAndSchedule({
+            draftSession: makeSession(initialDoc),
+            flowDocument: initialDoc,
+            waitForInFlightSave,
+            hasInFlightSave: () => inFlight,
+            getLatestFlowDocument: () => latestDoc,
+        });
+
+        await act(async () => {
+            await result.current.execute();
+        });
+
+        expect(offlineApi.createOfflineDocumentDebugExecution).toHaveBeenCalledTimes(2);
+        expect(offlineApi.createOfflineDocumentDebugExecution).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            documentHash: 'hash-v1',
+        }));
+        expect(offlineApi.createOfflineDocumentDebugExecution).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            documentHash: 'hash-v2',
+            documentUpdatedAt: 200,
+        }));
+    });
+
+    it('does not retry a 409 conflict when no concurrent autosave updated the document version', async () => {
+        const offlineApi = await import('../../../api/offline');
+        const { AxiosError } = await import('axios');
+        const initialDoc = { ...makeDocument(), documentHash: 'hash-v1', documentUpdatedAt: 100 };
+        const conflict409 = new AxiosError('Conflict', 'ERR_BAD_REQUEST', undefined, undefined, {
+            status: 409,
+            statusText: 'Conflict',
+            headers: {},
+            config: {} as never,
+            data: { message: '检测到文件已被修改，请先加载最新内容' },
+        });
+        vi.mocked(offlineApi.createOfflineDocumentDebugExecution).mockRejectedValue(conflict409);
+
+        const showFeedback = vi.fn();
+        const { result } = renderExecutionAndSchedule({
+            draftSession: makeSession(initialDoc),
+            flowDocument: initialDoc,
+            waitForInFlightSave: vi.fn(async () => undefined),
+            hasInFlightSave: () => true,
+            getLatestFlowDocument: () => initialDoc,
+            showFeedback,
+        });
+
+        await act(async () => {
+            await result.current.execute();
+        });
+
+        expect(offlineApi.createOfflineDocumentDebugExecution).toHaveBeenCalledTimes(1);
+        expect(showFeedback).toHaveBeenCalledWith(expect.objectContaining({
+            tone: 'error',
+            title: '调试执行失败',
+        }));
+    });
 });

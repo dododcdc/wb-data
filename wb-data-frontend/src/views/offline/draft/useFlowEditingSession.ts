@@ -974,6 +974,17 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         return persistDraft();
     }, [hasUnsavedChanges, persistDraft]);
 
+    const waitForInFlightSave = useCallback(async (): Promise<void> => {
+        const pending = inFlightSavePromiseRef.current;
+        if (pending) {
+            await pending.catch(() => undefined);
+        }
+    }, []);
+
+    const hasInFlightSave = useCallback(() => inFlightSavePromiseRef.current !== null, []);
+
+    const getLatestFlowDocument = useCallback(() => draftSessionRef.current?.workingDraft ?? null, []);
+
     const getDraftRenameSnapshot = useCallback((): DraftRenameGuardSnapshot => {
         const session = draftSessionRef.current;
         const epoch = sessionEpochRef.current;
@@ -1258,6 +1269,9 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         flushDraftNow,
         hasUnsavedChanges,
         flushPendingDraftIfDirty,
+        waitForInFlightSave,
+        hasInFlightSave,
+        getLatestFlowDocument,
         getDraftRenameSnapshot,
         setDraftPersistencePaused,
         validateDocumentForAction,

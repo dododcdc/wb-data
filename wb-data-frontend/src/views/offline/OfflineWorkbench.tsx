@@ -630,6 +630,7 @@ export default function OfflineWorkbench() {
                         flowCommitStatusStale={flowEditing.flowCommitStatusStale}
                         committing={publishWorkflow.committing}
                         pushingFlow={publishWorkflow.pushingFlow}
+                        executing={flowExecutionAndSchedule.executionSubmitting}
                         staleDraft={!!flowEditing.staleDraft}
                         draftSaveState={flowEditing.draftSaveState}
                         draftSavedAt={flowEditing.draftSavedAt}

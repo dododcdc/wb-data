@@ -49,6 +49,7 @@ interface OfflineCanvasToolbarProps {
     flowCommitStatusStale?: boolean;
     committing: boolean;
     pushingFlow?: boolean;
+    executing?: boolean;
     draftSaveState: 'idle' | 'saving' | 'saved' | 'error';
     draftSavedAt: number | null;
     draftSaveError: string | null;
@@ -137,6 +138,7 @@ export function OfflineCanvasToolbar({
     flowCommitStatusStale = false,
     committing,
     pushingFlow = false,
+    executing = false,
     draftSaveState,
     draftSavedAt,
     draftSaveError,
@@ -298,11 +300,11 @@ export function OfflineCanvasToolbar({
 
             {!isOnlineMode ? (
                 <ToolbarButton
-                    label="执行"
-                    disabled={isExecuteButtonDisabled({ activeFlowPath, canWrite })}
+                    label={executing ? '正在提交执行' : '执行'}
+                    disabled={executing || isExecuteButtonDisabled({ activeFlowPath, canWrite })}
                     onClick={onExecute}
                 >
-                    <Play size={16} />
+                    {executing ? <LoaderCircle size={16} className="animate-spin" /> : <Play size={16} />}
                 </ToolbarButton>
             ) : null}
 

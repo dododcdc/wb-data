@@ -18,6 +18,7 @@ import {
 import type { FeedbackPayload } from '../../../hooks/useOperationFeedback';
 import { getErrorMessage } from '../../../utils/error';
 import { buildDraftExecutionRequest } from './draftExecution';
+import { isSaveConflictError } from '../draft/flowSaveTransaction';
 import { isActiveStatus } from '../../../components/execution/executionPresentation';
 import { defaultPlannedTimeValue, getExecutionTimeRequirement } from './executionTimeContext';
 import { updateFlowScheduleDraft, type FlowDraftSession } from '../draft/flowDraftController';
@@ -39,6 +40,9 @@ interface UseFlowExecutionAndScheduleParams {
     defaultTimezone: string;
     canvasNodesRef: MutableRefObject<Node[]>;
     canvasEdgesRef: MutableRefObject<Edge[]>;
+    waitForInFlightSave?: () => Promise<void>;
+    hasInFlightSave?: () => boolean;
+    getLatestFlowDocument?: () => OfflineFlowDocument | null;
     setDraftSession: (session: FlowDraftSession) => void;
     showFeedback: (payload: FeedbackPayload) => void;
 }
@@ -53,6 +57,9 @@ export function useFlowExecutionAndSchedule({
     defaultTimezone,
     canvasNodesRef,
     canvasEdgesRef,
+    waitForInFlightSave,
+    hasInFlightSave,
+    getLatestFlowDocument,
     setDraftSession,
     showFeedback,
 }: UseFlowExecutionAndScheduleParams) {
@@ -88,6 +95,7 @@ export function useFlowExecutionAndSchedule({
     const executionListSeqRef = useRef(0);
     const executionDetailSeqRef = useRef(0);
     const executionDetailInFlightRef = useRef(false);
+    const executionSubmittingRef = useRef(false);
     const activeExecutionIdRef = useRef<string | null>(activeExecutionId);
     const executionDialogOpenRef = useRef(executionDialogOpen);
     const skipNextAutoRefreshRef = useRef(false);
@@ -345,23 +353,46 @@ export function useFlowExecutionAndSchedule({
         overrides?: Record<string, string>,
         selectedEnvCode?: string,
     ) => {
-        if (!groupId || !activeFlowPath || !flowDocument) return;
+        if (!groupId || !activeFlowPath || !flowDocument || executionSubmittingRef.current) return;
+        executionSubmittingRef.current = true;
         setExecutionSubmitting(true);
         try {
+            if (waitForInFlightSave) {
+                await waitForInFlightSave();
+            }
             const effectiveOverrides = overrides ?? parameterOverrides;
             const effectiveEnvCode = selectedEnvCode
                 ?? (executionTimeRequirement.requiresConfiguration ? executionEnvCode : undefined);
-            const response = await createOfflineDocumentDebugExecution(buildDraftExecutionRequest({
+            const buildRequest = (doc: OfflineFlowDocument) => buildDraftExecutionRequest({
                 groupId,
                 flowPath: activeFlowPath,
-                flowDocument,
+                flowDocument: doc,
                 canvasNodes: canvasNodesRef.current,
                 canvasEdges: canvasEdgesRef.current,
                 selectedTaskIds,
                 plannedTime: selectedPlannedTime,
                 parameterOverrides: effectiveOverrides,
                 envCode: effectiveEnvCode,
-            }));
+            });
+            const initialDocument = getLatestFlowDocument?.() ?? flowDocument;
+            let response;
+            try {
+                response = await createOfflineDocumentDebugExecution(buildRequest(initialDocument));
+            } catch (error) {
+                if (!isSaveConflictError(error)) {
+                    throw error;
+                }
+                if (hasInFlightSave?.() && waitForInFlightSave) {
+                    await waitForInFlightSave();
+                }
+                const refreshedDocument = getLatestFlowDocument?.() ?? initialDocument;
+                const documentVersionChanged = refreshedDocument.documentHash !== initialDocument.documentHash
+                    || refreshedDocument.documentUpdatedAt !== initialDocument.documentUpdatedAt;
+                if (!documentVersionChanged) {
+                    throw error;
+                }
+                response = await createOfflineDocumentDebugExecution(buildRequest(refreshedDocument));
+            }
             showFeedback({
                 tone: 'success',
                 title: '调试执行已提交',
@@ -383,9 +414,10 @@ export function useFlowExecutionAndSchedule({
                 detail: getErrorMessage(error, ''),
             });
         } finally {
+            executionSubmittingRef.current = false;
             setExecutionSubmitting(false);
         }
-    }, [activeFlowPath, canvasEdgesRef, canvasNodesRef, defaultDebugEnvCode, executionEnvCode, executionTimeRequirement.requiresConfiguration, flowDocument, groupId, openExecutionDialog, parameterOverrides, refreshExecutions, selectedTaskIds, setExecutionContextDialogOpen, showFeedback]);
+    }, [activeFlowPath, canvasEdgesRef, canvasNodesRef, defaultDebugEnvCode, executionEnvCode, executionTimeRequirement.requiresConfiguration, flowDocument, getLatestFlowDocument, groupId, hasInFlightSave, openExecutionDialog, parameterOverrides, refreshExecutions, selectedTaskIds, setExecutionContextDialogOpen, showFeedback, waitForInFlightSave]);
 
     const execute = useCallback(async () => {
         if (!validateExecutionRequest()) return;
