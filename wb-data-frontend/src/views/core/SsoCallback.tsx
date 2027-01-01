@@ -18,7 +18,8 @@ export default function SsoCallback() {
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const exchangeRef = useRef<{ key: string; promise: Promise<SsoCallbackResponse> } | null>(null);
 
-    const code = searchParams.get('code')?.trim() ?? '';
+    // 飞书 / 企业微信 / OIDC 回调携带 code，钉钉新版 OAuth2 回调携带 authCode
+    const code = (searchParams.get('code') || searchParams.get('authCode'))?.trim() ?? '';
     const state = searchParams.get('state')?.trim() ?? '';
     const idpError = searchParams.get('error')?.trim() ?? '';
     const idpErrorDesc = searchParams.get('error_description')?.trim() ?? '';

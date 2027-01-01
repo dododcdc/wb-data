@@ -6,16 +6,15 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.stream.Collectors;
 
+import static com.wbdata.auth.sso.OidcHttpSupport.encodeQuery;
+import static com.wbdata.auth.sso.OidcHttpSupport.firstNonBlank;
 import static com.wbdata.auth.sso.OidcHttpSupport.hasText;
 import static com.wbdata.auth.sso.OidcHttpSupport.requireHttpUrl;
 import static com.wbdata.auth.sso.OidcHttpSupport.sendBounded;
@@ -130,20 +129,16 @@ public class WeComAuthProvider implements ExternalAuthProvider {
         String userId = fetchMemberUserId(accessToken, code);
         JsonNode member = fetchMemberDetail(accessToken, userId);
 
-        if (member != null && member.has("status") && member.get("status").asInt(1) == 2) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "企业微信账号已被禁用，无法登录");
+        // 企业微信成员状态：1=已激活，2=已禁用，4=未激活，5=退出企业（离职）
+        int memberStatus = member.path("status").asInt(1);
+        if (memberStatus == 2 || memberStatus == 5) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "企业微信账号已禁用或已离职，无法登录");
         }
 
         String subject = config.corpId().trim() + ":" + userId;
-        String email = member != null
-                ? firstNonBlank(textOrNull(member, "biz_mail"), textOrNull(member, "email"))
-                : null;
-        String displayName = member != null
-                ? firstNonBlank(textOrNull(member, "name"), textOrNull(member, "alias"), userId)
-                : userId;
-        String username = member != null
-                ? firstNonBlank(textOrNull(member, "alias"), userId)
-                : userId;
+        String email = firstNonBlank(textOrNull(member, "biz_mail"), textOrNull(member, "email"));
+        String displayName = firstNonBlank(textOrNull(member, "name"), textOrNull(member, "alias"), userId);
+        String username = firstNonBlank(textOrNull(member, "alias"), userId);
         return new ExternalIdentity(providerId(), subject, username, displayName, email, hasText(email));
     }
 
@@ -181,15 +176,11 @@ public class WeComAuthProvider implements ExternalAuthProvider {
         Map<String, String> query = new LinkedHashMap<>();
         query.put("access_token", accessToken);
         query.put("userid", userId);
-        try {
-            JsonNode doc = getJson(apiBase() + "/cgi-bin/user/get?" + encodeQuery(query), "拉取企业微信成员详情失败");
-            if (doc.path("errcode").asInt(-1) != 0) {
-                return null;
-            }
-            return doc;
-        } catch (ResponseStatusException ex) {
-            return null;
+        JsonNode doc = getJson(apiBase() + "/cgi-bin/user/get?" + encodeQuery(query), "拉取企业微信成员详情失败");
+        if (doc.path("errcode").asInt(-1) != 0) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "校验企业微信成员状态失败");
         }
+        return doc;
     }
 
     private JsonNode getJson(String url, String errorPrefix) {
@@ -218,21 +209,5 @@ public class WeComAuthProvider implements ExternalAuthProvider {
             base = base.substring(0, base.length() - 1);
         }
         return base;
-    }
-
-    private static String firstNonBlank(String... candidates) {
-        for (String candidate : candidates) {
-            if (hasText(candidate)) {
-                return candidate.trim();
-            }
-        }
-        return null;
-    }
-
-    private static String encodeQuery(Map<String, String> params) {
-        return params.entrySet().stream()
-                .map(e -> URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8) + "="
-                        + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8))
-                .collect(Collectors.joining("&"));
     }
 }

@@ -187,6 +187,75 @@ class AuthProviderConfigServiceTest {
                         org.assertj.core.groups.Tuple.tuple("wecom", "WECOM"));
     }
 
+    @Test
+    void createDisabledProviderShadowingLastEnvFallback_blockedWhenLocalLoginDisabled() {
+        ExternalAuthProvider envOidc = org.mockito.Mockito.mock(ExternalAuthProvider.class);
+        when(envOidc.isEnabled()).thenReturn(true);
+        when(envOidc.providerId()).thenReturn("oidc");
+
+        AuthProviderConfigService serviceWithEnv = new AuthProviderConfigService(
+                providerMapper, settingsMapper, cryptoService, properties, oidcAuthProvider,
+                List.of(envOidc), new ObjectMapper(), HttpClient.newHttpClient());
+
+        WbAuthSettings settings = new WbAuthSettings();
+        settings.setSettingKey(WbAuthSettings.GLOBAL_KEY);
+        settings.setAllowLocalLogin(false);
+        when(settingsMapper.selectById(WbAuthSettings.GLOBAL_KEY)).thenReturn(settings);
+        when(providerMapper.selectList(any())).thenReturn(List.of());
+
+        assertThatThrownBy(() -> serviceWithEnv.createProvider(new AuthProviderConfigRequest(
+                "oidc", "OIDC", "OIDC", false, 40,
+                null, null, null, Map.of(), true, false), 1L))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("至少需保留一个已启用的外部登录方式");
+    }
+
+    @Test
+    void ssoAuthService_usesDynamicProviderConfigServiceAndDynamicOidcRuntimeConfig() {
+        OidcDiscoveryClient discovery = org.mockito.Mockito.mock(OidcDiscoveryClient.class);
+        OidcJwtVerifier verifier = org.mockito.Mockito.mock(OidcJwtVerifier.class);
+        OidcAuthProvider realOidc = new OidcAuthProvider(properties, discovery, verifier, new ObjectMapper(), HttpClient.newHttpClient());
+        when(discovery.resolveMetadata(any())).thenReturn(new OidcDiscoveryClient.OidcProviderMetadata(
+                "https://idp.example.com",
+                "https://idp.example.com/authorize",
+                "https://idp.example.com/token",
+                "https://idp.example.com/userinfo",
+                "https://idp.example.com/jwks"));
+
+        AuthProviderConfigService dynamicService = new AuthProviderConfigService(
+                providerMapper, settingsMapper, cryptoService, properties, realOidc,
+                List.of(), new ObjectMapper(), HttpClient.newHttpClient());
+
+        WbAuthProviderConfig oidcRow = new WbAuthProviderConfig();
+        oidcRow.setId(9L);
+        oidcRow.setProviderKey("corp-sso");
+        oidcRow.setProtocol("OIDC");
+        oidcRow.setDisplayName("企业统一登录");
+        oidcRow.setEnabled(true);
+        oidcRow.setClientId("client-9");
+        oidcRow.setRedirectUri("https://data.example.com/login/sso/callback/corp-sso");
+        oidcRow.setConfigJson("{\"issuerUri\":\"https://idp.example.com\"}");
+        when(providerMapper.selectList(any())).thenReturn(List.of(oidcRow));
+
+        SsoAuthService ssoAuthService = new SsoAuthService(
+                List.of(),
+                properties,
+                new InMemorySsoStateStore(properties),
+                org.mockito.Mockito.mock(UserExternalIdentityPort.class),
+                org.mockito.Mockito.mock(com.wbdata.auth.service.AuthTokenService.class),
+                new com.wbdata.auth.service.LoginRateLimiter(new com.wbdata.auth.config.LoginSecurityProperties()),
+                dynamicService);
+
+        assertThat(ssoAuthService.listProviders().providers())
+                .extracting(com.wbdata.auth.dto.ExternalAuthProviderResponse::id)
+                .containsExactly("corp-sso");
+        var outcome = ssoAuthService.startAuthorize("corp-sso", "/query", "10.0.0.1");
+        assertThat(outcome.startResult().authorizationUrl())
+                .startsWith("https://idp.example.com/authorize?")
+                .contains("client_id=client-9")
+                .contains("code_challenge_method=S256");
+    }
+
     private WbAuthProviderConfig enabledFeishuRow(Long id) {
         WbAuthProviderConfig row = new WbAuthProviderConfig();
         row.setId(id);

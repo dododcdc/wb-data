@@ -6,17 +6,17 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
-import java.util.stream.Collectors;
 
+import static com.wbdata.auth.sso.OidcHttpSupport.emailLocalPart;
+import static com.wbdata.auth.sso.OidcHttpSupport.encodeQuery;
+import static com.wbdata.auth.sso.OidcHttpSupport.firstNonBlank;
 import static com.wbdata.auth.sso.OidcHttpSupport.hasText;
 import static com.wbdata.auth.sso.OidcHttpSupport.requireHttpUrl;
 import static com.wbdata.auth.sso.OidcHttpSupport.sendBounded;
@@ -210,32 +210,5 @@ public class DingTalkAuthProvider implements ExternalAuthProvider {
         } catch (Exception ex) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "拉取钉钉用户信息失败", ex);
         }
-    }
-
-    private static String firstNonBlank(String... candidates) {
-        for (String candidate : candidates) {
-            if (hasText(candidate)) {
-                return candidate.trim();
-            }
-        }
-        return null;
-    }
-
-    private static String emailLocalPart(String email) {
-        if (!hasText(email)) {
-            return null;
-        }
-        int at = email.indexOf('@');
-        if (at <= 0) {
-            return null;
-        }
-        return email.substring(0, at).trim().toLowerCase(Locale.ROOT);
-    }
-
-    private static String encodeQuery(Map<String, String> params) {
-        return params.entrySet().stream()
-                .map(e -> URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8) + "="
-                        + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8))
-                .collect(Collectors.joining("&"));
     }
 }

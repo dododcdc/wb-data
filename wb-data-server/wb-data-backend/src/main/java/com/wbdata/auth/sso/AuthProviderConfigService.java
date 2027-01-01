@@ -126,6 +126,11 @@ public class AuthProviderConfigService {
 
         validateProviderFields(protocol, enabled, clientId, clientSecret != null, redirectUri, config);
 
+        lockGlobalSettingsRow();
+        if (!enabled) {
+            ensureNotLockingOutLocalLogin(null, providerKey);
+        }
+
         WbAuthProviderConfig existingByKey = providerMapper.selectOne(new LambdaQueryWrapper<WbAuthProviderConfig>()
                 .eq(WbAuthProviderConfig::getProviderKey, providerKey)
                 .last("LIMIT 1"));
@@ -164,6 +169,7 @@ public class AuthProviderConfigService {
 
     @Transactional
     public AuthProviderConfigResponse updateProvider(Long id, AuthProviderConfigRequest request, Long operatorId) {
+        lockGlobalSettingsRow();
         WbAuthProviderConfig existing = providerMapper.selectById(id);
         if (existing == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "认证源配置不存在");
@@ -186,7 +192,7 @@ public class AuthProviderConfigService {
         validateProviderFields(protocol, enabled, clientId, hasSecret, redirectUri, config);
 
         if (!enabled && Boolean.TRUE.equals(existing.getEnabled())) {
-            ensureNotLockingOutLocalLogin(id);
+            ensureNotLockingOutLocalLogin(id, null);
         }
 
         existing.setDisplayName(displayName);
@@ -211,12 +217,13 @@ public class AuthProviderConfigService {
 
     @Transactional
     public void deleteProvider(Long id, Long operatorId) {
+        lockGlobalSettingsRow();
         WbAuthProviderConfig existing = providerMapper.selectById(id);
         if (existing == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "认证源配置不存在");
         }
         if (Boolean.TRUE.equals(existing.getEnabled())) {
-            ensureNotLockingOutLocalLogin(id);
+            ensureNotLockingOutLocalLogin(id, null);
         }
         providerMapper.deleteById(id);
         SecurityAuditLogger.record("AUTH_PROVIDER_DELETED", operatorId, existing.getProviderKey(), "SUCCESS",
@@ -225,11 +232,11 @@ public class AuthProviderConfigService {
 
     @Transactional
     public SystemAuthProvidersResponse updateSettings(boolean allowLocalLogin, Long operatorId) {
+        WbAuthSettings settings = lockGlobalSettingsRow();
         if (!allowLocalLogin && resolveEnabledProviders().isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "请先启用至少一个外部登录方式，再关闭本地账号密码登录，以避免管理员被锁死");
         }
-        WbAuthSettings settings = settingsMapper.selectById(WbAuthSettings.GLOBAL_KEY);
         if (settings == null) {
             settings = new WbAuthSettings();
             settings.setSettingKey(WbAuthSettings.GLOBAL_KEY);
@@ -246,6 +253,11 @@ public class AuthProviderConfigService {
         SecurityAuditLogger.record("AUTH_SETTINGS_UPDATED", operatorId, WbAuthSettings.GLOBAL_KEY, "SUCCESS",
                 "allowLocalLogin=" + allowLocalLogin);
         return getAdminOverview();
+    }
+
+    private WbAuthSettings lockGlobalSettingsRow() {
+        WbAuthSettings locked = settingsMapper.selectForUpdate(WbAuthSettings.GLOBAL_KEY);
+        return locked != null ? locked : settingsMapper.selectById(WbAuthSettings.GLOBAL_KEY);
     }
 
     public boolean isAllowLocalLoginConfigured() {
@@ -294,7 +306,7 @@ public class AuthProviderConfigService {
         return fallback;
     }
 
-    private void ensureNotLockingOutLocalLogin(Long excludingId) {
+    private void ensureNotLockingOutLocalLogin(Long excludingId, String addedDisabledKey) {
         if (isAllowLocalLoginConfigured()) {
             return;
         }
@@ -302,7 +314,7 @@ public class AuthProviderConfigService {
         Set<String> remainingDbKeys = new LinkedHashSet<>();
         boolean hasOtherEnabledDb = false;
         for (WbAuthProviderConfig row : rows) {
-            if (excludingId.equals(row.getId())) {
+            if (excludingId != null && excludingId.equals(row.getId())) {
                 continue;
             }
             if (hasText(row.getProviderKey())) {
@@ -311,6 +323,9 @@ public class AuthProviderConfigService {
             if (isRowRunnable(row)) {
                 hasOtherEnabledDb = true;
             }
+        }
+        if (hasText(addedDisabledKey)) {
+            remainingDbKeys.add(addedDisabledKey.trim().toLowerCase(Locale.ROOT));
         }
         boolean hasEnvFallback = !resolveEnvFallbackProviders(remainingDbKeys).isEmpty();
         if (!hasOtherEnabledDb && !hasEnvFallback) {

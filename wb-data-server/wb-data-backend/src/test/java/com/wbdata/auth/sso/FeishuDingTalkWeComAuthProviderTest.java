@@ -196,6 +196,42 @@ class FeishuDingTalkWeComAuthProviderTest {
                 .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
     }
 
+    @Test
+    void wecom_rejectsExitedMemberStatus5AndFailsClosedWhenMemberDetailErrors() {
+        server.createContext("/cgi-bin/gettoken", exchange ->
+                respondJson(exchange, 200, "{\"errcode\":0,\"access_token\":\"wc_tok_1\"}"));
+        server.createContext("/cgi-bin/auth/getuserinfo", exchange -> {
+            String query = exchange.getRequestURI().getQuery();
+            String uid = query != null && query.contains("code-exited") ? "left_user" : "err_user";
+            respondJson(exchange, 200, "{\"errcode\":0,\"userid\":\"" + uid + "\"}");
+        });
+        server.createContext("/cgi-bin/user/get", exchange -> {
+            String query = exchange.getRequestURI().getQuery();
+            if (query != null && query.contains("left_user")) {
+                respondJson(exchange, 200, "{\"errcode\":0,\"userid\":\"left_user\",\"name\":\"已离职\",\"status\":5}");
+            } else {
+                respondJson(exchange, 200, "{\"errcode\":60011,\"errmsg\":\"no privilege\"}");
+            }
+        });
+
+        WeComAuthProvider provider = new WeComAuthProvider(
+                new WeComAuthProvider.Config(
+                        "wecom", "使用企业微信登录", true,
+                        "ww_corp_1", "1000002", "wc_sec",
+                        "https://data.example.com/login/sso/callback/wecom",
+                        true, false, 5,
+                        null, baseUrl),
+                objectMapper, httpClient);
+
+        assertThatThrownBy(() -> provider.exchangeAuthorizationCode("code-exited", "nc", "ver"))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+
+        assertThatThrownBy(() -> provider.exchangeAuthorizationCode("code-err", "nc", "ver"))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED));
+    }
+
     private static void respondJson(com.sun.net.httpserver.HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json");

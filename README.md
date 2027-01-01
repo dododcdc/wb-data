@@ -89,7 +89,7 @@ WB Data 把这些环节串成了一条安全、可追溯的闭环：
 | **Git 分支与发布** | `/offline` · `/group-settings` | 每项目组独立 Git 仓库 + 按用户 Worktree 分支隔离；开发者单任务提交推送，管理员掌控分支合并与 Kestra 同步 |
 | **参数组与多环境** | `/parameters` · `/system/*` | 项目组参数组、系统全局/共享参数组、多环境参数值治理与同步环境绑定 |
 | **运维中心与告警** | `/operations` · `/group-settings` | 执行实例列表、节点级耗时与日志排障、批量补数、重跑/停止/置成功；按项目组配置飞书/企微/钉钉/Webhook 告警渠道（含冷却与免打扰时段） |
-| **权限、SSO 与安全审计** | `/users` · `/groups` · `/system/audit-logs` | 系统管理员与项目组细粒度权限、首登/重置强制改密、可选标准 OIDC 企业 SSO；AES-256-GCM 凭据加密、MySQL 双维度防爆破限流、持久化安全审计日志与 `traceId` |
+| **权限、SSO 与安全审计** | `/users` · `/groups` · `/system/auth-providers` · `/system/audit-logs` | 系统管理员与项目组细粒度权限、首登/重置强制改密、界面动态配置飞书 / 钉钉 / 企业微信扫码登录与标准 OIDC SSO；AES-256-GCM 凭据加密、MySQL 双维度防爆破限流、持久化安全审计日志与 `traceId` |
 
 ---
 
