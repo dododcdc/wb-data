@@ -49,7 +49,7 @@ class TransferSqlBuilderTest {
 
         assertThat(builder.buildSourceSql(config, new TableDetail(
                 List.of(column("order\"id"), column("amount")), List.of(), false)))
-                .isEqualTo("select \"source\"\"id\" as \"order\"\"id\", convert_from(decode('30', 'hex'), 'UTF8') as \"amount\" from \"order\"\"line\" where active = true");
+                .isEqualTo("select \"source\"\"id\" as \"order\"\"id\", '0' as \"amount\" from \"order\"\"line\" where active = true");
     }
 
     @Test
@@ -85,7 +85,7 @@ class TransferSqlBuilderTest {
                 TransferWriteMode.OVERWRITE_PARTITION);
 
         assertThat(builder.buildSourceSql(config, detail(true)))
-                .isEqualTo("select `id` as `order_id`, `amount` as `amount`, CONVERT(X'323032362d30372d3139' USING utf8mb4) as `dt` from `orders` where status = 'paid'");
+                .isEqualTo("select `id` as `order_id`, `amount` as `amount`, '2026-07-19' as `dt` from `orders` where status = 'paid'");
     }
 
     @Test

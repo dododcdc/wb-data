@@ -106,7 +106,7 @@ class TransferSeatunnelConfigBuilderTest {
                             driver = \"com.mysql.cj.jdbc.Driver\"
                             user = \"source_user\"
                             password = \"source-password\"
-                            query = \"select `id` as `order_id`, `amount` as `amount`, CONVERT(X'323032362d30372d3139' USING utf8mb4) as `dt` from `orders` where status = 'paid'\"
+                            query = \"select `id` as `order_id`, `amount` as `amount`, '2026-07-19' as `dt` from `orders` where status = 'paid'\"
                           }
                         }
                         sink {
@@ -234,7 +234,7 @@ class TransferSeatunnelConfigBuilderTest {
                 base.sourceTableDetail(), base.targetTableDetail(), Map.of("day", "2026-07-19", "value", "中文'")));
 
         assertThat(rendered).contains("CONVERT(X'7072656669782de4b8ade6968727' USING utf8mb4) as `order_id`",
-                        "CONVERT(X'323032362d30372d3139' USING utf8mb4) as `dt`")
+                        "'2026-07-19' as `dt`")
                 .doesNotContain("^[day]", "^[value]", "中文'");
     }
 

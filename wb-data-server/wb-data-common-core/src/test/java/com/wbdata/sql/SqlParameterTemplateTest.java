@@ -94,7 +94,7 @@ class SqlParameterTemplateTest {
         });
 
         String key = "convert_from(decode('e4b8ade69687275c', 'hex'), 'UTF8')";
-        String other = "convert_from(decode('', 'hex'), 'UTF8')";
+        String other = "''";
         assertThat(rendered).isEqualTo("select body ? " + key + ", body ?| array[" + key
                 + "], body ?& array[" + other + "], '?'");
         assertThat(names).containsExactly("key", "key", "other");
