@@ -632,10 +632,16 @@ export default function SystemAuthProviderPage() {
                 <DialogContent style={{ maxWidth: '520px' }}>
                     <DialogHeader>
                         <DialogTitle>
-                            {editing ? `编辑${protocolMeta.label}登录` : `配置${protocolMeta.label}登录`}
+                            {editing
+                                ? (form.protocol === 'OIDC' ? '编辑标准 OIDC 登录' : `编辑${protocolMeta.label}登录`)
+                                : (form.protocol === 'OIDC' ? '配置标准 OIDC 登录' : `配置${protocolMeta.label}登录`)}
                         </DialogTitle>
                         <DialogDescription>
-                            企业级统一配置：填写贵公司在{protocolMeta.label}开放平台创建的应用凭证，配置一次后全公司员工即可扫码登录。
+                            {form.protocol === 'OIDC'
+                                ? '企业级统一配置：填写贵公司身份提供商（如 Keycloak / Authing / Okta / Azure AD）的 OIDC 应用凭证，配置一次后全公司员工即可单点登录。'
+                                : form.protocol === 'WECOM'
+                                    ? '企业级统一配置：填写贵公司在企业微信管理后台创建的自建应用凭证，配置一次后全公司员工即可扫码登录。'
+                                    : `企业级统一配置：填写贵公司在${protocolMeta.label}开放平台创建的应用凭证，配置一次后全公司员工即可扫码登录。`}
                         </DialogDescription>
                     </DialogHeader>
 
@@ -742,7 +748,13 @@ export default function SystemAuthProviderPage() {
 
                         <div className="rounded-md border border-border bg-muted/30 px-3 py-2.5 space-y-1.5">
                             <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-medium text-foreground">回调地址（复制到{protocolMeta.label}开放平台）</span>
+                                <span className="text-xs font-medium text-foreground">
+                                    {form.protocol === 'OIDC'
+                                        ? '回调地址（复制到身份提供商后台）'
+                                        : form.protocol === 'WECOM'
+                                            ? '回调地址（配置到企业微信管理后台）'
+                                            : `回调地址（复制到${protocolMeta.label}开放平台）`}
+                                </span>
                                 <Button
                                     type="button"
                                     size="sm"
