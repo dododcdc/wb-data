@@ -8,13 +8,13 @@ import {
     ArrowRight,
     Eye,
     EyeOff,
-    KeyRound,
     Loader2,
     Pause,
     Play,
 } from 'lucide-react';
 
 import { getAuthProviders, login, startSsoLogin } from '@/api/auth';
+import { AuthProviderIcon } from '@/components/AuthProviderIcon';
 import { BrandLogo } from '@/components/BrandLogo';
 import type { ExternalAuthProviderInfo } from '@/types/auth';
 import { useAuthStore } from '@/utils/auth';
@@ -380,7 +380,7 @@ export default function Login() {
                                                 {isLoading ? (
                                                     <Loader2 size={16} className="login-spinner" aria-hidden="true" />
                                                 ) : (
-                                                    <KeyRound size={16} aria-hidden="true" />
+                                                    <AuthProviderIcon protocol={provider.protocol} size={17} />
                                                 )}
                                                 <span>{isLoading ? '正在跳转认证...' : provider.displayName}</span>
                                             </button>

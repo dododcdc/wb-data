@@ -12,10 +12,16 @@ import java.util.Locale;
 public class SsoSecurityProperties {
 
     /**
-     * 是否允许本地用户名密码登录。
+     * 是否允许本地用户名密码登录（数据库未配置时的默认值）。
      * 为避免误配置导致锁死，仅在至少启用 1 个外部认证源时才会禁用本地密码登录。
      */
     private boolean allowLocalLogin = true;
+
+    /**
+     * 应急恢复开关（WB_DATA_SSO_FORCE_LOCAL_LOGIN=true）：
+     * 无论数据库如何配置，强制开启本地账号密码登录，用于 SSO 误配锁死时的应急恢复。
+     */
+    private boolean forceLocalLogin = false;
 
     /**
      * OIDC 一次性 state / nonce / PKCE verifier 有效期（秒）。

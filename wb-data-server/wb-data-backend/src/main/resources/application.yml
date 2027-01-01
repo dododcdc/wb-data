@@ -51,6 +51,7 @@ wbdata:
       trust-proxy-headers: ${WB_DATA_LOGIN_TRUST_PROXY_HEADERS:false}
     sso:
       allow-local-login: ${WB_DATA_SSO_ALLOW_LOCAL_LOGIN:true}
+      force-local-login: ${WB_DATA_SSO_FORCE_LOCAL_LOGIN:false}
       state-ttl-seconds: ${WB_DATA_SSO_STATE_TTL_SECONDS:300}
       oidc:
         enabled: ${WB_DATA_SSO_OIDC_ENABLED:false}

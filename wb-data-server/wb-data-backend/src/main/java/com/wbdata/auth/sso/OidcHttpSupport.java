@@ -9,11 +9,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Locale;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * OIDC HTTP/JSON 共享辅助：统一 HttpClient 构造、URL 协议白名单校验与有界响应体读取。
@@ -85,6 +89,36 @@ final class OidcHttpSupport {
 
     static boolean hasText(String value) {
         return value != null && !value.isBlank();
+    }
+
+    static String firstNonBlank(String... candidates) {
+        if (candidates == null) {
+            return null;
+        }
+        for (String candidate : candidates) {
+            if (hasText(candidate)) {
+                return candidate.trim();
+            }
+        }
+        return null;
+    }
+
+    static String emailLocalPart(String email) {
+        if (!hasText(email)) {
+            return null;
+        }
+        int at = email.indexOf('@');
+        if (at <= 0) {
+            return null;
+        }
+        return email.substring(0, at).trim().toLowerCase(Locale.ROOT);
+    }
+
+    static String encodeQuery(Map<String, String> params) {
+        return params.entrySet().stream()
+                .map(e -> URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8) + "="
+                        + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8))
+                .collect(Collectors.joining("&"));
     }
 
     static String textOrNull(JsonNode node, String field) {

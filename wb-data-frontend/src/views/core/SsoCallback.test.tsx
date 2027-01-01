@@ -82,6 +82,24 @@ describe('SsoCallback', () => {
         expect(completeSsoLogin).not.toHaveBeenCalled();
     });
 
+    it('supports DingTalk authCode callback query parameter', async () => {
+        vi.mocked(completeSsoLogin).mockResolvedValue({
+            login: {
+                accessToken: 'ding-access-token',
+                tokenType: 'Bearer',
+                expiresAt: '2099-01-01T00:00:00Z',
+                user: { id: 15, username: 'lisi', displayName: '李四', systemRole: 'USER', mustChangePassword: false },
+            },
+            returnTo: '/',
+        });
+
+        renderCallback('/login/sso/callback/dingtalk?authCode=dd-code-88&state=dd-state-88');
+
+        expect((await screen.findByTestId('dest')).textContent).toBe('/');
+        expect(completeSsoLogin).toHaveBeenCalledWith('dingtalk', 'dd-code-88', 'dd-state-88');
+        expect(useAuthStore.getState().token).toBe('ding-access-token');
+    });
+
     it('shows backend error message when callback exchange fails', async () => {
         vi.mocked(completeSsoLogin).mockRejectedValueOnce(new Error('该外部账号尚未在平台开通，请联系系统管理员'));
 

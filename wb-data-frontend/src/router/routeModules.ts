@@ -13,6 +13,7 @@ export const loadUserListModule = () => import('../views/users/UserList');
 export const loadGroupListModule = () => import('../views/groups/GroupList');
 export const loadSystemEnvironmentPageModule = () => import('../views/system/SystemEnvironmentPage');
 export const loadSystemParameterGroupPageModule = () => import('../views/system/SystemParameterGroupPage');
+export const loadSystemAuthProviderPageModule = () => import('../views/system/SystemAuthProviderPage');
 export const loadSystemAuditLogPageModule = () => import('../views/system/SystemAuditLogPage');
 export const loadGroupSettingsModule = () => import('../views/group-settings/GroupSettingsPage');
 export const loadNotFoundModule = () => import('../views/core/NotFound');

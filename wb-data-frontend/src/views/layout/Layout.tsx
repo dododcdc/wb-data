@@ -30,6 +30,7 @@ import {
     loadUserListModule,
     loadSystemEnvironmentPageModule,
     loadSystemParameterGroupPageModule,
+    loadSystemAuthProviderPageModule,
     loadSystemAuditLogPageModule,
 } from '../../router/routeModules';
 import { useDelayedBusy } from '../../hooks/useDelayedBusy';
@@ -113,6 +114,7 @@ export default function Layout() {
                     { path: '/groups', label: '项目组管理', icon: FolderOpen },
                     { path: '/system/environments', label: '环境管理', icon: Globe },
                     { path: '/system/parameters', label: '公共参数组', icon: Braces },
+                    { path: '/system/auth-providers', label: '登录认证', icon: KeyRound },
                     { path: '/system/audit-logs', label: '安全审计', icon: ScrollText },
                 ],
             });
@@ -169,6 +171,7 @@ export default function Layout() {
         || location.pathname === '/users'
         || location.pathname === '/groups'
         || location.pathname === '/group-settings'
+        || location.pathname === '/system/auth-providers'
         || location.pathname === '/system/audit-logs';
     const [routeIntent, setRouteIntent] = useState<string | null>(null);
 
@@ -298,6 +301,11 @@ export default function Layout() {
 
             if (path === '/system/parameters') {
                 prefetchModule(loadSystemParameterGroupPageModule);
+                return;
+            }
+
+            if (path === '/system/auth-providers') {
+                prefetchModule(loadSystemAuthProviderPageModule);
                 return;
             }
 
