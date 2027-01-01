@@ -132,11 +132,15 @@ export function EndpointFields({
                 </div>
                 <div className="transfer-node-control-group">
                     <label className="transfer-node-field">
-                        数据库
+                        <span>
+                            数据库
+                            {metadata.databases.loading ? <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">加载中…</span> : null}
+                        </span>
                         <TransferSearchSelect
                             ariaLabel="数据库"
                             value={endpoint.database ?? ''}
                             options={databaseOptions}
+                            placeholder={metadata.databases.loading ? '加载中…' : ''}
                             disabled={readOnly || !endpoint.dataSourceId || metadata.databases.loading}
                             loading={metadata.databases.loading}
                             menuContainer={menuContainer}
@@ -149,11 +153,15 @@ export function EndpointFields({
                 </div>
                 <div className="transfer-node-control-group">
                     <label className="transfer-node-field">
-                        表
+                        <span>
+                            表
+                            {metadata.tables.loading ? <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">加载中…</span> : null}
+                        </span>
                         <TransferSearchSelect
                             ariaLabel="表"
                             value={endpoint.table}
                             options={tableOptions}
+                            placeholder={metadata.tables.loading ? '加载中…' : ''}
                             disabled={tableDisabled}
                             loading={metadata.tables.loading}
                             loadingMore={metadata.tables.loadingMore}

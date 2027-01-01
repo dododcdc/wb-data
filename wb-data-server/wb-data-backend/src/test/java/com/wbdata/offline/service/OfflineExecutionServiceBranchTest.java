@@ -1783,6 +1783,96 @@ class OfflineExecutionServiceBranchTest {
         );
     }
 
+    @Test
+    void getExecution_skipsNoisyStderrLinesAndMarksUnexecutedDownstreamTasksSkippedOnFailure() {
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+        when(kestraClient.getExecution("exec-hive-fail")).thenReturn(new KestraExecutionSnapshot(
+                "exec-hive-fail",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "dwd_orders",
+                "FAILED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:10Z"),
+                List.of(
+                        new KestraTaskRunSnapshot("flow_dag", "FAILED", null, null, null),
+                        new KestraTaskRunSnapshot("hive_dwd_build", "FAILED", null, null, 2),
+                        new KestraTaskRunSnapshot("already_queued_node", "QUEUED", null, null, null)
+                ),
+                Map.of(),
+                Map.of(
+                        "wbdataGroupId", "1",
+                        "wbdataBranch", "main",
+                        "wbdataSelectedTaskIds", "hive_dwd_build---already_queued_node---dq_check---transfer_to_ck"
+                ),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        when(kestraClient.getLogs("exec-hive-fail", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "hive_dwd_build", "ERROR",
+                        "SLF4J: Class path contains multiple SLF4J bindings."),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:03Z"), "hive_dwd_build", "ERROR",
+                        "Connecting to jdbc:hive2://wb-data-hiveserver2:10000/default"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:04Z"), "hive_dwd_build", "ERROR",
+                        "Error: Error while compiling statement: FAILED: ParseException line 1:66 cannot recognize input"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:05Z"), "hive_dwd_build", "ERROR",
+                        "Command failed with exit code 2")
+        ));
+
+        var hiveDetail = service.getExecution(1L, "exec-hive-fail");
+        assertThat(hiveDetail.taskRuns())
+                .extracting(run -> run.taskId(), run -> run.status())
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("hive_dwd_build", "FAILED"),
+                        org.assertj.core.groups.Tuple.tuple("already_queued_node", "SKIPPED"),
+                        org.assertj.core.groups.Tuple.tuple("dq_check", "SKIPPED"),
+                        org.assertj.core.groups.Tuple.tuple("transfer_to_ck", "SKIPPED")
+                );
+        assertThat(hiveDetail.taskRuns().getFirst().errorMessage())
+                .isEqualTo("Error: Error while compiling statement: FAILED: ParseException line 1:66 cannot recognize input");
+        assertThat(hiveDetail.errorSummary())
+                .isEqualTo("Error: Error while compiling statement: FAILED: ParseException line 1:66 cannot recognize input");
+
+        // SeaTunnel Hazelcast WARN noise should be skipped in favor of deepest Caused by root cause
+        KestraClient seatunnelClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService seatunnelService = service(seatunnelClient, repoStatusService("main"));
+        when(seatunnelClient.getExecution("exec-st-fail")).thenReturn(new KestraExecutionSnapshot(
+                "exec-st-fail",
+                "wb-debug-g1-bmain-0d6e4079-u7",
+                "ads_load",
+                "FAILED",
+                null,
+                Instant.parse("2026-05-19T00:00:00Z"),
+                Instant.parse("2026-05-19T00:00:01Z"),
+                Instant.parse("2026-05-19T00:00:15Z"),
+                List.of(new KestraTaskRunSnapshot("transfer_node_1", "FAILED", null, null, 1)),
+                Map.of(),
+                Map.of("wbdataGroupId", "1", "wbdataBranch", "main"),
+                Map.of(),
+                null,
+                null,
+                null
+        ));
+        when(seatunnelClient.getLogs("exec-st-fail", null)).thenReturn(List.of(
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:02Z"), "transfer_node_1", "ERROR",
+                        "2026-12-31 12:00:01,234 WARN [com.hazelcast.instance.AddressPicker] - [LOCAL] Using loopback"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:03Z"), "transfer_node_1", "ERROR",
+                        "Caused by: org.apache.seatunnel.common.exception.SeaTunnelRuntimeException: ErrorCode:[API-11], ErrorDescription:[The sink table not exist]"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:04Z"), "transfer_node_1", "ERROR",
+                        "at org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.PostgresCatalog.getTable(PostgresCatalog.java:101)"),
+                new KestraLogEntry(Instant.parse("2026-05-19T00:00:05Z"), "transfer_node_1", "ERROR",
+                        "Command failed with exit code 1")
+        ));
+
+        var stDetail = seatunnelService.getExecution(1L, "exec-st-fail");
+        assertThat(stDetail.errorSummary())
+                .isEqualTo("Caused by: org.apache.seatunnel.common.exception.SeaTunnelRuntimeException: ErrorCode:[API-11], ErrorDescription:[The sink table not exist]");
+    }
+
     private static KestraExecutionSnapshot execution(String id,
                                                      String namespace,
                                                      String flowId,

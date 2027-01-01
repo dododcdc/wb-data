@@ -45,6 +45,7 @@ interface OfflineWorkbenchMainPanelProps {
     flowCommitStatusStale?: boolean;
     committing: boolean;
     pushingFlow?: boolean;
+    executing?: boolean;
     staleDraft: boolean;
     incompleteDraft?: boolean;
     onReviewConflict?: () => void;
@@ -136,6 +137,7 @@ export function OfflineWorkbenchMainPanel({
     flowCommitStatusStale = false,
     committing,
     pushingFlow = false,
+    executing = false,
     staleDraft,
     incompleteDraft,
     onReviewConflict,
@@ -223,6 +225,7 @@ export function OfflineWorkbenchMainPanel({
                 flowCommitStatusStale={flowCommitStatusStale}
                 committing={committing}
                 pushingFlow={pushingFlow}
+                executing={executing}
                 draftSaveState={draftSaveState}
                 draftSavedAt={draftSavedAt}
                 draftSaveError={draftSaveError}

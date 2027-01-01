@@ -59,6 +59,9 @@ export function useOfflineWorkbenchSession({
         defaultTimezone,
         canvasNodesRef: flowEditing.canvasNodesRef,
         canvasEdgesRef: flowEditing.canvasEdgesRef,
+        waitForInFlightSave: flowEditing.waitForInFlightSave,
+        hasInFlightSave: flowEditing.hasInFlightSave,
+        getLatestFlowDocument: flowEditing.getLatestFlowDocument,
         setDraftSession: flowEditing.setDraftSession,
         showFeedback,
     });

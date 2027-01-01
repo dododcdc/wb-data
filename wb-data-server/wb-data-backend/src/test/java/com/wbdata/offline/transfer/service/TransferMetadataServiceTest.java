@@ -9,6 +9,7 @@ import com.wbdata.plugin.api.ColumnMetadata;
 import com.wbdata.plugin.api.DataSourcePlugin;
 import com.wbdata.plugin.api.PartitionColumnMetadata;
 import com.wbdata.plugin.api.TableDetail;
+import com.wbdata.query.service.MetadataService;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -35,6 +36,21 @@ class TransferMetadataServiceTest {
         TransferMetadataService service = new TransferMetadataService(dataSourceService, pluginRegistry, new DataSourceConnectionInfoFactory());
 
         assertThat(service.getDatabases(11L)).containsExactly("transfer_demo", "archive");
+    }
+
+    @Test
+    void delegatesDatabaseListingToCachedMetadataServiceWhenAvailable() {
+        DataSourceService dataSourceService = mock(DataSourceService.class);
+        DataSourcePluginRegistry pluginRegistry = mock(DataSourcePluginRegistry.class);
+        MetadataService metadataService = mock(MetadataService.class);
+        DataSource source = dataSource(7L, "CLICKHOUSE");
+        when(dataSourceService.getById(7L)).thenReturn(source);
+        when(metadataService.getDatabases(7L)).thenReturn(List.of("retail_dw", "default"));
+
+        TransferMetadataService service = new TransferMetadataService(
+                dataSourceService, pluginRegistry, new DataSourceConnectionInfoFactory(), metadataService);
+
+        assertThat(service.getDatabases(7L)).containsExactly("retail_dw", "default");
     }
 
     @Test

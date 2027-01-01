@@ -10,11 +10,17 @@ import com.wbdata.plugin.api.PluginFieldDescriptor;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public final class ClickHouseDataSourcePlugin extends AbstractJdbcDataSourcePlugin {
+
+    private static final Logger LOG = Logger.getLogger(ClickHouseDataSourcePlugin.class.getName());
 
     private static final DialectMetadata DIALECT_METADATA = new DialectMetadata(
             List.of(
@@ -182,6 +188,33 @@ public final class ClickHouseDataSourcePlugin extends AbstractJdbcDataSourcePlug
                 validateDatabaseName(connectionInfo.databaseName(), "default"),
                 suffix
         );
+    }
+
+    private static final String CLICKHOUSE_DATABASES_SQL =
+            "SELECT name FROM system.databases ORDER BY name";
+
+    @Override
+    public List<String> getDatabases(DataSourceConnectionInfo connectionInfo) {
+        List<String> databases = new ArrayList<>();
+        try (Connection connection = getConnection(connectionInfo)) {
+            try (Statement statement = connection.createStatement();
+                 ResultSet rs = statement.executeQuery(CLICKHOUSE_DATABASES_SQL)) {
+                while (rs.next()) {
+                    String name = rs.getString(1);
+                    if (name != null && !name.isBlank()) {
+                        databases.add(name);
+                    }
+                }
+                return prioritizeConfiguredDatabase(databases, connectionInfo.databaseName());
+            } catch (SQLException ex) {
+                LOG.log(Level.WARNING, "ClickHouse system.databases query failed, falling back to JDBC metadata: {0}", ex.getMessage());
+                return super.getDatabases(connectionInfo);
+            }
+        } catch (DataSourceException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new DataSourceException("获取 ClickHouse 数据库列表失败: " + ex.getMessage(), ex);
+        }
     }
 
     @Override

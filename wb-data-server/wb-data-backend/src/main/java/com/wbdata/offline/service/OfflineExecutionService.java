@@ -77,6 +77,26 @@ public class OfflineExecutionService {
             "Bearer", "Basic", "Digest", "Token", "Api-Key", "Api_Key", "ApiKey", "OAuth"
     };
     private static final int MAX_ERROR_SUMMARY_LENGTH = 240;
+    private static final Set<String> UNEXECUTED_WAITING_STATES = Set.of("QUEUED", "CREATED");
+    private static final Pattern NOISE_ERROR_LINE_PATTERN = Pattern.compile(
+            "(?i)(?:^(?:"
+                    + "SLF4J:|log4j:|WARNING:|Connecting to jdbc:|Connected to:|Closing:|Driver:|Transaction isolation:"
+                    + "|Picked up JAVA_TOOL_OPTIONS|OpenJDK\\b|at\\s+[A-Za-z0-9_.$]+\\(|\\.\\.\\.\\s+\\d+\\s+more\\b"
+                    + "|Command failed with exit code\\b|Process exited with\\b"
+                    + "|\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?\\s+(?:\\[[^\\]]*\\]\\s+)?(?:WARN|INFO|DEBUG|TRACE)\\b"
+                    + "|\\[(?:WARN|INFO|DEBUG|TRACE)\\]"
+                    + ")|\\b(?:WARN|WARNING)\\s+\\[)");
+    private static final Pattern ROOT_CAUSE_ERROR_PATTERN = Pattern.compile(
+            "(?i)(?:^|\\b)(?:Caused by:|ErrorDescription:|FAILED:|Error:)");
+    private static final Pattern SPECIFIC_EXCEPTION_PATTERN = Pattern.compile(
+            "(?i)(?:ParseException|SemanticException|PSQLException|SQLException|ClickHouseException|SeaTunnelRuntimeException|SeaTunnelException|RuntimeException:|IllegalStateException:|IllegalArgumentException:)");
+
+    private enum ErrorSummaryPriority {
+        NOISE,
+        GENERIC,
+        SPECIFIC_EXCEPTION,
+        ROOT_CAUSE
+    }
     private static final int DEBUG_EXECUTION_LIST_LIMIT = 100;
     private static final String SORT_START_DATE_DESC = "state.startDate:desc";
     private static final String ACTIVE_DEBUG_STATES = "CREATED,QUEUED,RUNNING,PAUSED";
@@ -391,12 +411,15 @@ public class OfflineExecutionService {
                     continue;
                 }
                 seenTaskIds.add(taskRun.taskId());
-                String errorMessage = abnormalTerminal && isAbnormalTerminalStatus(taskRun.status())
+                String normalizedTaskStatus = abnormalTerminal && isUnexecutedWaitingStatus(taskRun.status())
+                        ? "SKIPPED"
+                        : taskRun.status();
+                String errorMessage = abnormalTerminal && isAbnormalTerminalStatus(normalizedTaskStatus)
                         ? taskErrorMessages.get(taskRun.taskId())
                         : null;
                 taskRuns.add(ExecutionTaskRun.of(
                         taskRun.taskId(),
-                        taskRun.status(),
+                        normalizedTaskStatus,
                         taskRun.startDate(),
                         taskRun.endDate(),
                         taskRun.exitCode(),
@@ -407,6 +430,7 @@ public class OfflineExecutionService {
 
         Map<String, String> labels = labels(execution);
         String targetNodesStr = labels.get("wbdataSelectedTaskIds");
+        String unexecutedTaskStatus = abnormalTerminal ? "SKIPPED" : "QUEUED";
         if (targetNodesStr != null && !targetNodesStr.isBlank()) {
             for (String targetNode : targetNodesStr.split("---")) {
                 String taskId = targetNode.trim();
@@ -414,7 +438,7 @@ public class OfflineExecutionService {
                     seenTaskIds.add(taskId);
                     taskRuns.add(ExecutionTaskRun.of(
                             taskId,
-                            "QUEUED",
+                            unexecutedTaskStatus,
                             null,
                             null
                     ));
@@ -541,16 +565,23 @@ public class OfflineExecutionService {
     }
 
     private Map<String, String> extractTaskErrorMessages(List<KestraLogEntry> logs) {
-        Map<String, String> messages = new LinkedHashMap<>();
+        Map<String, List<String>> candidatesByTask = new LinkedHashMap<>();
         for (KestraLogEntry entry : logs) {
             if (entry == null || !isErrorLevel(entry.level()) || entry.taskId() == null || entry.taskId().isBlank()) {
                 continue;
             }
             String summary = normalizeErrorSummary(entry.message());
             if (summary != null) {
-                messages.putIfAbsent(entry.taskId(), summary);
+                candidatesByTask.computeIfAbsent(entry.taskId(), ignored -> new java.util.ArrayList<>()).add(summary);
             }
         }
+        Map<String, String> messages = new LinkedHashMap<>();
+        candidatesByTask.forEach((taskId, candidates) -> {
+            String best = selectBestErrorSummary(candidates);
+            if (best != null) {
+                messages.put(taskId, best);
+            }
+        });
         return messages;
     }
 
@@ -560,15 +591,20 @@ public class OfflineExecutionService {
                 return run.errorMessage();
             }
         }
+        List<String> orchestrationCandidates = new java.util.ArrayList<>();
         for (KestraLogEntry entry : executionLogs) {
             if (entry != null
                     && isErrorLevel(entry.level())
                     && !isUserTaskId(entry.taskId())) {
                 String summary = normalizeErrorSummary(entry.message());
                 if (summary != null) {
-                    return summary;
+                    orchestrationCandidates.add(summary);
                 }
             }
+        }
+        String orchestrationSummary = selectBestErrorSummary(orchestrationCandidates);
+        if (orchestrationSummary != null) {
+            return orchestrationSummary;
         }
         Map<String, String> latestTaskStatusById = new LinkedHashMap<>();
         for (ExecutionTaskRun run : taskRuns) {
@@ -576,6 +612,7 @@ public class OfflineExecutionService {
                 latestTaskStatusById.put(run.taskId().trim(), run.status());
             }
         }
+        List<String> fallbackCandidates = new java.util.ArrayList<>();
         for (KestraLogEntry entry : executionLogs) {
             if (entry != null && isErrorLevel(entry.level())) {
                 String taskId = entry.taskId();
@@ -585,11 +622,44 @@ public class OfflineExecutionService {
                 }
                 String summary = normalizeErrorSummary(entry.message());
                 if (summary != null) {
-                    return summary;
+                    fallbackCandidates.add(summary);
                 }
             }
         }
-        return null;
+        return selectBestErrorSummary(fallbackCandidates);
+    }
+
+    private String selectBestErrorSummary(List<String> candidates) {
+        String best = null;
+        ErrorSummaryPriority bestPriority = null;
+        for (String candidate : candidates) {
+            ErrorSummaryPriority priority = classifyErrorSummaryPriority(candidate);
+            boolean preferLaterDeepCause = priority == ErrorSummaryPriority.ROOT_CAUSE
+                    && bestPriority == ErrorSummaryPriority.ROOT_CAUSE
+                    && candidate.regionMatches(true, 0, "Caused by:", 0, "Caused by:".length());
+            if (bestPriority == null || priority.ordinal() > bestPriority.ordinal() || preferLaterDeepCause) {
+                best = candidate;
+                bestPriority = priority;
+            }
+        }
+        return best;
+    }
+
+    private ErrorSummaryPriority classifyErrorSummaryPriority(String summary) {
+        if (NOISE_ERROR_LINE_PATTERN.matcher(summary).find()) {
+            return ErrorSummaryPriority.NOISE;
+        }
+        if (ROOT_CAUSE_ERROR_PATTERN.matcher(summary).find()) {
+            return ErrorSummaryPriority.ROOT_CAUSE;
+        }
+        if (SPECIFIC_EXCEPTION_PATTERN.matcher(summary).find()) {
+            return ErrorSummaryPriority.SPECIFIC_EXCEPTION;
+        }
+        return ErrorSummaryPriority.GENERIC;
+    }
+
+    private boolean isUnexecutedWaitingStatus(String status) {
+        return status != null && UNEXECUTED_WAITING_STATES.contains(status.trim().toUpperCase(Locale.ROOT));
     }
 
     private List<ExecutionLogEntry> toExecutionLogEntries(List<KestraLogEntry> logs) {

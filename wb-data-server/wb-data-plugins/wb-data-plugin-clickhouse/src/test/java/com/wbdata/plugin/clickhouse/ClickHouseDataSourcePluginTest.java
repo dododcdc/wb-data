@@ -122,4 +122,33 @@ class ClickHouseDataSourcePluginTest {
         assertThat(executedSql).containsExactly("SHOW CREATE TABLE `default`.`events`");
         assertThat(ddl).contains("ENGINE = MergeTree");
     }
+
+    @Test
+    void getDatabasesQueriesSystemDatabasesAndPrioritizesConfiguredDatabase() {
+        ClickHouseDataSourcePlugin plugin = new ClickHouseDataSourcePlugin();
+        List<String> executedSql = new ArrayList<>();
+        List<String> rows = List.of("default", "retail_dw", "system");
+        AbstractJdbcDataSourcePlugin.setConnectionSupplier((info, jdbcUrl, driver, loader) ->
+                (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class}, (p, m, a) -> switch (m.getName()) {
+                    case "createStatement" -> (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[]{Statement.class}, (sp, sm, sa) -> switch (sm.getName()) {
+                        case "executeQuery" -> {
+                            executedSql.add((String) sa[0]);
+                            final int[] idx = {-1};
+                            yield (ResultSet) Proxy.newProxyInstance(ResultSet.class.getClassLoader(), new Class<?>[]{ResultSet.class}, (rp, rm, ra) -> switch (rm.getName()) {
+                                case "next" -> ++idx[0] < rows.size();
+                                case "getString" -> rows.get(idx[0]);
+                                default -> null;
+                            });
+                        }
+                        default -> null;
+                    });
+                    default -> null;
+                }));
+
+        List<String> databases = plugin.getDatabases(new DataSourceConnectionInfo(
+                1L, "CLICKHOUSE", "localhost", 8123, "retail_dw", "wbdata", "wbdata123", Map.of()));
+
+        assertThat(executedSql).containsExactly("SELECT name FROM system.databases ORDER BY name");
+        assertThat(databases).containsExactly("retail_dw", "default", "system");
+    }
 }

@@ -201,7 +201,7 @@ public class QualityExecutionService {
         String database = isBlank(config.database()) ? null : config.database().trim();
         String renderedWhere = isBlank(config.whereClause())
                 ? null
-                : QualitySqlBuilder.renderParameters(config.whereClause(), parameters).trim();
+                : QualitySqlBuilder.renderParameters(config.whereClause(), parameters, ds.getType()).trim();
 
         long batchStartNs = System.nanoTime();
         List<QualityRuleResult> results = new ArrayList<>(enabledRules.size());

@@ -349,6 +349,7 @@ export function OfflineWorkbenchDialogs({
                         groupId={groupId}
                         content={flowEditing.nodeEditorContent}
                         parameterDefinitions={flowDocument?.parameterBinding?.definitions}
+                        runtimeTimezone={flowDocument?.runtimeTimezone}
                         onOpenChange={flowEditing.setNodeEditorOpen}
                         onTempSave={onNodeEditorTempSave}
                         onContentChange={flowEditing.updateNodeEditorContent}

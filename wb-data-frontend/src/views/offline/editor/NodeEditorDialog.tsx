@@ -56,6 +56,7 @@ export interface NodeEditorDialogProps {
     content: string;
     readOnly?: boolean;
     parameterDefinitions?: FlowParameterDefinitionSnapshot[];
+    runtimeTimezone?: string;
     onOpenChange: (open: boolean) => void;
     onTempSave: (
         content: string,
@@ -80,6 +81,7 @@ export function NodeEditorDialog({
     content,
     readOnly = false,
     parameterDefinitions = [],
+    runtimeTimezone,
     onOpenChange,
     onContentChange,
     onDraftChange,
@@ -419,7 +421,12 @@ export function NodeEditorDialog({
                                     {paramMenuOpen && (
                                         <div className="absolute left-0 top-full mt-1.5 w-64 rounded-md border border-gray-200 bg-white shadow-lg p-1.5 z-[2200]">
                                             <div className="text-[11px] font-semibold text-gray-500 px-2 py-1 border-b border-gray-100 mb-1">
-                                                点击插入参数到光标处
+                                                <div>点击插入参数到光标处</div>
+                                                {activeNode.kind !== 'SHELL' ? (
+                                                    <div className="font-normal text-[10px] text-gray-400 mt-0.5">
+                                                        ^[参数] 运行时自动安全加引号，无需手写引号
+                                                    </div>
+                                                ) : null}
                                             </div>
                                             <div className="space-y-0.5 max-h-48 overflow-y-auto">
                                                 {parameterDefinitions.map((param) => (
@@ -532,6 +539,7 @@ export function NodeEditorDialog({
                             content={content}
                             readOnly={readOnly}
                             parameterDefinitions={parameterDefinitions}
+                            runtimeTimezone={runtimeTimezone}
                             menuContainer={dialogEl}
                             onContentChange={(nextJson) => {
                                 if (!readOnly) onContentChange(nextJson);
