@@ -9,7 +9,9 @@ import com.wbdata.auth.service.AuthTokenService;
 import com.wbdata.auth.service.LoginRateLimiter;
 import com.wbdata.common.observability.SecurityAuditLogger;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -37,12 +39,32 @@ public class SsoAuthService {
     private final UserExternalIdentityPort externalIdentityPort;
     private final AuthTokenService authTokenService;
     private final LoginRateLimiter loginRateLimiter;
+    @Nullable
+    private final AuthProviderConfigService providerConfigService;
 
     public record StartLoginOutcome(
             ExternalAuthStartResult startResult,
             String browserBindingToken,
             int maxAgeSeconds
     ) {
+    }
+
+    @Autowired
+    public SsoAuthService(
+            List<ExternalAuthProvider> providers,
+            SsoSecurityProperties properties,
+            SsoStateStore stateStore,
+            UserExternalIdentityPort externalIdentityPort,
+            AuthTokenService authTokenService,
+            LoginRateLimiter loginRateLimiter,
+            @Nullable AuthProviderConfigService providerConfigService) {
+        this.providers = providers != null ? List.copyOf(providers) : List.of();
+        this.properties = properties;
+        this.stateStore = stateStore;
+        this.externalIdentityPort = externalIdentityPort;
+        this.authTokenService = authTokenService;
+        this.loginRateLimiter = loginRateLimiter;
+        this.providerConfigService = providerConfigService;
     }
 
     public SsoAuthService(
@@ -52,28 +74,32 @@ public class SsoAuthService {
             UserExternalIdentityPort externalIdentityPort,
             AuthTokenService authTokenService,
             LoginRateLimiter loginRateLimiter) {
-        this.providers = providers != null ? List.copyOf(providers) : List.of();
-        this.properties = properties;
-        this.stateStore = stateStore;
-        this.externalIdentityPort = externalIdentityPort;
-        this.authTokenService = authTokenService;
-        this.loginRateLimiter = loginRateLimiter;
+        this(providers, properties, stateStore, externalIdentityPort, authTokenService, loginRateLimiter, null);
+    }
+
+    private List<ExternalAuthProvider> resolveEnabledProviders() {
+        if (providerConfigService != null) {
+            return providerConfigService.resolveEnabledProviders();
+        }
+        return providers.stream().filter(ExternalAuthProvider::isEnabled).toList();
     }
 
     public boolean hasEnabledExternalProvider() {
-        return providers.stream().anyMatch(ExternalAuthProvider::isEnabled);
+        return !resolveEnabledProviders().isEmpty();
     }
 
     public boolean isLocalLoginEffective() {
-        return properties.isAllowLocalLogin() || !hasEnabledExternalProvider();
+        if (providerConfigService != null) {
+            return providerConfigService.isLocalLoginEffective();
+        }
+        return properties.isForceLocalLogin() || properties.isAllowLocalLogin() || !hasEnabledExternalProvider();
     }
 
     public AuthProvidersResponse listProviders() {
-        List<ExternalAuthProviderResponse> enabledProviders = providers.stream()
-                .filter(ExternalAuthProvider::isEnabled)
+        List<ExternalAuthProviderResponse> enabledProviders = resolveEnabledProviders().stream()
                 .map(p -> new ExternalAuthProviderResponse(p.providerId(), p.displayName(), p.protocol()))
                 .toList();
-        boolean localLoginEnabled = properties.isAllowLocalLogin() || enabledProviders.isEmpty();
+        boolean localLoginEnabled = isLocalLoginEffective() || enabledProviders.isEmpty();
         return new AuthProvidersResponse(localLoginEnabled, enabledProviders);
     }
 
@@ -203,8 +229,7 @@ public class SsoAuthService {
 
     private ExternalAuthProvider requireEnabledProvider(String providerId) {
         String normalized = providerId == null ? "" : providerId.trim().toLowerCase(Locale.ROOT);
-        return providers.stream()
-                .filter(ExternalAuthProvider::isEnabled)
+        return resolveEnabledProviders().stream()
                 .filter(p -> p.providerId().equalsIgnoreCase(normalized))
                 .findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到已启用的单点登录认证源: " + providerId));

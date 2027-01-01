@@ -40,6 +40,15 @@ public class OidcDiscoveryClient {
     private final Cache<String, JsonNode> jwksCache;
     private final ConcurrentHashMap<String, Instant> lastForcedJwksRefresh = new ConcurrentHashMap<>();
 
+    public record OidcEndpointConfig(
+            String issuerUri,
+            String authorizationUri,
+            String tokenUri,
+            String userinfoUri,
+            String jwksUri
+    ) {
+    }
+
     public record OidcProviderMetadata(
             String issuer,
             String authorizationEndpoint,
@@ -64,19 +73,28 @@ public class OidcDiscoveryClient {
 
     public OidcProviderMetadata resolveMetadata() {
         SsoSecurityProperties.OidcProperties cfg = properties.getOidc();
-        if (!hasText(cfg.getIssuerUri())) {
+        return resolveMetadata(new OidcEndpointConfig(
+                cfg.getIssuerUri(),
+                cfg.getAuthorizationUri(),
+                cfg.getTokenUri(),
+                cfg.getUserinfoUri(),
+                cfg.getJwksUri()));
+    }
+
+    public OidcProviderMetadata resolveMetadata(OidcEndpointConfig cfg) {
+        if (cfg == null || !hasText(cfg.issuerUri())) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "OIDC 配置缺少 issuer-uri，无法安全校验 id_token 签发方");
         }
-        String configuredIssuer = cfg.getIssuerUri().trim();
+        String configuredIssuer = cfg.issuerUri().trim();
         requireHttpUrl(configuredIssuer, "OIDC issuer-uri");
 
         String cacheKey = String.join("|",
                 configuredIssuer,
-                safe(cfg.getAuthorizationUri()),
-                safe(cfg.getTokenUri()),
-                safe(cfg.getUserinfoUri()),
-                safe(cfg.getJwksUri()));
+                safe(cfg.authorizationUri()),
+                safe(cfg.tokenUri()),
+                safe(cfg.userinfoUri()),
+                safe(cfg.jwksUri()));
         OidcProviderMetadata cached = metadataCache.getIfPresent(cacheKey);
         if (cached != null) {
             return cached;
@@ -88,9 +106,9 @@ public class OidcDiscoveryClient {
         String discoveredUserinfo = null;
         String discoveredJwks = null;
 
-        boolean needsDiscovery = !hasText(cfg.getAuthorizationUri())
-                || !hasText(cfg.getTokenUri())
-                || !hasText(cfg.getJwksUri());
+        boolean needsDiscovery = !hasText(cfg.authorizationUri())
+                || !hasText(cfg.tokenUri())
+                || !hasText(cfg.jwksUri());
 
         if (needsDiscovery) {
             JsonNode doc = fetchJson(buildDiscoveryUrl(configuredIssuer), "拉取 OIDC Discovery 元数据失败");
@@ -105,10 +123,10 @@ public class OidcDiscoveryClient {
             discoveredJwks = textOrNull(doc, "jwks_uri");
         }
 
-        String authEndpoint = firstNonBlank(cfg.getAuthorizationUri(), discoveredAuth);
-        String tokenEndpoint = firstNonBlank(cfg.getTokenUri(), discoveredToken);
-        String userinfoEndpoint = firstNonBlank(cfg.getUserinfoUri(), discoveredUserinfo);
-        String jwksUri = firstNonBlank(cfg.getJwksUri(), discoveredJwks);
+        String authEndpoint = firstNonBlank(cfg.authorizationUri(), discoveredAuth);
+        String tokenEndpoint = firstNonBlank(cfg.tokenUri(), discoveredToken);
+        String userinfoEndpoint = firstNonBlank(cfg.userinfoUri(), discoveredUserinfo);
+        String jwksUri = firstNonBlank(cfg.jwksUri(), discoveredJwks);
 
         if (!hasText(authEndpoint) || !hasText(tokenEndpoint) || !hasText(jwksUri)) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
