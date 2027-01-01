@@ -28,7 +28,7 @@
 
 ## 可选：启动 Kestra
 
-Compose 钉死经过兼容性验证的 Kestra `v1.3.7`（`docker/docker-compose.kestra.yml`）。先从 `wb-data-server` 执行 `mvn clean install` 构建插件，再启动容器：
+Compose 钉死经过兼容性验证的 Kestra `v2.1.3`（`docker/docker-compose.kestra.yml`）。Kestra 2.x 插件模块需要 **JDK 25** 构建（后端及其他模块保持 JDK 21）：先执行 `mvn -pl wb-data-common-core -am -DskipTests install`（JDK 21），再用 JDK 25 在 `wb-data-server` 执行 `mvn -pl wb-data-kestra-plugin -am clean package`，随后启动容器：
 
 ```bash
 WB_DATA_KESTRA_DB_PASSWORD=<postgres-password> \
