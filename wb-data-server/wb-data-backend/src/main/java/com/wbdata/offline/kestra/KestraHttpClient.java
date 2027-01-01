@@ -226,7 +226,7 @@ public class KestraHttpClient implements KestraClient {
         List<String> allIds = new ArrayList<>();
         for (int page = 1; page <= MAX_FULL_SEARCH_PAGES; page++) {
             String path = "/api/v1/" + properties.getTenant()
-                    + "/flows/search?namespace=" + encodeQueryParam(namespace)
+                    + "/flows/search?filters[namespace][EQUALS]=" + encodeQueryParam(namespace)
                     + "&page=" + page
                     + "&size=" + FLOW_LIST_PAGE_SIZE;
             HttpResponse<byte[]> response = send("GET", path, null, null, "application/json");
@@ -461,7 +461,7 @@ public class KestraHttpClient implements KestraClient {
         ensureCredentialsConfigured();
         HttpResponse<byte[]> response = send(
                 "GET",
-                "/api/v1/" + properties.getTenant() + "/flows/export/by-query?namespace=" + encodeQueryParam(namespace),
+                "/api/v1/" + properties.getTenant() + "/flows/export/by-query?filters[namespace][EQUALS]=" + encodeQueryParam(namespace),
                 null,
                 null,
                 "*/*",
@@ -533,6 +533,28 @@ public class KestraHttpClient implements KestraClient {
     }
 
     @Override
+    public Map<String, String> getExecutionOutputs(String executionId) {
+        if (executionId == null || executionId.isBlank()) {
+            return Map.of();
+        }
+        ensureCredentialsConfigured();
+        HttpResponse<byte[]> response = send(
+                "GET",
+                "/api/v1/" + properties.getTenant() + "/outputs/executions/" + encode(executionId),
+                null,
+                null,
+                "application/json"
+        );
+        if (response.statusCode() == 404) {
+            return Map.of();
+        }
+        if (!isSuccessful(response.statusCode())) {
+            throw toKestraException(response, "查询执行输出失败");
+        }
+        return payloadParser.readExecutionOutputs(response.body());
+    }
+
+    @Override
     public List<KestraLogEntry> getLogs(String executionId, String taskId) {
         ensureCredentialsConfigured();
         HttpResponse<byte[]> response = send(
@@ -553,7 +575,7 @@ public class KestraHttpClient implements KestraClient {
         ensureCredentialsConfigured();
         HttpResponse<byte[]> response = send(
                 "DELETE",
-                "/api/v1/" + properties.getTenant() + "/executions/" + encode(executionId) + "/kill",
+                "/api/v1/" + properties.getTenant() + "/executions/" + encode(executionId) + "/actions/kill",
                 null,
                 null,
                 "text/json"
@@ -582,7 +604,7 @@ public class KestraHttpClient implements KestraClient {
         }
         HttpResponse<byte[]> response = send(
                 "POST",
-                "/api/v1/" + properties.getTenant() + "/executions/" + encode(executionId) + "/labels",
+                "/api/v1/" + properties.getTenant() + "/executions/" + encode(executionId) + "/actions/labels",
                 body,
                 "application/json",
                 "application/json"
@@ -598,7 +620,7 @@ public class KestraHttpClient implements KestraClient {
         HttpResponse<byte[]> response = send(
                 "POST",
                 "/api/v1/" + properties.getTenant() + "/executions/" + encode(executionId)
-                        + "/change-status?status=" + encodeQueryParam(status),
+                        + "/actions/change-status?status=" + encodeQueryParam(status),
                 null,
                 null,
                 "application/json"
@@ -624,17 +646,29 @@ public class KestraHttpClient implements KestraClient {
             if (cachedTaskTypes != null) {
                 return cachedTaskTypes;
             }
-            HttpResponse<byte[]> response = send(
-                    "GET",
-                    "/api/v1/plugins",
-                    null,
-                    null,
-                    "application/json"
-            );
-            if (!isSuccessful(response.statusCode())) {
-                throw toKestraException(response, "查询 Kestra 插件列表失败");
+            Set<String> collected = new java.util.LinkedHashSet<>();
+            long loadedPlugins = 0;
+            final int pluginPageSize = 1000;
+            for (int page = 1; page <= 20; page++) {
+                String path = page == 1 ? "/api/v1/plugins" : "/api/v1/plugins?page=" + page + "&size=" + pluginPageSize;
+                HttpResponse<byte[]> response = send(
+                        "GET",
+                        path,
+                        null,
+                        null,
+                        "application/json"
+                );
+                if (!isSuccessful(response.statusCode())) {
+                    throw toKestraException(response, "查询 Kestra 插件列表失败");
+                }
+                KestraPayloadParser.PluginTaskTypesPage parsed = payloadParser.readTaskTypesPage(response.body());
+                collected.addAll(parsed.taskTypes());
+                loadedPlugins += parsed.pluginCount();
+                if (!parsed.paginated() || parsed.pluginCount() == 0 || loadedPlugins >= parsed.total()) {
+                    break;
+                }
             }
-            Set<String> loaded = Set.copyOf(payloadParser.readTaskTypes(response.body()));
+            Set<String> loaded = Set.copyOf(collected);
             cachedTaskTypes = loaded;
             return loaded;
         } finally {
@@ -711,13 +745,18 @@ public class KestraHttpClient implements KestraClient {
                 }
                 List<String> details = new ArrayList<>();
                 JsonNode errors = node.path("_embedded").path("errors");
+                if (!errors.isArray()) {
+                    errors = node.path("errors");
+                }
                 if (errors.isArray()) {
                     for (JsonNode error : errors) {
                         if (details.size() >= 2) {
                             break;
                         }
                         String field = error.path("path").isTextual() ? error.path("path").asText().trim() : "";
-                        String rawDetail = error.path("message").isTextual() ? error.path("message").asText().trim() : "";
+                        String rawDetail = error.path("message").isTextual()
+                                ? error.path("message").asText().trim()
+                                : (error.path("detail").isTextual() ? error.path("detail").asText().trim() : "");
                         String detail = cleanKestraErrorMessage(rawDetail, "", depth + 1);
                         if (isUsableErrorDetail(detail)) {
                             String humanized = humanizeKestraMessage(detail, field);
@@ -732,6 +771,12 @@ public class KestraHttpClient implements KestraClient {
                     }
                 }
                 JsonNode messageNode = node.get("message");
+                if (messageNode == null || !messageNode.isTextual() || messageNode.asText().isBlank()) {
+                    messageNode = node.get("detail");
+                }
+                if (messageNode == null || !messageNode.isTextual() || messageNode.asText().isBlank()) {
+                    messageNode = node.get("title");
+                }
                 String message = messageNode != null && messageNode.isTextual() ? messageNode.asText().trim() : "";
                 if (message.startsWith("{") || message.startsWith("\"")) {
                     String nested = cleanKestraErrorMessage(message, "", depth + 1);
@@ -879,14 +924,28 @@ public class KestraHttpClient implements KestraClient {
         if (filters != null) {
             filters.forEach((key, value) -> {
                 if (value != null && !value.isBlank()) {
+                    String queryKey = normalizeExecutionFilterKey(key);
                     path.append("&")
-                            .append(key)
+                            .append(queryKey)
                             .append("=")
                             .append(encodeQueryParam(value));
                 }
             });
         }
         return path.toString();
+    }
+
+    private String normalizeExecutionFilterKey(String key) {
+        if (key == null) {
+            return "";
+        }
+        return switch (key) {
+            case "startDate" -> "filters[startDate][GREATER_THAN_OR_EQUAL_TO]";
+            case "endDate" -> "filters[endDate][LESS_THAN_OR_EQUAL_TO]";
+            case "namespace" -> "filters[namespace][EQUALS]";
+            case "flowId" -> "filters[flowId][EQUALS]";
+            default -> key;
+        };
     }
 
     private void ensureCredentialsConfigured() {

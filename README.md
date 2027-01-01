@@ -12,7 +12,7 @@
   <img alt="Spring Boot 3.2" src="https://img.shields.io/badge/Spring%20Boot-3.2-6DB33F?logo=springboot&logoColor=white" />
   <img alt="React 18" src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black" />
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript&logoColor=white" />
-  <img alt="Kestra v1.3.7" src="https://img.shields.io/badge/Kestra-v1.3.7-6366F1" />
+  <img alt="Kestra v2.1.3" src="https://img.shields.io/badge/Kestra-v2.1.3-6366F1" />
   <img alt="SeaTunnel 2.3.13" src="https://img.shields.io/badge/SeaTunnel-2.3.13-0EA5E9" />
 </p>
 
@@ -101,7 +101,7 @@ flowchart LR
     API --> MetaDB["MySQL 8.0 元数据库 (Flyway)"]
     API --> Plugins["数据源插件 ClassLoader (plugins/)"]
     API --> Git["项目组 Git 仓库 + 用户 Worktree"]
-    API -->|编译同步 / 调试触发 / 实例查询| Kestra["Kestra v1.3.7 + wb-data-kestra-plugin"]
+    API -->|编译同步 / 调试触发 / 实例查询| Kestra["Kestra v2.1.3 + wb-data-kestra-plugin"]
     Kestra -.->|运行期凭内部 Token 回调解析凭据| API
     Kestra -->|Docker / Process Runner| SeaTunnel["Apache SeaTunnel 2.3.13"]
     Plugins --> TargetDB["业务库: MySQL / PG / Hive / ClickHouse"]
@@ -136,7 +136,7 @@ docker compose --env-file docker/.env.prod -f docker/docker-compose.prod.yml up 
 
 ### 方式二：本地开发启动
 
-前置依赖：**JDK 21**、**Node.js 22**、**Maven**、**Docker**。
+前置依赖：**JDK 21**（仅构建 `wb-data-kestra-plugin` 时需 **JDK 25**）、**Node.js 22**、**Maven**、**Docker**。
 
 ```bash
 # 1. 构建后端与运行时插件

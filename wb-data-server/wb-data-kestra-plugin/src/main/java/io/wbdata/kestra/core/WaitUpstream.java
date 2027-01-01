@@ -5,21 +5,12 @@ import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.executions.Execution;
 import io.kestra.core.models.executions.ExecutionTrigger;
-import io.kestra.core.models.flows.Flow;
 import io.kestra.core.models.flows.State;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.Output;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.models.tasks.Task;
-import io.kestra.core.repositories.ArrayListTotal;
-import io.kestra.core.repositories.ExecutionRepositoryInterface;
-import io.kestra.core.repositories.FlowRepositoryInterface;
-import io.kestra.core.runners.DefaultRunContext;
 import io.kestra.core.runners.RunContext;
-import io.kestra.plugin.core.trigger.Schedule;
-import io.micronaut.context.ApplicationContext;
-import io.micronaut.data.model.Pageable;
-import io.micronaut.data.model.Sort;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import lombok.Builder;
@@ -60,7 +51,7 @@ import java.util.Set;
  */
 @SuperBuilder
 @ToString
-@EqualsAndHashCode
+@EqualsAndHashCode(callSuper = false)
 @Getter
 @NoArgsConstructor
 @Schema(title = "等待前置任务同一计划业务期成功（wb-data 任务依赖闸门）")
@@ -125,19 +116,16 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
         String ownCron = renderRequired(runContext, cron, "cron");
         String scheduleKey = ScheduleKeys.key(ownPeriod, planned);
 
-        ApplicationContext applicationContext = ((DefaultRunContext) runContext).getApplicationContext();
-        ExecutionRepositoryInterface executionRepository = applicationContext.getBean(ExecutionRepositoryInterface.class);
-        FlowRepositoryInterface flowRepository = applicationContext.getBean(FlowRepositoryInterface.class);
+        KestraApiClient apiClient = kestraApiClient(runContext);
         String tenant = runContext.flowInfo().tenantId();
         int pageSize = runContext.render(fetchSize).as(Integer.class).orElse(100);
-        Pageable pageable = Pageable.from(1, pageSize, Sort.of(Sort.Order.desc("startDate")));
 
         if (isPausePolicy(renderOptional(runContext, failurePolicy))) {
-            assertPreviousPeriodSucceeded(logger, executionRepository, tenant, runContext.flowInfo().namespace(),
-                    runContext.flowInfo().id(), ownPeriod, ownCron, ownZone, planned, scheduleKey, pageable);
+            assertPreviousPeriodSucceeded(logger, apiClient, tenant, runContext.flowInfo().namespace(),
+                    runContext.flowInfo().id(), ownPeriod, ownCron, ownZone, planned, scheduleKey, pageSize);
         }
 
-        List<ResolvedUpstream> resolved = resolveUpstreams(runContext, flowRepository, tenant,
+        List<ResolvedUpstream> resolved = resolveUpstreams(runContext, apiClient, tenant,
                 runContext.flowInfo().namespace(), ownPeriod, ownCron, ownZone, planned);
         if (resolved.isEmpty()) {
             logger.info("未配置前置任务，闸门直接通过 (scheduleKey={})", scheduleKey);
@@ -150,12 +138,16 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
 
         logger.info("依赖闸门口径：scheduleKey={}，前置={}，超时边界={}", scheduleKey,
                 resolved.stream().map(upstream -> upstream.displayName(scheduleKey)).toList(), deadline);
-        return waitLoop(logger, executionRepository, tenant, resolved, scheduleKey, deadline, interval, ownZone, pageable);
+        return waitLoop(logger, apiClient, tenant, resolved, scheduleKey, deadline, interval, ownZone, pageSize);
     }
 
-    private WaitOutput waitLoop(Logger logger, ExecutionRepositoryInterface executionRepository, String tenant,
+    protected KestraApiClient kestraApiClient(RunContext runContext) {
+        return KestraApiClient.fromRunContext(runContext);
+    }
+
+    private WaitOutput waitLoop(Logger logger, KestraApiClient apiClient, String tenant,
                                 List<ResolvedUpstream> resolved, String ownScheduleKey, ZonedDateTime deadline,
-                                Duration interval, ZoneId zone, Pageable pageable) {
+                                Duration interval, ZoneId zone, int pageSize) throws Exception {
         List<ResolvedUpstream> remaining = new ArrayList<>(resolved);
         List<String> lastWaiting = List.of();
         long polls = 0;
@@ -164,7 +156,7 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
             java.util.Iterator<ResolvedUpstream> it = remaining.iterator();
             while (it.hasNext()) {
                 ResolvedUpstream upstream = it.next();
-                if (isSatisfied(executionRepository, tenant, upstream, pageable)) {
+                if (isSatisfied(apiClient, tenant, upstream, pageSize)) {
                     it.remove();
                 } else {
                     waiting.add(upstream.displayName(ownScheduleKey));
@@ -193,14 +185,14 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
     }
 
     /** 上一期失败策略：存在上一期执行且无一 SUCCESS、全部终态且最新一次并非 RETRIED 等待自动重试 → 挡住本期。 */
-    private void assertPreviousPeriodSucceeded(Logger logger, ExecutionRepositoryInterface executionRepository,
+    private void assertPreviousPeriodSucceeded(Logger logger, KestraApiClient apiClient,
                                                String tenant, String namespace, String flowId,
                                                SchedulePeriod period, String ownCron, ZoneId zone, ZonedDateTime planned,
-                                               String scheduleKey, Pageable pageable) {
+                                               String scheduleKey, int pageSize) throws Exception {
         String previousKey = ScheduleKeys.previousPeriodKey(period, ownCron, planned);
-        List<Execution> previous = matchingExecutions(executionRepository, tenant, namespace, flowId,
-                period, zone, previousKey, pageable);
-        if (isPreviousPeriodBlocked(previous)) {
+        List<KestraApiClient.ExecutionSummary> previous = matchingExecutions(apiClient, tenant, namespace, flowId,
+                period, zone, previousKey, pageSize);
+        if (isPreviousPeriodBlockedSummaries(previous)) {
             logger.warn("上一期 {} 终态非 SUCCESS，本期 {} 按 PAUSE 策略暂停", previousKey, scheduleKey);
             throw new GatePausedException("上一期 " + previousKey + " 终态非 SUCCESS，PAUSE 策略暂停本期 " + scheduleKey
                     + "；请恢复上一期后重跑该期");
@@ -211,24 +203,41 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
         if (previous == null || previous.isEmpty()) {
             return false;
         }
-        boolean anySuccess = previous.stream().anyMatch(e -> SATISFIED_STATES.contains(e.getState().getCurrent()));
-        boolean allTerminal = previous.stream().allMatch(e -> TERMINAL_STATES.contains(e.getState().getCurrent()));
-        State firstState = previous.getFirst().getState();
-        boolean waitingForAutoRetry = firstState != null && firstState.getCurrent() == State.Type.RETRIED;
+        List<KestraApiClient.ExecutionSummary> summaries = previous.stream()
+                .map(e -> new KestraApiClient.ExecutionSummary(
+                        e.getId(),
+                        e.getState() == null ? null : e.getState().getCurrent(),
+                        e.getInputs(),
+                        e.getTrigger() == null || e.getTrigger().getVariables() == null
+                                ? null
+                                : e.getTrigger().getVariables().get("date")))
+                .toList();
+        return isPreviousPeriodBlockedSummaries(summaries);
+    }
+
+    static boolean isPreviousPeriodBlockedSummaries(List<KestraApiClient.ExecutionSummary> previous) {
+        if (previous == null || previous.isEmpty()) {
+            return false;
+        }
+        boolean anySuccess = previous.stream().anyMatch(e -> e.state() != null && SATISFIED_STATES.contains(e.state()));
+        boolean allTerminal = previous.stream().allMatch(e -> e.state() != null && TERMINAL_STATES.contains(e.state()));
+        State.Type firstState = previous.getFirst().state();
+        boolean waitingForAutoRetry = firstState == State.Type.RETRIED;
         return !anySuccess && allTerminal && !waitingForAutoRetry;
     }
 
-    private boolean isSatisfied(ExecutionRepositoryInterface executionRepository, String tenant,
-                                ResolvedUpstream upstream, Pageable pageable) {
-        return matchingExecutions(executionRepository, tenant, upstream.namespace(), upstream.flowId(),
-                upstream.period(), upstream.zone(), upstream.targetScheduleKey(), pageable)
-                .stream().anyMatch(e -> SATISFIED_STATES.contains(e.getState().getCurrent()));
+    private boolean isSatisfied(KestraApiClient apiClient, String tenant,
+                                ResolvedUpstream upstream, int pageSize) throws Exception {
+        return matchingExecutions(apiClient, tenant, upstream.namespace(), upstream.flowId(),
+                upstream.period(), upstream.zone(), upstream.targetScheduleKey(), pageSize)
+                .stream().anyMatch(e -> e.state() != null && SATISFIED_STATES.contains(e.state()));
     }
 
-    private List<Execution> matchingExecutions(ExecutionRepositoryInterface executionRepository, String tenant,
-                                               String namespace, String flowId, SchedulePeriod period, ZoneId zone,
-                                               String scheduleKey, Pageable pageable) {
-        ArrayListTotal<Execution> found = executionRepository.findByFlowId(tenant, namespace, flowId, pageable);
+    private List<KestraApiClient.ExecutionSummary> matchingExecutions(KestraApiClient apiClient, String tenant,
+                                                                      String namespace, String flowId,
+                                                                      SchedulePeriod period, ZoneId zone,
+                                                                      String scheduleKey, int pageSize) throws Exception {
+        List<KestraApiClient.ExecutionSummary> found = apiClient.findExecutionsByFlow(tenant, namespace, flowId, pageSize);
         return found.stream()
                 .filter(e -> {
                     ZonedDateTime plannedTime = executionPlannedTime(e);
@@ -238,11 +247,11 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
                 .toList();
     }
 
-    private List<ResolvedUpstream> resolveUpstreams(RunContext runContext, FlowRepositoryInterface flowRepository,
+    private List<ResolvedUpstream> resolveUpstreams(RunContext runContext, KestraApiClient apiClient,
                                                     String tenant, String ownNamespace,
                                                     SchedulePeriod ownPeriod, String ownCron,
                                                     ZoneId ownZone, ZonedDateTime planned)
-            throws IllegalVariableEvaluationException {
+            throws Exception {
         String selfGroupId = renderRequired(runContext, this.selfGroupId, "selfGroupId");
         List<ResolvedUpstream> resolved = new ArrayList<>();
         for (Upstream upstream : upstreams == null ? List.<Upstream>of() : upstreams) {
@@ -251,25 +260,20 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
             String flowId = runContext.render(upstream.getFlowId()).as(String.class)
                     .orElseThrow(() -> new IllegalStateException("前置任务 flowId 不能为空"));
             String namespace = upstreamNamespace(selfGroupId, ownNamespace, groupId.trim());
-            Flow flow = flowRepository.findById(tenant, namespace, flowId)
+            KestraApiClient.FlowScheduleMetadata flow = apiClient
+                    .findFlowSchedule(tenant, namespace, flowId, SCHEDULE_PERIOD_LABEL)
                     .orElseThrow(() -> new IllegalStateException(
                             "前置任务不存在: " + namespace + "/" + flowId + "（可能已被删除或未同步，请先解除依赖）"));
-            Schedule schedule = flow.getTriggers() == null ? null : flow.getTriggers().stream()
-                    .filter(Schedule.class::isInstance).map(Schedule.class::cast)
-                    .findFirst().orElse(null);
-            if (schedule == null) {
+            if (!flow.hasScheduleTrigger()) {
                 throw new IllegalStateException("前置任务 " + namespace + "/" + flowId + " 未配置调度，无法对齐计划业务期");
             }
-            String upstreamCron = schedule.getCron();
+            String upstreamCron = flow.cron();
             if (upstreamCron == null || upstreamCron.isBlank()) {
                 throw new IllegalStateException("前置任务 " + namespace + "/" + flowId + " 调度 Cron 为空，无法计算依赖对齐");
             }
-            String periodLabel = flow.getLabels() == null ? null : flow.getLabels().stream()
-                    .filter(label -> SCHEDULE_PERIOD_LABEL.equals(label.key()))
-                    .map(io.kestra.core.models.Label::value).findFirst().orElse(null);
-            SchedulePeriod upstreamPeriod = SchedulePeriod.parse(periodLabel);
-            ZoneId upstreamZone = ZoneId.of(schedule.getTimezone() == null || schedule.getTimezone().isBlank()
-                    ? "UTC" : schedule.getTimezone());
+            SchedulePeriod upstreamPeriod = SchedulePeriod.parse(flow.schedulePeriodLabel());
+            ZoneId upstreamZone = ZoneId.of(flow.timezone() == null || flow.timezone().isBlank()
+                    ? "UTC" : flow.timezone());
             DependencyAlignment.Target target = DependencyAlignment.resolve(
                             ownPeriod.toStandardPeriod(), ownCron, ownZone, planned,
                             upstreamPeriod.toStandardPeriod(), upstreamCron, upstreamZone,
@@ -299,14 +303,21 @@ public class WaitUpstream extends Task implements RunnableTask<WaitUpstream.Wait
 
     /** 执行的计划时间：手动重跑以 wbdata_planned_time 输入为准，调度触发取 trigger.date。 */
     static ZonedDateTime executionPlannedTime(Execution execution) {
-        Map<String, Object> inputs = execution.getInputs();
+        ExecutionTrigger trigger = execution.getTrigger();
+        Object date = trigger == null || trigger.getVariables() == null ? null : trigger.getVariables().get("date");
+        return resolvePlannedTime(execution.getInputs(), date);
+    }
+
+    static ZonedDateTime executionPlannedTime(KestraApiClient.ExecutionSummary execution) {
+        return resolvePlannedTime(execution.inputs(), execution.triggerDate());
+    }
+
+    private static ZonedDateTime resolvePlannedTime(Map<String, Object> inputs, Object triggerDate) {
         Object fromInputs = inputs == null ? null : inputs.get(PLANNED_TIME_INPUT);
         if (fromInputs != null) {
             return parsePlannedTime(fromInputs);
         }
-        ExecutionTrigger trigger = execution.getTrigger();
-        Object date = trigger == null || trigger.getVariables() == null ? null : trigger.getVariables().get("date");
-        return date == null ? null : parsePlannedTime(date);
+        return triggerDate == null ? null : parsePlannedTime(triggerDate);
     }
 
     static ZonedDateTime parsePlannedTime(Object raw) {

@@ -188,12 +188,34 @@ final class KestraPayloadParser {
         }
     }
 
+    Map<String, String> readExecutionOutputs(byte[] payload) {
+        if (payload == null || payload.length == 0) {
+            return Map.of();
+        }
+        try {
+            return readStringMap(objectMapper.readTree(payload));
+        } catch (IOException ex) {
+            throw new IllegalStateException("解析 Kestra 执行输出失败", ex);
+        }
+    }
+
+    record PluginTaskTypesPage(Set<String> taskTypes, int pluginCount, long total, boolean paginated) {
+    }
+
     Set<String> readTaskTypes(byte[] payload) {
+        return readTaskTypesPage(payload).taskTypes();
+    }
+
+    PluginTaskTypesPage readTaskTypesPage(byte[] payload) {
         try {
             JsonNode root = objectMapper.readTree(payload);
+            boolean paginated = !root.isArray() && root.path("results").isArray();
+            JsonNode plugins = root.isArray() ? root : root.path("results");
             Set<String> taskTypes = new LinkedHashSet<>();
-            if (root.isArray()) {
-                for (JsonNode plugin : root) {
+            int pluginCount = 0;
+            if (plugins.isArray()) {
+                pluginCount = plugins.size();
+                for (JsonNode plugin : plugins) {
                     JsonNode tasks = plugin.path("tasks");
                     if (tasks.isArray()) {
                         for (JsonNode task : tasks) {
@@ -226,7 +248,8 @@ final class KestraPayloadParser {
                     }
                 }
             }
-            return Set.copyOf(taskTypes);
+            long total = paginated ? root.path("total").asLong(pluginCount) : pluginCount;
+            return new PluginTaskTypesPage(Set.copyOf(taskTypes), pluginCount, total, paginated);
         } catch (IOException ex) {
             throw new IllegalStateException("解析 Kestra 插件列表失败", ex);
         }

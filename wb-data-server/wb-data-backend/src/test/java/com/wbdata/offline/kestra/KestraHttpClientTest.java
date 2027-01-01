@@ -425,7 +425,7 @@ class KestraHttpClientTest {
 
         HttpRequest request = requestCaptor.getValue();
         assertThat(request.method()).isEqualTo("POST");
-        assertThat(request.uri()).isEqualTo(URI.create("http://localhost:8090/api/v1/main/executions/exec-1/labels"));
+        assertThat(request.uri()).isEqualTo(URI.create("http://localhost:8090/api/v1/main/executions/exec-1/actions/labels"));
         assertThat(request.headers().firstValue("Content-Type")).contains("application/json");
         String body = new String(readBody(request), java.nio.charset.StandardCharsets.UTF_8);
         var tree = new ObjectMapper().readTree(body);
@@ -451,7 +451,7 @@ class KestraHttpClientTest {
         HttpRequest request = requestCaptor.getValue();
         assertThat(request.method()).isEqualTo("POST");
         assertThat(request.uri()).isEqualTo(
-                URI.create("http://localhost:8090/api/v1/main/executions/exec-1/change-status?status=SUCCESS"));
+                URI.create("http://localhost:8090/api/v1/main/executions/exec-1/actions/change-status?status=SUCCESS"));
 
         assertThatThrownBy(() -> client.changeExecutionStatus("exec-1", "SUCCESS"))
                 .isInstanceOf(ResponseStatusException.class)
@@ -565,7 +565,7 @@ class KestraHttpClientTest {
         assertThat(request.method()).isEqualTo("GET");
         assertThat(request.timeout()).contains(java.time.Duration.ofSeconds(120));
         assertThat(request.uri()).isEqualTo(
-                URI.create("http://localhost:8090/api/v1/main/flows/export/by-query?namespace=g4-main"));
+                URI.create("http://localhost:8090/api/v1/main/flows/export/by-query?filters[namespace][EQUALS]=g4-main"));
         assertThat(flows).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "daily", "id: daily\nnamespace: g4-main\ntasks: []\n",
                 "hourly", "id: hourly\nnamespace: g4-main\ntasks: []\n"
@@ -816,5 +816,100 @@ class KestraHttpClientTest {
         assertThat(first.method()).isEqualTo("GET");
         assertThat(first.uri()).isEqualTo(URI.create("http://localhost:8090/api/v1/main/namespaces/g4-dev/kv/wbdata_env"));
         assertThat(first.headers().firstValue("Accept")).hasValue("application/json");
+    }
+
+    @Test
+    void supportsKestra2xPaginatedPluginsActionsStructuredFiltersAndProblemJson() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        ArgumentCaptor<HttpRequest> requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        when(httpClient.send(requestCaptor.capture(), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(200, """
+                        {
+                          "results": [
+                            {
+                              "group": "io.kestra.plugin.core",
+                              "tasks": [{"cls": "io.kestra.plugin.core.log.Log"}],
+                              "taskRunners": [{"cls": "io.kestra.plugin.scripts.runner.docker.Docker"}]
+                            }
+                          ],
+                          "total": 2
+                        }
+                        """))
+                .thenReturn(response(200, """
+                        {
+                          "results": [
+                            {
+                              "group": "io.wbdata.kestra",
+                              "tasks": [{"cls": "io.wbdata.kestra.core.WaitUpstream"}]
+                            }
+                          ],
+                          "total": 2
+                        }
+                        """))
+                .thenReturn(response(202, ""))
+                .thenReturn(response(200, """
+                        {"results": [{"id": "flow_1"}], "total": 1}
+                        """))
+                .thenReturn(response(200, """
+                        {"results": [], "total": 0}
+                        """))
+                .thenReturn(response(404, """
+                        {"type":"https://kestra.io/docs/api-reference/problems/not-found","title":"Resource not found","status":404,"detail":"Requested Flow is not found."}
+                        """))
+                .thenReturn(response(403, """
+                        {"type":"https://kestra.io/docs/api-reference/problems/forbidden","title":"Access denied","status":403}
+                        """));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        assertThat(client.supportsTaskType("io.kestra.plugin.scripts.runner.docker.Docker")).isTrue();
+        assertThat(client.supportsTaskType("io.wbdata.kestra.core.WaitUpstream")).isTrue();
+
+        client.killExecution("exec-2x");
+        assertThat(client.listNamespaceFlowIds("g4-main")).containsExactly("flow_1");
+
+        Map<String, String> legacyDateFilters = new java.util.LinkedHashMap<>();
+        legacyDateFilters.put("filters[namespace][EQUALS]", "g4-main");
+        legacyDateFilters.put("startDate", "2026-01-01T00:00:00Z");
+        legacyDateFilters.put("endDate", "2026-01-02T00:00:00Z");
+        client.searchExecutionsPage(legacyDateFilters, 1, 10, "state.startDate:desc");
+
+        assertThatThrownBy(() -> client.getExecution("missing-exec"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Requested Flow is not found.");
+        assertThatThrownBy(() -> client.getExecution("forbidden-exec"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Access denied");
+
+        List<HttpRequest> requests = requestCaptor.getAllValues();
+        assertThat(requests.get(0).uri()).isEqualTo(URI.create("http://localhost:8090/api/v1/plugins"));
+        assertThat(requests.get(1).uri()).isEqualTo(URI.create("http://localhost:8090/api/v1/plugins?page=2&size=1000"));
+        assertThat(requests.get(2).method()).isEqualTo("DELETE");
+        assertThat(requests.get(2).uri()).isEqualTo(
+                URI.create("http://localhost:8090/api/v1/main/executions/exec-2x/actions/kill"));
+        assertThat(requests.get(3).uri().toString())
+                .contains("/flows/search?filters[namespace][EQUALS]=g4-main");
+        assertThat(requests.get(4).uri().toString())
+                .contains("filters[startDate][GREATER_THAN_OR_EQUAL_TO]=2026-01-01T00%3A00%3A00Z")
+                .contains("filters[endDate][LESS_THAN_OR_EQUAL_TO]=2026-01-02T00%3A00%3A00Z");
+    }
+
+    @Test
+    void getExecutionOutputs_fetchesKestra2xOutputsEndpointAndHandles404() throws Exception {
+        HttpClient httpClient = Mockito.mock(HttpClient.class);
+        ArgumentCaptor<HttpRequest> requestCaptor = ArgumentCaptor.forClass(HttpRequest.class);
+        when(httpClient.send(requestCaptor.capture(), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(response(200, "{\"start_sha\":\"aaa111\",\"end_sha\":\"bbb222\",\"sync_mode\":\"INCREMENTAL\"}"))
+                .thenReturn(response(404, "{}"));
+        KestraHttpClient client = new KestraHttpClient(properties(), new ObjectMapper(), httpClient);
+
+        Map<String, String> outputs = client.getExecutionOutputs("exec-2x-out");
+        Map<String, String> missing = client.getExecutionOutputs("exec-missing");
+
+        assertThat(outputs).containsEntry("start_sha", "aaa111")
+                .containsEntry("end_sha", "bbb222")
+                .containsEntry("sync_mode", "INCREMENTAL");
+        assertThat(missing).isEmpty();
+        assertThat(requestCaptor.getAllValues().get(0).uri())
+                .isEqualTo(URI.create("http://localhost:8090/api/v1/main/outputs/executions/exec-2x-out"));
     }
 }

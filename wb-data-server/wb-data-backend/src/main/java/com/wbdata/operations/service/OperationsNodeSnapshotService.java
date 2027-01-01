@@ -346,9 +346,9 @@ final class OperationsNodeSnapshotService {
     }
 
     @Nullable
-    private String resolveExecutionCommitSha(Long groupId,
-                                             KestraExecutionSnapshot execution,
-                                             @Nullable String branch) {
+    String resolveExecutionCommitSha(Long groupId,
+                                     KestraExecutionSnapshot execution,
+                                     @Nullable String branch) {
         String labelRevision = execution.labels() == null ? null : execution.labels().get("wbdataSourceRevision");
         if (isValidSha(labelRevision)) {
             return labelRevision.trim();
@@ -379,8 +379,15 @@ final class OperationsNodeSnapshotService {
                 if (completedAt != null && completedAt.isAfter(execTime)) {
                     continue;
                 }
-                Map<String, String> outputs = syncExec.outputs();
-                if (outputs == null || outputs.isEmpty()) {
+                Map<String, String> outputs;
+                try {
+                    outputs = KestraClient.resolveExecutionOutputs(kestraClient, syncExec);
+                } catch (RuntimeException ex) {
+                    log.debug("拉取同步执行输出失败，跳过当前记录继续回退查找: executionId={}, message={}",
+                            syncExec.id(), ex.getMessage());
+                    continue;
+                }
+                if (outputs.isEmpty()) {
                     continue;
                 }
                 String endSha = outputs.get("end_sha");

@@ -35,6 +35,11 @@ services:
           tasks:
             tmp-dir:
               path: /tmp/kestra-wd
+            sdk:
+              authentication:
+                url: http://127.0.0.1:8090
+                username: ${WB_DATA_KESTRA_USERNAME:-admin@kestra.io}
+                password: ${WB_DATA_KESTRA_PASSWORD:?Set WB_DATA_KESTRA_PASSWORD}
           plugins:
             configurations:
               - type: io.kestra.plugin.scripts.runner.docker.Docker

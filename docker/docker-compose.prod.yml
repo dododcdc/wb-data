@@ -52,8 +52,8 @@ services:
       context: ../wb-data-server
       dockerfile: ../docker/kestra/Dockerfile.prod
       args:
-        KESTRA_VERSION: ${WB_DATA_KESTRA_VERSION:-v1.3.7}
-    image: ${WB_DATA_KESTRA_IMAGE:-wb-data/kestra:prod-v1.3.7}
+        KESTRA_VERSION: ${WB_DATA_KESTRA_VERSION:-v2.1.3}
+    image: ${WB_DATA_KESTRA_IMAGE:-wb-data/kestra:prod-v2.1.3}
     restart: unless-stopped
     mem_limit: ${WB_DATA_KESTRA_MEM_LIMIT:-4g}
     stop_grace_period: 30s
@@ -94,6 +94,11 @@ services:
           tasks:
             tmp-dir:
               path: /tmp/kestra-wd
+            sdk:
+              authentication:
+                url: http://127.0.0.1:8080
+                username: ${WB_DATA_KESTRA_USERNAME:-admin@kestra.io}
+                password: ${WB_DATA_KESTRA_PASSWORD:?Set WB_DATA_KESTRA_PASSWORD}
           plugins:
             configurations:
               - type: io.kestra.plugin.scripts.runner.docker.Docker

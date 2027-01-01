@@ -365,6 +365,37 @@ class GitSyncExecutionReconciliationServiceTest {
         assertThat(config.getLastSyncMessage().length()).isLessThanOrEqualTo(1000);
     }
 
+    @Test
+    void fetchesOutputsFromKestra2xOutputsEndpointWhenInlineOutputsEmpty() {
+        WbGitSyncConfig config = config();
+        when(kestraClient.getExecutionOutputs("execution-1")).thenReturn(Map.of(
+                "start_sha", SHA,
+                "end_sha", SHA,
+                "sync_mode", "FULL"
+        ));
+        when(gitCommandService.readFlowFilesAtRevision(4L, SHA))
+                .thenReturn(Map.of(".wb-data/kestra-flows/daily.yaml", flowSource("pg-4")));
+        when(kestraClient.exportNamespaceFlowSources("g4-main"))
+                .thenReturn(Map.of("daily", flowSource("g4-main")));
+
+        service.reconcileExecution(config, execution("SUCCESS", Map.of()));
+
+        assertThat(config.getDeploymentEvidence()).isEqualTo("CONFIRMED");
+        assertThat(config.getLastDeployedSha()).isEqualTo(SHA);
+        verify(kestraClient).getExecutionOutputs("execution-1");
+    }
+
+    @Test
+    void marksUnknownWhenKestra2xOutputsEndpointThrows() {
+        WbGitSyncConfig config = config();
+        when(kestraClient.getExecutionOutputs("execution-1")).thenThrow(new RuntimeException("kestra timeout"));
+
+        service.reconcileExecution(config, execution("SUCCESS", Map.of()));
+
+        assertThat(config.getDeploymentEvidence()).isEqualTo("UNKNOWN");
+        assertThat(config.getLastDeployedSha()).isNull();
+    }
+
     private WbGitSyncConfig config() {
         WbGitSyncConfig config = new WbGitSyncConfig();
         config.setId(7L);

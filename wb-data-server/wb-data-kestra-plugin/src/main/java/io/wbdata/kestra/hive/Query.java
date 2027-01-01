@@ -391,5 +391,10 @@ public class Query extends Task implements RunnableTask<Query.HiveQueryOutput>, 
         public TargetOS getTargetOS() {
             return TargetOS.LINUX;
         }
+
+        @Override
+        public boolean isDurable() {
+            return false;
+        }
     }
 }
