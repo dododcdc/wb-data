@@ -54,6 +54,21 @@ function buildDefaultCallbackUrl(providerKey: string): string {
     return `${origin}/login/sso/callback/${cleanKey}`;
 }
 
+function suggestNextProviderKey(protocol: AuthProviderProtocol, existingRows: AuthProviderConfigItem[]): string {
+    const base = AUTH_PROVIDER_PROTOCOL_META[protocol].defaultKey;
+    const used = new Set(existingRows.map((row) => row.providerKey.toLowerCase()));
+    if (!used.has(base)) {
+        return base;
+    }
+    for (let i = 2; i < 100; i += 1) {
+        const candidate = `${base}-${i}`;
+        if (!used.has(candidate)) {
+            return candidate;
+        }
+    }
+    return `${base}-${Date.now().toString(36).slice(-4)}`;
+}
+
 interface ProviderFormState {
     protocol: AuthProviderProtocol;
     providerKey: string;
@@ -65,7 +80,6 @@ interface ProviderFormState {
     redirectUri: string;
     autoLinkByUsername: boolean;
     autoCreateUser: boolean;
-    // Protocol-specific fields
     feishuDomain: 'feishu' | 'lark';
     dingtalkCorpId: string;
     wecomAgentId: string;
@@ -80,17 +94,21 @@ interface ProviderFormState {
     oidcEmailClaim: string;
 }
 
-function createInitialForm(protocol: AuthProviderProtocol): ProviderFormState {
+function createInitialForm(
+    protocol: AuthProviderProtocol,
+    existingRows: AuthProviderConfigItem[] = [],
+): ProviderFormState {
     const meta = AUTH_PROVIDER_PROTOCOL_META[protocol];
+    const suggestedKey = suggestNextProviderKey(protocol, existingRows);
     return {
         protocol,
-        providerKey: meta.defaultKey,
+        providerKey: suggestedKey,
         displayName: meta.defaultDisplayName,
         enabled: true,
         sortOrder: String(meta.defaultSortOrder),
         clientId: '',
         clientSecret: '',
-        redirectUri: buildDefaultCallbackUrl(meta.defaultKey),
+        redirectUri: buildDefaultCallbackUrl(suggestedKey),
         autoLinkByUsername: true,
         autoCreateUser: false,
         feishuDomain: 'feishu',
@@ -168,7 +186,7 @@ export default function SystemAuthProviderPage() {
     const [dialogOpen, setDialogOpen] = useState(false);
     const [editing, setEditing] = useState<AuthProviderConfigItem | null>(null);
     const [form, setForm] = useState<ProviderFormState>(() => createInitialForm('FEISHU'));
-    const [showOidcAdvanced, setShowOidcAdvanced] = useState(false);
+    const [showAdvanced, setShowAdvanced] = useState(false);
     const [formError, setFormError] = useState('');
     const [copiedKey, setCopiedKey] = useState<string | null>(null);
     const [deleteTarget, setDeleteTarget] = useState<AuthProviderConfigItem | null>(null);
@@ -178,6 +196,9 @@ export default function SystemAuthProviderPage() {
         queryKey: ['system-auth-providers'],
         queryFn: () => getSystemAuthProviders(),
     });
+
+    const overview = overviewQuery.data;
+    const rows = overview?.providers ?? [];
 
     const invalidate = () => {
         void queryClient.invalidateQueries({ queryKey: ['system-auth-providers'] });
@@ -189,7 +210,7 @@ export default function SystemAuthProviderPage() {
             const payload: AuthProviderConfigPayload = {
                 providerKey: form.providerKey.trim().toLowerCase(),
                 protocol: form.protocol,
-                displayName: form.displayName.trim(),
+                displayName: form.displayName.trim() || AUTH_PROVIDER_PROTOCOL_META[form.protocol].defaultDisplayName,
                 enabled: form.enabled,
                 sortOrder: Number.isFinite(parsedOrder) ? parsedOrder : undefined,
                 clientId: form.clientId.trim(),
@@ -279,25 +300,16 @@ export default function SystemAuthProviderPage() {
 
     const openCreate = (protocol: AuthProviderProtocol = 'FEISHU') => {
         setEditing(null);
-        setForm(createInitialForm(protocol));
-        setShowOidcAdvanced(false);
+        setForm(createInitialForm(protocol, rows));
+        setShowAdvanced(false);
         setFormError('');
         setDialogOpen(true);
     };
 
     const openEdit = (item: AuthProviderConfigItem) => {
         setEditing(item);
-        const nextForm = fromConfigItem(item);
-        setForm(nextForm);
-        setShowOidcAdvanced(
-            item.protocol === 'OIDC'
-            && Boolean(
-                nextForm.oidcAuthorizationUri
-                || nextForm.oidcTokenUri
-                || nextForm.oidcUserinfoUri
-                || nextForm.oidcJwksUri,
-            ),
-        );
+        setForm(fromConfigItem(item));
+        setShowAdvanced(false);
         setFormError('');
         setDialogOpen(true);
     };
@@ -306,8 +318,7 @@ export default function SystemAuthProviderPage() {
         if (editing) return;
         const prevMeta = AUTH_PROVIDER_PROTOCOL_META[form.protocol];
         const nextMeta = AUTH_PROVIDER_PROTOCOL_META[nextProtocol];
-        const shouldResetKey = !form.providerKey || form.providerKey === prevMeta.defaultKey;
-        const nextKey = shouldResetKey ? nextMeta.defaultKey : form.providerKey;
+        const nextKey = suggestNextProviderKey(nextProtocol, rows);
         const shouldResetName = !form.displayName || form.displayName === prevMeta.defaultDisplayName;
         const shouldResetCallback = !form.redirectUri
             || form.redirectUri === buildDefaultCallbackUrl(form.providerKey);
@@ -336,35 +347,37 @@ export default function SystemAuthProviderPage() {
     const handleSubmit = () => {
         const normalizedKey = form.providerKey.trim().toLowerCase();
         if (!editing && !PROVIDER_KEY_RE.test(normalizedKey)) {
-            setFormError('认证源标识须为 2-32 位小写字母、数字、连字符或下划线，且以字母或数字开头');
-            return;
-        }
-        if (!form.displayName.trim()) {
-            setFormError('请填写登录页展示名称');
+            setFormError('唯一标识须为 2-32 位小写字母、数字、连字符或下划线，且以字母或数字开头');
+            setShowAdvanced(true);
             return;
         }
         if (form.enabled) {
+            if (form.protocol === 'OIDC' && !form.oidcIssuerUri.trim()) {
+                setFormError('请填写 OIDC Issuer URI');
+                return;
+            }
             if (!form.clientId.trim()) {
                 setFormError(form.protocol === 'WECOM'
-                    ? '启用企业微信登录前请填写企业 ID (Corp ID)'
-                    : '启用前请填写 App ID / Client ID');
+                    ? '请填写企业 ID (Corp ID)'
+                    : form.protocol === 'FEISHU'
+                        ? '请填写飞书 App ID'
+                        : form.protocol === 'DINGTALK'
+                            ? '请填写钉钉 AppKey (Client ID)'
+                            : '请填写 Client ID');
+                return;
+            }
+            if (form.protocol === 'WECOM' && !form.wecomAgentId.trim()) {
+                setFormError('请填写企业微信自建应用 AgentId');
                 return;
             }
             const hasSecret = Boolean(form.clientSecret.trim()) || Boolean(editing?.hasClientSecret);
             if (form.protocol !== 'OIDC' && !hasSecret) {
-                setFormError('启用前请填写应用密钥 (App Secret)');
-                return;
-            }
-            if (form.protocol === 'WECOM' && !form.wecomAgentId.trim()) {
-                setFormError('启用企业微信登录前请填写应用 AgentId');
-                return;
-            }
-            if (form.protocol === 'OIDC' && !form.oidcIssuerUri.trim()) {
-                setFormError('启用 OIDC 登录前请填写 Issuer URI');
+                setFormError('请填写应用密钥 (Secret)');
                 return;
             }
             if (!form.redirectUri.trim()) {
-                setFormError('启用前请填写回调地址 (Redirect URI)');
+                setFormError('请填写回调地址 (Redirect URI)');
+                setShowAdvanced(true);
                 return;
             }
         }
@@ -372,8 +385,6 @@ export default function SystemAuthProviderPage() {
         saveMutation.mutate();
     };
 
-    const overview = overviewQuery.data;
-    const rows = overview?.providers ?? [];
     const hasAnyEnabledExternal = rows.some((item) => item.enabled)
         || (overview?.envFallbackProviders.length ?? 0) > 0;
     const protocolMeta = AUTH_PROVIDER_PROTOCOL_META[form.protocol];
@@ -501,7 +512,7 @@ export default function SystemAuthProviderPage() {
             <div className="parameter-toolbar">
                 <div className="parameter-toolbar-filters">
                     <span className="text-sm text-muted-foreground">
-                        配置登录页展示的企业第三方登录方式（飞书、钉钉、企业微信、标准 OIDC），保存后无需重启即刻生效。
+                        全平台企业级登录配置：管理员配置一次公司应用凭证后，全公司成员即可在登录页扫码登录，无需逐个用户配置。
                     </span>
                 </div>
                 <div className="parameter-toolbar-actions">
@@ -586,7 +597,7 @@ export default function SystemAuthProviderPage() {
                     }
                     errorMessage={overviewQuery.error instanceof Error ? overviewQuery.error.message : ''}
                     emptyTitle="尚未配置第三方登录方式"
-                    emptyDescription="可快速接入飞书、钉钉、企业微信扫码登录或标准 OIDC 单点登录。"
+                    emptyDescription="管理员只需为公司接入一次应用凭证，全员即可在登录页扫码登录。"
                     emptyAction={(
                         <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                             {AUTH_PROVIDER_PROTOCOLS.map((protocol) => (
@@ -612,17 +623,18 @@ export default function SystemAuthProviderPage() {
             </div>
 
             <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-                <DialogContent style={{ maxWidth: '580px' }}>
+                <DialogContent style={{ maxWidth: '520px' }}>
                     <DialogHeader>
-                        <DialogTitle>{editing ? '编辑登录方式' : '新增登录方式'}</DialogTitle>
+                        <DialogTitle>
+                            {editing ? `编辑${protocolMeta.label}登录` : `配置${protocolMeta.label}登录`}
+                        </DialogTitle>
                         <DialogDescription>
-                            {protocolMeta.setupHint}
+                            企业级统一配置：填写贵公司在{protocolMeta.label}开放平台创建的应用凭证，配置一次后全公司员工即可扫码登录。
                         </DialogDescription>
                     </DialogHeader>
 
                     <div className="px-6 py-4 space-y-4 max-h-[68vh] overflow-y-auto">
-                        <div className="space-y-1.5">
-                            <span className="text-sm font-medium">登录协议</span>
+                        {!editing ? (
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                                 {AUTH_PROVIDER_PROTOCOLS.map((protocol) => {
                                     const meta = AUTH_PROVIDER_PROTOCOL_META[protocol];
@@ -631,9 +643,8 @@ export default function SystemAuthProviderPage() {
                                         <button
                                             key={protocol}
                                             type="button"
-                                            disabled={Boolean(editing)}
                                             onClick={() => handleProtocolSwitch(protocol)}
-                                            className={`flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${
+                                            className={`flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
                                                 selected
                                                     ? 'border-primary bg-primary/10 text-foreground'
                                                     : 'border-border bg-background text-muted-foreground hover:text-foreground hover:bg-muted/40'
@@ -645,108 +656,45 @@ export default function SystemAuthProviderPage() {
                                     );
                                 })}
                             </div>
-                        </div>
+                        ) : null}
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {form.protocol === 'OIDC' ? (
                             <label className="block space-y-1 text-sm">
-                                <span className="font-medium">展示名称（登录页按钮文案）</span>
+                                <span className="font-medium">Issuer URI</span>
                                 <Input
-                                    aria-label="展示名称"
-                                    value={form.displayName}
-                                    placeholder={protocolMeta.defaultDisplayName}
-                                    onChange={(e) => setForm((prev) => ({ ...prev, displayName: e.target.value }))}
+                                    aria-label="OIDC Issuer URI"
+                                    value={form.oidcIssuerUri}
+                                    placeholder="例如 https://idp.example.com/realms/corp"
+                                    onChange={(e) => setForm((prev) => ({ ...prev, oidcIssuerUri: e.target.value }))}
                                 />
                             </label>
-                            <label className="block space-y-1 text-sm">
-                                <span className="font-medium">唯一标识 (Provider Key)</span>
-                                <Input
-                                    aria-label="认证源标识"
-                                    value={form.providerKey}
-                                    disabled={Boolean(editing)}
-                                    placeholder={protocolMeta.defaultKey}
-                                    onChange={(e) => handleProviderKeyChange(e.target.value)}
-                                />
-                            </label>
-                        </div>
+                        ) : null}
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <label className="block space-y-1 text-sm">
-                                <span className="font-medium">
-                                    {form.protocol === 'WECOM'
-                                        ? '企业 ID (Corp ID)'
+                        <label className="block space-y-1 text-sm">
+                            <span className="font-medium">
+                                {form.protocol === 'WECOM'
+                                    ? '企业 ID (Corp ID)'
+                                    : form.protocol === 'FEISHU'
+                                        ? 'App ID'
+                                        : form.protocol === 'DINGTALK'
+                                            ? 'AppKey (Client ID)'
+                                            : 'Client ID'}
+                            </span>
+                            <Input
+                                aria-label="Client ID"
+                                value={form.clientId}
+                                placeholder={
+                                    form.protocol === 'WECOM'
+                                        ? '例如 ww1234567890abcdef'
                                         : form.protocol === 'FEISHU'
-                                            ? 'App ID'
+                                            ? '例如 cli_a1b2c3d4e5f6'
                                             : form.protocol === 'DINGTALK'
-                                                ? 'Client ID (AppKey)'
-                                                : 'Client ID'}
-                                </span>
-                                <Input
-                                    aria-label="Client ID"
-                                    value={form.clientId}
-                                    placeholder={
-                                        form.protocol === 'WECOM'
-                                            ? '例如 ww1234567890abcdef'
-                                            : form.protocol === 'FEISHU'
-                                                ? '例如 cli_a1b2c3d4e5f6'
-                                                : '填入开放平台应用 ID'
-                                    }
-                                    onChange={(e) => setForm((prev) => ({ ...prev, clientId: e.target.value }))}
-                                />
-                            </label>
-                            <label className="block space-y-1 text-sm">
-                                <span className="font-medium">
-                                    {form.protocol === 'WECOM'
-                                        ? '应用 Secret'
-                                        : form.protocol === 'FEISHU'
-                                            ? 'App Secret'
-                                            : 'Client Secret'}
-                                </span>
-                                <Input
-                                    aria-label="Client Secret"
-                                    type="password"
-                                    autoComplete="new-password"
-                                    value={form.clientSecret}
-                                    placeholder={
-                                        editing?.hasClientSecret
-                                            ? '已加密保存，留空则保持不变'
-                                            : form.protocol === 'OIDC'
-                                                ? '机密客户端必填，公开 PKCE 客户端可留空'
-                                                : '填入应用密钥（AES-256-GCM 加密存储）'
-                                    }
-                                    onChange={(e) => setForm((prev) => ({ ...prev, clientSecret: e.target.value }))}
-                                />
-                            </label>
-                        </div>
-
-                        {form.protocol === 'FEISHU' ? (
-                            <label className="block space-y-1 text-sm">
-                                <span className="font-medium">服务区域</span>
-                                <select
-                                    aria-label="飞书服务区域"
-                                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
-                                    value={form.feishuDomain}
-                                    onChange={(e) => setForm((prev) => ({
-                                        ...prev,
-                                        feishuDomain: e.target.value === 'lark' ? 'lark' : 'feishu',
-                                    }))}
-                                >
-                                    <option value="feishu">中国大陆飞书（feishu.cn）</option>
-                                    <option value="lark">海外版 Lark（larksuite.com）</option>
-                                </select>
-                            </label>
-                        ) : null}
-
-                        {form.protocol === 'DINGTALK' ? (
-                            <label className="block space-y-1 text-sm">
-                                <span className="font-medium">企业 Corp ID（可选）</span>
-                                <Input
-                                    aria-label="钉钉 Corp ID"
-                                    value={form.dingtalkCorpId}
-                                    placeholder="留空不限制组织；填写后仅允许该企业成员登录"
-                                    onChange={(e) => setForm((prev) => ({ ...prev, dingtalkCorpId: e.target.value }))}
-                                />
-                            </label>
-                        ) : null}
+                                                ? '例如 dingxxxxxxxxxxxx'
+                                                : '填入 OIDC Client ID'
+                                }
+                                onChange={(e) => setForm((prev) => ({ ...prev, clientId: e.target.value }))}
+                            />
+                        </label>
 
                         {form.protocol === 'WECOM' ? (
                             <label className="block space-y-1 text-sm">
@@ -760,153 +708,227 @@ export default function SystemAuthProviderPage() {
                             </label>
                         ) : null}
 
-                        {form.protocol === 'OIDC' ? (
-                            <div className="space-y-3">
-                                <label className="block space-y-1 text-sm">
-                                    <span className="font-medium">Issuer URI</span>
-                                    <Input
-                                        aria-label="OIDC Issuer URI"
-                                        value={form.oidcIssuerUri}
-                                        placeholder="例如 https://idp.example.com/realms/corp"
-                                        onChange={(e) => setForm((prev) => ({ ...prev, oidcIssuerUri: e.target.value }))}
-                                    />
-                                </label>
-                                <button
-                                    type="button"
-                                    className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-                                    onClick={() => setShowOidcAdvanced((prev) => !prev)}
-                                >
-                                    {showOidcAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                                    <span>高级端点与 Claim 映射（可选）</span>
-                                </button>
-                                {showOidcAdvanced ? (
-                                    <div className="space-y-2.5 rounded-md border border-border bg-muted/20 p-3">
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                            <label className="block space-y-1 text-xs">
-                                                <span className="font-medium">Scopes</span>
-                                                <Input
-                                                    value={form.oidcScopes}
-                                                    onChange={(e) => setForm((prev) => ({ ...prev, oidcScopes: e.target.value }))}
-                                                />
-                                            </label>
-                                            <label className="block space-y-1 text-xs">
-                                                <span className="font-medium">Username Claim</span>
-                                                <Input
-                                                    value={form.oidcUsernameClaim}
-                                                    onChange={(e) => setForm((prev) => ({ ...prev, oidcUsernameClaim: e.target.value }))}
-                                                />
-                                            </label>
-                                            <label className="block space-y-1 text-xs">
-                                                <span className="font-medium">DisplayName Claim</span>
-                                                <Input
-                                                    value={form.oidcDisplayNameClaim}
-                                                    onChange={(e) => setForm((prev) => ({ ...prev, oidcDisplayNameClaim: e.target.value }))}
-                                                />
-                                            </label>
-                                            <label className="block space-y-1 text-xs">
-                                                <span className="font-medium">Email Claim</span>
-                                                <Input
-                                                    value={form.oidcEmailClaim}
-                                                    onChange={(e) => setForm((prev) => ({ ...prev, oidcEmailClaim: e.target.value }))}
-                                                />
-                                            </label>
-                                        </div>
-                                        <label className="block space-y-1 text-xs">
-                                            <span className="font-medium">Authorization Endpoint（留空自动发现）</span>
-                                            <Input
-                                                value={form.oidcAuthorizationUri}
-                                                placeholder="https://idp.example.com/oauth2/authorize"
-                                                onChange={(e) => setForm((prev) => ({ ...prev, oidcAuthorizationUri: e.target.value }))}
-                                            />
-                                        </label>
-                                        <label className="block space-y-1 text-xs">
-                                            <span className="font-medium">Token Endpoint（留空自动发现）</span>
-                                            <Input
-                                                value={form.oidcTokenUri}
-                                                placeholder="https://idp.example.com/oauth2/token"
-                                                onChange={(e) => setForm((prev) => ({ ...prev, oidcTokenUri: e.target.value }))}
-                                            />
-                                        </label>
-                                        <label className="block space-y-1 text-xs">
-                                            <span className="font-medium">UserInfo Endpoint（留空自动发现）</span>
-                                            <Input
-                                                value={form.oidcUserinfoUri}
-                                                placeholder="https://idp.example.com/oauth2/userinfo"
-                                                onChange={(e) => setForm((prev) => ({ ...prev, oidcUserinfoUri: e.target.value }))}
-                                            />
-                                        </label>
-                                        <label className="block space-y-1 text-xs">
-                                            <span className="font-medium">JWKS URI（留空自动发现）</span>
-                                            <Input
-                                                value={form.oidcJwksUri}
-                                                placeholder="https://idp.example.com/.well-known/jwks.json"
-                                                onChange={(e) => setForm((prev) => ({ ...prev, oidcJwksUri: e.target.value }))}
-                                            />
-                                        </label>
-                                    </div>
-                                ) : null}
-                            </div>
-                        ) : null}
+                        <label className="block space-y-1 text-sm">
+                            <span className="font-medium">
+                                {form.protocol === 'WECOM'
+                                    ? '应用 Secret'
+                                    : form.protocol === 'FEISHU'
+                                        ? 'App Secret'
+                                        : form.protocol === 'DINGTALK'
+                                            ? 'AppSecret (Client Secret)'
+                                            : 'Client Secret'}
+                            </span>
+                            <Input
+                                aria-label="Client Secret"
+                                type="password"
+                                autoComplete="new-password"
+                                value={form.clientSecret}
+                                placeholder={
+                                    editing?.hasClientSecret
+                                        ? '已加密保存，留空保持不变'
+                                        : form.protocol === 'OIDC'
+                                            ? '机密客户端必填，公开 PKCE 客户端可留空'
+                                            : '填入应用密钥（AES-256-GCM 加密存储）'
+                                }
+                                onChange={(e) => setForm((prev) => ({ ...prev, clientSecret: e.target.value }))}
+                            />
+                        </label>
 
-                        <div className="space-y-1 text-sm">
-                            <span className="font-medium">回调地址 (Redirect URI)</span>
-                            <div className="flex items-center gap-2">
-                                <Input
-                                    aria-label="回调地址"
-                                    value={form.redirectUri}
-                                    onChange={(e) => setForm((prev) => ({ ...prev, redirectUri: e.target.value }))}
-                                />
+                        <div className="rounded-md border border-border bg-muted/30 px-3 py-2.5 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-medium text-foreground">回调地址（复制到{protocolMeta.label}开放平台）</span>
                                 <Button
                                     type="button"
                                     size="sm"
                                     variant="outline"
+                                    className="h-6 px-2 text-xs"
                                     onClick={() => { void copyText(form.redirectUri, 'dialog-callback'); }}
                                 >
-                                    {copiedKey === 'dialog-callback' ? <Check size={14} /> : <Copy size={14} />}
-                                    复制
+                                    {copiedKey === 'dialog-callback' ? <Check size={12} /> : <Copy size={12} />}
+                                    {copiedKey === 'dialog-callback' ? '已复制' : '复制'}
                                 </Button>
                             </div>
-                            <p className="text-xs text-muted-foreground">
-                                请将此地址原样填入{protocolMeta.label}开放平台的回调 URL 白名单。
+                            <div className="font-mono text-xs text-muted-foreground break-all select-all">
+                                {form.redirectUri}
+                            </div>
+                            <p className="text-xs text-muted-foreground leading-relaxed">
+                                {protocolMeta.setupHint}
                             </p>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center pt-1">
-                            <div className="space-y-2 text-sm">
-                                <label className="flex items-center gap-2">
-                                    <input
-                                        type="checkbox"
-                                        checked={form.autoLinkByUsername}
-                                        onChange={(e) => setForm((prev) => ({ ...prev, autoLinkByUsername: e.target.checked }))}
-                                    />
-                                    <span>按用户名自动绑定已有本地账号</span>
-                                </label>
-                                <label className="flex items-center gap-2">
-                                    <input
-                                        type="checkbox"
-                                        checked={form.autoCreateUser}
-                                        onChange={(e) => setForm((prev) => ({ ...prev, autoCreateUser: e.target.checked }))}
-                                    />
-                                    <span>未匹配本地账号时自动创建普通用户</span>
-                                </label>
-                                <label className="flex items-center gap-2 font-medium">
-                                    <input
-                                        type="checkbox"
-                                        checked={form.enabled}
-                                        onChange={(e) => setForm((prev) => ({ ...prev, enabled: e.target.checked }))}
-                                    />
-                                    <span>启用该登录方式（立即在登录页展示）</span>
-                                </label>
-                            </div>
-                            <label className="block space-y-1 text-sm">
-                                <span className="font-medium">展示排序（越小越靠前）</span>
-                                <Input
-                                    aria-label="展示排序"
-                                    type="number"
-                                    value={form.sortOrder}
-                                    onChange={(e) => setForm((prev) => ({ ...prev, sortOrder: e.target.value }))}
-                                />
-                            </label>
+                        <label className="flex items-center gap-2 text-sm font-medium">
+                            <input
+                                type="checkbox"
+                                checked={form.enabled}
+                                onChange={(e) => setForm((prev) => ({ ...prev, enabled: e.target.checked }))}
+                            />
+                            <span>保存后立即启用（在登录页展示）</span>
+                        </label>
+
+                        <div className="border-t border-border pt-3">
+                            <button
+                                type="button"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                                onClick={() => setShowAdvanced((prev) => !prev)}
+                            >
+                                {showAdvanced ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                <span>高级设置（按钮文案、自动建号、自定义回调等）</span>
+                            </button>
+
+                            {showAdvanced ? (
+                                <div className="mt-3 space-y-3 rounded-md border border-border bg-muted/20 p-3">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                        <label className="block space-y-1 text-xs">
+                                            <span className="font-medium">登录页按钮文案</span>
+                                            <Input
+                                                aria-label="展示名称"
+                                                value={form.displayName}
+                                                placeholder={protocolMeta.defaultDisplayName}
+                                                onChange={(e) => setForm((prev) => ({ ...prev, displayName: e.target.value }))}
+                                            />
+                                        </label>
+                                        <label className="block space-y-1 text-xs">
+                                            <span className="font-medium">唯一标识 (Provider Key)</span>
+                                            <Input
+                                                aria-label="认证源标识"
+                                                value={form.providerKey}
+                                                disabled={Boolean(editing)}
+                                                placeholder={protocolMeta.defaultKey}
+                                                onChange={(e) => handleProviderKeyChange(e.target.value)}
+                                            />
+                                        </label>
+                                    </div>
+
+                                    {form.protocol === 'FEISHU' ? (
+                                        <label className="block space-y-1 text-xs">
+                                            <span className="font-medium">服务区域</span>
+                                            <select
+                                                aria-label="飞书服务区域"
+                                                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-xs"
+                                                value={form.feishuDomain}
+                                                onChange={(e) => setForm((prev) => ({
+                                                    ...prev,
+                                                    feishuDomain: e.target.value === 'lark' ? 'lark' : 'feishu',
+                                                }))}
+                                            >
+                                                <option value="feishu">中国大陆飞书（feishu.cn）</option>
+                                                <option value="lark">海外版 Lark（larksuite.com）</option>
+                                            </select>
+                                        </label>
+                                    ) : null}
+
+                                    {form.protocol === 'DINGTALK' ? (
+                                        <label className="block space-y-1 text-xs">
+                                            <span className="font-medium">限制企业 Corp ID（可选）</span>
+                                            <Input
+                                                aria-label="钉钉 Corp ID"
+                                                value={form.dingtalkCorpId}
+                                                placeholder="留空不限制组织；填写后仅允许该企业成员登录"
+                                                onChange={(e) => setForm((prev) => ({ ...prev, dingtalkCorpId: e.target.value }))}
+                                            />
+                                        </label>
+                                    ) : null}
+
+                                    <div className="space-y-1.5 text-xs">
+                                        <label className="flex items-center gap-2">
+                                            <input
+                                                type="checkbox"
+                                                checked={form.autoLinkByUsername}
+                                                onChange={(e) => setForm((prev) => ({ ...prev, autoLinkByUsername: e.target.checked }))}
+                                            />
+                                            <span>首次扫码时按用户名自动绑定已有本地账号</span>
+                                        </label>
+                                        <label className="flex items-center gap-2">
+                                            <input
+                                                type="checkbox"
+                                                checked={form.autoCreateUser}
+                                                onChange={(e) => setForm((prev) => ({ ...prev, autoCreateUser: e.target.checked }))}
+                                            />
+                                            <span>未命中本地账号时自动创建普通用户（免管理员预建号）</span>
+                                        </label>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                        <label className="block space-y-1 text-xs sm:col-span-2">
+                                            <span className="font-medium">自定义回调地址 (Redirect URI)</span>
+                                            <Input
+                                                aria-label="回调地址"
+                                                value={form.redirectUri}
+                                                onChange={(e) => setForm((prev) => ({ ...prev, redirectUri: e.target.value }))}
+                                            />
+                                        </label>
+                                        <label className="block space-y-1 text-xs">
+                                            <span className="font-medium">按钮排序</span>
+                                            <Input
+                                                aria-label="展示排序"
+                                                type="number"
+                                                value={form.sortOrder}
+                                                onChange={(e) => setForm((prev) => ({ ...prev, sortOrder: e.target.value }))}
+                                            />
+                                        </label>
+                                    </div>
+
+                                    {form.protocol === 'OIDC' ? (
+                                        <div className="space-y-2 border-t border-border pt-2.5">
+                                            <div className="text-xs font-medium text-muted-foreground">OIDC 端点与 Claim 覆写（留空自动发现）</div>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                <label className="block space-y-1 text-xs">
+                                                    <span>Scopes</span>
+                                                    <Input
+                                                        value={form.oidcScopes}
+                                                        onChange={(e) => setForm((prev) => ({ ...prev, oidcScopes: e.target.value }))}
+                                                    />
+                                                </label>
+                                                <label className="block space-y-1 text-xs">
+                                                    <span>Username Claim</span>
+                                                    <Input
+                                                        value={form.oidcUsernameClaim}
+                                                        onChange={(e) => setForm((prev) => ({ ...prev, oidcUsernameClaim: e.target.value }))}
+                                                    />
+                                                </label>
+                                                <label className="block space-y-1 text-xs">
+                                                    <span>DisplayName Claim</span>
+                                                    <Input
+                                                        value={form.oidcDisplayNameClaim}
+                                                        onChange={(e) => setForm((prev) => ({ ...prev, oidcDisplayNameClaim: e.target.value }))}
+                                                    />
+                                                </label>
+                                                <label className="block space-y-1 text-xs">
+                                                    <span>Email Claim</span>
+                                                    <Input
+                                                        value={form.oidcEmailClaim}
+                                                        onChange={(e) => setForm((prev) => ({ ...prev, oidcEmailClaim: e.target.value }))}
+                                                    />
+                                                </label>
+                                            </div>
+                                            <Input
+                                                aria-label="Authorization Endpoint"
+                                                value={form.oidcAuthorizationUri}
+                                                placeholder="Authorization Endpoint（可选）"
+                                                onChange={(e) => setForm((prev) => ({ ...prev, oidcAuthorizationUri: e.target.value }))}
+                                            />
+                                            <Input
+                                                aria-label="Token Endpoint"
+                                                value={form.oidcTokenUri}
+                                                placeholder="Token Endpoint（可选）"
+                                                onChange={(e) => setForm((prev) => ({ ...prev, oidcTokenUri: e.target.value }))}
+                                            />
+                                            <Input
+                                                aria-label="UserInfo Endpoint"
+                                                value={form.oidcUserinfoUri}
+                                                placeholder="UserInfo Endpoint（可选）"
+                                                onChange={(e) => setForm((prev) => ({ ...prev, oidcUserinfoUri: e.target.value }))}
+                                            />
+                                            <Input
+                                                aria-label="JWKS URI"
+                                                value={form.oidcJwksUri}
+                                                placeholder="JWKS URI（可选）"
+                                                onChange={(e) => setForm((prev) => ({ ...prev, oidcJwksUri: e.target.value }))}
+                                            />
+                                        </div>
+                                    ) : null}
+                                </div>
+                            ) : null}
                         </div>
 
                         {formError ? <p className="text-xs text-destructive" role="alert">{formError}</p> : null}

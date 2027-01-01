@@ -103,6 +103,8 @@ describe('SystemAuthProviderPage', () => {
         });
         fireEvent.click(screen.getByRole('button', { name: '配置企业微信' }));
 
+        // 高级设置默认收起，主表单仅展示核心必填项
+        expect(screen.queryByLabelText('认证源标识')).toBeNull();
         fireEvent.change(screen.getByLabelText('Client ID'), { target: { value: 'ww_corp_01' } });
         fireEvent.change(screen.getByLabelText('Client Secret'), { target: { value: 'wecom-secret' } });
         fireEvent.change(screen.getByLabelText('企业微信 AgentId'), { target: { value: '1000002' } });
