@@ -31,15 +31,15 @@ export type SqlParserWorkerResponse =
         error: string;
     };
 
-self.onmessage = (event: MessageEvent<SqlParserWorkerRequest>) => {
+self.onmessage = async (event: MessageEvent<SqlParserWorkerRequest>) => {
     const req = event.data;
     try {
         if (req.type === 'validate') {
-            const errors = validateSqlWithParser(req.sql, req.dialect);
+            const errors = await validateSqlWithParser(req.sql, req.dialect);
             self.postMessage({ id: req.id, ok: true, data: errors } satisfies SqlParserWorkerResponse);
             return;
         }
-        const suggestions = suggestSqlWithParser(req.sql, req.lineNumber, req.column, req.dialect);
+        const suggestions = await suggestSqlWithParser(req.sql, req.lineNumber, req.column, req.dialect);
         self.postMessage({ id: req.id, ok: true, data: suggestions } satisfies SqlParserWorkerResponse);
     } catch (error) {
         const message = error instanceof Error ? error.message : 'SQL parser worker error';

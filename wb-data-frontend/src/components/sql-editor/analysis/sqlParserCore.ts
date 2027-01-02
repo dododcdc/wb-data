@@ -2,7 +2,8 @@
  * 基于 dt-sql-parser (ANTLR4 + antlr4-c3) 的 SQL 语法校验与上下文建议内核
  */
 
-import { HiveSQL, MySQL, PostgreSQL, TrinoSQL, type Suggestions } from 'dt-sql-parser';
+import type { Suggestions } from 'dt-sql-parser/dist/parser/common/types';
+import type { ParseError } from 'dt-sql-parser/dist/parser/common/parseErrorListener';
 import { supportsStrictSyntaxDiagnostics, type SqlAnalysisDialect } from './sqlDialect';
 import { sanitizeSqlParametersForParser } from './sqlParameterSanitizer';
 
@@ -21,43 +22,66 @@ export interface SqlParserSuggestion {
 
 const MAX_SYNTAX_ERRORS = 20;
 
-type SupportedParser = MySQL | PostgreSQL | HiveSQL | TrinoSQL;
-const parserInstances = new Map<string, SupportedParser>();
+interface DialectSqlParser {
+    locale: string;
+    validate(sql: string): ParseError[];
+    getSuggestionAtCaretPosition(
+        sql: string,
+        caretPosition: { lineNumber: number; column: number },
+    ): Suggestions | null;
+}
 
-function getParserInstance(dialect: SqlAnalysisDialect): SupportedParser {
+const parserPromises = new Map<string, Promise<DialectSqlParser>>();
+
+function loadParserInstance(dialect: SqlAnalysisDialect): Promise<DialectSqlParser> {
     const key = dialect === 'clickhouse' || dialect === 'generic' ? 'trino' : dialect;
-    const existing = parserInstances.get(key);
+    const existing = parserPromises.get(key);
     if (existing) {
         return existing;
     }
 
-    let instance: SupportedParser;
-    switch (key) {
-        case 'mysql':
-            instance = new MySQL();
-            break;
-        case 'postgresql':
-            instance = new PostgreSQL();
-            break;
-        case 'hive':
-            instance = new HiveSQL();
-            break;
-        default:
-            instance = new TrinoSQL();
-            break;
-    }
-    instance.locale = 'zh_CN';
-    parserInstances.set(key, instance);
-    return instance;
+    const loader = (async (): Promise<DialectSqlParser> => {
+        let instance: DialectSqlParser;
+        switch (key) {
+            case 'mysql': {
+                const { MySQL } = await import('dt-sql-parser/dist/parser/mysql');
+                instance = new MySQL();
+                break;
+            }
+            case 'postgresql': {
+                const { PostgreSQL } = await import('dt-sql-parser/dist/parser/postgresql');
+                instance = new PostgreSQL();
+                break;
+            }
+            case 'hive': {
+                const { HiveSQL } = await import('dt-sql-parser/dist/parser/hive');
+                instance = new HiveSQL();
+                break;
+            }
+            default: {
+                const { TrinoSQL } = await import('dt-sql-parser/dist/parser/trino');
+                instance = new TrinoSQL();
+                break;
+            }
+        }
+        instance.locale = 'zh_CN';
+        return instance;
+    })().catch((err) => {
+        parserPromises.delete(key);
+        throw err;
+    });
+
+    parserPromises.set(key, loader);
+    return loader;
 }
 
-export function validateSqlWithParser(sql: string, dialect: SqlAnalysisDialect): SqlSyntaxError[] {
+export async function validateSqlWithParser(sql: string, dialect: SqlAnalysisDialect): Promise<SqlSyntaxError[]> {
     if (!supportsStrictSyntaxDiagnostics(dialect) || !sql.trim()) {
         return [];
     }
 
     try {
-        const parser = getParserInstance(dialect);
+        const parser = await loadParserInstance(dialect);
         const sanitized = sanitizeSqlParametersForParser(sql);
         const errors = parser.validate(sanitized);
         if (!Array.isArray(errors) || errors.length === 0) {
@@ -85,18 +109,18 @@ export function validateSqlWithParser(sql: string, dialect: SqlAnalysisDialect):
     }
 }
 
-export function suggestSqlWithParser(
+export async function suggestSqlWithParser(
     sql: string,
     lineNumber: number,
     column: number,
     dialect: SqlAnalysisDialect,
-): SqlParserSuggestion {
+): Promise<SqlParserSuggestion> {
     if (!sql.trim()) {
         return { entityTypes: [], keywords: [] };
     }
 
     try {
-        const parser = getParserInstance(dialect);
+        const parser = await loadParserInstance(dialect);
         const sanitized = sanitizeSqlParametersForParser(sql);
         const suggestions: Suggestions | null = parser.getSuggestionAtCaretPosition(sanitized, {
             lineNumber: Math.max(1, lineNumber),

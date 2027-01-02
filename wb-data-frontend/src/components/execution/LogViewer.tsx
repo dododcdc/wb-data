@@ -1,6 +1,6 @@
-import { useCallback, useRef, forwardRef, useImperativeHandle } from 'react';
+import { useCallback, useEffect, useRef, forwardRef, useImperativeHandle } from 'react';
 import type { ReactNode } from 'react';
-import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { formatTime } from '../../lib/dateTime';
 import './LogViewer.css';
 
@@ -89,62 +89,134 @@ export interface LogViewerHandle {
     scrollToIndex: (index: number) => void;
 }
 
+const LOG_LINE_ESTIMATE_HEIGHT = 28;
+const AT_BOTTOM_THRESHOLD_PX = 24;
+
 const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer(
     { items, searchQuery, currentMatchPosition, onAtBottomChange, hideTaskColumn = false, emptyText = '暂无日志' },
     ref,
 ) {
-    const virtuosoRef = useRef<VirtuosoHandle>(null);
+    const scrollElementRef = useRef<HTMLDivElement | null>(null);
+    const atBottomRef = useRef(true);
+    const prevCountRef = useRef(items.length);
 
-    const handleAtBottomStateChange = useCallback(
-        (atBottom: boolean) => {
-            onAtBottomChange?.(atBottom);
+    const emitAtBottom = useCallback(
+        (nextAtBottom: boolean) => {
+            if (atBottomRef.current !== nextAtBottom) {
+                atBottomRef.current = nextAtBottom;
+                onAtBottomChange?.(nextAtBottom);
+            }
         },
         [onAtBottomChange],
     );
 
+    const virtualizer = useVirtualizer({
+        count: items.length,
+        getScrollElement: () => scrollElementRef.current,
+        estimateSize: () => LOG_LINE_ESTIMATE_HEIGHT,
+        overscan: 12,
+        initialRect: { width: 960, height: 480 },
+        observeElementRect: (instance, cb) => {
+            const el = instance.scrollElement;
+            if (!el) return;
+            const emit = () => {
+                const rect = el.getBoundingClientRect();
+                cb({
+                    width: rect.width > 0 ? Math.round(rect.width) : 960,
+                    height: rect.height > 0 ? Math.round(rect.height) : 480,
+                });
+            };
+            emit();
+            if (typeof ResizeObserver === 'undefined') return;
+            const observer = new ResizeObserver(emit);
+            observer.observe(el);
+            return () => observer.disconnect();
+        },
+        measureElement: (element) => {
+            const height = element.getBoundingClientRect().height;
+            return height > 0 ? height : LOG_LINE_ESTIMATE_HEIGHT;
+        },
+    });
+
+    const handleScroll = useCallback(() => {
+        const el = scrollElementRef.current;
+        if (!el) return;
+        const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        emitAtBottom(distanceFromBottom <= AT_BOTTOM_THRESHOLD_PX);
+    }, [emitAtBottom]);
+
     const scrollToBottom = useCallback(() => {
         if (items.length > 0) {
-            virtuosoRef.current?.scrollToIndex({ index: items.length - 1, behavior: 'smooth' });
+            emitAtBottom(true);
+            virtualizer.scrollToIndex(items.length - 1, { align: 'end' });
         }
-    }, [items.length]);
+    }, [emitAtBottom, items.length, virtualizer]);
 
-    const scrollToIndex = useCallback((index: number) => {
-        virtuosoRef.current?.scrollToIndex({ index, behavior: 'smooth', align: 'center' });
-    }, []);
+    const scrollToIndex = useCallback(
+        (index: number) => {
+            if (index >= 0 && index < items.length) {
+                virtualizer.scrollToIndex(index, { align: 'center' });
+            }
+        },
+        [items.length, virtualizer],
+    );
 
     useImperativeHandle(ref, () => ({ scrollToBottom, scrollToIndex }), [scrollToBottom, scrollToIndex]);
 
-    const renderItem = useCallback(
-        (_index: number, item: LogViewerItem) => {
-            const isCurrentMatch = _index === currentMatchPosition;
-            return (
-                <div className="log-line">
-                    <span className="log-line-time">{formatTime(item.timestamp) || '—'}</span>
-                    <span className={`log-line-level is-${item.level.toLowerCase()}`}>{item.level}</span>
-                    {!hideTaskColumn ? (
-                        <span className="log-line-task" title={item.taskId}>{item.taskId}</span>
-                    ) : null}
-                    <p className="log-line-msg">{renderHighlightedMessage(item.message, searchQuery, isCurrentMatch)}</p>
-                </div>
-            );
-        },
-        [searchQuery, currentMatchPosition, hideTaskColumn],
-    );
+    useEffect(() => {
+        if (currentMatchPosition >= 0 && currentMatchPosition < items.length) {
+            virtualizer.scrollToIndex(currentMatchPosition, { align: 'center' });
+        }
+    }, [currentMatchPosition, items.length, virtualizer]);
+
+    useEffect(() => {
+        const prevCount = prevCountRef.current;
+        prevCountRef.current = items.length;
+        if (items.length > prevCount && atBottomRef.current && items.length > 0) {
+            virtualizer.scrollToIndex(items.length - 1, { align: 'end' });
+        }
+    }, [items.length, virtualizer]);
 
     if (items.length === 0) {
         return <div className="log-viewer-empty">{emptyText}</div>;
     }
 
+    const virtualItems = virtualizer.getVirtualItems();
+    const paddingTop = virtualItems.length > 0 ? virtualItems[0].start : 0;
+    const paddingBottom = virtualItems.length > 0
+        ? Math.max(0, virtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end)
+        : 0;
+
     return (
         <div className={hideTaskColumn ? 'log-viewer log-viewer--no-task' : 'log-viewer'}>
-            <Virtuoso
-                ref={virtuosoRef}
-                style={{ height: '100%' }}
-                data={items}
-                itemContent={renderItem}
-                followOutput="smooth"
-                atBottomStateChange={handleAtBottomStateChange}
-            />
+            <div
+                ref={scrollElementRef}
+                className="log-viewer-viewport"
+                onScroll={handleScroll}
+            >
+                {paddingTop > 0 ? <div style={{ height: `${paddingTop}px` }} aria-hidden="true" /> : null}
+                {virtualItems.map((virtualRow) => {
+                    const item = items[virtualRow.index];
+                    if (!item) return null;
+                    const isCurrentMatch = virtualRow.index === currentMatchPosition;
+                    return (
+                        <div
+                            key={virtualRow.key}
+                            data-index={virtualRow.index}
+                            ref={virtualizer.measureElement}
+                            className="log-line"
+                        >
+                            <span className="log-line-time">{formatTime(item.timestamp) || '—'}</span>
+                            <span className={`log-line-level is-${item.level.toLowerCase()}`}>{item.level}</span>
+                            {!hideTaskColumn ? (
+                                <span className="log-line-task" title={item.taskId}>{item.taskId}</span>
+                            ) : null}
+                            <p className="log-line-msg">{renderHighlightedMessage(item.message, searchQuery, isCurrentMatch)}</p>
+                        </div>
+                    );
+                })}
+                {paddingBottom > 0 ? <div style={{ height: `${paddingBottom}px` }} aria-hidden="true" /> : null}
+            </div>
         </div>
     );
 });
