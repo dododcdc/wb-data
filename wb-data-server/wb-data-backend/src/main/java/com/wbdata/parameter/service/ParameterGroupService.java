@@ -3,8 +3,6 @@ package com.wbdata.parameter.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wbdata.auth.enums.SystemRole;
 import com.wbdata.common.dto.PageQuery;
@@ -18,14 +16,11 @@ import com.wbdata.group.entity.WbProjectGroup;
 import com.wbdata.group.mapper.WbProjectGroupMapper;
 import com.wbdata.group.service.GroupOwnerService;
 import com.wbdata.parameter.dto.CreateParameterGroupRequest;
-import com.wbdata.parameter.dto.ParameterDefinitionRequest;
-import com.wbdata.parameter.dto.ParameterDefinitionResponse;
 import com.wbdata.parameter.dto.ParameterGroupResponse;
 import com.wbdata.parameter.dto.ParameterGroupSharingResponse;
 import com.wbdata.parameter.dto.ParameterGroupSummaryResponse;
 import com.wbdata.parameter.dto.ParameterPreviewRequest;
 import com.wbdata.parameter.dto.ParameterPreviewResponse;
-import com.wbdata.parameter.dto.ParameterPreviewValueResponse;
 import com.wbdata.parameter.dto.ShareTargetGroupResponse;
 import com.wbdata.parameter.dto.UpdateParameterGroupRequest;
 import com.wbdata.parameter.dto.UpdateParameterGroupSharingRequest;
@@ -35,8 +30,6 @@ import com.wbdata.parameter.entity.WbParameterGroupShare;
 import com.wbdata.parameter.mapper.WbParameterDefinitionMapper;
 import com.wbdata.parameter.mapper.WbParameterGroupMapper;
 import com.wbdata.parameter.mapper.WbParameterGroupShareMapper;
-import com.wbdata.parameter.model.ParameterTimeBasis;
-import com.wbdata.parameter.model.ParameterValueSource;
 import com.wbdata.user.entity.WbUser;
 import com.wbdata.user.mapper.WbUserMapper;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -47,17 +40,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -66,9 +51,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
@@ -79,12 +62,8 @@ public class ParameterGroupService {
     public static final String VISIBILITY_SHARED_GROUPS = "SHARED_GROUPS";
     public static final String VISIBILITY_ALL_GROUPS = "ALL_GROUPS";
 
-    private static final Pattern KEY_PATTERN = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,63}");
-    private static final Pattern ENV_CODE_PATTERN = Pattern.compile("[a-z][a-z0-9_]{1,31}");
     private static final String ACTIVE = "ACTIVE";
     private static final String ARCHIVED = "ARCHIVED";
-    private static final TypeReference<Map<String, String>> ENV_VALUES_TYPE = new TypeReference<>() {
-    };
 
     private final WbParameterGroupMapper groupMapper;
     private final WbParameterDefinitionMapper definitionMapper;
@@ -92,12 +71,10 @@ public class ParameterGroupService {
     @Nullable
     private final WbParameterGroupShareMapper shareMapper;
     @Nullable
-    private final RuntimeEnvironmentService environmentService;
-    @Nullable
     private final WbProjectGroupMapper projectGroupMapper;
     @Nullable
     private final WbUserMapper userMapper;
-    private final ObjectMapper objectMapper;
+    private final ParameterDefinitionSupport definitionSupport;
 
     public ParameterGroupService(WbParameterGroupMapper groupMapper,
                                  WbParameterDefinitionMapper definitionMapper,
@@ -118,10 +95,9 @@ public class ParameterGroupService {
         this.definitionMapper = definitionMapper;
         this.groupOwnerService = groupOwnerService;
         this.shareMapper = shareMapper;
-        this.environmentService = environmentService;
         this.projectGroupMapper = projectGroupMapper;
         this.userMapper = userMapper;
-        this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
+        this.definitionSupport = new ParameterDefinitionSupport(environmentService, objectMapper);
     }
 
     public PageResult<ParameterGroupSummaryResponse> list(Long groupId, PageQuery query, String status) {
@@ -345,9 +321,9 @@ public class ParameterGroupService {
     private ParameterGroupResponse createScoped(@Nullable Long groupId, Long userId, CreateParameterGroupRequest request) {
         boolean isGlobal = groupId == null;
         String scope = isGlobal ? SCOPE_GLOBAL : SCOPE_GROUP;
-        String code = normalizeCode(request.code());
+        String code = definitionSupport.normalizeCode(request.code());
         ensureCodeAvailable(scope, groupId, code);
-        List<CanonicalDefinition> definitions = normalizeDefinitions(request.definitions());
+        List<ParameterDefinitionSupport.CanonicalDefinition> definitions = definitionSupport.normalizeDefinitions(request.definitions());
         Long targetOwnerId = request.ownerUserId() != null ? request.ownerUserId() : userId;
         GroupOwnerInfo ownerInfo = isGlobal
                 ? requireGlobalAdminOwner(targetOwnerId)
@@ -358,8 +334,8 @@ public class ParameterGroupService {
         group.setGroupId(groupId);
         group.setScopeGroupId(isGlobal ? 0L : groupId);
         group.setCode(code);
-        group.setName(normalizeRequired(request.name(), "参数组名称不能为空"));
-        group.setDescription(blankToNull(request.description()));
+        group.setName(definitionSupport.normalizeRequired(request.name(), "参数组名称不能为空"));
+        group.setDescription(definitionSupport.blankToNull(request.description()));
         group.setVersion(1);
         group.setRevision(1);
         group.setStatus(ACTIVE);
@@ -479,14 +455,11 @@ public class ParameterGroupService {
         }
 
         List<WbParameterDefinition> existing = selectDefinitions(id);
-        List<CanonicalDefinition> currentDefinitions = existing.stream()
-                .map(this::fromEntity)
-                .sorted(canonicalOrder())
-                .toList();
-        List<CanonicalDefinition> requestedDefinitions = normalizeDefinitions(request.definitions());
+        List<ParameterDefinitionSupport.CanonicalDefinition> currentDefinitions = definitionSupport.canonicalizeEntities(existing);
+        List<ParameterDefinitionSupport.CanonicalDefinition> requestedDefinitions = definitionSupport.normalizeDefinitions(request.definitions());
         boolean definitionsChanged = !currentDefinitions.equals(requestedDefinitions);
-        String name = normalizeRequired(request.name(), "参数组名称不能为空");
-        String description = blankToNull(request.description());
+        String name = definitionSupport.normalizeRequired(request.name(), "参数组名称不能为空");
+        String description = definitionSupport.blankToNull(request.description());
 
         boolean ownerChanged = request.ownerUserId() != null
                 && !Objects.equals(group.getOwnerUserId(), request.ownerUserId());
@@ -663,124 +636,7 @@ public class ParameterGroupService {
     }
 
     private ParameterPreviewResponse previewEntity(WbParameterGroup group, ParameterPreviewRequest request) {
-        List<WbParameterDefinition> definitions = selectDefinitions(group.getId());
-        boolean requiresPlannedTime = definitions.stream().anyMatch(definition ->
-                ParameterValueSource.SYSTEM_TIME.name().equals(definition.getValueSource())
-                        && ParameterTimeBasis.PLANNED_TIME.name().equals(definition.getTimeBasis()));
-        boolean requiresExecutionStartTime = definitions.stream().anyMatch(definition ->
-                ParameterValueSource.SYSTEM_TIME.name().equals(definition.getValueSource())
-                        && ParameterTimeBasis.EXECUTION_START_TIME.name().equals(definition.getTimeBasis()));
-        if (requiresPlannedTime && request.plannedTime() == null) {
-            throw badRequest("计划时间不能为空");
-        }
-        if (requiresExecutionStartTime && request.executionStartTime() == null) {
-            throw badRequest("执行开始时间不能为空");
-        }
-        String envCode = resolvePreviewEnvCode(request.envCode());
-        ZoneId runtimeTimezone = parseTimezone(request.runtimeTimezone());
-        OffsetDateTime plannedTime = resolvePreviewTime(
-                request.plannedTime(), runtimeTimezone, "计划时间");
-        OffsetDateTime executionStartTime = resolvePreviewTime(
-                request.executionStartTime(), runtimeTimezone, "执行开始时间");
-        Map<String, String> overrides = request.overrides() == null ? Map.of() : request.overrides();
-
-        Set<String> knownKeys = definitions.stream()
-                .map(WbParameterDefinition::getParameterKey)
-                .collect(Collectors.toSet());
-        List<String> unknownKeys = overrides.keySet().stream().filter(key -> !knownKeys.contains(key)).toList();
-        if (!unknownKeys.isEmpty()) {
-            throw badRequest("覆盖参数不存在: " + String.join(", ", unknownKeys));
-        }
-
-        List<ParameterPreviewValueResponse> values = definitions.stream().map(definition -> {
-            CanonicalDefinition canonical = fromEntity(definition);
-            boolean overridden = overrides.containsKey(canonical.key());
-            if (overridden) {
-                return new ParameterPreviewValueResponse(
-                        canonical.key(),
-                        canonical.valueSource().name(),
-                        canonical.timeBasis() == null ? null : canonical.timeBasis().name(),
-                        parseOverride(canonical, overrides.get(canonical.key())),
-                        true,
-                        envCode,
-                        false
-                );
-            }
-            if (canonical.valueSource() == ParameterValueSource.CONSTANT) {
-                Map<String, String> envValues = canonical.envValues();
-                if (!RuntimeEnvironmentService.PROD_CODE.equals(envCode) && envValues.containsKey(envCode)) {
-                    return new ParameterPreviewValueResponse(
-                            canonical.key(),
-                            canonical.valueSource().name(),
-                            null,
-                            envValues.get(envCode),
-                            false,
-                            envCode,
-                            false
-                    );
-                }
-                boolean fallbackToProd = !RuntimeEnvironmentService.PROD_CODE.equals(envCode) && !envValues.isEmpty();
-                return new ParameterPreviewValueResponse(
-                        canonical.key(),
-                        canonical.valueSource().name(),
-                        null,
-                        canonical.constantValue(),
-                        false,
-                        RuntimeEnvironmentService.PROD_CODE,
-                        fallbackToProd
-                );
-            }
-            String value = resolveSystemTimeValue(canonical, request, runtimeTimezone);
-            return new ParameterPreviewValueResponse(
-                    canonical.key(),
-                    canonical.valueSource().name(),
-                    canonical.timeBasis() == null ? null : canonical.timeBasis().name(),
-                    value,
-                    false,
-                    envCode,
-                    false
-            );
-        }).toList();
-
-        return new ParameterPreviewResponse(
-                group.getId(),
-                group.getVersion(),
-                envCode,
-                runtimeTimezone.getId(),
-                plannedTime,
-                executionStartTime,
-                values
-        );
-    }
-
-    private String resolvePreviewEnvCode(@Nullable String requestedEnvCode) {
-        if (requestedEnvCode == null || requestedEnvCode.isBlank()) {
-            return RuntimeEnvironmentService.PROD_CODE;
-        }
-        String trimmed = requestedEnvCode.trim();
-        if (environmentService != null) {
-            return environmentService.requireActive(trimmed).getCode();
-        }
-        if (!ENV_CODE_PATTERN.matcher(trimmed).matches()) {
-            throw badRequest("运行环境编码不合法: " + trimmed);
-        }
-        return trimmed;
-    }
-
-    private OffsetDateTime resolvePreviewTime(LocalDateTime value,
-                                              ZoneId runtimeTimezone,
-                                              String fieldName) {
-        if (value == null) {
-            return null;
-        }
-        List<ZoneOffset> validOffsets = runtimeTimezone.getRules().getValidOffsets(value);
-        if (validOffsets.isEmpty()) {
-            throw badRequest(fieldName + "在任务运行时区中不存在，请换一个时间");
-        }
-        if (validOffsets.size() > 1) {
-            throw badRequest(fieldName + "在任务运行时区中不唯一，请换一个时间");
-        }
-        return value.atOffset(validOffsets.getFirst());
+        return definitionSupport.preview(group, selectDefinitions(group.getId()), request);
     }
 
     private ParameterGroupResponse changeStatus(Long groupId, Long id, Long userId, String status) {
@@ -875,188 +731,21 @@ public class ParameterGroupService {
     }
 
     private List<WbParameterDefinition> replaceDefinitions(Long parameterGroupId,
-                                                            List<CanonicalDefinition> definitions) {
+                                                            List<ParameterDefinitionSupport.CanonicalDefinition> definitions) {
         definitionMapper.delete(new LambdaQueryWrapper<WbParameterDefinition>()
                 .eq(WbParameterDefinition::getParameterGroupId, parameterGroupId));
         return insertDefinitions(parameterGroupId, definitions);
     }
 
     private List<WbParameterDefinition> insertDefinitions(Long parameterGroupId,
-                                                           List<CanonicalDefinition> definitions) {
+                                                           List<ParameterDefinitionSupport.CanonicalDefinition> definitions) {
         List<WbParameterDefinition> saved = new ArrayList<>();
-        for (CanonicalDefinition definition : definitions) {
-            WbParameterDefinition entity = toEntity(parameterGroupId, definition);
+        for (ParameterDefinitionSupport.CanonicalDefinition definition : definitions) {
+            WbParameterDefinition entity = definitionSupport.toEntity(parameterGroupId, definition);
             definitionMapper.insert(entity);
             saved.add(entity);
         }
         return saved;
-    }
-
-    private List<CanonicalDefinition> normalizeDefinitions(List<ParameterDefinitionRequest> requests) {
-        if (requests == null || requests.isEmpty()) {
-            throw badRequest("参数组至少需要一个参数");
-        }
-        if (requests.size() > 200) {
-            throw badRequest("单个参数组最多包含 200 个参数");
-        }
-        Set<String> keys = new HashSet<>();
-        List<CanonicalDefinition> normalized = new ArrayList<>();
-        for (int index = 0; index < requests.size(); index++) {
-            ParameterDefinitionRequest request = requests.get(index);
-            String key = normalizeKey(request.key());
-            if (!keys.add(key)) {
-                throw badRequest("参数键重复: " + key);
-            }
-            ParameterValueSource valueSource = parseEnum(ParameterValueSource.class, request.valueSource(), "参数来源不支持: " + key);
-            int sortOrder = request.sortOrder() == null ? index : request.sortOrder();
-            if (sortOrder < 0) {
-                throw badRequest("参数排序值不能小于 0: " + key);
-            }
-            normalized.add(normalizeDefinition(request, key, valueSource, sortOrder));
-        }
-        return normalized.stream().sorted(canonicalOrder()).toList();
-    }
-
-    private CanonicalDefinition normalizeDefinition(ParameterDefinitionRequest request,
-                                                    String key,
-                                                    ParameterValueSource valueSource,
-                                                    int sortOrder) {
-        String description = blankToNull(request.description());
-        if (valueSource == ParameterValueSource.CONSTANT) {
-            String constant = normalizeConstant(request.constantValue(), key);
-            Map<String, String> envValues = normalizeEnvValues(request.envValues(), key);
-            return new CanonicalDefinition(key, valueSource, constant, envValues, null, null, 0,
-                    description, sortOrder);
-        }
-
-        ParameterTimeBasis timeBasis = parseEnum(
-                ParameterTimeBasis.class, request.timeBasis(), "时间基准不支持: " + key);
-        int offsetDays = request.offsetDays() == null ? 0 : request.offsetDays();
-        String format = normalizeRequired(request.format(), "时间参数必须配置格式: " + key);
-        try {
-            DateTimeFormatter.ofPattern(format, Locale.ROOT);
-        } catch (IllegalArgumentException ex) {
-            throw badRequest("时间格式不合法: " + key);
-        }
-        return new CanonicalDefinition(key, valueSource, null, Map.of(), timeBasis, format,
-                offsetDays, description, sortOrder);
-    }
-
-    private Map<String, String> normalizeEnvValues(@Nullable Map<String, String> rawEnvValues, String key) {
-        if (rawEnvValues == null || rawEnvValues.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> sorted = new TreeMap<>();
-        for (Map.Entry<String, String> entry : rawEnvValues.entrySet()) {
-            String envCode = entry.getKey() == null ? "" : entry.getKey().trim();
-            if (envCode.isEmpty()) {
-                throw badRequest("环境编码不能为空: " + key);
-            }
-            if (RuntimeEnvironmentService.PROD_CODE.equals(envCode)) {
-                throw badRequest("生产环境请直接填写主参数值: " + key);
-            }
-            if (environmentService != null) {
-                environmentService.requireActiveNonProd(envCode);
-            } else if (!ENV_CODE_PATTERN.matcher(envCode).matches()) {
-                throw badRequest("运行环境编码不合法: " + envCode);
-            }
-            String value = entry.getValue();
-            if (value == null) {
-                continue;
-            }
-            sorted.put(envCode, value);
-        }
-        return sorted.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sorted));
-    }
-
-    private String normalizeConstant(String value, String key) {
-        if (value == null) {
-            throw badRequest("常量参数不能为空: " + key);
-        }
-        return value;
-    }
-
-    private String resolveSystemTimeValue(CanonicalDefinition definition,
-                                          ParameterPreviewRequest request,
-                                          ZoneId runtimeTimezone) {
-        LocalDateTime referenceTime = definition.timeBasis() == ParameterTimeBasis.PLANNED_TIME
-                ? request.plannedTime()
-                : request.executionStartTime();
-        if (referenceTime == null) {
-            throw badRequest("计划时间不能为空: " + definition.key());
-        }
-        return referenceTime.atZone(runtimeTimezone)
-                .plusDays(definition.offsetDays())
-                .format(DateTimeFormatter.ofPattern(definition.format(), Locale.ROOT));
-    }
-
-    private String parseOverride(CanonicalDefinition definition, String value) {
-        if (value == null) {
-            throw badRequest("V1 不支持 null 参数: " + definition.key());
-        }
-        return value;
-    }
-
-    private CanonicalDefinition fromEntity(WbParameterDefinition entity) {
-        return new CanonicalDefinition(
-                entity.getParameterKey(),
-                ParameterValueSource.valueOf(entity.getValueSource()),
-                entity.getConstantValue(),
-                readEnvValuesJson(entity.getEnvValues()),
-                entity.getTimeBasis() == null ? null : ParameterTimeBasis.valueOf(entity.getTimeBasis()),
-                entity.getValueFormat(),
-                entity.getOffsetDays() == null ? 0 : entity.getOffsetDays(),
-                entity.getDescription(),
-                entity.getSortOrder()
-        );
-    }
-
-    private WbParameterDefinition toEntity(Long parameterGroupId, CanonicalDefinition definition) {
-        WbParameterDefinition entity = new WbParameterDefinition();
-        entity.setParameterGroupId(parameterGroupId);
-        entity.setParameterKey(definition.key());
-        entity.setValueSource(definition.valueSource().name());
-        entity.setConstantValue(definition.constantValue());
-        entity.setEnvValues(writeEnvValuesJson(definition.envValues()));
-        entity.setTimeBasis(definition.timeBasis() == null ? null : definition.timeBasis().name());
-        entity.setValueFormat(definition.format());
-        entity.setOffsetDays(definition.offsetDays());
-        entity.setDescription(definition.description());
-        entity.setSortOrder(definition.sortOrder());
-        return entity;
-    }
-
-    private Map<String, String> readEnvValuesJson(@Nullable String json) {
-        if (json == null || json.isBlank()) {
-            return Map.of();
-        }
-        try {
-            Map<String, String> parsed = objectMapper.readValue(json, ENV_VALUES_TYPE);
-            if (parsed == null || parsed.isEmpty()) {
-                return Map.of();
-            }
-            Map<String, String> sorted = new TreeMap<>();
-            parsed.forEach((k, v) -> {
-                if (k != null && !k.isBlank() && v != null) {
-                    sorted.put(k, v);
-                }
-            });
-            return sorted.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sorted));
-        } catch (JsonProcessingException ex) {
-            return Map.of();
-        }
-    }
-
-    @Nullable
-    private String writeEnvValuesJson(@Nullable Map<String, String> envValues) {
-        if (envValues == null || envValues.isEmpty()) {
-            return null;
-        }
-        try {
-            return objectMapper.writeValueAsString(envValues);
-        } catch (JsonProcessingException ex) {
-            throw new IllegalStateException("序列化参数环境值失败", ex);
-        }
     }
 
     private PageResult<ParameterGroupSummaryResponse> buildSummaryPage(@Nullable Long contextGroupId,
@@ -1182,22 +871,7 @@ public class ParameterGroupService {
                 group.getUpdatedBy(),
                 group.getCreatedAt(),
                 group.getUpdatedAt(),
-                definitions.stream().map(this::toDefinitionResponse).toList()
-        );
-    }
-
-    private ParameterDefinitionResponse toDefinitionResponse(WbParameterDefinition definition) {
-        return new ParameterDefinitionResponse(
-                definition.getId(),
-                definition.getParameterKey(),
-                definition.getValueSource(),
-                definition.getConstantValue(),
-                readEnvValuesJson(definition.getEnvValues()),
-                definition.getTimeBasis(),
-                definition.getValueFormat(),
-                definition.getOffsetDays(),
-                definition.getDescription(),
-                definition.getSortOrder()
+                definitions.stream().map(definitionSupport::toDefinitionResponse).toList()
         );
     }
 
@@ -1355,34 +1029,11 @@ public class ParameterGroupService {
     }
 
     private String parseVisibility(String visibility) {
-        String normalized = normalizeRequired(visibility, "可见范围不能为空").toUpperCase(Locale.ROOT);
+        String normalized = definitionSupport.normalizeRequired(visibility, "可见范围不能为空").toUpperCase(Locale.ROOT);
         if (!VISIBILITY_PRIVATE.equals(normalized)
                 && !VISIBILITY_SHARED_GROUPS.equals(normalized)
                 && !VISIBILITY_ALL_GROUPS.equals(normalized)) {
             throw badRequest("不支持的共享范围: " + visibility);
-        }
-        return normalized;
-    }
-
-    private Comparator<CanonicalDefinition> canonicalOrder() {
-        return Comparator.comparingInt(CanonicalDefinition::sortOrder).thenComparing(CanonicalDefinition::key);
-    }
-
-    private String normalizeCode(String code) {
-        String normalized = normalizeRequired(code, "参数组代码不能为空");
-        if (!KEY_PATTERN.matcher(normalized).matches()) {
-            throw badRequest("参数组代码格式不正确");
-        }
-        return normalized;
-    }
-
-    private String normalizeKey(String key) {
-        String normalized = normalizeRequired(key, "参数键不能为空");
-        if (!KEY_PATTERN.matcher(normalized).matches()) {
-            throw badRequest("参数键格式不正确: " + normalized);
-        }
-        if (normalized.toLowerCase(Locale.ROOT).startsWith("wbdata_")) {
-            throw badRequest("wbdata_ 前缀保留给系统使用: " + normalized);
         }
         return normalized;
     }
@@ -1395,37 +1046,6 @@ public class ParameterGroupService {
         return normalized;
     }
 
-    private <T extends Enum<T>> T parseEnum(Class<T> enumType, String value, String message) {
-        if (value == null || value.isBlank()) {
-            throw badRequest(message);
-        }
-        try {
-            return Enum.valueOf(enumType, value.trim().toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException ex) {
-            throw badRequest(message);
-        }
-    }
-
-    private ZoneId parseTimezone(String timezone) {
-        String normalized = normalizeRequired(timezone, "任务运行时区不能为空");
-        try {
-            return ZoneId.of(normalized);
-        } catch (RuntimeException ex) {
-            throw badRequest("任务运行时区不合法");
-        }
-    }
-
-    private String normalizeRequired(String value, String message) {
-        if (value == null || value.isBlank()) {
-            throw badRequest(message);
-        }
-        return value.trim();
-    }
-
-    private String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value.trim();
-    }
-
     private ResponseStatusException badRequest(String message) {
         return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
     }
@@ -1436,18 +1056,5 @@ public class ParameterGroupService {
 
     private ResponseStatusException concurrentModification() {
         return conflict("参数组已被其他操作修改，请刷新后重试");
-    }
-
-    private record CanonicalDefinition(
-            String key,
-            ParameterValueSource valueSource,
-            String constantValue,
-            Map<String, String> envValues,
-            ParameterTimeBasis timeBasis,
-            String format,
-            int offsetDays,
-            String description,
-            int sortOrder
-    ) {
     }
 }
