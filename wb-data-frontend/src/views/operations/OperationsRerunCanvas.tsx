@@ -95,7 +95,7 @@ function RerunCanvasNode({ data }: NodeProps<Node<RerunCanvasNodeData>>) {
             <Handle
                 type="target"
                 position={Position.Top}
-                className="operations-rerun-handle"
+                className="wb-reactflow-handle"
                 isConnectable={false}
             />
             <div className="operations-rerun-card__top">
@@ -125,7 +125,7 @@ function RerunCanvasNode({ data }: NodeProps<Node<RerunCanvasNodeData>>) {
             <Handle
                 type="source"
                 position={Position.Bottom}
-                className="operations-rerun-handle"
+                className="wb-reactflow-handle"
                 isConnectable={false}
             />
         </div>
@@ -278,7 +278,7 @@ export function OperationsRerunCanvas({
             ) : null}
 
             <ReadOnlyDagCanvas
-                wrapperClassName="operations-rerun-reactflow-wrap"
+                wrapperClassName="wb-reactflow-wrap operations-rerun-reactflow-wrap"
                 nodes={rfNodes}
                 edges={rfEdges}
                 nodeTypes={RERUN_NODE_TYPES}

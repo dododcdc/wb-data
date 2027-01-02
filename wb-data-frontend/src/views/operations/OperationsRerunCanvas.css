@@ -139,10 +139,8 @@
 }
 
 .operations-rerun-reactflow-wrap {
-    position: relative;
     height: 300px;
     min-height: 240px;
-    background: var(--color-bg-secondary);
 }
 
 .operations-rerun-card {
@@ -343,42 +341,4 @@
 .operations-rerun-node-role.is-skipped {
     background: var(--color-bg-tertiary);
     color: var(--color-text-muted);
-}
-
-.operations-rerun-handle {
-    width: 8px !important;
-    height: 8px !important;
-    border: 1.5px solid var(--color-bg-primary) !important;
-    background: rgba(166, 106, 71, 0.5) !important;
-}
-
-.operations-rerun-reactflow-wrap .react-flow__controls {
-    background: var(--color-bg-primary);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    box-shadow: var(--shadow-sm);
-    overflow: hidden;
-}
-
-.operations-rerun-reactflow-wrap .react-flow__controls-button {
-    background: var(--color-bg-primary);
-    color: var(--color-text-secondary);
-    border-bottom: 1px solid var(--color-border);
-}
-
-.operations-rerun-reactflow-wrap .react-flow__controls-button:hover {
-    background: var(--color-bg-tertiary);
-    color: var(--color-text-primary);
-}
-
-.operations-rerun-reactflow-wrap .react-flow__controls-button:last-child {
-    border-bottom: none;
-}
-
-.operations-rerun-reactflow-wrap .react-flow__controls-button svg {
-    fill: currentColor;
-}
-
-.operations-rerun-reactflow-wrap .react-flow__attribution {
-    display: none;
 }

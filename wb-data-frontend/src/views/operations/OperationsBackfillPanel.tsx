@@ -206,7 +206,7 @@ export function OperationsBackfillPanel({
                 <div>
                     <button
                         type="button"
-                        className="ops-backfill-name-btn"
+                        className="wb-list-name-btn"
                         onClick={() => setDetailBatchId(row.id)}
                     >
                         {row.name}
@@ -356,9 +356,9 @@ export function OperationsBackfillPanel({
                 : 'ready';
 
     return (
-        <div className="ops-backfill-panel">
-            <div className="ops-backfill-toolbar">
-                <div className="ops-backfill-search">
+        <div className="wb-list-panel">
+            <div className="wb-list-toolbar">
+                <div className="wb-list-search">
                     <Search size={14} />
                     <input
                         aria-label="搜索补数批次"
@@ -374,7 +374,7 @@ export function OperationsBackfillPanel({
                     id="backfill-status-filter"
                     ariaLabel="按状态筛选"
                     value={statusFilter}
-                    className="ops-backfill-select"
+                    className="wb-list-select ops-backfill-select"
                     options={[
                         { value: ALL_STATUS, label: '全部状态' },
                         { value: 'RUNNING', label: '补数中' },
@@ -393,7 +393,7 @@ export function OperationsBackfillPanel({
                     id="backfill-creator-filter"
                     ariaLabel="按发起人筛选"
                     value={creatorFilter}
-                    className="ops-backfill-select ops-backfill-select--creator"
+                    className="wb-list-select ops-backfill-select ops-backfill-select--creator"
                     options={creatorOptions}
                     onChange={(val) => {
                         setCreatorFilter(val);
@@ -421,7 +421,7 @@ export function OperationsBackfillPanel({
                         重置
                     </Button>
                 ) : null}
-                <div className="ops-backfill-toolbar__spacer">
+                <div className="wb-list-toolbar__spacer">
                     <Button
                         type="button"
                         variant="outline"
@@ -447,7 +447,7 @@ export function OperationsBackfillPanel({
                 </div>
             </div>
 
-            <div className="ops-backfill-table-wrap">
+            <div className="wb-list-table-wrap">
                 <DataList<BackfillBatchSummary>
                     rows={records}
                     columns={columns}

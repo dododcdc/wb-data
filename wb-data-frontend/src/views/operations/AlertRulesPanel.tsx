@@ -253,7 +253,7 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
                 : 'ready';
 
     return (
-        <div className="ops-alerts-panel">
+        <div className="wb-list-panel">
             {!channelsQuery.isLoading && channels.length === 0 ? (
                 <div className="ops-alerts-banner">
                     <span>
@@ -274,8 +274,8 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
                 </div>
             ) : null}
 
-            <div className="ops-alerts-toolbar">
-                <div className="ops-alerts-search">
+            <div className="wb-list-toolbar">
+                <div className="wb-list-search">
                     <Search size={14} />
                     <input
                         aria-label="搜索告警规则"
@@ -287,7 +287,7 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
                 <SimpleSelect
                     id="alert-rule-status-filter"
                     value={enabledFilter}
-                    className="ops-alerts-select"
+                    className="wb-list-select ops-alerts-select"
                     options={[
                         { value: ALL_ENABLED, label: '全部状态' },
                         { value: 'true', label: '已启用' },
@@ -295,7 +295,7 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
                     ]}
                     onChange={setEnabledFilter}
                 />
-                <div className="ops-alerts-toolbar__spacer">
+                <div className="wb-list-toolbar__spacer">
                     <Button
                         type="button"
                         variant="outline"
@@ -321,7 +321,7 @@ export function AlertRulesPanel({ groupId, canEdit, syncedBranches }: AlertRules
                 </div>
             </div>
 
-            <div className="ops-alerts-table-wrap">
+            <div className="wb-list-table-wrap">
                 <DataList<AlertRule>
                     rows={rules}
                     columns={columns}

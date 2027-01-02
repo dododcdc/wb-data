@@ -201,7 +201,7 @@ export default function DataCatalogPage() {
                     <div className="cat-table-title-row">
                         <button
                             type="button"
-                            className="cat-table-name-btn"
+                            className="wb-list-name-btn cat-table-name-btn"
                             onClick={() => setSelectedTarget(row)}
                         >
                             {row.database ? `${row.database}.${row.table}` : row.table}
@@ -345,8 +345,8 @@ export default function DataCatalogPage() {
                 </div>
             </div>
 
-            <div className="cat-toolbar">
-                <div className="cat-search">
+            <div className="wb-list-toolbar">
+                <div className="wb-list-search">
                     <Search size={14} />
                     <input
                         type="text"
@@ -362,7 +362,7 @@ export default function DataCatalogPage() {
 
                 {branchOptions.length > 0 ? (
                     <SimpleSelect
-                        className="cat-select is-branch"
+                        className="wb-list-select cat-select is-branch"
                         value={activeBranch}
                         options={branchOptions}
                         onChange={(v) => {
@@ -375,7 +375,7 @@ export default function DataCatalogPage() {
                 ) : null}
 
                 <SimpleSelect
-                    className="cat-select is-ds"
+                    className="wb-list-select cat-select is-ds"
                     value={dataSourceFilter}
                     options={dataSourceOptions}
                     onChange={(v) => {
@@ -386,7 +386,7 @@ export default function DataCatalogPage() {
                 />
 
                 <SimpleSelect
-                    className="cat-select is-quality"
+                    className="wb-list-select cat-select is-quality"
                     value={qualityFilter}
                     options={QUALITY_FILTER_OPTIONS}
                     onChange={(v) => {
@@ -396,7 +396,7 @@ export default function DataCatalogPage() {
                     ariaLabel="按质量状态筛选"
                 />
 
-                <div className="cat-toolbar__spacer">
+                <div className="wb-list-toolbar__spacer">
                     <Button
                         type="button"
                         variant="outline"
@@ -413,7 +413,7 @@ export default function DataCatalogPage() {
                 </div>
             </div>
 
-            <div className="cat-table-wrap">
+            <div className="wb-list-table-wrap">
                 <DataList<CatalogTableSummary>
                     columns={columns}
                     rows={records}

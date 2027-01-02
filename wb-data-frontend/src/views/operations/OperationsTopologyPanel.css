@@ -220,10 +220,8 @@
 }
 
 .ops-topo-reactflow-wrap {
-    position: relative;
     flex: 1;
     min-height: 360px;
-    background: var(--color-bg-secondary);
 }
 
 .ops-topo-empty {
@@ -393,31 +391,6 @@
     color: var(--color-text-secondary);
     font-family: var(--font-mono);
     font-size: 0.68rem;
-}
-
-.ops-topo-handle {
-    width: 8px !important;
-    height: 8px !important;
-    border: 1.5px solid var(--color-bg-primary) !important;
-    background: rgba(166, 106, 71, 0.5) !important;
-}
-
-.ops-topo-reactflow-wrap .react-flow__controls {
-    background: var(--color-bg-primary);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    box-shadow: var(--shadow-sm);
-    overflow: hidden;
-}
-
-.ops-topo-reactflow-wrap .react-flow__controls-button {
-    background: var(--color-bg-primary);
-    color: var(--color-text-secondary);
-    border-bottom: 1px solid var(--color-border);
-}
-
-.ops-topo-reactflow-wrap .react-flow__attribution {
-    display: none;
 }
 
 /* List View */

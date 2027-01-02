@@ -161,7 +161,7 @@ function TopologyDagNode({ data }: NodeProps<Node<TopologyDagNodeData>>) {
                 }
             }}
         >
-            <Handle type="target" position={Position.Left} className="ops-topo-handle" />
+            <Handle type="target" position={Position.Left} className="wb-reactflow-handle" />
             <div className="ops-topo-card__top">
                 <span className="ops-topo-card__title">{flow.flowId}</span>
                 {isRootCauseFailure ? (
@@ -187,7 +187,7 @@ function TopologyDagNode({ data }: NodeProps<Node<TopologyDagNodeData>>) {
                     ) : null}
                 </span>
             </div>
-            <Handle type="source" position={Position.Right} className="ops-topo-handle" />
+            <Handle type="source" position={Position.Right} className="wb-reactflow-handle" />
         </div>
     );
 }
@@ -602,7 +602,7 @@ export function OperationsTopologyPanel({
                     </div>
                 ) : viewMode === 'graph' ? (
                     <ReadOnlyDagCanvas
-                        wrapperClassName="ops-topo-reactflow-wrap"
+                        wrapperClassName="wb-reactflow-wrap ops-topo-reactflow-wrap"
                         nodes={rfNodes}
                         edges={rfEdges}
                         nodeTypes={NODE_TYPES}

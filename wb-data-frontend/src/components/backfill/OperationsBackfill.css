@@ -1,51 +1,6 @@
-.ops-backfill-panel {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    overflow: hidden;
-}
-
-.ops-backfill-toolbar {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-}
-
-.ops-backfill-search {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 10px;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    background: var(--admin-list-board-bg);
-    color: var(--color-text-muted);
-    min-width: 220px;
-    flex: 0 1 280px;
-}
-
-.ops-backfill-search input {
-    border: none;
-    background: transparent;
-    color: var(--color-text-primary);
-    font: inherit;
-    font-size: 0.8125rem;
-    outline: none;
-    width: 100%;
-}
-
 .ops-backfill-select {
     width: 124px;
     flex: 0 0 124px;
-    height: 32px;
-    border-radius: 8px;
-    background: var(--admin-list-board-bg);
-    font-size: 0.8125rem;
 }
 
 .ops-backfill-select--creator {
@@ -57,21 +12,6 @@
     flex: 0 1 auto;
     min-width: 148px;
     max-width: 310px;
-}
-
-.ops-backfill-toolbar__spacer {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.ops-backfill-table-wrap {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: auto;
 }
 
 .ops-backfill-tag {
@@ -154,22 +94,6 @@
 .ops-backfill-progress__failed {
     color: var(--color-error);
     font-weight: 500;
-}
-
-.ops-backfill-name-btn {
-    background: transparent;
-    border: none;
-    padding: 0;
-    color: var(--color-text-primary);
-    font: inherit;
-    font-weight: 600;
-    text-align: left;
-    cursor: pointer;
-}
-
-.ops-backfill-name-btn:hover {
-    color: var(--color-brand);
-    text-decoration: underline;
 }
 
 .ops-backfill-sub {
@@ -548,20 +472,6 @@
     flex-wrap: wrap;
 }
 
-.ops-backfill-cron-badge {
-    display: inline-flex;
-    align-items: center;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: 6px;
-    border: 1px solid var(--color-border);
-    background: var(--color-bg-secondary);
-    color: var(--color-text-muted);
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    font-weight: 500;
-}
-
 .ops-backfill-add-range-btn {
     display: inline-flex;
     align-items: center;
@@ -865,58 +775,6 @@
     font-size: 0.76rem;
     font-weight: 500;
     color: var(--color-text-secondary);
-}
-
-.ops-backfill-flow-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-height: 180px;
-    overflow-y: auto;
-}
-
-.ops-backfill-flow-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 10px;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    background: var(--color-bg-primary);
-    font-size: 0.8rem;
-}
-
-.ops-backfill-flow-item input[type='checkbox'] {
-    width: 14px;
-    height: 14px;
-    accent-color: var(--color-brand);
-    flex-shrink: 0;
-}
-
-.ops-backfill-flow-order {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 999px;
-    background: var(--color-bg-tertiary);
-    color: var(--color-text-secondary);
-    font-size: 0.7rem;
-    font-weight: 600;
-    flex-shrink: 0;
-}
-
-.ops-backfill-flow-id {
-    font-weight: 600;
-    color: var(--color-text-primary);
-}
-
-.ops-backfill-flow-up {
-    margin-left: auto;
-    font-size: 0.72rem;
-    color: var(--color-text-muted);
-    font-family: var(--font-mono);
 }
 
 .ops-backfill-time-chips {

@@ -75,7 +75,7 @@ export function OperationsQualityLogsPanel({
                 <div>
                     <button
                         type="button"
-                        className="ops-dq-name-btn"
+                        className="wb-list-name-btn"
                         onClick={() => setDetailRun(row)}
                     >
                         {row.flowId}
@@ -166,9 +166,9 @@ export function OperationsQualityLogsPanel({
                 : 'ready';
 
     return (
-        <div className="ops-dq-panel">
-            <div className="ops-dq-toolbar">
-                <div className="ops-dq-search">
+        <div className="wb-list-panel">
+            <div className="wb-list-toolbar">
+                <div className="wb-list-search">
                     <Search size={14} />
                     <input
                         aria-label="搜索质量校验记录"
@@ -184,7 +184,7 @@ export function OperationsQualityLogsPanel({
                     id="quality-log-status-filter"
                     ariaLabel="按校验结果筛选"
                     value={statusFilter}
-                    className="ops-dq-select"
+                    className="wb-list-select ops-dq-select"
                     options={[
                         { value: ALL_STATUS, label: '全部结果' },
                         { value: 'BLOCKED', label: '阻断失败' },
@@ -210,7 +210,7 @@ export function OperationsQualityLogsPanel({
                         重置
                     </Button>
                 ) : null}
-                <div className="ops-dq-toolbar__spacer">
+                <div className="wb-list-toolbar__spacer">
                     <Button
                         type="button"
                         variant="outline"
@@ -224,7 +224,7 @@ export function OperationsQualityLogsPanel({
                 </div>
             </div>
 
-            <div className="ops-dq-table-wrap">
+            <div className="wb-list-table-wrap">
                 <DataList<QualityCheckRunResponse>
                     rows={records}
                     columns={columns}

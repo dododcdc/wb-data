@@ -672,7 +672,7 @@ function CompareCanvasPane({
                 </div>
             ) : null}
 
-            <div className="offline-compare-reactflow-wrap">
+            <div className="wb-reactflow-wrap offline-compare-reactflow-wrap">
                 {nodes.length === 0 ? (
                     <div className="offline-compare-pane-empty">
                         <Crosshair size={20} aria-hidden="true" />

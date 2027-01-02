@@ -79,7 +79,7 @@ function BackfillDagNode({ data }: NodeProps<Node<BackfillDagNodeData>>) {
                 }
             }}
         >
-            <Handle type="target" position={Position.Left} className="backfill-dag-handle" />
+            <Handle type="target" position={Position.Left} className="wb-reactflow-handle" />
             <div className="backfill-dag-card__top">
                 <span className="backfill-dag-card__check" aria-hidden="true">
                     {data.root ? (
@@ -101,7 +101,7 @@ function BackfillDagNode({ data }: NodeProps<Node<BackfillDagNodeData>>) {
                 </span>
                 <span className={`backfill-dag-role-pill ${stateClass}`}>{roleLabel}</span>
             </div>
-            <Handle type="source" position={Position.Right} className="backfill-dag-handle" />
+            <Handle type="source" position={Position.Right} className="wb-reactflow-handle" />
         </div>
     );
 }
@@ -296,7 +296,7 @@ export function BackfillDagCanvas({
 
             {viewMode === 'graph' ? (
                 <ReadOnlyDagCanvas
-                    wrapperClassName="backfill-dag-reactflow-wrap"
+                    wrapperClassName="wb-reactflow-wrap backfill-dag-reactflow-wrap"
                     nodes={layoutNodes}
                     edges={layoutEdges}
                     nodeTypes={NODE_TYPES}

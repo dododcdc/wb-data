@@ -172,12 +172,12 @@ export function AlertDeliveriesPanel({ groupId, onOpenExecution }: AlertDeliveri
                 : 'ready';
 
     return (
-        <div className="ops-alerts-panel">
-            <div className="ops-alerts-toolbar">
+        <div className="wb-list-panel">
+            <div className="wb-list-toolbar">
                 <SimpleSelect
                     id="alert-delivery-event-filter"
                     value={eventType}
-                    className="ops-alerts-select"
+                    className="wb-list-select ops-alerts-select"
                     options={[
                         { value: ALL_VALUE, label: '全部事件' },
                         ...Object.entries(ALERT_EVENT_TYPE_LABELS).map(([value, label]) => ({ value, label })),
@@ -190,7 +190,7 @@ export function AlertDeliveriesPanel({ groupId, onOpenExecution }: AlertDeliveri
                 <SimpleSelect
                     id="alert-delivery-status-filter"
                     value={status}
-                    className="ops-alerts-select"
+                    className="wb-list-select ops-alerts-select"
                     options={[
                         { value: ALL_VALUE, label: '全部状态' },
                         { value: 'SUCCESS', label: '发送成功' },
@@ -205,14 +205,14 @@ export function AlertDeliveriesPanel({ groupId, onOpenExecution }: AlertDeliveri
                 <SimpleSelect
                     id="alert-delivery-rule-filter"
                     value={ruleIdFilter}
-                    className="ops-alerts-select ops-alerts-select--wide"
+                    className="wb-list-select ops-alerts-select ops-alerts-select--wide"
                     options={ruleOptions}
                     onChange={(val) => {
                         setRuleIdFilter(val);
                         setPage(1);
                     }}
                 />
-                <div className="ops-alerts-search">
+                <div className="wb-list-search">
                     <Search size={14} />
                     <input
                         aria-label="搜索告警记录"
@@ -224,7 +224,7 @@ export function AlertDeliveriesPanel({ groupId, onOpenExecution }: AlertDeliveri
                         }}
                     />
                 </div>
-                <div className="ops-alerts-toolbar__spacer">
+                <div className="wb-list-toolbar__spacer">
                     <Button
                         type="button"
                         variant="outline"
@@ -237,7 +237,7 @@ export function AlertDeliveriesPanel({ groupId, onOpenExecution }: AlertDeliveri
                 </div>
             </div>
 
-            <div className="ops-alerts-table-wrap">
+            <div className="wb-list-table-wrap">
                 <DataList<AlertDeliveryLogItem>
                     rows={records}
                     columns={columns}

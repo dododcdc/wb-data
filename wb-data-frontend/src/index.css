@@ -5,6 +5,7 @@
 @import "@fontsource-variable/source-serif-4";
 @import "./components/ui/form-input-group.css";
 @import "./styles/animations.css";
+@import "./styles/wb-primitives.css";
 
 @custom-variant dark (&:is(.dark *));
 

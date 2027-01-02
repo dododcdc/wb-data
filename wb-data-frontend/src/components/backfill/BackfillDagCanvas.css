@@ -147,10 +147,8 @@
 }
 
 .backfill-dag-reactflow-wrap {
-    position: relative;
     height: 330px;
     min-height: 260px;
-    background: var(--color-bg-secondary);
 }
 
 .backfill-dag-card {
@@ -313,44 +311,6 @@
 .backfill-dag-role-pill.is-skipped {
     background: var(--color-bg-tertiary);
     color: var(--color-text-muted);
-}
-
-.backfill-dag-handle {
-    width: 8px !important;
-    height: 8px !important;
-    border: 1.5px solid var(--color-bg-primary) !important;
-    background: rgba(166, 106, 71, 0.5) !important;
-}
-
-.backfill-dag-reactflow-wrap .react-flow__controls {
-    background: var(--color-bg-primary);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    box-shadow: var(--shadow-sm);
-    overflow: hidden;
-}
-
-.backfill-dag-reactflow-wrap .react-flow__controls-button {
-    background: var(--color-bg-primary);
-    color: var(--color-text-secondary);
-    border-bottom: 1px solid var(--color-border);
-}
-
-.backfill-dag-reactflow-wrap .react-flow__controls-button:hover {
-    background: var(--color-bg-tertiary);
-    color: var(--color-text-primary);
-}
-
-.backfill-dag-reactflow-wrap .react-flow__controls-button:last-child {
-    border-bottom: none;
-}
-
-.backfill-dag-reactflow-wrap .react-flow__controls-button svg {
-    fill: currentColor;
-}
-
-.backfill-dag-reactflow-wrap .react-flow__attribution {
-    display: none;
 }
 
 /* High-performance List View fallback */
