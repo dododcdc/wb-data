@@ -6,8 +6,14 @@ import {
     type OfflineFlowDocument,
 } from '../../../api/offline';
 import type { FeedbackPayload } from '../../../hooks/useOperationFeedback';
-import { getPushErrorMessage, getSafeDisplayText, getUserFacingErrorMessage } from '../../../utils/error';
 import { captureOfflineBranchGuard, getActiveOfflineBranchForRequest } from '../../../utils/offlineBranchStore';
+import {
+    cleanBranchLabel,
+    didWorkbenchContextChange,
+    evaluatePublishContextDrift,
+    isSameLiveContextKey,
+    type WorkbenchFlowContext,
+} from '../workbenchContextGuard';
 import type { CommitRepoOptions } from './useOfflineRepositoryWorkflow';
 import type { CommitCurrentFlowOptions } from '../draft/useFlowEditingSession';
 import type {
@@ -17,13 +23,22 @@ import type {
     FlowDeletionProbeState,
 } from './OfflineCommitDialogs';
 import {
-    buildPushWarningDetail,
-    extractPendingDeletionPaths,
-    formatPendingDeletionsNote,
-    isPushResultSuccessful,
-} from './pushFeedback';
+    buildCommitOnlySuccessFeedback,
+    buildFlowPushRequestOptions,
+    buildPushSuccessFeedback,
+    classifyFlowPushError,
+    classifyFlowPushResult,
+    COMMIT_FAILURE_FALLBACK,
+    computeFlowRetryBlockedReason,
+    PUSH_FAILURE_FALLBACK,
+    resolveRemainingPendingDeletions,
+    safeFormatPublishError,
+    validateRepoCommitBranchConsistency,
+    type FlowPushOutcome,
+} from './publishWorkflowKernel';
+import { extractPendingDeletionPaths } from './pushFeedback';
 
-interface FlowAttempt extends FrozenContext {
+interface FlowAttempt extends WorkbenchFlowContext {
     actionKind: FlowCommitRetryTarget | 'push' | 'standalone';
     includePendingDeletions?: boolean;
     commitSha?: string | null;
@@ -58,36 +73,6 @@ interface UseOfflinePublishWorkflowParams {
     refreshDeployment: () => void;
     setRebuildDialogOpen: (open: boolean) => void;
     showFeedback: (payload: FeedbackPayload, durationMs?: number | null) => void;
-}
-
-type FlowPushOutcome =
-    | { kind: 'success'; branch: string; warning: string | null; syncTriggered: boolean | undefined }
-    | { kind: 'remote-deleted' }
-    | { kind: 'failed'; message: string };
-
-interface FrozenContext {
-    groupId: number;
-    branch: string;
-    flowPath: string;
-}
-
-const PUSH_FAILURE_FALLBACK = '推送失败，请稍后重试';
-const COMMIT_FAILURE_FALLBACK = '提交失败，请稍后重试';
-const RETRY_DRIFT_MESSAGE = '当前分支或任务已切换，请回到原分支/任务后重试，或关闭弹窗';
-
-function safeFormatError(error: unknown, fallback: string, isPush: boolean): string {
-    try {
-        const value = isPush
-            ? getPushErrorMessage(error, fallback)
-            : getUserFacingErrorMessage(error, fallback);
-        return typeof value === 'string' && value.trim() ? value : fallback;
-    } catch {
-        return fallback;
-    }
-}
-
-function cleanBranchLabel(value: string | null | undefined): string | undefined {
-    return value && value !== '未初始化' ? value : undefined;
 }
 
 export function useOfflinePublishWorkflow({
@@ -145,9 +130,9 @@ export function useOfflinePublishWorkflow({
     const mountedRef = useRef(true);
 
     // Dialog-open frozen context + last attempted frozen context for retries.
-    const frozenCommitContextRef = useRef<FrozenContext | null>(null);
-    const frozenStandaloneContextRef = useRef<FrozenContext | null>(null);
-    const lastCommitContextRef = useRef<FrozenContext | null>(null);
+    const frozenCommitContextRef = useRef<WorkbenchFlowContext | null>(null);
+    const frozenStandaloneContextRef = useRef<WorkbenchFlowContext | null>(null);
+    const lastCommitContextRef = useRef<WorkbenchFlowContext | null>(null);
     const lastCommitIntentRef = useRef<{
         mode: CommitMode;
         intent: FlowCommitRetryTarget;
@@ -205,32 +190,15 @@ export function useOfflinePublishWorkflow({
         mountedRef.current && activeAttemptRef.current === attempt
     ), []);
 
-    const evaluateContextDrift = useCallback((frozen: FrozenContext | null) => {
-        const ctx = currentContextRef.current;
-        const storeBranch = ctx.groupId ? getActiveOfflineBranchForRequest(ctx.groupId) : null;
-        const pageB = cleanBranchLabel(ctx.branch) || '';
-        if (!frozen) {
-            return {
-                hasDrift: true,
-                messageForConfirm: `页面显示分支为 ${pageB || '未知'}，当前分支状态已变化为 ${storeBranch || '未知'}，为避免推错分支请刷新页面或重新选择分支后再操作`,
-                messageForRetry: RETRY_DRIFT_MESSAGE,
-            };
-        }
-        const storeDrift = storeBranch !== null && storeBranch !== frozen.branch;
-        const pageBranchDrift = Boolean(pageB && frozen.branch && pageB !== frozen.branch);
-        const sessionBranchDrift = Boolean(sessionBranchClean && pageB && sessionBranchClean !== pageB);
-        const groupOrFlowDrift = ctx.groupId !== frozen.groupId || ctx.flowPath !== frozen.flowPath;
-        const hasDrift = storeDrift || pageBranchDrift || sessionBranchDrift || groupOrFlowDrift;
-        const currentBranchText = storeBranch || pageB || frozen.branch || '未知';
-        return {
-            hasDrift,
-            messageForConfirm: (storeDrift || pageBranchDrift || sessionBranchDrift)
-                ? `页面显示分支为 ${frozen.branch || pageB || '未知'}，当前分支状态已变化为 ${currentBranchText}，为避免推错分支请刷新页面或重新选择分支后再操作`
-                : '当前打开的任务已切换，为避免提交或推送到错误任务，请关闭弹窗后重新确认',
-            messageForRetry: storeDrift || pageBranchDrift
-                ? RETRY_DRIFT_MESSAGE
-                : '当前分支或任务已切换，请回到原分支/任务后重试，或关闭弹窗',
-        };
+    const evaluateContextDrift = useCallback((frozen: WorkbenchFlowContext | null) => {
+        const current = currentContextRef.current;
+        const storeBranch = current.groupId ? getActiveOfflineBranchForRequest(current.groupId) : null;
+        return evaluatePublishContextDrift({
+            frozen,
+            current,
+            storeBranch,
+            sessionBranch: sessionBranchClean,
+        });
     }, [sessionBranchClean]);
 
     const releaseAttempt = useCallback((attempt: FlowAttempt) => {
@@ -323,11 +291,7 @@ export function useOfflinePublishWorkflow({
         const next = { groupId, branch: effectiveBranch, flowPath: activeFlowPath };
         const prev = lastContextKeyRef.current;
         lastContextKeyRef.current = next;
-        if (!prev) return;
-        const groupOrFlowChanged = prev.groupId !== next.groupId || prev.flowPath !== next.flowPath;
-        // Initial empty -> loaded branch establishment is not a user branch switch.
-        const realBranchSwitch = Boolean(prev.branch && next.branch && prev.branch !== next.branch);
-        if (groupOrFlowChanged || realBranchSwitch) {
+        if (didWorkbenchContextChange(prev, next)) {
             invalidateFlowContext();
         }
     }, [groupId, effectiveBranch, activeFlowPath, invalidateFlowContext]);
@@ -342,8 +306,7 @@ export function useOfflinePublishWorkflow({
                 || ctx.branch;
             const nextKey = { groupId, branch: nextBranch, flowPath: ctx.flowPath };
             currentContextRef.current = { groupId: ctx.groupId, branch: nextBranch, flowPath: ctx.flowPath };
-            const prev = lastContextKeyRef.current;
-            if (!prev || prev.groupId !== nextKey.groupId || prev.branch !== nextKey.branch || prev.flowPath !== nextKey.flowPath) {
+            if (!isSameLiveContextKey(lastContextKeyRef.current, nextKey)) {
                 lastContextKeyRef.current = nextKey;
                 invalidateFlowContext();
             }
@@ -420,60 +383,12 @@ export function useOfflinePublishWorkflow({
         targetBranch: string,
         pushExtras?: { commitSha?: string | null; includePendingDeletions?: boolean } | null,
     ): Promise<FlowPushOutcome> => {
-        const pushOptions: {
-            branch?: string;
-            commitSha?: string;
-            includePendingDeletions?: boolean;
-        } = {};
-        if (targetBranch) pushOptions.branch = targetBranch;
-        if (typeof pushExtras?.commitSha === 'string' && pushExtras.commitSha.trim()) {
-            pushOptions.commitSha = pushExtras.commitSha;
-        }
-        if (typeof pushExtras?.includePendingDeletions === 'boolean') {
-            pushOptions.includePendingDeletions = pushExtras.includePendingDeletions;
-        }
+        const pushOptions = buildFlowPushRequestOptions(targetBranch, pushExtras);
         try {
-            const result = await pushOfflineCurrentFlow(
-                targetGroupId,
-                targetFlowPath,
-                Object.keys(pushOptions).length > 0 ? pushOptions : undefined,
-            );
-            if (isPushResultSuccessful(result)) {
-                return {
-                    kind: 'success',
-                    branch: typeof result.branch === 'string' ? result.branch.trim() : '',
-                    warning: result.warning ?? null,
-                    syncTriggered: result.syncTriggered,
-                };
-            }
-            if (result.remoteDeleted) {
-                return { kind: 'remote-deleted' };
-            }
-            const fallbackText = '推送未完成，远端分支可能尚未更新，请重试推送';
-            let businessMessage = '';
-            try {
-                businessMessage = getSafeDisplayText(result.message, '');
-            } catch { businessMessage = ''; }
-            return {
-                kind: 'failed',
-                message: businessMessage
-                    ? safeFormatError(new Error(businessMessage), fallbackText, false)
-                    : fallbackText,
-            };
+            const result = await pushOfflineCurrentFlow(targetGroupId, targetFlowPath, pushOptions);
+            return classifyFlowPushResult(result);
         } catch (error) {
-            if (typeof error === 'object' && error !== null && 'response' in error) {
-                const resp = error.response;
-                if (typeof resp === 'object' && resp !== null && 'data' in resp) {
-                    const payload: unknown = resp.data;
-                    if (typeof payload === 'object' && payload !== null) {
-                        const nested = 'data' in payload ? payload.data : undefined;
-                        const flagged = ('remoteDeleted' in payload && payload.remoteDeleted === true)
-                            || (typeof nested === 'object' && nested !== null && 'remoteDeleted' in nested && nested.remoteDeleted === true);
-                        if (flagged) return { kind: 'remote-deleted' };
-                    }
-                }
-            }
-            return { kind: 'failed', message: safeFormatError(error, PUSH_FAILURE_FALLBACK, true) };
+            return classifyFlowPushError(error);
         }
     }, []);
 
@@ -483,26 +398,13 @@ export function useOfflinePublishWorkflow({
         warning?: unknown;
         pendingDeletions?: string[];
     }) => {
-        const resolvedBranch = options.branch.trim() || options.fallbackBranch?.trim() || '';
-        const title = resolvedBranch ? `已推送到远端分支 ${resolvedBranch}` : '已推送到远端分支';
-        let warningDetail = '';
+        const feedback = buildPushSuccessFeedback(options);
         try {
-            warningDetail = buildPushWarningDetail({
-                warning: options.warning,
-                pendingDeletions: options.pendingDeletions,
-            });
-        } catch { warningDetail = ''; }
-        try {
-            if (warningDetail) {
-                showFeedback({
-                    tone: 'warning',
-                    title,
-                    detail: warningDetail,
-                    action: { label: '知道了', onClick: () => {} },
-                }, null);
-                return;
+            if (feedback.durationMs === undefined) {
+                showFeedback(feedback.payload);
+            } else {
+                showFeedback(feedback.payload, feedback.durationMs);
             }
-            showFeedback({ tone: 'success', title, detail: '' });
         } catch { /* dialog already unlocked and closed */ }
     }, [showFeedback]);
 
@@ -590,7 +492,7 @@ export function useOfflinePublishWorkflow({
             if (flowCommitPhaseRef.current !== 'commit-error' || !frozenIntent || !lastCommitContextRef.current) return;
         }
 
-        const frozenCtx: FrozenContext | null = input.isRetry
+        const frozenCtx: WorkbenchFlowContext | null = input.isRetry
             ? lastCommitContextRef.current
             : (frozenCommitContextRef.current ?? (groupId && activeFlowPath
                 ? { groupId, branch: pageBranch || effectiveBranch, flowPath: activeFlowPath }
@@ -668,7 +570,7 @@ export function useOfflinePublishWorkflow({
         try {
             if (!committed) {
                 const msg = commitFailure !== undefined
-                    ? safeFormatError(commitFailure, COMMIT_FAILURE_FALLBACK, false)
+                    ? safeFormatPublishError(commitFailure, COMMIT_FAILURE_FALLBACK, false)
                     : '提交未完成，请检查节点配置或未保存改动后重试';
                 releaseAttempt(attempt);
                 setFlowCommitError(msg || COMMIT_FAILURE_FALLBACK);
@@ -676,12 +578,11 @@ export function useOfflinePublishWorkflow({
                 return;
             }
 
-            let remaining: string[];
-            if (Array.isArray(commitResult?.pendingDeletions)) {
-                remaining = extractPendingDeletionPaths({ pendingDeletions: commitResult.pendingDeletions });
-            } else {
-                remaining = includePendingDeletions ? [] : remainingDeletionsRef.current;
-            }
+            const remaining = resolveRemainingPendingDeletions(
+                commitResult,
+                includePendingDeletions,
+                remainingDeletionsRef.current,
+            );
             remainingDeletionsRef.current = remaining;
             setPendingList(remaining);
 
@@ -695,16 +596,11 @@ export function useOfflinePublishWorkflow({
                 setCommitMessage('');
                 setFlowCommitError(null);
                 try {
-                    const title = getSafeDisplayText(commitResult?.message, '') || '当前任务提交成功';
-                    if (remaining.length > 0) {
-                        showFeedback({
-                            tone: 'warning',
-                            title,
-                            detail: `${formatPendingDeletionsNote(remaining.length)}，未提交删除仍保留在本地`,
-                            action: { label: '知道了', onClick: () => {} },
-                        }, null);
+                    const feedback = buildCommitOnlySuccessFeedback(commitResult, remaining);
+                    if (feedback.durationMs === undefined) {
+                        showFeedback(feedback.payload);
                     } else {
-                        showFeedback({ tone: 'success', title, detail: '' });
+                        showFeedback(feedback.payload, feedback.durationMs);
                     }
                 } catch { /* already unlocked and closed */ }
                 triggerBackgroundStatusRefresh(frozenBranch, { groupId: targetGroupId, flowPath: targetFlowPath });
@@ -717,7 +613,7 @@ export function useOfflinePublishWorkflow({
         } catch (unexpected) {
             if (!canContinue(attempt)) return;
             releaseAttempt(attempt);
-            setFlowCommitError(safeFormatError(unexpected, COMMIT_FAILURE_FALLBACK, false));
+            setFlowCommitError(safeFormatPublishError(unexpected, COMMIT_FAILURE_FALLBACK, false));
             setPhase('commit-error');
         }
     }, [
@@ -804,12 +700,16 @@ export function useOfflinePublishWorkflow({
         if (!groupId || activeAttemptRef.current || repoAttemptRef.current) return;
         const attempt = { ...(repoDialogRef.current ?? { groupId, branch: currentBranch ?? '' }) };
         const { branch } = attempt;
-        if (!branch || attempt.groupId !== groupId || branch !== currentBranch || branch !== getActiveOfflineBranchForRequest(groupId)) {
-            showFeedback({ tone: 'error', title: '仓库分支不一致，已中止提交', detail: '请刷新页面，确认当前分支后再提交' }, null);
-            return;
-        }
-        if (activeFlowPath && sessionBranch !== branch) {
-            showFeedback({ tone: 'error', title: '当前任务修改属于其他分支', detail: '请先切换回原任务分支处理修改后再提交' }, null);
+        const branchError = validateRepoCommitBranchConsistency({
+            attempt,
+            groupId,
+            currentBranch,
+            storeBranch: getActiveOfflineBranchForRequest(groupId),
+            activeFlowPath,
+            sessionBranch,
+        });
+        if (branchError) {
+            showFeedback(branchError, null);
             return;
         }
         const isSameSession = captureSessionGuard?.();
@@ -953,15 +853,14 @@ export function useOfflinePublishWorkflow({
         setRepoCommitDialogOpen(true);
     }, [groupId, setRepoCommitDialogOpen]);
 
-    const flowRetryBlockedReason = (() => {
-        if (flowCommitPhase !== 'push-error' || !flowCommitDialogOpen) return null;
-        const attempt = lastPushAttemptRef.current;
-        if (!attempt) return null;
-        const mismatch = attempt.groupId !== groupId
-            || attempt.flowPath !== activeFlowPath
-            || (effectiveBranch && attempt.branch !== effectiveBranch);
-        return mismatch ? RETRY_DRIFT_MESSAGE : null;
-    })();
+    const flowRetryBlockedReason = computeFlowRetryBlockedReason({
+        phase: flowCommitPhase,
+        dialogOpen: flowCommitDialogOpen,
+        lastPushAttempt: lastPushAttemptRef.current,
+        groupId,
+        activeFlowPath,
+        effectiveBranch,
+    });
 
     const activeAttemptNow = activeAttemptRef.current;
     const flowInFlightBusy = Boolean(
