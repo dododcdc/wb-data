@@ -255,6 +255,25 @@ abstract class GitRepositoryOperations {
         return diff / 1_000_000L + (diff % 1_000_000L == 0 ? 0L : 1L);
     }
 
+    @org.springframework.lang.Nullable
+    protected String tryRevParse(Path repoPath, String ref) {
+        try {
+            String value = runGit(repoPath, "rev-parse", "--verify", ref);
+            return value.isBlank() ? null : value;
+        } catch (GitException ex) {
+            return null;
+        }
+    }
+
+    protected boolean isAncestor(Path repoPath, String ancestor, String descendant) {
+        try {
+            runGit(repoPath, "merge-base", "--is-ancestor", ancestor, descendant);
+            return true;
+        } catch (GitException ex) {
+            return false;
+        }
+    }
+
     private long resolveRemoteTimeoutMillis() {
         long singleLimitMs = offlineProperties.getGitRemoteTimeoutSeconds() * 1_000L;
         Long deadline = REMOTE_DEADLINE_NANOS.get();

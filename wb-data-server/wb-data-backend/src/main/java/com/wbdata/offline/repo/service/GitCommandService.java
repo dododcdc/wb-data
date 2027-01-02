@@ -31,18 +31,14 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 持有仓库锁的 Git 操作入口：负责任务级/仓库级提交、推送与历史文件读取，
- * 分支管理委托 {@link GitBranchOperations}（协作类自身不加锁）。
+ * 持有仓库锁的 Git 操作入口：负责任务级/仓库级提交、推送编排，
+ * 分支管理委托 {@link GitBranchOperations}，只读修订查询委托 {@link GitRevisionReader}，
+ * 推送收尾与任务归属委托 {@link GitPostPushCoordinator} / {@link GitFlowAttributionResolver}。
  */
 @Slf4j
 @Service
@@ -53,6 +49,8 @@ public class GitCommandService extends GitRepositoryOperations {
     private final OfflinePublishHistoryPort publishHistoryPort;
     private final RepoLockManager repoLockManager;
     private final GitBranchOperations branchOperations;
+    private final GitRevisionReader revisionReader;
+    private final GitPostPushCoordinator postPushCoordinator;
     private final GitWorktreeManager worktreeManager;
     private ApplicationEventPublisher applicationEventPublisher = event -> {};
     @Nullable
@@ -79,14 +77,6 @@ public class GitCommandService extends GitRepositoryOperations {
     private static final ObjectMapper TRANSFER_JSON = new ObjectMapper();
     private static final String ZERO_OID = "0000000000000000000000000000000000000000";
     private static final long REMOTE_WRITE_MIN_BUDGET_MS = 3_000L;
-    private static final int MAX_DELIVERED_EVENT_KEYS = 1024;
-    private final Set<String> deliveredEventKeys = Collections.synchronizedSet(
-            Collections.newSetFromMap(new LinkedHashMap<>(128, 0.75f, false) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
-                    return size() > MAX_DELIVERED_EVENT_KEYS;
-                }
-            }));
 
     public GitCommandService(OfflineProperties offlineProperties,
                              OfflineGitRemotePort gitRemotePort,
@@ -119,6 +109,17 @@ public class GitCommandService extends GitRepositoryOperations {
                 ? worktreeManager
                 : new GitWorktreeManager(offlineProperties, gitRemotePort, repoLockManager);
         this.branchOperations = new GitBranchOperations(offlineProperties, gitRemotePort, this.worktreeManager);
+        this.revisionReader = new GitRevisionReader(offlineProperties);
+        this.postPushCoordinator = new GitPostPushCoordinator(
+                offlineProperties,
+                publishHistoryPort,
+                () -> this.applicationEventPublisher,
+                this::reconcileIndex,
+                this::beforeLocalBranchAlignRefUpdate,
+                this::runGit,
+                this::tryRevParse,
+                this::isAncestor
+        );
     }
 
     public BranchListResponse listBranches(Long groupId) {
@@ -126,12 +127,9 @@ public class GitCommandService extends GitRepositoryOperations {
     }
 
     public List<String> listFlowFilesAtRevision(Long groupId, String revision) {
-        validateRevision(revision);
-        return repoLockManager.withBranchReadLock(groupId, () -> runGit(primaryRepoPath(groupId),
-                        "ls-tree", "-r", "--name-only", revision, "--", ".wb-data/kestra-flows")
-                .lines()
-                .filter(path -> !path.isBlank())
-                .toList());
+        revisionReader.validateRevision(revision);
+        return repoLockManager.withBranchReadLock(groupId,
+                () -> revisionReader.listFlowFilesAtRevisionUnlocked(primaryRepoPath(groupId), revision));
     }
 
     public record FlowDiffResult(Map<String, String> upsertedFlows, Set<String> deletedFlowIds) {
@@ -141,162 +139,19 @@ public class GitCommandService extends GitRepositoryOperations {
      * 单次批量读取指定 Git 提交下两个修订之间发生变更/删除的 Kestra 发布任务，避免全量 ls-tree + cat-file。
      */
     public FlowDiffResult diffFlowFilesBetween(Long groupId, String fromSha, String toSha) {
-        validateRevision(fromSha);
-        validateRevision(toSha);
+        revisionReader.validateRevision(fromSha);
+        revisionReader.validateRevision(toSha);
         return repoLockManager.withBranchReadLock(
-                groupId, () -> diffFlowFilesBetweenUnlocked(primaryRepoPath(groupId), fromSha, toSha));
-    }
-
-    private FlowDiffResult diffFlowFilesBetweenUnlocked(Path repoPath, String fromSha, String toSha) {
-        byte[] rawDiff = runGitRawStdout(
-                repoPath, "diff", "--raw", "-z", "--no-renames", fromSha, toSha, "--", ".wb-data/kestra-flows");
-        List<GitBlobRef> upsertedRefs = new ArrayList<>();
-        List<GitBlobRef> deletedRefs = new ArrayList<>();
-        parseRawDiffNullSeparated(rawDiff, upsertedRefs, deletedRefs);
-
-        Map<String, String> upsertedFlows = upsertedRefs.isEmpty() ? Map.of() : readBlobsBatch(repoPath, upsertedRefs);
-        Map<String, String> deletedContents = deletedRefs.isEmpty() ? Map.of() : readBlobsBatch(repoPath, deletedRefs);
-        Set<String> deletedIds = new LinkedHashSet<>();
-        for (Map.Entry<String, String> entry : deletedContents.entrySet()) {
-            String flowId = extractTopLevelFlowId(entry.getKey(), entry.getValue());
-            if (flowId != null && !flowId.isBlank()) {
-                deletedIds.add(flowId);
-            }
-        }
-        return new FlowDiffResult(upsertedFlows, Collections.unmodifiableSet(deletedIds));
-    }
-
-    private void parseRawDiffNullSeparated(byte[] output,
-                                           List<GitBlobRef> upsertedRefs,
-                                           List<GitBlobRef> deletedRefs) {
-        List<String> tokens = new ArrayList<>();
-        int start = 0;
-        for (int i = 0; i <= output.length; i++) {
-            if (i < output.length && output[i] != 0) {
-                continue;
-            }
-            if (i > start) {
-                tokens.add(new String(output, start, i - start, StandardCharsets.UTF_8));
-            }
-            start = i + 1;
-        }
-        for (int i = 0; i + 1 < tokens.size(); i += 2) {
-            String meta = tokens.get(i);
-            String path = tokens.get(i + 1);
-            if (!meta.startsWith(":") || !path.startsWith(".wb-data/kestra-flows/")) {
-                continue;
-            }
-            String[] parts = meta.substring(1).trim().split("\\s+");
-            if (parts.length < 5) {
-                continue;
-            }
-            String srcSha = parts[2];
-            String dstSha = parts[3];
-            String status = parts[4];
-            if (!status.isEmpty() && status.charAt(0) == 'D') {
-                if (!isZeroSha(srcSha)) {
-                    deletedRefs.add(new GitBlobRef(path, srcSha));
-                }
-            } else if (!isZeroSha(dstSha)) {
-                upsertedRefs.add(new GitBlobRef(path, dstSha));
-            }
-        }
-    }
-
-    private boolean isZeroSha(String sha) {
-        for (int i = 0; i < sha.length(); i++) {
-            if (sha.charAt(i) != '0') {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private String extractTopLevelFlowId(String path, String source) {
-        if (source != null) {
-            java.util.regex.Matcher matcher = java.util.regex.Pattern
-                    .compile("(?m)^id:\\s*[\"']?([^\\s\"'#]+)[\"']?\\s*$")
-                    .matcher(source);
-            if (matcher.find()) {
-                return matcher.group(1);
-            }
-        }
-        String fileName = Path.of(path).getFileName().toString();
-        int dot = fileName.lastIndexOf('.');
-        return dot > 0 ? fileName.substring(0, dot) : fileName;
+                groupId, () -> revisionReader.diffFlowFilesBetweenUnlocked(primaryRepoPath(groupId), fromSha, toSha));
     }
 
     /**
      * 单次批量读取指定 Git 提交下的所有 Kestra 发布任务文件内容，避免按文件逐次 fork git 进程。
      */
     public Map<String, String> readFlowFilesAtRevision(Long groupId, String revision) {
-        validateRevision(revision);
-        return repoLockManager.withBranchReadLock(groupId, () -> readFlowFilesAtRevisionUnlocked(primaryRepoPath(groupId), revision));
-    }
-
-    private Map<String, String> readFlowFilesAtRevisionUnlocked(Path repoPath, String revision) {
-        byte[] treeOutput = runGitRawStdout(repoPath, "ls-tree", "-r", "-z", revision, "--", ".wb-data/kestra-flows");
-        List<GitBlobRef> blobs = parseLsTreeNullSeparated(treeOutput);
-        if (blobs.isEmpty()) {
-            return Map.of();
-        }
-        return readBlobsBatch(repoPath, blobs);
-    }
-
-    private List<GitBlobRef> parseLsTreeNullSeparated(byte[] output) {
-        List<GitBlobRef> refs = new ArrayList<>();
-        int start = 0;
-        for (int i = 0; i <= output.length; i++) {
-            if (i < output.length && output[i] != 0) {
-                continue;
-            }
-            if (i > start) {
-                String entry = new String(output, start, i - start, StandardCharsets.UTF_8);
-                int tabIndex = entry.indexOf('\t');
-                if (tabIndex > 0) {
-                    String meta = entry.substring(0, tabIndex);
-                    String path = entry.substring(tabIndex + 1);
-                    String[] parts = meta.split("\\s+");
-                    if (parts.length == 3 && "blob".equals(parts[1]) && path.startsWith(".wb-data/kestra-flows/")) {
-                        refs.add(new GitBlobRef(path, parts[2]));
-                    }
-                }
-            }
-            start = i + 1;
-        }
-        return refs;
-    }
-
-    private Map<String, String> readBlobsBatch(Path repoPath, List<GitBlobRef> blobs) {
-        List<GitBatchBlobReader.BlobRequest> requests = blobs.stream()
-                .map(blob -> new GitBatchBlobReader.BlobRequest(blob.path(), blob.sha()))
-                .toList();
-        List<String> loaded = GitBatchBlobReader.readBlobs(repoPath, requests, 30, true);
-        Map<String, String> contents = new LinkedHashMap<>(blobs.size());
-        for (int i = 0; i < blobs.size(); i++) {
-            contents.put(blobs.get(i).path(), loaded.get(i));
-        }
-        return Collections.unmodifiableMap(contents);
-    }
-
-    private byte[] runGitRawStdout(Path repoPath, String... args) {
-        try {
-            GitProcessRunner.ExecutionResult result =
-                    GitProcessRunner.execute(repoPath, false, null, null, false, 30L, args);
-            if (result.exitCode() != 0) {
-                throw new GitException(sanitizeGitOutput(new String(result.stderr(), StandardCharsets.UTF_8).trim(), Map.of()));
-            }
-            return result.stdout();
-        } catch (GitProcessRunner.ExecutionFailureException ex) {
-            throw switch (ex.kind()) {
-                case TIMEOUT -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行超时");
-                case INTERRUPTED -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令被中断", ex.getCause());
-                case IO_ERROR -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 命令执行失败: " + ex.getCause().getMessage(), ex.getCause());
-            };
-        }
-    }
-
-    private record GitBlobRef(String path, String sha) {
+        revisionReader.validateRevision(revision);
+        return repoLockManager.withBranchReadLock(groupId,
+                () -> revisionReader.readFlowFilesAtRevisionUnlocked(primaryRepoPath(groupId), revision));
     }
 
     public String readFlowFileAtRevision(Long groupId, String revision, String path) {
@@ -307,20 +162,10 @@ public class GitCommandService extends GitRepositoryOperations {
     }
 
     public String readFileAtRevision(Long groupId, String revision, String path) {
-        validateRevision(revision);
-        Path normalized = path == null ? Path.of("") : Path.of(path).normalize();
-        if (normalized.isAbsolute() || normalized.toString().contains("..") || normalized.toString().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仓库文件路径不合法");
-        }
-        String relativePath = normalized.toString().replace('\\', '/');
+        revisionReader.validateRevision(revision);
+        String relativePath = revisionReader.normalizeAndValidateRepoFilePath(path);
         return repoLockManager.withBranchReadLock(groupId,
-                () -> runGit(primaryRepoPath(groupId), "show", revision + ":" + relativePath));
-    }
-
-    private void validateRevision(String revision) {
-        if (revision == null || !revision.matches("[0-9a-fA-F]{40,64}")) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Git 提交 SHA 不合法");
-        }
+                () -> revisionReader.readFileAtRevisionUnlocked(primaryRepoPath(groupId), revision, relativePath));
     }
 
     public List<String> listRemoteBranchNames(Long groupId) {
@@ -1014,7 +859,7 @@ public class GitCommandService extends GitRepositoryOperations {
                                               String beforeSha, String afterSha, RemoteOriginSetup remote,
                                               Map<String, String> preAttributed,
                                               long deadlineNanos) {
-        PostPushOutcome outcome = finalizeAfterSuccessfulPush(
+        GitPostPushCoordinator.PostPushOutcome outcome = finalizeAfterSuccessfulPush(
                 repoPath, groupId, pushedBy, branch, beforeSha, afterSha,
                 true, preAttributed, null, deadlineNanos);
         String warning = mergeWarnings(outcome.warning(), safePendingDeletionWarning(repoPath));
@@ -1086,7 +931,7 @@ public class GitCommandService extends GitRepositoryOperations {
             boolean hasDirtyFlowChanges = hasFlowChangesUnlocked(groupId, flowPath);
             Map<String, String> healAttributed = precomputeAttributedFlows(
                     repoPath, groupId, branch, pushedDiffPaths, beforeSha);
-            PostPushOutcome outcome = finalizeAfterSuccessfulPush(
+            GitPostPushCoordinator.PostPushOutcome outcome = finalizeAfterSuccessfulPush(
                     repoPath, groupId, pushedBy, branch, beforeSha, beforeSha,
                     false, healAttributed, null, deadlineNanos);
             String dirtyWarning = hasDirtyFlowChanges
@@ -1128,7 +973,7 @@ public class GitCommandService extends GitRepositoryOperations {
         }
 
         // git push 退出码 0 起进入纯成功收尾区：任何非关键异常只转中文 warning，绝不改写 pushed=false 或抛非 2xx
-        PostPushOutcome outcome = finalizeAfterSuccessfulPush(
+        GitPostPushCoordinator.PostPushOutcome outcome = finalizeAfterSuccessfulPush(
                 repoPath, groupId, pushedBy, branch, beforeSha, fixedPushSha,
                 true, preAttributed, localHeadSha, deadlineNanos);
         return new PushResult(true, "当前任务推送成功", remote.displayUrl(), remote.remoteCreated(), false,
@@ -1480,24 +1325,6 @@ public class GitCommandService extends GitRepositoryOperations {
         return runGitWithEnvAndInput(repoPath, env, message + "\n", "commit-tree", treeSha, "-p", parentCommitSha, "-F", "-");
     }
 
-    private String tryRevParse(Path repoPath, String ref) {
-        try {
-            String value = runGit(repoPath, "rev-parse", "--verify", ref);
-            return value.isBlank() ? null : value;
-        } catch (GitException ex) {
-            return null;
-        }
-    }
-
-    private boolean isAncestor(Path repoPath, String ancestor, String descendant) {
-        try {
-            runGit(repoPath, "merge-base", "--is-ancestor", ancestor, descendant);
-            return true;
-        } catch (GitException ex) {
-            return false;
-        }
-    }
-
     private String tryMergeBase(Path repoPath, String left, String right) {
         try {
             String base = runGit(repoPath, "merge-base", left, right);
@@ -1548,7 +1375,7 @@ public class GitCommandService extends GitRepositoryOperations {
             throw toPushStatusException(ex);
         }
 
-        PostPushOutcome outcome = finalizeAfterSuccessfulPush(
+        GitPostPushCoordinator.PostPushOutcome outcome = finalizeAfterSuccessfulPush(
                 repoPath, groupId, pushedBy, branch, null, fixedPushSha,
                 true, preAttributed, null, deadlineNanos);
         String warning = mergeWarnings(outcome.warning(), safePendingDeletionWarning(repoPath));
@@ -1626,274 +1453,23 @@ public class GitCommandService extends GitRepositoryOperations {
         return matcher.group(1);
     }
 
-    private record PostPushOutcome(boolean syncTriggered, String warning) {}
-
-    private static final class PushStepTimeoutException extends RuntimeException {
-        PushStepTimeoutException(String label) {
-            super(label);
-        }
-    }
-
-    /**
-     * 在独立守护线程上执行可能访问外部 HTTP / DB 的收尾步骤，并以剩余预算限时等待；
-     * 超时不阻塞响应，Future.cancel(true) 中断工作线程，绝不把已成功的 git push 改写为失败。
-     */
-    private <T> T callWithBudget(long deadlineNanos, String label, Supplier<T> action) {
-        long remainingMs = deadlineNanos == Long.MAX_VALUE ? Long.MAX_VALUE : remainingPushBudgetMillis(deadlineNanos);
-        if (remainingMs <= 0) {
-            throw new PushStepTimeoutException(label);
-        }
-        FutureTask<T> task = new FutureTask<>(action::get);
-        Thread worker = new Thread(task, "wb-push-post-step");
-        worker.setDaemon(true);
-        worker.start();
-        try {
-            return task.get(remainingMs, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException ex) {
-            task.cancel(true);
-            throw new PushStepTimeoutException(label);
-        } catch (InterruptedException ex) {
-            task.cancel(true);
-            Thread.currentThread().interrupt();
-            throw new RuntimeException("推送收尾步骤被中断: " + label, ex);
-        } catch (CancellationException ex) {
-            throw new PushStepTimeoutException(label);
-        } catch (ExecutionException ex) {
-            Throwable cause = ex.getCause();
-            if (cause instanceof RuntimeException re) {
-                throw re;
-            }
-            if (cause instanceof Error err) {
-                throw err;
-            }
-            throw new RuntimeException(cause);
-        }
-    }
-
     private static void rethrowIfFatal(Throwable t) {
         if (t instanceof Error err) {
             throw err;
         }
     }
 
-    private static String safeDetail(Throwable ex) {
-        String msg = ex.getMessage();
-        return msg == null ? "" : briefGitDetail(msg);
-    }
-
-    /**
-     * 推送成功（或远端已是最新需要幂等自愈）后的统一收尾：
-     * 更新远程跟踪引用与本地安全对齐、发布记录幂等查询/补写、事件发布、同步状态确认、残留删除提示；
-     * 每一步独立 try/catch 非致命 Throwable + 限时预算，绝不抛出导致 HTTP 非 2xx 或把 pushed 改回 false。
-     */
-    private PostPushOutcome finalizeAfterSuccessfulPush(Path repoPath, Long groupId, Long pushedBy, String branch,
-                                                        @Nullable String beforeSha, String afterSha,
-                                                        boolean didGitPush,
-                                                        Map<String, String> precomputedAttributedFlows,
-                                                        @Nullable String localHeadShaBeforePush,
-                                                        long deadlineNanos) {
-        List<String> warnings = new ArrayList<>();
-
-        // 1) 更新 refs/remotes/origin/<branch> 与分支 upstream 配置（独立 try/catch）
-        try {
-            runGit(repoPath, "update-ref", "refs/remotes/origin/" + branch, afterSha);
-            runGit(repoPath, "config", "branch.\"" + branch + "\".remote", "origin");
-            runGit(repoPath, "config", "branch.\"" + branch + "\".merge", "refs/heads/" + branch);
-        } catch (Throwable t) {
-            rethrowIfFatal(t);
-            log.warn("推送成功后更新远程跟踪引用未完成: branch={}, afterSha={}", branch, afterSha, t);
-            warnings.add("代码已推送成功到远端，但本地远程跟踪引用未更新成功，请稍后执行仓库同步");
-        }
-
-        // 2) 本地分支对齐（仅任务推送 didGitPush 时尝试安全非强制对齐；绝不覆盖脏工作区/索引/未跟踪/忽略文件）
-        if (didGitPush && localHeadShaBeforePush != null) {
-            try {
-                String alignWarn = alignLocalBranchSafelyAfterPush(
-                        repoPath, groupId, branch, localHeadShaBeforePush, afterSha);
-                if (alignWarn != null && !alignWarn.isBlank()) {
-                    warnings.add(alignWarn);
-                }
-            } catch (Throwable t) {
-                rethrowIfFatal(t);
-                log.warn("推送成功后本地分支对齐未完成: branch={}, afterSha={}", branch, afterSha, t);
-                warnings.add("远端已推送成功，本地分支因工作区存在未提交或未跟踪内容未自动重写对齐，请在需要时使用仓库推送或手动同步");
-            }
-            reconcileIndexQuietly(groupId, warnings);
-        } else {
-            // 仓库推送 rebase 后工作区已由 git 自身安全更新，做索引数据库尽力同步
-            reconcileIndexQuietly(groupId, warnings);
-        }
-
-        // 3) 发布记录与事件：幂等查询 (groupId, branch, afterSha)
-        boolean lookupFailed = false;
-        OfflinePublishHistoryPort.ExistingPublishRecord existing = null;
-        try {
-            existing = callWithBudget(deadlineNanos, "findPublishRecord",
-                    () -> publishHistoryPort.findPublishRecord(groupId, branch, afterSha));
-        } catch (Throwable t) {
-            rethrowIfFatal(t);
-            lookupFailed = true;
-            log.warn("推送成功后查询发布记录失败: groupId={}, branch={}, afterSha={}", groupId, branch, afterSha, t);
-            warnings.add("代码已推送成功到远端，但发布记录状态查询失败，为避免重复写入未重复记录，请稍后在同步设置中查看或手动触发同步");
-        }
-
-        String eventKey = deliveredEventKey(groupId, branch, afterSha);
-        if (!lookupFailed && existing != null && existing.id() != null) {
-            // 已有同 SHA 记录 → 绝不重复 insert
-            Long recordId = existing.id();
-            boolean recordSyncTriggered = false;
-            OfflinePublishHistoryPort.PushSyncStatus earlyStatus = null;
-            boolean earlyQueryFailed = false;
-            try {
-                earlyStatus = callWithBudget(deadlineNanos, "resolvePostPushSync(pre)",
-                        () -> publishHistoryPort.resolvePostPushSync(groupId, branch, recordId, false, null));
-            } catch (Throwable t) {
-                rethrowIfFatal(t);
-                earlyQueryFailed = true;
-                log.warn("查询已有发布记录的同步状态失败: recordId={}", recordId, t);
-            }
-
-            if (earlyQueryFailed) {
-                warnings.add("代码已推送成功，但自动同步触发结果未确认，请在同步设置中查看或手动触发同步");
-                return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
-            }
-            boolean syncEnabled = earlyStatus != null && earlyStatus.syncEnabled();
-            boolean alreadyTriggered = deliveredEventKeys.contains(eventKey)
-                    || (earlyStatus != null
-                    ? earlyStatus.syncTriggered() || existing.syncTriggered()
-                    : existing.syncTriggered());
-            if (earlyStatus != null && !syncEnabled) {
-                // 同步未开启的正常情况：不补发事件，syncTriggered=false, warning 不含同步告警
-                return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
-            }
-            if (alreadyTriggered) {
-                recordSyncTriggered = true;
-                return new PostPushOutcome(recordSyncTriggered, mergeWarnings(warnings.toArray(String[]::new)));
-            }
-            if (!syncEnabled && earlyStatus == null) {
-                // Mockito 未桩默认 null 状态且未触发：保守不补发（避免无同步配置时误发事件）
-                return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
-            }
-
-            // 记录存在且同步开启但尚未触发过同步执行 → 补发事件尝试自愈触发
-            EventStepResult eventResult = publishEventBounded(groupId, branch, beforeSha, afterSha, recordId, deadlineNanos, warnings);
-            if (eventResult.published()) {
-                deliveredEventKeys.add(eventKey);
-            }
-            if (eventResult.timedOut()) {
-                return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
-            }
-            OfflinePublishHistoryPort.PushSyncStatus syncStatus = resolveSyncStatusBounded(
-                    groupId, branch, recordId, eventResult.published(), null, deadlineNanos, warnings);
-            boolean syncTriggered = syncStatus != null && syncStatus.syncTriggered();
-            appendSyncNotTriggeredWarning(syncStatus, warnings);
-            return new PostPushOutcome(syncTriggered, mergeWarnings(warnings.toArray(String[]::new)));
-        }
-
-        if (lookupFailed) {
-            return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
-        }
-
-        // 4) 无既有记录（新 SHA 或上次写记录失败）：写发布记录与发事件相互独立，互不阻塞；
-        //    同一 (groupId, branch, afterSha) 已成功投递过事件时重试仅补写记录，不重复发事件
-        Long publishRecordId = null;
-        try {
-            publishRecordId = callWithBudget(deadlineNanos, "recordPushWithFlows",
-                    () -> publishHistoryPort.recordPushWithFlows(
-                            groupId, pushedBy, branch, beforeSha, afterSha, precomputedAttributedFlows));
-        } catch (Throwable t) {
-            rethrowIfFatal(t);
-            String detail = safeDetail(t);
-            log.warn("推送已成功但写入发布记录失败: groupId={}, branch={}, afterSha={}", groupId, branch, afterSha, t);
-            warnings.add("推送已成功到远端，但发布记录写入失败"
-                    + (detail.isEmpty() ? "" : "（" + detail + "）")
-                    + "，请稍后在同步设置中查看同步状态或手动触发同步");
-        }
-
-        if (deliveredEventKeys.contains(eventKey)) {
-            OfflinePublishHistoryPort.PushSyncStatus syncStatus = resolveSyncStatusBounded(
-                    groupId, branch, publishRecordId, true, null, deadlineNanos, warnings);
-            boolean syncTriggered = syncStatus != null && syncStatus.syncTriggered();
-            appendSyncNotTriggeredWarning(syncStatus, warnings);
-            return new PostPushOutcome(syncTriggered, mergeWarnings(warnings.toArray(String[]::new)));
-        }
-
-        EventStepResult eventResult = publishEventBounded(groupId, branch, beforeSha, afterSha,
-                publishRecordId, deadlineNanos, warnings);
-        if (eventResult.published()) {
-            deliveredEventKeys.add(eventKey);
-        }
-        if (!eventResult.timedOut()) {
-            OfflinePublishHistoryPort.PushSyncStatus syncStatus = resolveSyncStatusBounded(
-                    groupId, branch, publishRecordId, eventResult.published(), null, deadlineNanos, warnings);
-            boolean syncTriggered = syncStatus != null && syncStatus.syncTriggered();
-            appendSyncNotTriggeredWarning(syncStatus, warnings);
-            return new PostPushOutcome(syncTriggered, mergeWarnings(warnings.toArray(String[]::new)));
-        }
-        return new PostPushOutcome(false, mergeWarnings(warnings.toArray(String[]::new)));
-    }
-
-    private static String deliveredEventKey(Long groupId, String branch, String afterSha) {
-        return groupId + "\0" + branch + "\0" + afterSha;
-    }
-
-    private record EventStepResult(boolean published, boolean timedOut) {}
-
-    private EventStepResult publishEventBounded(Long groupId, String branch, @Nullable String beforeSha, String afterSha,
-                                                @Nullable Long publishRecordId, long deadlineNanos, List<String> warnings) {
-        try {
-            callWithBudget(deadlineNanos, "publishGitRepoPushedEvent",
-                    () -> {
-                        applicationEventPublisher.publishEvent(
-                                new GitRepoPushedEvent(publishRecordId, groupId, branch, beforeSha, afterSha));
-                        return Boolean.TRUE;
-                    });
-            return new EventStepResult(true, false);
-        } catch (PushStepTimeoutException timeout) {
-            log.warn("推送已成功但事件发布未在剩余预算内完成: groupId={}, branch={}, afterSha={}", groupId, branch, afterSha);
-            warnings.add("代码已推送成功到远端，但同步触发结果未在时限内确认，请到同步设置查看（也可手动触发同步）");
-            return new EventStepResult(false, true);
-        } catch (Throwable t) {
-            rethrowIfFatal(t);
-            String detail = safeDetail(t);
-            log.warn("推送已成功但发布 GitRepoPushedEvent 异常: groupId={}, branch={}, afterSha={}",
-                    groupId, branch, afterSha, t);
-            warnings.add("推送已成功到远端，但自动同步事件处理异常"
-                    + (detail.isEmpty() ? "" : "（" + detail + "）") + "，请在同步设置中查看或手动触发同步");
-            return new EventStepResult(false, false);
-        }
-    }
-
-    @Nullable
-    private OfflinePublishHistoryPort.PushSyncStatus resolveSyncStatusBounded(
-            Long groupId, String branch, @Nullable Long publishRecordId, boolean eventPublished,
-            @Nullable String listenerError, long deadlineNanos, List<String> warnings) {
-        try {
-            return callWithBudget(deadlineNanos, "resolvePostPushSync",
-                    () -> publishHistoryPort.resolvePostPushSync(
-                            groupId, branch, publishRecordId, eventPublished, listenerError));
-        } catch (PushStepTimeoutException timeout) {
-            log.warn("查询推送后同步状态超预算未完成: groupId={}, branch={}", groupId, branch);
-            warnings.add("代码已推送成功到远端，但自动同步触发结果未在时限内确认，请到同步设置查看（也可手动触发同步）");
-            return null;
-        } catch (Throwable t) {
-            rethrowIfFatal(t);
-            log.warn("查询推送后自动同步状态失败: groupId={}, branch={}", groupId, branch, t);
-            warnings.add("代码已推送成功，但自动同步触发结果未确认，请在同步设置中查看或手动触发同步");
-            return null;
-        }
-    }
-
-    private void appendSyncNotTriggeredWarning(@Nullable OfflinePublishHistoryPort.PushSyncStatus syncStatus,
-                                               List<String> warnings) {
-        if (syncStatus == null) {
-            return;
-        }
-        if (syncStatus.syncEnabled() && !syncStatus.syncTriggered()) {
-            String reason = syncStatus.failureReason() == null || syncStatus.failureReason().isBlank()
-                    ? "" : "：" + syncStatus.failureReason();
-            warnings.add("推送已成功到远端，但自动同步未完成触发" + reason + "，可在同步设置中查看或手动触发同步");
-        }
+    private GitPostPushCoordinator.PostPushOutcome finalizeAfterSuccessfulPush(
+            Path repoPath, Long groupId, Long pushedBy, String branch,
+            @Nullable String beforeSha, String afterSha,
+            boolean didGitPush,
+            Map<String, String> precomputedAttributedFlows,
+            @Nullable String localHeadShaBeforePush,
+            long deadlineNanos) {
+        return postPushCoordinator.finalizeAfterSuccessfulPush(
+                repoPath, groupId, pushedBy, branch,
+                beforeSha, afterSha, didGitPush,
+                precomputedAttributedFlows, localHeadShaBeforePush, deadlineNanos);
     }
 
     /**
@@ -1902,54 +1478,11 @@ public class GitCommandService extends GitRepositoryOperations {
     protected void beforeLocalBranchAlignRefUpdate(Path repoPath, String targetBranch) {
     }
 
-    /**
-     * 本地分支安全对齐（仅允许纯快进且 tree 完全一致时的无写入 CAS 更新）：
-     * - 不执行 merge-tree / commit-tree / read-tree，不创建合成合并提交，不改写 index 或 worktree 字节；
-     * - 仅当 L 仍为 HEAD 当前值、L 是 P 的祖先且 L^{tree} == P^{tree} 时，通过 CAS update-ref 直接快进到 P；
-     * - 其余情况（不同 tree、分叉历史、并发 HEAD 变更）一律保留本地 HEAD/index/worktree 原状并返回中文 warning。
-     */
+    @SuppressWarnings("unused")
     @Nullable
     private String alignLocalBranchSafelyAfterPush(Path repoPath, Long groupId, String branch,
                                                    String localHeadSha, String pushedSha) {
-        try {
-            String currentHead = tryRevParse(repoPath, "HEAD");
-            if (currentHead == null || !currentHead.equals(localHeadSha)) {
-                if (currentHead != null && currentHead.equals(pushedSha)) {
-                    return null;
-                }
-                return "远端已推送成功，但本地分支 HEAD 在推送期间发生并发变化（CAS 保护未覆盖），本地分支与工作区保持原状";
-            }
-            if (localHeadSha.equals(pushedSha)) {
-                return null;
-            }
-
-            beforeLocalBranchAlignRefUpdate(repoPath, branch);
-            String headAfterHook = tryRevParse(repoPath, "HEAD");
-            if (headAfterHook == null || !headAfterHook.equals(localHeadSha)) {
-                if (headAfterHook != null && headAfterHook.equals(pushedSha)) {
-                    return null;
-                }
-                return "远端已推送成功，但本地分支 HEAD 在推送期间发生并发变化（CAS 保护未覆盖），本地分支与工作区保持原状";
-            }
-
-            if (!isAncestor(repoPath, localHeadSha, pushedSha)) {
-                return "远端已推送成功，本地分支与远端存在分叉或包含其他未推送提交，未重写本地分支与工作区，可通过仓库推送或手动同步处理";
-            }
-
-            String localTreeSha = tryRevParse(repoPath, localHeadSha + "^{tree}");
-            String pushedTreeSha = tryRevParse(repoPath, pushedSha + "^{tree}");
-            if (localTreeSha == null || pushedTreeSha == null || !localTreeSha.equals(pushedTreeSha)) {
-                return "远端已推送成功，本地分支与已推送提交的文件树不同，未改写索引或工作区，可通过仓库推送或手动同步对齐";
-            }
-
-            // 纯快进且 tree 完全一致：只做 CAS ref 更新，绝不写入 index 或 worktree，也不创建双父合并提交
-            runGit(repoPath, "update-ref", "HEAD", pushedSha, localHeadSha);
-            return null;
-        } catch (Throwable t) {
-            rethrowIfFatal(t);
-            log.warn("推送成功后本地分支对齐异常（保持现状不强制重试）: branch={}", branch, t);
-            return "远端已推送成功，本地分支因工作区存在未提交或未跟踪内容或本地写入冲突未自动重写对齐，请在需要时使用仓库推送或手动同步";
-        }
+        return postPushCoordinator.alignLocalBranchSafelyAfterPush(repoPath, branch, localHeadSha, pushedSha);
     }
 
     @Nullable
@@ -2044,37 +1577,12 @@ public class GitCommandService extends GitRepositoryOperations {
 
     private Map<String, String> precomputeAttributedFlows(Path repoPath, Long groupId, String branch,
                                                           List<String> changedPaths, String pushedSha) {
-        if (changedPaths == null || changedPaths.isEmpty() || pushedSha == null) {
-            return Map.of();
-        }
-        try {
-            Map<String, String> flowToSha = new LinkedHashMap<>();
-            Map<String, String> flowIdCache = new java.util.HashMap<>();
-            for (String path : changedPaths) {
-                String flowPath = resolveFlowPathForChangedFile(
-                        path, repoPath, groupId, branch, offlineFlowIndexService, flowIdCache);
-                if (flowPath != null) {
-                    flowToSha.putIfAbsent(flowPath, pushedSha);
-                }
-            }
-            return flowToSha;
-        } catch (Throwable t) {
-            rethrowIfFatal(t);
-            log.warn("预计算推送任务归属索引失败（不影响推送）: {}", t.getMessage());
-            return Map.of();
-        }
+        return GitFlowAttributionResolver.attributeChangedPaths(
+                repoPath, groupId, branch, changedPaths, pushedSha, offlineFlowIndexService);
     }
 
     private void reconcileIndexQuietly(Long groupId, @Nullable List<String> warnings) {
-        try {
-            reconcileIndex(groupId);
-        } catch (Throwable t) {
-            rethrowIfFatal(t);
-            log.warn("推送后同步任务索引数据库失败: groupId={}", groupId, t);
-            if (warnings != null) {
-                warnings.add("代码已推送成功到远端，但本地任务索引刷新未完成，请稍后刷新仓库状态");
-            }
-        }
+        postPushCoordinator.reconcileIndexQuietly(groupId, warnings);
     }
 
     private String safePendingDeletionWarning(Path repoPath) {
@@ -2098,15 +1606,7 @@ public class GitCommandService extends GitRepositoryOperations {
     }
 
     private static String mergeWarnings(String... parts) {
-        LinkedHashSet<String> merged = new LinkedHashSet<>();
-        if (parts != null) {
-            for (String part : parts) {
-                if (part != null && !part.isBlank()) {
-                    merged.add(part.trim());
-                }
-            }
-        }
-        return merged.isEmpty() ? null : String.join("；", merged);
+        return GitPostPushCoordinator.mergeWarnings(parts);
     }
 
     static Map<String, String> mapLogOutputToFlowAttributions(String logOutput,
@@ -2114,93 +1614,8 @@ public class GitCommandService extends GitRepositoryOperations {
                                                               Long groupId,
                                                               @Nullable String branch,
                                                               @Nullable OfflineFlowIndexService indexService) {
-        if (logOutput == null || logOutput.isBlank()) {
-            return Map.of();
-        }
-        Map<String, String> flowToSha = new LinkedHashMap<>();
-        Map<String, String> flowIdCache = new java.util.HashMap<>();
-        String currentSha = null;
-        for (String rawLine : logOutput.split("\\R")) {
-            String line = rawLine.trim();
-            if (line.isEmpty()) {
-                continue;
-            }
-            if (line.startsWith("__COMMIT__:")) {
-                currentSha = line.substring("__COMMIT__:".length()).trim();
-                continue;
-            }
-            if (currentSha == null || currentSha.isEmpty()) {
-                continue;
-            }
-            String flowPath = resolveFlowPathForChangedFile(line, repoPath, groupId, branch, indexService, flowIdCache);
-            if (flowPath != null) {
-                flowToSha.putIfAbsent(flowPath, currentSha);
-            }
-        }
-        return flowToSha;
-    }
-
-    @Nullable
-    private static String resolveFlowPathForChangedFile(String changedPath,
-                                                        Path repoPath,
-                                                        Long groupId,
-                                                        @Nullable String branch,
-                                                        @Nullable OfflineFlowIndexService indexService,
-                                                        Map<String, String> flowIdCache) {
-        String normalized = changedPath.replace('\\', '/');
-        if (normalized.startsWith("_flows/")) {
-            if (normalized.endsWith("/flow.yaml") && normalized.length() > "_flows//flow.yaml".length()) {
-                return normalized;
-            }
-            int lastSlash = normalized.lastIndexOf('/');
-            if (lastSlash > "_flows".length()) {
-                String dir = normalized.substring(0, lastSlash);
-                String candidate = dir + "/flow.yaml";
-                if (Files.isRegularFile(repoPath.resolve(candidate))) {
-                    return candidate;
-                }
-            }
-            return null;
-        }
-        if (normalized.startsWith("scripts/")) {
-            String rest = normalized.substring("scripts/".length());
-            int end = rest.lastIndexOf('/');
-            while (end > 0) {
-                String sub = rest.substring(0, end);
-                String candidate = "_flows/" + sub + "/flow.yaml";
-                if (Files.isRegularFile(repoPath.resolve(candidate))) {
-                    return candidate;
-                }
-                end = sub.lastIndexOf('/');
-            }
-            return null;
-        }
-        String flowId = null;
-        if (normalized.startsWith("transfers/")) {
-            String rest = normalized.substring("transfers/".length());
-            int slash = rest.indexOf('/');
-            flowId = slash > 0 ? rest.substring(0, slash) : rest;
-        } else if (normalized.startsWith(".wb-data/kestra-flows/") && normalized.endsWith(".yaml")) {
-            flowId = normalized.substring(".wb-data/kestra-flows/".length(), normalized.length() - ".yaml".length());
-        }
-        if (flowId == null || flowId.isBlank()) {
-            return null;
-        }
-        if (flowIdCache.containsKey(flowId)) {
-            return flowIdCache.get(flowId);
-        }
-        String resolved = null;
-        if (indexService != null && indexService.isEnabled()) {
-            resolved = indexService.findFlowPath(groupId, branch, flowId);
-        }
-        if (resolved == null) {
-            Path direct = repoPath.resolve("_flows").resolve(flowId).resolve("flow.yaml");
-            if (Files.isRegularFile(direct)) {
-                resolved = "_flows/" + flowId + "/flow.yaml";
-            }
-        }
-        flowIdCache.put(flowId, resolved);
-        return resolved;
+        return GitFlowAttributionResolver.mapLogOutputToFlowAttributions(
+                logOutput, repoPath, groupId, branch, indexService);
     }
 
     /** 获取当前 remote URL（不含 token） */

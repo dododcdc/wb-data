@@ -232,23 +232,6 @@ class GitBranchOperations extends GitRepositoryOperations {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "未找到 main 分支，无法同步");
     }
 
-    private boolean isAncestor(Path repoPath, String ancestorRef, String descendantRef) {
-        try {
-            runGit(repoPath, "merge-base", "--is-ancestor", ancestorRef, descendantRef);
-            return true;
-        } catch (GitException ex) {
-            return false;
-        }
-    }
-
-    private String tryRevParse(Path repoPath, String ref) {
-        try {
-            return runGit(repoPath, "rev-parse", ref).trim();
-        } catch (GitException ex) {
-            return null;
-        }
-    }
-
     String resolveMergeSourceRef(Path repoPath, Long groupId, String source) {
         if (localBranchExists(repoPath, source)) {
             return source;
