@@ -98,6 +98,7 @@ public class OfflineExecutionService {
         ROOT_CAUSE
     }
     private static final int DEBUG_EXECUTION_LIST_LIMIT = 100;
+    private static final int KESTRA_IO_CONCURRENCY = 8;
     private static final String SORT_START_DATE_DESC = "state.startDate:desc";
     private static final String ACTIVE_DEBUG_STATES = "CREATED,QUEUED,RUNNING,PAUSED";
 
@@ -939,17 +940,15 @@ public class OfflineExecutionService {
     }
 
     public int stopAllExecutions(Long groupId, String flowPath) {
-        int stoppedCount = 0;
         String branch = readCurrentBranch(groupId);
         Map<String, String> filters = buildExecutionSearchFilters(groupId, flowPath, null, branch);
         filters.put("filters[state][IN]", ACTIVE_DEBUG_STATES);
-        for (KestraExecutionSnapshot execution : kestraClient.searchExecutions(filters)) {
-            if (isRunning(execution.status()) && matchesBranch(execution, branch)) {
-                kestraClient.killExecution(execution.id());
-                stoppedCount++;
-            }
-        }
-        return stoppedCount;
+        List<String> runningIds = kestraClient.searchExecutions(filters).stream()
+                .filter(execution -> isRunning(execution.status()) && matchesBranch(execution, branch))
+                .map(KestraExecutionSnapshot::id)
+                .toList();
+        runBoundedVirtualTasks(runningIds, kestraClient::killExecution);
+        return runningIds.size();
     }
 
     private void syncNamespaceFiles(Long groupId,
@@ -972,11 +971,63 @@ public class OfflineExecutionService {
                 ? Collections.emptyMap()
                 : repoLockManager.withBranchReadLock(groupId, () -> readNamespaceFilesUnlocked(groupId, diskFilesToRead));
 
-        for (String file : namespaceFiles) {
-            String content = namespaceFileOverrides.containsKey(file)
-                    ? namespaceFileOverrides.get(file)
-                    : diskContents.get(file);
-            kestraClient.upsertNamespaceFile(debugNamespace, ensureLeadingSlash(file), content);
+        record NamespaceUpload(String path, String content) {}
+        List<NamespaceUpload> uploads = namespaceFiles.stream()
+                .map(file -> new NamespaceUpload(
+                        ensureLeadingSlash(file),
+                        namespaceFileOverrides.containsKey(file)
+                                ? namespaceFileOverrides.get(file)
+                                : diskContents.get(file)))
+                .toList();
+        runBoundedVirtualTasks(uploads, upload ->
+                kestraClient.upsertNamespaceFile(debugNamespace, upload.path(), upload.content()));
+    }
+
+    private static <T> void runBoundedVirtualTasks(List<T> items, java.util.function.Consumer<T> action) {
+        if (items.isEmpty()) {
+            return;
+        }
+        if (items.size() == 1) {
+            action.accept(items.getFirst());
+            return;
+        }
+        java.util.concurrent.Semaphore limiter = new java.util.concurrent.Semaphore(KESTRA_IO_CONCURRENCY);
+        List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>(items.size());
+        try (var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            for (T item : items) {
+                futures.add(executor.submit(() -> {
+                    boolean acquired = false;
+                    try {
+                        limiter.acquire();
+                        acquired = true;
+                        action.accept(item);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("并发同步任务被中断", ie);
+                    } finally {
+                        if (acquired) {
+                            limiter.release();
+                        }
+                    }
+                }));
+            }
+            for (java.util.concurrent.Future<?> future : futures) {
+                try {
+                    future.get();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("等待并发同步完成时被中断", ie);
+                } catch (java.util.concurrent.ExecutionException ee) {
+                    Throwable cause = ee.getCause();
+                    if (cause instanceof RuntimeException re) {
+                        throw re;
+                    }
+                    if (cause instanceof Error err) {
+                        throw err;
+                    }
+                    throw new IllegalStateException("并发同步失败", cause);
+                }
+            }
         }
     }
 

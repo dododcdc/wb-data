@@ -12,6 +12,7 @@ import com.wbdata.offline.dto.OfflineFlowNodeResponse;
 import com.wbdata.offline.dto.OfflineFlowStageResponse;
 import com.wbdata.offline.entity.WbOfflineFlowIndex;
 import com.wbdata.offline.mapper.WbOfflineFlowIndexMapper;
+import com.wbdata.offline.repo.service.GitWorktreeManager;
 import com.wbdata.offline.repo.service.OfflineRepoStatusService;
 import com.wbdata.offline.service.OfflineFlowDocumentService;
 import com.wbdata.offline.transfer.dto.TransferConfig;
@@ -37,6 +38,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -322,6 +325,99 @@ class DataCatalogServiceTest {
         assertThat(detail.lineageNodes()).hasSize(3);
         assertThat(detail.lineageEdges()).hasSize(2);
         assertThat(detail.columns()).hasSize(1);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void resolvesWorktreeOncePerBuildAndReusesStaticLineageWhenOnlyQualityLogsChange() {
+        GitWorktreeManager worktreeManager = mock(GitWorktreeManager.class);
+        when(worktreeManager.findExistingWorktree(4L, "feature/catalog"))
+                .thenReturn(Optional.of(java.nio.file.Path.of("/tmp/wb-data-4-feature")));
+        service.setWorktreeManager(worktreeManager);
+
+        DataSource mysqlDs = new DataSource();
+        mysqlDs.setId(10L);
+        mysqlDs.setGroupId(4L);
+        mysqlDs.setName("crm-mysql");
+        mysqlDs.setType("MYSQL");
+        mysqlDs.setDatabaseName("crm");
+
+        LambdaQueryChainWrapper<DataSource> dsChain = mock(LambdaQueryChainWrapper.class);
+        when(dataSourceService.lambdaQuery()).thenReturn(dsChain);
+        when(dsChain.eq(any(), eq(4L))).thenReturn(dsChain);
+        when(dsChain.list()).thenReturn(List.of(mysqlDs));
+        when(repoStatusService.getCurrentBranch(4L)).thenReturn("feature/catalog");
+
+        WbOfflineFlowIndex f1 = new WbOfflineFlowIndex();
+        f1.setGroupId(4L);
+        f1.setBranch("feature/catalog");
+        f1.setFlowId("flow_1");
+        f1.setFlowPath("_flows/flow_1/flow.yaml");
+        f1.setFileMtimeMs(1000L);
+        f1.setFileSize(120L);
+
+        WbOfflineFlowIndex f2 = new WbOfflineFlowIndex();
+        f2.setGroupId(4L);
+        f2.setBranch("feature/catalog");
+        f2.setFlowId("flow_2");
+        f2.setFlowPath("_flows/flow_2/flow.yaml");
+        f2.setFileMtimeMs(2000L);
+        f2.setFileSize(140L);
+
+        when(flowIndexMapper.findByGroupAndBranch(4L, "feature/catalog")).thenReturn(List.of(f1, f2));
+        when(flowDocumentService.getFlowDocument(4L, f1.getFlowPath())).thenReturn(
+                emptyDoc(4L, "flow_1", f1.getFlowPath(), "Alice", List.of(
+                        new OfflineFlowStageResponse("s1", false, List.of(
+                                new OfflineFlowNodeResponse("sql_1", "MYSQL", "scripts/1.sql",
+                                        "INSERT INTO crm.orders_agg SELECT * FROM crm.orders_raw", 10L, "MYSQL", null, null)
+                        ))
+                )));
+        when(flowDocumentService.getFlowDocument(4L, f2.getFlowPath())).thenReturn(
+                emptyDoc(4L, "flow_2", f2.getFlowPath(), "Bob", List.of(
+                        new OfflineFlowStageResponse("s1", false, List.of(
+                                new OfflineFlowNodeResponse("sql_2", "MYSQL", "scripts/2.sql",
+                                        "INSERT INTO crm.orders_report SELECT * FROM crm.orders_agg", 10L, "MYSQL", null, null)
+                        ))
+                )));
+
+        WbQualityCheckLog qPassed = new WbQualityCheckLog();
+        qPassed.setId(1L);
+        qPassed.setGroupId(4L);
+        qPassed.setDatasourceId(10L);
+        qPassed.setTargetDatabase("crm");
+        qPassed.setTargetTable("orders_agg");
+        qPassed.setOverallStatus(WbQualityCheckLog.STATUS_PASSED);
+        qPassed.setCreatedAt(LocalDateTime.of(2027, 1, 2, 10, 0));
+
+        WbQualityCheckLog qBlocked = new WbQualityCheckLog();
+        qBlocked.setId(2L);
+        qBlocked.setGroupId(4L);
+        qBlocked.setDatasourceId(10L);
+        qBlocked.setTargetDatabase("crm");
+        qBlocked.setTargetTable("orders_agg");
+        qBlocked.setOverallStatus(WbQualityCheckLog.STATUS_BLOCKED);
+        qBlocked.setCreatedAt(LocalDateTime.of(2027, 1, 2, 11, 0));
+
+        when(qualityLogMapper.findLatestPerTableByGroup(4L))
+                .thenReturn(List.of(qPassed))
+                .thenReturn(List.of(qBlocked));
+
+        CatalogTableListResponse first = service.listTables(4L, "feature/catalog", null, null, null, false, 1, 20);
+        assertThat(first.alertTables()).isZero();
+        verify(worktreeManager, times(1)).findExistingWorktree(4L, "feature/catalog");
+        verify(flowDocumentService, times(1)).getFlowDocument(4L, f1.getFlowPath());
+        verify(flowDocumentService, times(1)).getFlowDocument(4L, f2.getFlowPath());
+
+        CatalogTableListResponse second = service.listTables(4L, "feature/catalog", null, null, "BLOCKED", false, 1, 20);
+        assertThat(second.alertTables()).isEqualTo(1);
+        assertThat(second.records()).hasSize(1);
+        assertThat(second.records().getFirst().table()).isEqualTo("orders_agg");
+        assertThat(second.records().getFirst().latestQualityStatus()).isEqualTo(WbQualityCheckLog.STATUS_BLOCKED);
+
+        // Static flow lineage must NOT be re-parsed when only quality logs changed
+        verify(worktreeManager, times(1)).findExistingWorktree(4L, "feature/catalog");
+        verify(flowDocumentService, times(1)).getFlowDocument(4L, f1.getFlowPath());
+        verify(flowDocumentService, times(1)).getFlowDocument(4L, f2.getFlowPath());
     }
 
     private static OfflineFlowDocumentResponse emptyDoc(Long groupId,

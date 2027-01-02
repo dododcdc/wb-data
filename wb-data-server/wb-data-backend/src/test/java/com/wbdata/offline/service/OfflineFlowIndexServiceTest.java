@@ -41,6 +41,8 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class OfflineFlowIndexServiceTest {
@@ -82,6 +84,24 @@ class OfflineFlowIndexServiceTest {
         indexService.onFlowDeleted(1L, "_flows/archive/ab_v2/flow.yaml");
         assertThat(fixture.flows).isEmpty();
         assertThat(fixture.dependencies).isEmpty();
+    }
+
+    @Test
+    void reconcileBatchUpdateOfDependencyFreeFlowsDoesNotFallbackToSingleRowDeletes() throws Exception {
+        InMemoryIndexFixture fixture = new InMemoryIndexFixture(tempDir, true);
+        OfflineFlowIndexService indexService = fixture.indexService;
+
+        Path f1 = fixture.writeFlow(1L, "_flows/indep_1/flow.yaml", scheduledFlow("indep_1", 1L, ""));
+        Path f2 = fixture.writeFlow(1L, "_flows/indep_2/flow.yaml", scheduledFlow("indep_2", 1L, ""));
+        indexService.reconcileGroup(1L);
+        assertThat(fixture.flows).hasSize(2);
+
+        Files.writeString(f1, scheduledFlow("indep_1", 1L, "") + "\n# touch 1\n");
+        Files.writeString(f2, scheduledFlow("indep_2", 1L, "") + "\n# touch 2\n");
+        indexService.reconcileGroup(1L);
+
+        verify(fixture.depMapper, never()).deleteByFlowIndexId(anyLong());
+        verify(fixture.indexMapper, never()).updateById(any(WbOfflineFlowIndex.class));
     }
 
     @Test
@@ -346,6 +366,7 @@ class OfflineFlowIndexServiceTest {
         public final AtomicBoolean failNextWrite = new AtomicBoolean(false);
         public final OfflineFlowIndexService indexService;
         public final WbOfflineFlowIndexMapper indexMapper;
+        public final WbOfflineFlowDependencyMapper depMapper;
         public final WbOfflineFolderIndexMapper folderMapper;
 
         private final AtomicLong flowSeq = new AtomicLong(1L);
@@ -359,6 +380,7 @@ class OfflineFlowIndexServiceTest {
             WbOfflineFlowIndexMapper indexMapper = createIndexMapper();
             this.indexMapper = indexMapper;
             WbOfflineFlowDependencyMapper depMapper = createDepMapper();
+            this.depMapper = depMapper;
             WbOfflineRepoIndexStateMapper stateMapper = createStateMapper();
             WbOfflineFolderIndexMapper folderMapper = createFolderMapper();
             this.folderMapper = folderMapper;
@@ -763,6 +785,39 @@ class OfflineFlowIndexServiceTest {
                 }
                 return items.size();
             });
+            when(mapper.upsertBatch(anyList())).thenAnswer(inv -> {
+                maybeFailWrite();
+                List<WbOfflineFlowIndex> items = inv.getArgument(0);
+                synchronized (InMemoryIndexFixture.this) {
+                    for (WbOfflineFlowIndex entity : items) {
+                        int existingIdx = -1;
+                        for (int i = 0; i < flows.size(); i++) {
+                            WbOfflineFlowIndex cur = flows.get(i);
+                            if ((entity.getId() != null && Objects.equals(cur.getId(), entity.getId()))
+                                    || (Objects.equals(cur.getGroupId(), entity.getGroupId())
+                                    && Objects.equals(cur.getBranch(), entity.getBranch())
+                                    && Objects.equals(cur.getFlowPath(), entity.getFlowPath()))) {
+                                existingIdx = i;
+                                break;
+                            }
+                        }
+                        if (existingIdx >= 0) {
+                            WbOfflineFlowIndex copy = copyFlow(entity);
+                            if (copy.getId() == null) {
+                                copy.setId(flows.get(existingIdx).getId());
+                                entity.setId(copy.getId());
+                            }
+                            flows.set(existingIdx, copy);
+                        } else {
+                            WbOfflineFlowIndex copy = copyFlow(entity);
+                            copy.setId(flowSeq.getAndIncrement());
+                            flows.add(copy);
+                            entity.setId(copy.getId());
+                        }
+                    }
+                }
+                return items.size();
+            });
             when(mapper.deleteByIds(anyList())).thenAnswer(inv -> {
                 maybeFailWrite();
                 List<Long> ids = inv.getArgument(0);
@@ -1109,6 +1164,29 @@ class OfflineFlowIndexServiceTest {
                     dependencies.removeIf(d -> fid.equals(d.getFlowIndexId()));
                     return before - dependencies.size();
                 }
+            });
+            when(mapper.deleteByFlowIndexIds(anyList())).thenAnswer(inv -> {
+                maybeFailWrite();
+                List<Long> ids = inv.getArgument(0);
+                Set<Long> idSet = new java.util.HashSet<>(ids);
+                synchronized (InMemoryIndexFixture.this) {
+                    int before = dependencies.size();
+                    dependencies.removeIf(d -> idSet.contains(d.getFlowIndexId()));
+                    return before - dependencies.size();
+                }
+            });
+            when(mapper.insertBatch(anyList())).thenAnswer(inv -> {
+                maybeFailWrite();
+                List<WbOfflineFlowDependency> items = inv.getArgument(0);
+                synchronized (InMemoryIndexFixture.this) {
+                    for (WbOfflineFlowDependency edge : items) {
+                        WbOfflineFlowDependency copy = copyDep(edge);
+                        copy.setId(depSeq.getAndIncrement());
+                        dependencies.add(copy);
+                        edge.setId(copy.getId());
+                    }
+                }
+                return items.size();
             });
             when(mapper.insert(any(WbOfflineFlowDependency.class))).thenAnswer(inv -> {
                 maybeFailWrite();

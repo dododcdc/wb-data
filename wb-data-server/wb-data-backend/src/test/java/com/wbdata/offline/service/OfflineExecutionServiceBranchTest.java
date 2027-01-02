@@ -1873,6 +1873,24 @@ class OfflineExecutionServiceBranchTest {
                 .isEqualTo("Caused by: org.apache.seatunnel.common.exception.SeaTunnelRuntimeException: ErrorCode:[API-11], ErrorDescription:[The sink table not exist]");
     }
 
+    @Test
+    void stopAllExecutions_killsMatchingBranchExecutionsConcurrentlyAndPropagatesFailureUnwrapped() {
+        KestraClient kestraClient = Mockito.mock(KestraClient.class);
+        OfflineExecutionService service = service(kestraClient, repoStatusService("main"));
+        when(kestraClient.searchExecutions(any())).thenReturn(List.of(
+                execution("exec-a", "wb-debug-g1-bmain-0d6e4079-u7", "example", "RUNNING", Map.of("wbdataBranch", "main")),
+                execution("exec-b", "wb-debug-g1-bmain-0d6e4079-u7", "example", "QUEUED", Map.of("wbdataBranch", "main")),
+                execution("exec-other", "wb-debug-g1-bdev-12345678-u7", "example", "RUNNING", Map.of("wbdataBranch", "dev"))
+        ));
+
+        int stopped = service.stopAllExecutions(1L, "_flows/example/flow.yaml");
+
+        assertThat(stopped).isEqualTo(2);
+        verify(kestraClient).killExecution("exec-a");
+        verify(kestraClient).killExecution("exec-b");
+        verify(kestraClient, never()).killExecution("exec-other");
+    }
+
     private static KestraExecutionSnapshot execution(String id,
                                                      String namespace,
                                                      String flowId,

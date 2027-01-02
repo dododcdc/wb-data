@@ -94,10 +94,10 @@ public class DataCatalogService {
         this.worktreeManager = worktreeManager;
     }
 
-    private final Map<String, CachedCatalogSnapshot> snapshotCache = Collections.synchronizedMap(
+    private final Map<String, CachedStaticSnapshot> snapshotCache = Collections.synchronizedMap(
             new LinkedHashMap<>(32, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, CachedCatalogSnapshot> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, CachedStaticSnapshot> eldest) {
                     return size() > MAX_CACHE_ENTRIES;
                 }
             }
@@ -297,29 +297,31 @@ public class DataCatalogService {
         List<DataSource> groupDataSources = dataSourceService.lambdaQuery()
                 .eq(DataSource::getGroupId, groupId)
                 .list();
-        String fingerprint = computeFingerprint(branch, indexedFlows, groupDataSources, latestQualityLogs);
+        String staticFingerprint = computeStaticFingerprint(branch, indexedFlows, groupDataSources);
 
         String cacheKey = groupId + ":" + branch;
         Instant now = Instant.now();
+        StaticLineageSnapshot staticSnapshot = null;
         if (!forceRefresh) {
-            CachedCatalogSnapshot cached = snapshotCache.get(cacheKey);
+            CachedStaticSnapshot cached = snapshotCache.get(cacheKey);
             if (cached != null
-                    && cached.fingerprint().equals(fingerprint)
+                    && cached.fingerprint().equals(staticFingerprint)
                     && Duration.between(cached.cachedAt(), now).compareTo(CACHE_TTL) < 0) {
-                return cached.snapshot();
+                staticSnapshot = cached.snapshot();
             }
         }
+        if (staticSnapshot == null) {
+            staticSnapshot = buildStaticSnapshot(groupId, branch, indexedFlows, groupDataSources);
+            snapshotCache.put(cacheKey, new CachedStaticSnapshot(staticFingerprint, now, staticSnapshot));
+        }
 
-        CatalogSnapshot built = buildSnapshot(groupId, branch, indexedFlows, groupDataSources, latestQualityLogs);
-        snapshotCache.put(cacheKey, new CachedCatalogSnapshot(fingerprint, now, built));
-        return built;
+        return overlayQualityStatuses(staticSnapshot, groupDataSources, latestQualityLogs);
     }
 
-    private CatalogSnapshot buildSnapshot(Long groupId,
-                                          String branch,
-                                          List<WbOfflineFlowIndex> indexedFlows,
-                                          List<DataSource> groupDataSources,
-                                          List<WbQualityCheckLog> latestQualityLogs) {
+    private StaticLineageSnapshot buildStaticSnapshot(Long groupId,
+                                                      String branch,
+                                                      List<WbOfflineFlowIndex> indexedFlows,
+                                                      List<DataSource> groupDataSources) {
         Map<Long, DataSource> dsMap = new HashMap<>();
         for (DataSource ds : groupDataSources) {
             dsMap.put(ds.getId(), ds);
@@ -328,6 +330,9 @@ public class DataCatalogService {
         Map<String, MutableTableEntry> tableEntries = new LinkedHashMap<>();
         Map<String, MutableEdge> edgeMap = new LinkedHashMap<>();
         int scannedFlows = 0;
+        java.nio.file.Path worktreePath = worktreeManager == null
+                ? null
+                : worktreeManager.findExistingWorktree(groupId, branch).orElse(null);
 
         for (WbOfflineFlowIndex flowIndex : indexedFlows) {
             if (flowIndex == null || isBlank(flowIndex.getFlowPath())) {
@@ -335,9 +340,6 @@ public class DataCatalogService {
             }
             OfflineFlowDocumentResponse doc;
             try {
-                java.nio.file.Path worktreePath = worktreeManager == null
-                        ? null
-                        : worktreeManager.findExistingWorktree(groupId, branch).orElse(null);
                 doc = worktreePath != null
                         ? OfflineBranchContext.withWorkspace(groupId, branch, worktreePath,
                                 () -> flowDocumentService.getFlowDocument(groupId, flowIndex.getFlowPath()))
@@ -372,8 +374,6 @@ public class DataCatalogService {
             }
         }
 
-        attachLatestQualityStatuses(latestQualityLogs, dsMap, tableEntries);
-
         Map<String, Set<String>> downstreamAdj = new HashMap<>();
         Map<String, Set<String>> upstreamAdj = new HashMap<>();
         for (MutableEdge edge : edgeMap.values()) {
@@ -381,7 +381,52 @@ public class DataCatalogService {
             upstreamAdj.computeIfAbsent(edge.targetKey, ignored -> new LinkedHashSet<>()).add(edge.sourceKey);
         }
 
-        Map<String, CatalogTableSummary> summaryByKey = new LinkedHashMap<>();
+        Map<String, StaticTableEntry> frozenTables = new LinkedHashMap<>(tableEntries.size());
+        for (Map.Entry<String, MutableTableEntry> e : tableEntries.entrySet()) {
+            frozenTables.put(e.getKey(), StaticTableEntry.from(e.getValue()));
+        }
+
+        Map<String, MutableEdge> frozenEdges = Collections.unmodifiableMap(new LinkedHashMap<>(edgeMap));
+        Map<String, Set<String>> frozenUpstream = freezeAdjacency(upstreamAdj);
+        Map<String, Set<String>> frozenDownstream = freezeAdjacency(downstreamAdj);
+
+        return new StaticLineageSnapshot(
+                branch,
+                LocalDateTime.now(),
+                scannedFlows,
+                Collections.unmodifiableMap(frozenTables),
+                frozenEdges,
+                frozenUpstream,
+                frozenDownstream
+        );
+    }
+
+    private static Map<String, Set<String>> freezeAdjacency(Map<String, Set<String>> source) {
+        Map<String, Set<String>> frozen = new HashMap<>(source.size());
+        for (Map.Entry<String, Set<String>> e : source.entrySet()) {
+            frozen.put(e.getKey(), Collections.unmodifiableSet(new LinkedHashSet<>(e.getValue())));
+        }
+        return Collections.unmodifiableMap(frozen);
+    }
+
+    private CatalogSnapshot overlayQualityStatuses(StaticLineageSnapshot staticSnapshot,
+                                                   List<DataSource> groupDataSources,
+                                                   List<WbQualityCheckLog> latestQualityLogs) {
+        Map<Long, DataSource> dsMap = new HashMap<>(groupDataSources.size());
+        for (DataSource ds : groupDataSources) {
+            dsMap.put(ds.getId(), ds);
+        }
+
+        Map<String, MutableTableEntry> tableEntries = new LinkedHashMap<>(staticSnapshot.tableEntries().size());
+        for (Map.Entry<String, StaticTableEntry> e : staticSnapshot.tableEntries().entrySet()) {
+            tableEntries.put(e.getKey(), e.getValue().toMutableCopy());
+        }
+
+        attachLatestQualityStatuses(latestQualityLogs, dsMap, tableEntries);
+
+        Map<String, Set<String>> upstreamAdj = staticSnapshot.upstreamAdj();
+        Map<String, Set<String>> downstreamAdj = staticSnapshot.downstreamAdj();
+        Map<String, CatalogTableSummary> summaryByKey = new LinkedHashMap<>(tableEntries.size());
         List<CatalogTableSummary> summaries = new ArrayList<>(tableEntries.size());
         for (MutableTableEntry entry : tableEntries.values()) {
             CatalogTableSummary summary = new CatalogTableSummary(
@@ -410,13 +455,13 @@ public class DataCatalogService {
                 .thenComparing(CatalogTableSummary::table, String.CASE_INSENSITIVE_ORDER));
 
         return new CatalogSnapshot(
-                branch,
-                LocalDateTime.now(),
-                scannedFlows,
+                staticSnapshot.branch(),
+                staticSnapshot.scannedAt(),
+                staticSnapshot.scannedFlowCount(),
                 tableEntries,
                 summaryByKey,
                 List.copyOf(summaries),
-                edgeMap,
+                staticSnapshot.edgeMap(),
                 upstreamAdj,
                 downstreamAdj
         );
@@ -830,10 +875,9 @@ public class DataCatalogService {
         }
     }
 
-    private String computeFingerprint(String branch,
-                                      List<WbOfflineFlowIndex> indexedFlows,
-                                      List<DataSource> dataSources,
-                                      List<WbQualityCheckLog> qualityLogs) {
+    private String computeStaticFingerprint(String branch,
+                                            List<WbOfflineFlowIndex> indexedFlows,
+                                            List<DataSource> dataSources) {
         StringBuilder sb = new StringBuilder(branch).append('|');
         indexedFlows.stream()
                 .filter(f -> f != null && f.getFlowPath() != null)
@@ -851,11 +895,6 @@ public class DataCatalogService {
                         .append(d.getType()).append(':')
                         .append(d.getStatus()).append(':')
                         .append(d.getDatabaseName()).append(';'));
-        sb.append('|');
-        qualityLogs.stream()
-                .filter(q -> q != null && q.getId() != null)
-                .sorted(Comparator.comparing(WbQualityCheckLog::getId))
-                .forEach(q -> sb.append(q.getId()).append(':').append(q.getOverallStatus()).append(';'));
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
@@ -900,10 +939,56 @@ public class DataCatalogService {
     private record LiveMetadataResult(List<ColumnMetadata> columns, String ddl, @Nullable String error) {
     }
 
-    private record CachedCatalogSnapshot(String fingerprint, Instant cachedAt, CatalogSnapshot snapshot) {
+    private record CachedStaticSnapshot(String fingerprint, Instant cachedAt, StaticLineageSnapshot snapshot) {
     }
 
     private record LineageSubgraph(List<CatalogLineageNode> nodes, List<CatalogLineageEdge> edges) {
+    }
+
+    private record StaticLineageSnapshot(
+            String branch,
+            LocalDateTime scannedAt,
+            int scannedFlowCount,
+            Map<String, StaticTableEntry> tableEntries,
+            Map<String, MutableEdge> edgeMap,
+            Map<String, Set<String>> upstreamAdj,
+            Map<String, Set<String>> downstreamAdj
+    ) {
+    }
+
+    private record StaticTableEntry(
+            String tableKey,
+            Long dataSourceId,
+            String dataSourceName,
+            String dataSourceType,
+            String database,
+            String table,
+            Map<String, CatalogFlowRef> producers,
+            Map<String, CatalogFlowRef> consumers,
+            Map<String, CatalogFlowRef> qualityTasks
+    ) {
+        static StaticTableEntry from(MutableTableEntry src) {
+            return new StaticTableEntry(
+                    src.tableKey,
+                    src.dataSourceId,
+                    src.dataSourceName,
+                    src.dataSourceType,
+                    src.database,
+                    src.table,
+                    Collections.unmodifiableMap(new LinkedHashMap<>(src.producers)),
+                    Collections.unmodifiableMap(new LinkedHashMap<>(src.consumers)),
+                    Collections.unmodifiableMap(new LinkedHashMap<>(src.qualityTasks))
+            );
+        }
+
+        MutableTableEntry toMutableCopy() {
+            MutableTableEntry copy = new MutableTableEntry(
+                    tableKey, dataSourceId, dataSourceName, dataSourceType, database, table);
+            copy.producers.putAll(producers);
+            copy.consumers.putAll(consumers);
+            copy.qualityTasks.putAll(qualityTasks);
+            return copy;
+        }
     }
 
     private record CatalogSnapshot(

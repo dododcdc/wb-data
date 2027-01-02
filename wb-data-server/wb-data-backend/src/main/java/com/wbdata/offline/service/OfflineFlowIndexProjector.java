@@ -332,12 +332,7 @@ final class OfflineFlowIndexProjector {
             return;
         }
         deleteRelatedRowsBatch(ids);
-        int deleted = ctx.indexMapper.deleteByIds(ids);
-        if (deleted == 0) {
-            for (Long id : ids) {
-                ctx.indexMapper.deleteById(id);
-            }
-        }
+        ctx.indexMapper.deleteByIds(ids);
     }
 
     void insertFlowsBatch(List<OfflineFlowIndexContext.PreparedFlowIndex> items) {
@@ -347,15 +342,7 @@ final class OfflineFlowIndexProjector {
         List<WbOfflineFlowIndex> entities = items.stream()
                 .map(OfflineFlowIndexContext.PreparedFlowIndex::entity)
                 .toList();
-        int inserted = ctx.indexMapper.insertBatch(entities);
-        boolean needSingleInsert = inserted == 0 || entities.stream().anyMatch(e -> e.getId() == null);
-        if (needSingleInsert) {
-            for (WbOfflineFlowIndex entity : entities) {
-                if (entity.getId() == null) {
-                    ctx.indexMapper.insert(entity);
-                }
-            }
-        }
+        ctx.indexMapper.insertBatch(entities);
         persistRelatedRowsBatch(items);
     }
 
@@ -373,22 +360,12 @@ final class OfflineFlowIndexProjector {
         List<WbOfflineFlowIndex> entities = items.stream()
                 .map(OfflineFlowIndexContext.PreparedFlowIndex::entity)
                 .toList();
-        int updated = ctx.indexMapper.upsertBatch(entities);
-        if (updated == 0) {
-            for (OfflineFlowIndexContext.PreparedFlowIndex item : items) {
-                ctx.indexMapper.updateById(item.entity());
-            }
-        }
+        ctx.indexMapper.upsertBatch(entities);
         persistRelatedRowsBatch(items);
     }
 
     private void deleteRelatedRowsBatch(List<Long> ids) {
-        int deletedDeps = ctx.dependencyMapper.deleteByFlowIndexIds(ids);
-        if (deletedDeps == 0) {
-            for (Long id : ids) {
-                ctx.dependencyMapper.deleteByFlowIndexId(id);
-            }
-        }
+        ctx.dependencyMapper.deleteByFlowIndexIds(ids);
         var parameterRefMapper = ctx.getParameterRefMapper();
         if (parameterRefMapper != null) {
             parameterRefMapper.deleteByFlowIndexIds(ids);
@@ -422,21 +399,11 @@ final class OfflineFlowIndexProjector {
             }
         }
         if (!allDeps.isEmpty()) {
-            int inserted = ctx.dependencyMapper.insertBatch(allDeps);
-            if (inserted == 0) {
-                for (WbOfflineFlowDependency dep : allDeps) {
-                    ctx.dependencyMapper.insert(dep);
-                }
-            }
+            ctx.dependencyMapper.insertBatch(allDeps);
         }
         var parameterRefMapper = ctx.getParameterRefMapper();
         if (parameterRefMapper != null && !allParamRefs.isEmpty()) {
-            int inserted = parameterRefMapper.insertBatch(allParamRefs);
-            if (inserted == 0) {
-                for (WbOfflineFlowParameterRef ref : allParamRefs) {
-                    parameterRefMapper.insert(ref);
-                }
-            }
+            parameterRefMapper.insertBatch(allParamRefs);
         }
         var datasourceRefMapper = ctx.getDatasourceRefMapper();
         if (datasourceRefMapper != null && !allDsRefs.isEmpty()) {
@@ -449,12 +416,7 @@ final class OfflineFlowIndexProjector {
         if (folderMapper == null || ids.isEmpty()) {
             return;
         }
-        int deleted = folderMapper.deleteByIds(ids);
-        if (deleted == 0) {
-            for (Long id : ids) {
-                folderMapper.deleteById(id);
-            }
-        }
+        folderMapper.deleteByIds(ids);
     }
 
     private void upsertFlowUnlocked(Long groupId,
