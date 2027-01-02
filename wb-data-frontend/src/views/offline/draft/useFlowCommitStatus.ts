@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getOfflineFlowCommitStatus } from '../../../api/offline';
+import { buildMovedAwayKey } from './flowSessionHelpers';
 import type { FlowCommitStatusQueryOptions } from './useFlowEditingSession';
 
 interface UseFlowCommitStatusParams {
@@ -25,7 +26,7 @@ export function useFlowCommitStatus({
     const flowStatusCacheRef = useRef<Map<string, { dirty: boolean; ahead: boolean }>>(new Map());
     const flowStatusCacheGenRef = useRef(0);
 
-    const sessionKeyString = groupId && activeFlowPath ? `${groupId}::${sessionBranch}::${activeFlowPath}` : 'empty';
+    const sessionKeyString = groupId && activeFlowPath ? buildMovedAwayKey(groupId, sessionBranch, activeFlowPath) : 'empty';
     const currentSessionInfoRef = useRef<{ groupId: number | null; flowPath: string | null; branch: string; key: string }>({
         groupId,
         flowPath: activeFlowPath,
@@ -56,7 +57,7 @@ export function useFlowCommitStatus({
             return;
         }
         const targetBranch = options?.branch ?? info.branch;
-        const keyString = `${targetGroupId}::${targetBranch}::${targetFlowPath}`;
+        const keyString = buildMovedAwayKey(targetGroupId, targetBranch, targetFlowPath);
         const nextSeq = (flowStatusSeqByKeyRef.current.get(keyString) ?? 0) + 1;
         flowStatusSeqByKeyRef.current.set(keyString, nextSeq);
         const gen = flowStatusCacheGenRef.current;

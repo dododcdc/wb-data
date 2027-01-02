@@ -1,6 +1,5 @@
 package com.wbdata.offline.repo.service;
 
-import com.wbdata.offline.config.OfflineProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.lang.Nullable;
@@ -21,17 +20,20 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.LongUnaryOperator;
 import java.util.function.Supplier;
 
 /**
- * 推送成功后的统一收尾协调器（深模块）：
+ * 推送成功后的统一收尾协调器（纯组合深模块）：
  * 封装远程跟踪引用更新、CAS 本地分支安全快进对齐、幂等发布记录补写、
  * 有界去重事件发布与限时预算同步状态确认，确保任何非致命收尾异常绝不把已成功的 git push 改写为失败。
  */
 @Slf4j
-final class GitPostPushCoordinator extends GitRepositoryOperations {
+final class GitPostPushCoordinator {
 
     private static final int MAX_DELIVERED_EVENT_KEYS = 1024;
+    private static final String CONCURRENT_HEAD_DRIFT_WARNING =
+            "远端已推送成功，但本地分支 HEAD 在推送期间发生并发变化（CAS 保护未覆盖），本地分支与工作区保持原状";
 
     @FunctionalInterface
     interface AncestorChecker {
@@ -45,6 +47,7 @@ final class GitPostPushCoordinator extends GitRepositoryOperations {
     private final BiFunction<Path, String[], String> runGitAction;
     private final BiFunction<Path, String, String> tryRevParseAction;
     private final AncestorChecker ancestorChecker;
+    private final LongUnaryOperator remainingBudgetMillisFn;
     private final Set<String> deliveredEventKeys = Collections.synchronizedSet(
             Collections.newSetFromMap(new LinkedHashMap<>(128, 0.75f, false) {
                 @Override
@@ -65,15 +68,14 @@ final class GitPostPushCoordinator extends GitRepositoryOperations {
         }
     }
 
-    GitPostPushCoordinator(OfflineProperties offlineProperties,
-                           OfflinePublishHistoryPort publishHistoryPort,
+    GitPostPushCoordinator(OfflinePublishHistoryPort publishHistoryPort,
                            Supplier<ApplicationEventPublisher> eventPublisherSupplier,
                            Consumer<Long> reconcileIndexAction,
                            BiConsumer<Path, String> beforeLocalBranchAlignHook,
                            BiFunction<Path, String[], String> runGitAction,
                            BiFunction<Path, String, String> tryRevParseAction,
-                           AncestorChecker ancestorChecker) {
-        super(offlineProperties);
+                           AncestorChecker ancestorChecker,
+                           LongUnaryOperator remainingBudgetMillisFn) {
         this.publishHistoryPort = publishHistoryPort;
         this.eventPublisherSupplier = eventPublisherSupplier;
         this.reconcileIndexAction = reconcileIndexAction;
@@ -81,6 +83,7 @@ final class GitPostPushCoordinator extends GitRepositoryOperations {
         this.runGitAction = runGitAction;
         this.tryRevParseAction = tryRevParseAction;
         this.ancestorChecker = ancestorChecker;
+        this.remainingBudgetMillisFn = remainingBudgetMillisFn;
     }
 
     PostPushOutcome finalizeAfterSuccessfulPush(Path repoPath, Long groupId, Long pushedBy, String branch,
@@ -249,7 +252,7 @@ final class GitPostPushCoordinator extends GitRepositoryOperations {
     }
 
     private <T> T callWithBudget(long deadlineNanos, String label, Supplier<T> action) {
-        long remainingMs = deadlineNanos == Long.MAX_VALUE ? Long.MAX_VALUE : remainingPushBudgetMillis(deadlineNanos);
+        long remainingMs = deadlineNanos == Long.MAX_VALUE ? Long.MAX_VALUE : remainingBudgetMillisFn.applyAsLong(deadlineNanos);
         if (remainingMs <= 0) {
             throw new PushStepTimeoutException(label);
         }
@@ -337,28 +340,35 @@ final class GitPostPushCoordinator extends GitRepositoryOperations {
         }
     }
 
+    private enum HeadCheckState { UNCHANGED, ALREADY_ALIGNED, DRIFTED }
+
+    private HeadCheckState checkLocalHeadState(Path repoPath, String localHeadSha, String pushedSha) {
+        String currentHead = tryRevParseAction.apply(repoPath, "HEAD");
+        if (localHeadSha.equals(currentHead)) {
+            return HeadCheckState.UNCHANGED;
+        }
+        return pushedSha.equals(currentHead) ? HeadCheckState.ALREADY_ALIGNED : HeadCheckState.DRIFTED;
+    }
+
     @Nullable
     String alignLocalBranchSafelyAfterPush(Path repoPath, String branch,
                                            String localHeadSha, String pushedSha) {
         try {
-            String currentHead = tryRevParseAction.apply(repoPath, "HEAD");
-            if (currentHead == null || !currentHead.equals(localHeadSha)) {
-                if (currentHead != null && currentHead.equals(pushedSha)) {
-                    return null;
-                }
-                return "远端已推送成功，但本地分支 HEAD 在推送期间发生并发变化（CAS 保护未覆盖），本地分支与工作区保持原状";
-            }
-            if (localHeadSha.equals(pushedSha)) {
+            HeadCheckState beforeHookState = checkLocalHeadState(repoPath, localHeadSha, pushedSha);
+            if (beforeHookState == HeadCheckState.ALREADY_ALIGNED || localHeadSha.equals(pushedSha)) {
                 return null;
+            }
+            if (beforeHookState == HeadCheckState.DRIFTED) {
+                return CONCURRENT_HEAD_DRIFT_WARNING;
             }
 
             beforeLocalBranchAlignHook.accept(repoPath, branch);
-            String headAfterHook = tryRevParseAction.apply(repoPath, "HEAD");
-            if (headAfterHook == null || !headAfterHook.equals(localHeadSha)) {
-                if (headAfterHook != null && headAfterHook.equals(pushedSha)) {
-                    return null;
-                }
-                return "远端已推送成功，但本地分支 HEAD 在推送期间发生并发变化（CAS 保护未覆盖），本地分支与工作区保持原状";
+            HeadCheckState afterHookState = checkLocalHeadState(repoPath, localHeadSha, pushedSha);
+            if (afterHookState == HeadCheckState.ALREADY_ALIGNED) {
+                return null;
+            }
+            if (afterHookState == HeadCheckState.DRIFTED) {
+                return CONCURRENT_HEAD_DRIFT_WARNING;
             }
 
             if (!ancestorChecker.isAncestor(repoPath, localHeadSha, pushedSha)) {
@@ -393,6 +403,6 @@ final class GitPostPushCoordinator extends GitRepositoryOperations {
 
     private static String safeDetail(Throwable ex) {
         String msg = ex.getMessage();
-        return msg == null ? "" : briefGitDetail(msg);
+        return msg == null ? "" : GitRepositoryOperations.briefGitDetail(msg);
     }
 }

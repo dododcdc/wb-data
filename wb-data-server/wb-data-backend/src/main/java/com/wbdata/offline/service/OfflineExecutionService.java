@@ -606,9 +606,11 @@ public class OfflineExecutionService {
                 try {
                     future.get();
                 } catch (InterruptedException ie) {
+                    futures.forEach(f -> f.cancel(true));
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("等待并发同步完成时被中断", ie);
                 } catch (java.util.concurrent.ExecutionException ee) {
+                    futures.forEach(f -> f.cancel(true));
                     Throwable cause = ee.getCause();
                     if (cause instanceof RuntimeException re) {
                         throw re;

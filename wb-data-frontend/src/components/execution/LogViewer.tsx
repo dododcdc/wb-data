@@ -99,6 +99,8 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
     const scrollElementRef = useRef<HTMLDivElement | null>(null);
     const atBottomRef = useRef(true);
     const prevCountRef = useRef(items.length);
+    const itemCountRef = useRef(items.length);
+    itemCountRef.current = items.length;
 
     const emitAtBottom = useCallback(
         (nextAtBottom: boolean) => {
@@ -164,18 +166,22 @@ const LogViewer = forwardRef<LogViewerHandle, LogViewerProps>(function LogViewer
     useImperativeHandle(ref, () => ({ scrollToBottom, scrollToIndex }), [scrollToBottom, scrollToIndex]);
 
     useEffect(() => {
-        if (currentMatchPosition >= 0 && currentMatchPosition < items.length) {
+        if (currentMatchPosition >= 0 && currentMatchPosition < itemCountRef.current) {
             virtualizer.scrollToIndex(currentMatchPosition, { align: 'center' });
         }
-    }, [currentMatchPosition, items.length, virtualizer]);
+    }, [currentMatchPosition, virtualizer]);
 
     useEffect(() => {
         const prevCount = prevCountRef.current;
         prevCountRef.current = items.length;
-        if (items.length > prevCount && atBottomRef.current && items.length > 0) {
+        if (items.length === 0 || items.length < prevCount) {
+            emitAtBottom(true);
+            return;
+        }
+        if (items.length > prevCount && atBottomRef.current) {
             virtualizer.scrollToIndex(items.length - 1, { align: 'end' });
         }
-    }, [items.length, virtualizer]);
+    }, [emitAtBottom, items.length, virtualizer]);
 
     if (items.length === 0) {
         return <div className="log-viewer-empty">{emptyText}</div>;

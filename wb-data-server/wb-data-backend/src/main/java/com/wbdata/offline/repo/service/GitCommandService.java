@@ -111,14 +111,14 @@ public class GitCommandService extends GitRepositoryOperations {
         this.branchOperations = new GitBranchOperations(offlineProperties, gitRemotePort, this.worktreeManager);
         this.revisionReader = new GitRevisionReader(offlineProperties);
         this.postPushCoordinator = new GitPostPushCoordinator(
-                offlineProperties,
                 publishHistoryPort,
                 () -> this.applicationEventPublisher,
                 this::reconcileIndex,
                 this::beforeLocalBranchAlignRefUpdate,
                 this::runGit,
                 this::tryRevParse,
-                this::isAncestor
+                this::isAncestor,
+                this::remainingPushBudgetMillis
         );
     }
 

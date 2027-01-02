@@ -1889,6 +1889,12 @@ class OfflineExecutionServiceBranchTest {
         verify(kestraClient).killExecution("exec-a");
         verify(kestraClient).killExecution("exec-b");
         verify(kestraClient, never()).killExecution("exec-other");
+
+        Mockito.doThrow(new IllegalStateException("kestra kill failed"))
+                .when(kestraClient).killExecution("exec-b");
+        assertThatThrownBy(() -> service.stopAllExecutions(1L, "_flows/example/flow.yaml"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("kestra kill failed");
     }
 
     private static KestraExecutionSnapshot execution(String id,

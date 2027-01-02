@@ -77,4 +77,69 @@ describe('LogViewer', () => {
         expect(() => ref.current?.scrollToIndex(1)).not.toThrow();
         expect(() => ref.current?.scrollToBottom()).not.toThrow();
     });
+
+    it('resets at-bottom tracking when log items clear or switch to a shorter list', () => {
+        const onAtBottomChange = vi.fn();
+        const { container, rerender } = render(
+            <LogViewer
+                items={SAMPLE_LOGS}
+                searchQuery=""
+                currentMatchPosition={-1}
+                onAtBottomChange={onAtBottomChange}
+            />,
+        );
+
+        const viewport = container.querySelector('.log-viewer-viewport') as HTMLDivElement;
+        Object.defineProperty(viewport, 'scrollHeight', { value: 1200, configurable: true });
+        Object.defineProperty(viewport, 'clientHeight', { value: 300, configurable: true });
+        Object.defineProperty(viewport, 'scrollTop', { value: 50, writable: true, configurable: true });
+
+        fireEvent.scroll(viewport);
+        expect(onAtBottomChange).toHaveBeenLastCalledWith(false);
+
+        rerender(
+            <LogViewer
+                items={[]}
+                searchQuery=""
+                currentMatchPosition={-1}
+                onAtBottomChange={onAtBottomChange}
+            />,
+        );
+        expect(onAtBottomChange).toHaveBeenLastCalledWith(true);
+    });
+
+    it('does not re-center on currentMatchPosition when streaming appends new log lines', () => {
+        const { container, rerender } = render(
+            <LogViewer
+                items={SAMPLE_LOGS}
+                searchQuery="orders_missing"
+                currentMatchPosition={1}
+            />,
+        );
+
+        const viewport = container.querySelector('.log-viewer-viewport') as HTMLDivElement;
+        Object.defineProperty(viewport, 'scrollHeight', { value: 1200, configurable: true });
+        Object.defineProperty(viewport, 'clientHeight', { value: 300, configurable: true });
+        Object.defineProperty(viewport, 'scrollTop', { value: 100, writable: true, configurable: true });
+        fireEvent.scroll(viewport);
+
+        const scrollTopBeforeAppend = viewport.scrollTop;
+        rerender(
+            <LogViewer
+                items={[
+                    ...SAMPLE_LOGS,
+                    {
+                        timestamp: '2027-01-02T04:00:03Z',
+                        level: 'INFO',
+                        taskId: 'sql_node_1',
+                        message: 'Streaming appended line',
+                        index: 2,
+                    },
+                ]}
+                searchQuery="orders_missing"
+                currentMatchPosition={1}
+            />,
+        );
+        expect(viewport.scrollTop).toBe(scrollTopBeforeAppend);
+    });
 });
