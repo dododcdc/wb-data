@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Braces, Check, Copy, WrapText, X } from 'lucide-react';
+import { Dialog, DialogContent, DialogTitle } from '../../../components/ui/dialog';
 import { copyTextToClipboard, formatCellForInspector } from './queryResultGridUtils';
 
 export interface CellValueModalProps {
@@ -42,22 +43,6 @@ export function CellValueModal({
         };
     }, []);
 
-    useEffect(() => {
-        if (!open) return;
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                event.stopPropagation();
-                onClose();
-            }
-        };
-        document.addEventListener('keydown', handleKeyDown);
-        return () => document.removeEventListener('keydown', handleKeyDown);
-    }, [open, onClose]);
-
-    if (!open) {
-        return null;
-    }
-
     const displayContent = inspected.isNull
         ? 'NULL'
         : (formatJson && inspected.prettyJson ? inspected.prettyJson : inspected.text);
@@ -78,20 +63,13 @@ export function CellValueModal({
     };
 
     return (
-        <div
-            className="query-cell-modal-backdrop"
-            onClick={(event) => {
-                if (event.target === event.currentTarget) {
-                    onClose();
-                }
-            }}
-        >
-            <div
+        <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+            <DialogContent
+                hideClose
                 className="query-cell-modal"
-                role="dialog"
-                aria-modal="true"
-                aria-label="单元格完整内容"
+                aria-describedby={undefined}
             >
+                <DialogTitle className="sr-only">单元格完整内容</DialogTitle>
                 <div className="query-cell-modal-header">
                     <div className="query-cell-modal-title">
                         <span className="query-cell-modal-col">{columnName}</span>
@@ -146,7 +124,7 @@ export function CellValueModal({
                         </pre>
                     )}
                 </div>
-            </div>
-        </div>
+            </DialogContent>
+        </Dialog>
     );
 }

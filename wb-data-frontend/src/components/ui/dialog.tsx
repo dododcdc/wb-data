@@ -32,17 +32,28 @@ const DialogContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { 
     hideClose?: boolean;
     fullScreen?: boolean;
+    drawer?: boolean;
   }
->(({ className, children, hideClose, fullScreen, ...props }, ref) => (
+>(({ className, children, hideClose, fullScreen, drawer, ...props }, ref) => (
   <DialogPortal>
     <DialogOverlay />
-    <div className={cn("dialog-positioner", fullScreen ? "p-0 block" : "grid place-items-center p-6")}>
+    <div
+      className={cn(
+        "dialog-positioner",
+        drawer
+          ? "dialog-positioner-drawer"
+          : fullScreen
+            ? "p-0 block"
+            : "grid place-items-center p-6"
+      )}
+    >
       <DialogPrimitive.Content
         ref={ref}
         data-slot="dialog-content"
         className={cn(
           "dialog-content",
           fullScreen && "dialog-content-fullscreen",
+          drawer && "dialog-content-drawer",
           className
         )}
         onEscapeKeyDown={(e) => {

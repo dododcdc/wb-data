@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
 import { ChevronRight, Lock, X } from 'lucide-react';
 import type { OperationsInstanceUpstreamItem } from '../../api/operations';
+import { Dialog, DialogContent, DialogTitle } from '../../components/ui/dialog';
 import { ListShell } from '../../components/ui/list/ListShell';
 import { formatBrowserDateTime, formatDurationCompact as formatDuration } from '../../lib/dateTime';
 import { InstanceStatusPill } from './OperationsInstanceStatusPill';
@@ -18,37 +18,19 @@ export function OperationsUpstreamDrawer({
     onClose,
     onDrillToUpstream,
 }: OperationsUpstreamDrawerProps) {
-    useEffect(() => {
-        if (!open) return;
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                event.stopPropagation();
-                onClose();
-            }
-        };
-        document.addEventListener('keydown', handleKeyDown, true);
-        return () => document.removeEventListener('keydown', handleKeyDown, true);
-    }, [onClose, open]);
-
-    if (!open) {
-        return null;
-    }
-
     return (
-        <div
-            className="operations-instance-drawer-overlay"
-            onClick={onClose}
-            role="presentation"
-        >
-            <aside
+        <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+            <DialogContent
+                drawer
+                hideClose
                 className="operations-instance-drawer"
-                role="dialog"
-                aria-label="上游实例"
-                onClick={(event) => event.stopPropagation()}
+                aria-describedby={undefined}
             >
                 <header className="operations-instance-drawer-header">
                     <div className="operations-instance-drawer-title">
-                        <h2>上游实例</h2>
+                        <DialogTitle asChild>
+                            <h2>上游实例</h2>
+                        </DialogTitle>
                         {upstreams.length > 0 ? (
                             <span className="operations-execution-tasks-count">{upstreams.length}</span>
                         ) : null}
@@ -128,7 +110,7 @@ export function OperationsUpstreamDrawer({
                         })}
                     </ListShell>
                 </div>
-            </aside>
-        </div>
+            </DialogContent>
+        </Dialog>
     );
 }

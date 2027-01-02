@@ -135,4 +135,29 @@ describe('Dialog nested overlay Escape handling (SIM-001)', () => {
             expect(screen.queryByRole('dialog', { name: '新建批量补数批次' })).toBeNull();
         });
     });
+
+    it('renders right-side drawer layout classes and closes on Escape when drawer prop is set', async () => {
+        function DrawerHost() {
+            const [open, setOpen] = useState(true);
+            return (
+                <Dialog open={open} onOpenChange={setOpen}>
+                    <DialogContent drawer hideClose aria-describedby={undefined}>
+                        <DialogTitle>侧边抽屉</DialogTitle>
+                        <div>内容区</div>
+                    </DialogContent>
+                </Dialog>
+            );
+        }
+
+        render(<DrawerHost />);
+
+        const dialog = screen.getByRole('dialog', { name: '侧边抽屉' });
+        expect(dialog.className).toContain('dialog-content-drawer');
+        expect(dialog.parentElement?.className).toContain('dialog-positioner-drawer');
+
+        fireEvent.keyDown(dialog, { key: 'Escape' });
+        await waitFor(() => {
+            expect(screen.queryByRole('dialog', { name: '侧边抽屉' })).toBeNull();
+        });
+    });
 });

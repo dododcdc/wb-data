@@ -8,6 +8,7 @@ import {
     type OperationsTransferMappingSnapshot,
 } from '../../api/operations';
 import { NodeKindIcon } from '../../components/execution/NodeKindIcon';
+import { Dialog, DialogContent, DialogTitle } from '../../components/ui/dialog';
 import {
     getOfflineNodeKindClassName,
     getOfflineNodeKindLabel,
@@ -283,27 +284,13 @@ export function OperationsNodeSnapshotDialog({
         setCopied(false);
     }, [executionId, taskId, open]);
 
-    useEffect(() => {
-        if (!open) return;
-        const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                event.stopPropagation();
-                onClose();
-            }
-        };
-        document.addEventListener('keydown', handleKeyDown, true);
-        return () => document.removeEventListener('keydown', handleKeyDown, true);
-    }, [onClose, open]);
-
     const snapshotQuery = useQuery({
         queryKey: ['operations-execution-node-snapshot', groupId, executionId, taskId],
         enabled: open && groupId != null && Boolean(executionId) && Boolean(taskId),
         queryFn: () => getOperationsExecutionNodeSnapshot(groupId!, executionId!, taskId!),
     });
 
-    if (!open || !taskId) {
-        return null;
-    }
+    const isOpen = open && Boolean(taskId);
 
     const snapshot = snapshotQuery.data ?? null;
     const isTransfer = snapshot?.kind?.toUpperCase() === 'TRANSFER';
@@ -338,17 +325,12 @@ export function OperationsNodeSnapshotDialog({
     const kindLabel = snapshot ? getKindDisplayLabel(snapshot.kind, snapshot.dataSourceType) : '节点';
 
     return (
-        <div
-            className="operations-snapshot-overlay"
-            onClick={onClose}
-            role="presentation"
-        >
-            <aside
+        <Dialog open={isOpen} onOpenChange={(next) => { if (!next) onClose(); }}>
+            <DialogContent
+                drawer
+                hideClose
                 className="operations-snapshot-drawer"
-                role="dialog"
-                aria-modal="true"
-                aria-label={`${taskId} 节点执行快照`}
-                onClick={(event) => event.stopPropagation()}
+                aria-describedby={undefined}
             >
                 <header className="operations-snapshot-header">
                     <div className="operations-snapshot-header__left">
@@ -361,7 +343,12 @@ export function OperationsNodeSnapshotDialog({
                             ) : (
                                 <Code2 size={16} aria-hidden="true" />
                             )}
-                            <h2 title={taskId}>{taskId}</h2>
+                            <DialogTitle asChild>
+                                <h2 title={taskId ?? undefined}>
+                                    {taskId}
+                                    <span className="sr-only"> 节点执行快照</span>
+                                </h2>
+                            </DialogTitle>
                             {snapshot?.dataSourceName ? (
                                 <span className="operations-snapshot-ds-pill" title={snapshot.dataSourceName}>
                                     <Database size={12} aria-hidden="true" />
@@ -522,7 +509,7 @@ export function OperationsNodeSnapshotDialog({
                         </>
                     )}
                 </div>
-            </aside>
-        </div>
+            </DialogContent>
+        </Dialog>
     );
 }
