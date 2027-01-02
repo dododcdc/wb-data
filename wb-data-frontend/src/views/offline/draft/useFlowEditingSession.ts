@@ -8,32 +8,19 @@ import {
     type Dispatch,
     type SetStateAction,
 } from 'react';
-import { flushSync } from 'react-dom';
-import type { Edge, Node } from '@xyflow/react';
 
 import {
     commitOfflineCurrentFlow,
-    getOfflineFlowCommitStatus,
     getOfflineFlowDocument,
     saveOfflineFlowDocument,
     type CommitResult,
-    type NodePosition,
     type OfflineFlowDocument,
     type OfflineFlowNode,
-    type OfflineFlowNodeKind,
 } from '../../../api/offline';
 import type { FeedbackPayload } from '../../../hooks/useOperationFeedback';
 import { getErrorMessage, getSafeDisplayText } from '../../../utils/error';
 import { captureOfflineBranchGuard, getActiveOfflineBranchForRequest } from '../../../utils/offlineBranchStore';
-import {
-    addFlowNode,
-    applyFlowCanvasEdges,
-    applyFlowCanvasLayout,
-    applyFlowCanvasNodes,
-    flattenFlowDocumentNodes,
-    renameFlowNode,
-    type RenameFlowNodeFailureReason,
-} from './flowDocumentMutations';
+import { flattenFlowDocumentNodes } from './flowDocumentMutations';
 import { buildFlowDocumentSignature } from '../canvas/flowCanvasState';
 import {
     buildRecoverySnapshotFromSession,
@@ -43,16 +30,9 @@ import {
     hasFlowDraftChanges,
     prepareSessionForLeave,
     rebaseFlowDraftSession,
-    replaceFlowDraftWorkingDocument,
     resolveDraftConflict,
-    sameFlowBusinessContent,
     type FlowDraftSession,
 } from './flowDraftController';
-import {
-    findFirstNodeWithInvalidDataSource,
-    validateSqlNodeDataSourceRequirement,
-} from '../editor/nodeEditorDataSourceRules';
-import { resolvePendingNodeEditorDraftAfterDocumentChange } from '../editor/pendingNodeEditorDraftState';
 import {
     readRecoverySnapshot,
     removeRecoverySnapshot,
@@ -61,12 +41,20 @@ import {
 } from './recoverySnapshotStore';
 import {
     buildSaveFlowDocumentRequest,
-    findFirstNodeWithInvalidTransferEditorDraft,
     hasPendingNodeEditorDraftChanges,
     isSaveConflictError,
     prepareFlowSessionForSave,
     type PendingNodeOverrideForSave,
 } from './flowSaveTransaction';
+import {
+    buildFlowCommitRequestOptions,
+    buildMovedAwayKey,
+    computePutPayloadSignature,
+    rebaseRenameRecoverySnapshot,
+    validateFlowDocumentForAction,
+} from './flowSessionHelpers';
+import { useFlowCanvasMutations } from './useFlowCanvasMutations';
+import { useFlowCommitStatus } from './useFlowCommitStatus';
 import { useNodeEditorDraftController } from '../editor/useNodeEditorDraftController';
 import type { TransferConfig } from '../transfer/transferTypes';
 
@@ -84,17 +72,6 @@ export interface CommitCurrentFlowOptions {
 export interface FlowCommitStatusQueryOptions {
     branch?: string;
     expected?: { groupId: number; flowPath: string };
-}
-
-function computePutPayloadSignature(groupId: number, session: Pick<FlowDraftSession, 'path' | 'workingDraft' | 'baseDocument'>): string | null {
-    try {
-        return JSON.stringify(
-            buildSaveFlowDocumentRequest(groupId, session),
-            (key, value: unknown) => (key === 'documentHash' || key === 'documentUpdatedAt' ? undefined : value),
-        );
-    } catch {
-        return null;
-    }
 }
 
 export interface UseFlowEditingSessionParams {
@@ -151,28 +128,6 @@ interface SaveConflictState {
     deferred?: boolean;
 }
 
-function buildCanvasNodesFromFlowDocument(document: OfflineFlowDocument): Node[] {
-    return flattenFlowDocumentNodes(document).map((node, index) => {
-        const position = document.layout?.[node.taskId] ?? { x: 250, y: index * 120 };
-
-        return {
-            id: node.taskId,
-            type: 'flowNode',
-            position: { ...position },
-            data: {},
-        };
-    });
-}
-
-function buildCanvasEdgesFromFlowDocument(document: OfflineFlowDocument): Edge[] {
-    return (document.edges ?? []).map((edge) => ({
-        id: `${edge.source}->${edge.target}`,
-        source: edge.source,
-        target: edge.target,
-        type: 'default',
-    }));
-}
-
 export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const {
         groupId,
@@ -185,12 +140,6 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const [flowLoading, setFlowLoading] = useState(false);
     const [draftSession, setDraftSession] = useState<FlowDraftSession | null>(null);
     const [savingFlow, setSavingFlow] = useState(false);
-    const [flowCommitDirty, setFlowCommitDirty] = useState(false);
-    const [flowAhead, setFlowAhead] = useState(false);
-    const [flowCommitStatusStale, setFlowCommitStatusStale] = useState(false);
-    const flowStatusSeqByKeyRef = useRef<Map<string, number>>(new Map());
-    const flowStatusCacheRef = useRef<Map<string, { dirty: boolean; ahead: boolean }>>(new Map());
-    const flowStatusCacheGenRef = useRef(0);
     const [saveConflictState, setSaveConflictState] = useState<SaveConflictState | null>(null);
     const [saveConflictPending, setSaveConflictPending] = useState(false);
     const [draftSaveState, setDraftSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -219,8 +168,6 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const inFlightSavePromiseRef = useRef<Promise<SaveOutcome> | null>(null);
     const lastCompletedPayloadSignatureRef = useRef<string | null>(null);
     const saveConflictRef = useRef<SaveConflictState | null>(null);
-    const canvasNodesRef = useRef<Node[]>([]);
-    const canvasEdgesRef = useRef<Edge[]>([]);
 
     const setConflict = useCallback((conflict: SaveConflictState | null) => {
         saveConflictRef.current = conflict;
@@ -248,7 +195,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     }, []);
 
     const isMovedAway = useCallback((session: FlowDraftSession | null) => Boolean(session && movedAwayPathsRef.current.has(
-        JSON.stringify([session.baseDocument.groupId, sessionBranchRef.current, session.path]),
+        buildMovedAwayKey(session.baseDocument.groupId, sessionBranchRef.current, session.path),
     )), []);
 
     const setDraftPersistencePaused = useCallback((paused: boolean) => {
@@ -270,14 +217,17 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         return nextSession;
     }, [advanceEpoch]);
 
-    const sessionKeyString = groupId && activeFlowPath ? `${groupId}::${sessionBranch}::${activeFlowPath}` : 'empty';
-    const currentSessionInfoRef = useRef<{ groupId: number | null; flowPath: string | null; branch: string; key: string }>({
+    const {
+        flowCommitDirty,
+        flowAhead,
+        flowCommitStatusStale,
+        refreshCurrentFlowCommitStatus,
+        resetCommitStatusCache,
+    } = useFlowCommitStatus({
         groupId,
-        flowPath: activeFlowPath,
-        branch: sessionBranch,
-        key: sessionKeyString,
+        activeFlowPath,
+        sessionBranch,
     });
-    currentSessionInfoRef.current = { groupId, flowPath: activeFlowPath, branch: sessionBranch, key: sessionKeyString };
 
     useEffect(() => {
         const onBranchChanged = (event: Event) => {
@@ -293,13 +243,6 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         window.addEventListener('wbdata:offline-branch-changed', onBranchChanged);
         return () => window.removeEventListener('wbdata:offline-branch-changed', onBranchChanged);
     }, [advanceEpoch, groupId, selectSessionBranch]);
-
-    useLayoutEffect(() => {
-        const cached = flowStatusCacheRef.current.get(sessionKeyString);
-        setFlowCommitDirty(cached ? cached.dirty : false);
-        setFlowAhead(cached ? cached.ahead : false);
-        setFlowCommitStatusStale(true);
-    }, [sessionKeyString]);
 
     const flowDocument = draftSession?.workingDraft ?? null;
     const activeNodeId = draftSession?.selectedNodeId ?? null;
@@ -387,10 +330,23 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
     const nodeEditorOpenRef = useRef(nodeEditorOpen);
     nodeEditorOpenRef.current = nodeEditorOpen;
 
-    const syncCanvasRefsFromDocument = useCallback((document: OfflineFlowDocument) => {
-        canvasNodesRef.current = buildCanvasNodesFromFlowDocument(document);
-        canvasEdgesRef.current = buildCanvasEdgesFromFlowDocument(document);
-    }, []);
+    const {
+        canvasNodesRef,
+        canvasEdgesRef,
+        syncCanvasRefsFromDocument,
+        clearCanvasRefs,
+        renameNode,
+        addNode,
+        updateCanvasNodes,
+        updateCanvasEdges,
+        commitCanvasLayout,
+    } = useFlowCanvasMutations({
+        draftPersistencePausedRef,
+        pendingNodeEditorDraftRef,
+        setDraftSessionSync,
+        resetNodeEditorState,
+        showFeedback,
+    });
 
     const applyFlowDocumentPayload = useCallback((
         path: string,
@@ -403,15 +359,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         let snapshot: RecoverySnapshot | null;
         if (rename) {
             // 接管与恢复是同一次状态更新。不同基线保留旧版本号，必须由用户裁决。
-            snapshot = rename.candidate;
-            if (snapshot && sameFlowBusinessContent(rename.base, payload)) {
-                snapshot = {
-                    ...snapshot,
-                    requiresConfirmation: false,
-                    baseDocumentHash: payload.documentHash,
-                    baseDocumentUpdatedAt: payload.documentUpdatedAt,
-                };
-            }
+            snapshot = rebaseRenameRecoverySnapshot(rename, payload);
         } else if (options?.preferRecoverySnapshot === false) {
             cancelNodeEditorDraftFlush();
             removeRecoverySnapshot(groupId, path, branch);
@@ -539,23 +487,20 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         setDraftSession(null);
         movedAwayPathsRef.current.clear();
         setDraftPersistencePaused(false);
-        canvasNodesRef.current = [];
-        canvasEdgesRef.current = [];
+        clearCanvasRefs();
         activeFlowPathRef.current = null;
         setActiveFlowPath(null);
         selectSessionBranch(groupId ? getActiveOfflineBranchForRequest(groupId) ?? '' : '');
         resetNodeEditorState();
-        flowStatusCacheGenRef.current += 1;
-        flowStatusCacheRef.current.clear();
-        setFlowCommitDirty(false);
-        setFlowAhead(false);
-        setFlowCommitStatusStale(false);
+        resetCommitStatusCache();
         setDraftSavedAt(null);
         setDraftSaveError(null);
         resetExecutionAndSchedule?.();
     }, [
         advanceEpoch,
+        clearCanvasRefs,
         groupId,
+        resetCommitStatusCache,
         resetExecutionAndSchedule,
         resetNodeEditorState,
         selectSessionBranch,
@@ -568,219 +513,6 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
         currentGroupIdRef.current = groupId;
         resetAfterBranchSwitch();
     }, [groupId, leaveCurrentFlow, resetAfterBranchSwitch]);
-
-    const refreshCurrentFlowCommitStatus = useCallback(async (options?: FlowCommitStatusQueryOptions) => {
-        const info = currentSessionInfoRef.current;
-        // Stale caller (e.g. late commit from another flow) must not fire GET or touch per-key seq.
-        if (options?.expected && (info.groupId !== options.expected.groupId || info.flowPath !== options.expected.flowPath)) {
-            return;
-        }
-        const targetGroupId = info.groupId;
-        const targetFlowPath = info.flowPath;
-        if (!targetGroupId || !targetFlowPath) {
-            setFlowCommitDirty(false);
-            setFlowAhead(false);
-            setFlowCommitStatusStale(false);
-            return;
-        }
-        const targetBranch = options?.branch ?? info.branch;
-        const keyString = `${targetGroupId}::${targetBranch}::${targetFlowPath}`;
-        const nextSeq = (flowStatusSeqByKeyRef.current.get(keyString) ?? 0) + 1;
-        flowStatusSeqByKeyRef.current.set(keyString, nextSeq);
-        const gen = flowStatusCacheGenRef.current;
-
-        try {
-            const result = targetBranch
-                ? await getOfflineFlowCommitStatus(targetGroupId, targetFlowPath, { branch: targetBranch })
-                : await getOfflineFlowCommitStatus(targetGroupId, targetFlowPath);
-            if (gen !== flowStatusCacheGenRef.current) return;
-            if (flowStatusSeqByKeyRef.current.get(keyString) !== nextSeq) return;
-            if (result.groupId !== targetGroupId || result.flowPath !== targetFlowPath) return;
-
-            const value = { dirty: Boolean(result.dirty), ahead: Boolean(result.ahead) };
-            flowStatusCacheRef.current.set(keyString, value);
-            if (currentSessionInfoRef.current.key === keyString) {
-                setFlowCommitDirty(value.dirty);
-                setFlowAhead(value.ahead);
-                setFlowCommitStatusStale(false);
-            }
-        } catch {
-            // Keep last values for THIS key only; never carry another key's values or clear to false here.
-            if (
-                gen === flowStatusCacheGenRef.current
-                && flowStatusSeqByKeyRef.current.get(keyString) === nextSeq
-                && currentSessionInfoRef.current.key === keyString
-            ) {
-                setFlowCommitStatusStale(true);
-            }
-        }
-    }, []);
-
-    useEffect(() => {
-        void refreshCurrentFlowCommitStatus();
-    }, [refreshCurrentFlowCommitStatus, sessionKeyString]);
-
-    const renameNode = useCallback((oldId: string, newId: string) => {
-        if (draftPersistencePausedRef.current) return;
-        let failureReason: RenameFlowNodeFailureReason | null = null;
-        let nextDocument: OfflineFlowDocument | null = null;
-        flushSync(() => {
-            setDraftSessionSync((current) => {
-                if (!current) return current;
-                const result = renameFlowNode({
-                    document: current.workingDraft,
-                    oldId,
-                    newId,
-                    activeNodeId: current.selectedNodeId,
-                    selectedTaskIds: current.selectedTaskIds,
-                });
-                if (!result.ok) {
-                    failureReason = result.reason;
-                    return current;
-                }
-
-                nextDocument = result.document;
-                return {
-                    ...replaceFlowDraftWorkingDocument(current, result.document),
-                    selectedNodeId: result.nextActiveNodeId,
-                    selectedTaskIds: result.nextSelectedTaskIds,
-                };
-            });
-        });
-        if (nextDocument) {
-            syncCanvasRefsFromDocument(nextDocument);
-        }
-
-        if (failureReason === 'duplicate') {
-            showFeedback({ tone: 'error', title: '重命名失败', detail: '节点名称已存在' });
-        } else if (failureReason === 'invalid-format') {
-            showFeedback({ tone: 'error', title: '重命名失败', detail: '仅支持字母、数字和下划线' });
-        }
-    }, [setDraftSessionSync, showFeedback, syncCanvasRefsFromDocument]);
-
-    const addNode = useCallback((kind: OfflineFlowNodeKind, position: NodePosition) => {
-        if (draftPersistencePausedRef.current) return;
-        let failureReason: 'max-nodes' | null = null;
-        let nextDocument: OfflineFlowDocument | null = null;
-        flushSync(() => {
-            setDraftSessionSync((current) => {
-                if (!current) return current;
-                const result = addFlowNode({
-                    document: current.workingDraft,
-                    kind,
-                    position,
-                    selectedTaskIds: current.selectedTaskIds,
-                    maxNodes: 20,
-                });
-                if (!result.ok) {
-                    failureReason = result.reason;
-                    return current;
-                }
-
-                nextDocument = result.document;
-                return {
-                    ...replaceFlowDraftWorkingDocument(current, result.document),
-                    selectedNodeId: result.nextActiveNodeId,
-                    selectedTaskIds: result.nextSelectedTaskIds,
-                };
-            });
-        });
-        if (nextDocument) {
-            syncCanvasRefsFromDocument(nextDocument);
-        }
-
-        if (failureReason === 'max-nodes') {
-            showFeedback({ tone: 'info', title: '节点数量已达上限', detail: '单任务最多支持 20 个节点' });
-        }
-    }, [setDraftSessionSync, showFeedback, syncCanvasRefsFromDocument]);
-
-    const updateCanvasNodes = useCallback((nodes: Node[]) => {
-        if (draftPersistencePausedRef.current) return;
-        const previousNodeIds = new Set(canvasNodesRef.current.map((node) => node.id));
-        const nextNodeIds = new Set(nodes.map((node) => node.id));
-        canvasNodesRef.current = nodes;
-        const nodeSetChanged = previousNodeIds.size !== nextNodeIds.size
-            || Array.from(previousNodeIds).some((nodeId) => !nextNodeIds.has(nodeId));
-        if (!nodeSetChanged) {
-            return;
-        }
-
-        const pendingDraft = pendingNodeEditorDraftRef.current;
-        let nextPendingDraft = pendingDraft;
-        let nextCanvasDocument: OfflineFlowDocument | null = null;
-        const shouldResetNodeEditor = Boolean(pendingDraft && !nextNodeIds.has(pendingDraft.taskId));
-
-        setDraftSessionSync((current) => {
-            if (!current) {
-                nextPendingDraft = null;
-                return current;
-            }
-
-            const currentWithPending = pendingDraft
-                ? flushNodeEditorDraft(current, pendingDraft)
-                : current;
-            const canvasResult = applyFlowCanvasNodes({
-                document: currentWithPending.workingDraft,
-                nodes,
-                edges: canvasEdgesRef.current,
-                activeNodeId: currentWithPending.selectedNodeId,
-                selectedTaskIds: currentWithPending.selectedTaskIds,
-            });
-            const nextDocument = canvasResult.document;
-            nextCanvasDocument = nextDocument;
-            nextPendingDraft = resolvePendingNodeEditorDraftAfterDocumentChange(pendingDraft, nextDocument);
-
-            return {
-                ...replaceFlowDraftWorkingDocument(currentWithPending, nextDocument),
-                selectedNodeId: canvasResult.nextActiveNodeId,
-                selectedTaskIds: [...canvasResult.nextSelectedTaskIds],
-            };
-        });
-
-        pendingNodeEditorDraftRef.current = nextPendingDraft;
-        if (nextCanvasDocument) {
-            canvasEdgesRef.current = buildCanvasEdgesFromFlowDocument(nextCanvasDocument);
-        }
-        if (shouldResetNodeEditor) {
-            resetNodeEditorState();
-        }
-    }, [pendingNodeEditorDraftRef, resetNodeEditorState, setDraftSessionSync]);
-
-    const updateCanvasEdges = useCallback((edges: Edge[]) => {
-        if (draftPersistencePausedRef.current) return;
-        canvasEdgesRef.current = edges;
-        let nextCanvasDocument: OfflineFlowDocument | null = null;
-        setDraftSessionSync((current) => {
-            if (!current) return current;
-            const nextDocument = applyFlowCanvasEdges(current.workingDraft, edges);
-            if (JSON.stringify(current.workingDraft.edges) === JSON.stringify(nextDocument.edges)) {
-                return current;
-            }
-            nextCanvasDocument = nextDocument;
-            return replaceFlowDraftWorkingDocument(current, nextDocument);
-        });
-        if (nextCanvasDocument) {
-            canvasEdgesRef.current = buildCanvasEdgesFromFlowDocument(nextCanvasDocument);
-        }
-    }, [setDraftSessionSync]);
-
-    const commitCanvasLayout = useCallback((nodes: Node[]) => {
-        if (draftPersistencePausedRef.current) return;
-        canvasNodesRef.current = nodes;
-        let nextCanvasDocument: OfflineFlowDocument | null = null;
-        setDraftSessionSync((current) => {
-            if (!current) return current;
-            const nextDocument = applyFlowCanvasLayout(current.workingDraft, nodes);
-            if (JSON.stringify(current.workingDraft.layout) === JSON.stringify(nextDocument.layout)) {
-                return current;
-            }
-            nextCanvasDocument = nextDocument;
-            return replaceFlowDraftWorkingDocument(current, nextDocument);
-        });
-        if (nextCanvasDocument) {
-            canvasNodesRef.current = buildCanvasNodesFromFlowDocument(nextCanvasDocument);
-        }
-    }, [setDraftSessionSync]);
 
     const prepareCurrentSessionForSave = useCallback((nodeOverride?: PendingNodeOverrideForSave) => {
         cancelNodeEditorDraftFlush();
@@ -805,31 +537,10 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
 
     const validateDocumentForAction = useCallback((documentForAction?: FlowDraftSession['workingDraft'], nodeOverride?: PendingNodeOverrideForSave) => {
         const currentDocument = documentForAction ?? draftSessionRef.current?.workingDraft ?? null;
-        if (!currentDocument) return true;
-
-        const invalidTransferDraftNode = findFirstNodeWithInvalidTransferEditorDraft(currentDocument, nodeOverride);
-        if (invalidTransferDraftNode) {
-            showFeedback({
-                tone: 'error',
-                title: 'Transfer 配置未完成',
-                detail: `请完善节点「${invalidTransferDraftNode.taskId}」的配置`,
-            });
+        const validationFeedback = validateFlowDocumentForAction(currentDocument, nodeOverride);
+        if (validationFeedback) {
+            showFeedback(validationFeedback);
             return false;
-        }
-
-        const invalidNode = findFirstNodeWithInvalidDataSource(currentDocument, nodeOverride);
-        if (invalidNode) {
-            const validation = validateSqlNodeDataSourceRequirement({
-                kind: invalidNode.kind,
-                dataSourceId: invalidNode.dataSourceId,
-                dataSourceType: invalidNode.dataSourceType,
-                strict: true,
-                taskId: invalidNode.taskId,
-            });
-            if (!validation.allowed && validation.feedback) {
-                showFeedback(validation.feedback);
-                return false;
-            }
         }
         return true;
     }, [showFeedback]);
@@ -1000,7 +711,7 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
             inFlightSavePromise: inFlightSavePromiseRef.current,
             markMovedAway: () => {
                 if (session && scopeRef.current === scope) {
-                    movedAwayPathsRef.current.add(JSON.stringify([session.baseDocument.groupId, branch, session.path]));
+                    movedAwayPathsRef.current.add(buildMovedAwayKey(session.baseDocument.groupId, branch, session.path));
                 }
             },
         };
@@ -1080,12 +791,8 @@ export function useFlowEditingSession(params: UseFlowEditingSessionParams) {
                 options?.onError?.(new Error('当前分支或任务已切换，已中止提交'));
                 return false;
             }
-            const commitOptions: { includePendingDeletions?: boolean; branch?: string } = {};
-            if (options?.includePendingDeletions !== undefined) {
-                commitOptions.includePendingDeletions = options.includePendingDeletions;
-            }
-            if (startBranch) commitOptions.branch = startBranch;
-            const result = Object.keys(commitOptions).length > 0
+            const commitOptions = buildFlowCommitRequestOptions(startBranch, options?.includePendingDeletions);
+            const result = commitOptions
                 ? await commitOfflineCurrentFlow(groupId, activeFlowPath, message, commitOptions)
                 : await commitOfflineCurrentFlow(groupId, activeFlowPath, message);
             if (!isSessionContextSame()) return false;
